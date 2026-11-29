@@ -45,7 +45,8 @@ function configuration(file) {
     if (!value || Array.isArray(value) || Object.keys(value).some(key => !allowed.has(key))
             || value.version !== 1 || value.backendContainer !== CONTAINER_NAME
             || !/^sha256:[a-f0-9]{64}$/.test(value.expectedBackendImage || '')
-            || value.requestPath !== REQUEST_PATH || value.backendOrigin !== 'http://127.0.0.1:8880') {
+            || value.requestPath !== REQUEST_PATH
+            || !['http://127.0.0.1:8880', 'http://127.0.0.1:18880'].includes(value.backendOrigin)) {
         throw new SafeFailure('configuration_rejected');
     }
     for (const key of ['dockerPath', 'puppeteerPath', 'edgePath', 'profilePath']) value[key] = safePath(value[key]);

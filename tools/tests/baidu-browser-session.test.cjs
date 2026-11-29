@@ -51,7 +51,9 @@ test('host configuration pins the loopback backend and the helper private profil
                 { windowsHide: true, stdio: 'ignore', env: { ...process.env, PSModulePath: path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules'), GYING_BAIDU_TEST_PRIVATE: privateRoot, GYING_BAIDU_TEST_FILE: file } });
         }
         assert.equal(helper.configuration(file).profilePath, config.profilePath);
-        for (const change of [{ backendOrigin: 'https://evil.example' }, { expectedBackendImage: 'latest' },
+        fs.writeFileSync(file, JSON.stringify({ ...config, backendOrigin: 'http://127.0.0.1:18880' }));
+        assert.equal(helper.configuration(file).backendOrigin, 'http://127.0.0.1:18880');
+        for (const change of [{ backendOrigin: 'https://evil.example' }, { backendOrigin: 'http://127.0.0.1:8080' }, { expectedBackendImage: 'latest' },
             { requestPath: '/run/secrets/session' }, { password: 'fixture-rejected' }, { profilePath: path.join(root, 'baidu-qr-profile') },
             { dockerPath: 'docker.exe' }]) {
             fs.writeFileSync(file, JSON.stringify({ ...config, ...change }));

@@ -6,6 +6,7 @@ import ctypes
 import datetime as dt
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -32,6 +33,12 @@ BUSY = {"resource_hub_task": ["RUNNING"],
 LOCAL = {"ollama": 11434, "backend": 5000, "router": 5002, "frontend": 3000}
 DONE = {"recovered", "cancelled"}
 TASK_NAMES = {"GYing Cloudflare Tunnel", "GYing QQ Channel Auto Post", "GYing Xunlei Token Sync"}
+BACKEND = "gying-movie-backend-1"
+FRONTEND = "gying-movie-frontend-1"
+NGINX = "gying-movie-nginx-1"
+OPENCLAW = "openclaw-openclaw-gateway-1"
+TUNNEL = "GYing Cloudflare Tunnel"
+MOVIE_LIST = "/api/movies/list?page=1&size=1"
 STALE_ROWS = [
     {"table": "resource_hub_task", "id": "3426", "status": "RUNNING", "updated_at": "2026-09-28 19:56:43"},
     {"table": "xunlei_transfer_task", "id": "434", "status": "RUNNING", "updated_at": "2026-09-28 20:45:54"},
@@ -65,7 +72,15 @@ def cmd(args, timeout=60, check=True):
     except subprocess.TimeoutExpired:
         raise Blocked("Command timeout: " + Path(args[0]).name)
     if check and result.returncode:
-        raise Blocked("Command failed: " + Path(args[0]).name + " exit " + str(result.returncode))
+        detail = ""
+        if Path(args[0]).name.lower() in {"docker", "docker.exe"}:
+            stderr = result.stderr.decode("utf-8", errors="replace").lower()
+            # Keep useful diagnostics without persisting raw command output or arguments.
+            if any(text in stderr for text in ("access permissions", "ports are not available", "failed to bind host port", "address already in use")):
+                detail = " (host port binding failed; check Windows TCP exclusions and listeners)"
+            elif any(text in stderr for text in ("cannot connect", "error during connect", "the system cannot find the file specified")):
+                detail = " (Docker engine unavailable)"
+        raise Blocked("Command failed: " + Path(args[0]).name + " exit " + str(result.returncode) + detail)
     return result.stdout.decode("utf-8", errors="replace").strip()
 
 def ps(script, timeout=60):
@@ -93,8 +108,8 @@ def healthy(url):
 def docker(c, *args, timeout=60):
     return cmd([c["docker"], *args], timeout)
 
-def containers(c):
-    ids = docker(c, "ps", "-aq").split()
+def containers(c, target=None):
+    ids = [target] if target else docker(c, "ps", "-aq").split()
     if not ids:
         raise Blocked("No existing containers")
     # Narrow projection: never collect environment variables or credentials.
@@ -362,6 +377,9 @@ def validate_config(c):
         raise Blocked("Unreviewed recovery exclusion")
     if c.get("firstRun") != "2026-10-25T09:30:00+08:00":
         raise Blocked("Unexpected first maintenance time")
+    port = c.get("backendHostPort", 8880)
+    if type(port) is not int or not 1024 <= port <= 65535:
+        raise Blocked("Invalid backendHostPort")
 
 def validate_diagnostics(c, current):
     import hashlib
@@ -483,10 +501,10 @@ def wait_health(url, seconds=120):
 def wait_container(c, name, original):
     deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
-        current = containers(c).get(name)
+        current = containers(c, name).get(name)
         if not current or not same(current, original):
             raise Blocked("Recovery refuses changed container: " + name)
-        if current["running"] and current["health"] in [None, "healthy"]:
+        if current["running"] and not current["paused"] and not current["restarting"] and current["health"] in [None, "healthy"]:
             return
         time.sleep(3)
     raise Blocked("Container recovery health failed: " + name)
@@ -504,52 +522,148 @@ def verify_backup(c, directory):
         if result.returncode:
             raise Blocked("Backup decryption verification failed")
 
+def retry_recovery(command):
+    for delay in (5, 15, None):
+        try:
+            return command()
+        except Blocked:
+            if delay is None:
+                raise
+            time.sleep(delay)
+
+
+def start_engine(c):
+    try:
+        cmd([c["docker"], "desktop", "start", "--timeout", "180"], 200)
+    except Blocked:
+        # Desktop may already be launching via Windows logon.
+        pass
+    retry_recovery(lambda: cmd([c["docker"], "info", "--format", "{{.ServerVersion}}"], 15))
+
+
+def start_original(c, name, original):
+    def start():
+        current = containers(c, name).get(name)
+        if not current or not same(current, original):
+            # Identity mismatches never become permission to start another container.
+            return False
+        if not current["running"] and not current["restarting"]:
+            docker(c, "start", original["id"], timeout=30)
+        return True
+
+    if not retry_recovery(start):
+        raise Blocked("Recovery refuses changed container: " + name)
+    wait_container(c, name, original)
+
+
+def recovery_container(c, state, name, new_boot):
+    original = state["baseline"]["containers"].get(name)
+    if name != BACKEND or "backendPortRepair" not in state:
+        return original
+    # Explicit operator receipt for a stopped backend recreated with the same
+    # image and mounts after a host port conflict. The historical baseline stays intact.
+    repair = state["backendPortRepair"]
+    replacement = repair.get("replacementId", "")
+    if (not new_boot or not original or not original["running"] or name not in state["stopped"]
+            or repair.get("originalId") != original["id"] or repair.get("image") != original["image"]
+            or repair.get("newPort") != c.get("backendHostPort", 8880) or repair.get("oldPort") == repair.get("newPort")
+            or not isinstance(replacement, str) or not re.fullmatch(r"[0-9a-f]{64}", replacement)
+            or replacement == original["id"]):
+        raise Blocked("Invalid backend port repair receipt")
+    return {**original, "id": replacement}
+
+
 def recover(c, path):
     """Caller must hold the global lock. Failed recovery retains its journal for retry."""
     state = read(path)
     if state["phase"] in DONE:
         return
-    if boot() == state["baseline"]["boot"] and not stop_settled(state, path):
+    new_boot = boot() != state["baseline"]["boot"]
+    if not new_boot and not stop_settled(state, path):
         raise Blocked("Unsettled Docker stop RPC; recovery waits for its completion receipt")
     state["phase"] = "recovering"
+    state["recoverySteps"] = decisions = {}
+    state["health"] = {}
+    state.pop("recoveredAt", None)
+    if "recoveryError" in state:
+        state["previousRecoveryError"] = state.pop("recoveryError")
     save(path, state)
-    ps("Start-Service -Name " + q(c["mysqlService"]) + ";(Get-Service -Name " + q(c["mysqlService"]) +
-       ").WaitForStatus('Running',[TimeSpan]::FromSeconds(90))", 100)
-    cmd([c["docker"], "desktop", "start", "--timeout", "180"], 200)
-    for name in START:
+
+    def step(key, action, *requires):
+        missing = [dep for dep in requires if decisions.get(dep, {}).get("status") != "ok"]
+        if missing:
+            decisions[key] = {"status": "blocked", "requires": missing}
+        else:
+            decisions[key] = {"status": "running"}
+            save(path, state)
+            try:
+                action()
+                decisions[key] = {"status": "ok"}
+            except Exception as error:
+                decisions[key] = {"status": "failed", "error": str(error) if isinstance(error, Blocked) else type(error).__name__}
+        save(path, state)
+
+    def probe(url, seconds):
+        state["health"][url] = wait_health(url, seconds)
+        if not state["health"][url]:
+            raise Blocked("HTTP health check failed: " + url)
+
+    step("mysql", lambda: ps("Start-Service -Name " + q(c["mysqlService"]) + ";(Get-Service -Name " +
+         q(c["mysqlService"]) + ").WaitForStatus('Running',[TimeSpan]::FromSeconds(90))", 100))
+    step("docker", lambda: start_engine(c))
+    baseline = state["baseline"]
+    def restore_container(name):
         if name in c.get("recoveryExcluded", {}):
-            continue
-        original = state["baseline"]["containers"].get(name)
+            return
+        original = baseline["containers"].get(name)
         if not original or not original["running"]:
-            continue
-        current = containers(c).get(name)
-        if not current or not same(current, original):
-            raise Blocked("Recovery refuses changed container: " + name)
-        if not current["running"]:
-            docker(c, "start", original["id"])
-        wait_container(c, name, original)
-        if name == "gying-movie-backend-1" and not wait_health("http://127.0.0.1:8880/api/movies/list?page=1&size=1", 180):
-            raise Blocked("Backend recovery failed; host tasks remain paused")
-    if state["baseline"]["containers"].get("gying-movie-nginx-1", {}).get("running"):
-        docker(c, "exec", "gying-movie-nginx-1", "nginx", "-t")
-        docker(c, "exec", "gying-movie-nginx-1", "nginx", "-s", "reload")
+            return
+        dependencies = ("mysql",) if name == BACKEND else ()
+        step(name, lambda: start_original(c, name, recovery_container(c, state, name, new_boot)), "docker", *dependencies)
+
+    for name in START:
+        if name != OPENCLAW:
+            restore_container(name)
+    if BACKEND in decisions:
+        step("backend-api", lambda: probe(f"http://127.0.0.1:{c.get('backendHostPort', 8880)}{MOVIE_LIST}", 180), BACKEND)
+    if NGINX in decisions:
+        def reload_nginx():
+            cid = baseline["containers"][NGINX]["id"]
+            docker(c, "exec", cid, "nginx", "-t")
+            docker(c, "exec", cid, "nginx", "-s", "reload")
+        step("nginx-config", reload_nginx, NGINX)
+    origin_deps = tuple(key for key in ("backend-api", FRONTEND, "nginx-config") if key in decisions)
+    step("local-ingress", lambda: (probe("http://127.0.0.1" + MOVIE_LIST, 180), probe("http://127.0.0.1/", 60)), *origin_deps)
+    step("native-modes", lambda: restore_native_modes(state))
+    for task in baseline["tasks"]:
+        name = task["name"]
+        if name not in TASK_NAMES:
+            raise Blocked("Unreviewed recovery task")
+        deps = () if not task["enabled"] else ("local-ingress",)
+        if task["enabled"] and name == "GYing QQ Channel Auto Post" and "gying-movie-social-publisher-1" in decisions:
+            deps += ("gying-movie-social-publisher-1",)
+        step(name, lambda: ps(("Enable" if task["enabled"] else "Disable") +
+             "-ScheduledTask -TaskName " + q(name) + "|Out-Null"), *deps)
+    tunnel = any(t["name"] == TUNNEL and t["enabled"] and t["state"] == "Running" for t in baseline["tasks"])
+    if tunnel:
+        step("tunnel-start", lambda: ps("if((Get-ScheduledTask -TaskName 'GYing Cloudflare Tunnel').State -ne 'Running'){Start-ScheduledTask -TaskName 'GYing Cloudflare Tunnel'}"), TUNNEL)
+    restore_container(OPENCLAW)
     for name in LOCAL:
-        if name in state["baseline"]["localServices"]:
-            local_command(c, "Start", "-Service", name)
-    if not wait_health("http://127.0.0.1/api/movies/list?page=1&size=1", 180):
-        raise Blocked("Local ingress failed; host tasks remain paused")
-    restore_native_modes(state)
-    for task in state["baseline"]["tasks"]:
-        ps(("Enable" if task["enabled"] else "Disable") + "-ScheduledTask -TaskName " + q(task["name"]) + "|Out-Null")
-    if any(t["name"] == "GYing Cloudflare Tunnel" and t["enabled"] and t["state"] == "Running" for t in state["baseline"]["tasks"]):
-        ps("if((Get-ScheduledTask -TaskName 'GYing Cloudflare Tunnel').State -ne 'Running'){Start-ScheduledTask -TaskName 'GYing Cloudflare Tunnel'}")
-    state["health"] = {url: wait_health(url) for url in c["healthUrls"]}
+        if name in baseline["localServices"]:
+            step("local-ai:" + name, lambda: local_command(c, "Start", "-Service", name))
+    for url in c["healthUrls"]:
+        if url in state["health"]:
+            continue
+        is_tunnel_url = url.startswith(("https://", "http://127.0.0.1:20241/"))
+        if tunnel or not is_tunnel_url:
+            step("http:" + url, lambda: probe(url, 120), "tunnel-start" if is_tunnel_url else "local-ingress")
+    failures = [key for key, value in decisions.items() if value["status"] == "failed"]
+    if failures:
+        raise Blocked("Recovery failed at: " + ", ".join(failures))
     state["recoveredAt"] = now()
-    state["phase"] = "recovered" if all(state["health"].values()) else "recovery_failed"
+    state["phase"] = "recovered"
     state.pop("pendingStop", None)
     save(path, state)
-    if state["phase"] != "recovered":
-        raise Blocked("Recovery health check failed")
 
 def attempt_recovery(c, path):
     try:

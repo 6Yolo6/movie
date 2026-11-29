@@ -352,6 +352,73 @@ class MaintenanceSafety(unittest.TestCase):
         self.assertEqual(w.read(self.path)["phase"], "recovery_failed")
         self.assertEqual(w.pending(self.cfg), [self.path])
 
+    def test_transient_docker_start_failure_rechecks_identity_before_retry(self):
+        running = dict(self.original, paused=False, restarting=False)
+        stopped = dict(running, running=False)
+        with patch.object(w, "containers", side_effect=[{w.BACKEND: stopped}, {w.BACKEND: stopped}, {w.BACKEND: running}]) as inspect, \
+             patch.object(w, "docker", side_effect=[w.Blocked("engine not ready"), ""]) as docker, \
+             patch.object(w.time, "sleep"):
+            w.start_original(self.cfg, w.BACKEND, self.original)
+        self.assertEqual(inspect.call_count, 3)
+        self.assertEqual([args.args[1:] for args in docker.call_args_list], [("start", self.original["id"])] * 2)
+
+    def test_port_failure_keeps_origin_tasks_paused_but_restores_independent_services(self):
+        self.state["baseline"]["containers"][w.OPENCLAW] = self.original
+        self.state["baseline"]["localServices"] = ["ollama"]
+        self.state["baseline"]["tasks"] = [{"name": w.TUNNEL, "enabled": True, "state": "Running"}]
+        self.store()
+        def start(c, name, original):
+            if name == w.BACKEND:
+                raise w.Blocked("host port binding failed")
+        with patch.object(w, "boot", return_value="new-boot"), patch.object(w, "ps") as ps, \
+             patch.object(w, "start_engine"), patch.object(w, "start_original", side_effect=start), \
+             patch.object(w, "local_command") as local, patch.object(w, "wait_health") as health:
+            self.assertFalse(w.attempt_recovery(self.cfg, self.path))
+        journal = w.read(self.path)
+        self.assertEqual(journal["phase"], "recovery_failed")
+        self.assertEqual(journal["recoverySteps"][w.BACKEND]["error"], "host port binding failed")
+        self.assertEqual(journal["recoverySteps"][w.TUNNEL]["status"], "blocked")
+        self.assertEqual(journal["recoverySteps"][w.OPENCLAW]["status"], "ok")
+        local.assert_called_once_with(self.cfg, "Start", "-Service", "ollama")
+        health.assert_not_called()
+        self.assertFalse(any("ScheduledTask" in call.args[0] for call in ps.call_args_list))
+
+    def test_openclaw_failure_does_not_prevent_tunnel_recovery(self):
+        self.state["baseline"]["containers"][w.OPENCLAW] = self.original
+        self.state["baseline"]["tasks"] = [{"name": w.TUNNEL, "enabled": True, "state": "Running"}]
+        self.cfg.update(backendHostPort=18880, healthUrls=["http://127.0.0.1:20241/ready"])
+        self.store()
+        calls = []
+        def start(c, name, original):
+            calls.append(name)
+            if name == w.OPENCLAW:
+                raise w.Blocked("gateway health failed")
+        def ps(script, *args):
+            if "Start-ScheduledTask" in script:
+                calls.append("tunnel")
+        with patch.object(w, "boot", return_value="new-boot"), patch.object(w, "ps", side_effect=ps), \
+             patch.object(w, "start_engine"), patch.object(w, "start_original", side_effect=start), \
+             patch.object(w, "wait_health", return_value=True):
+            self.assertFalse(w.attempt_recovery(self.cfg, self.path))
+        self.assertEqual(calls, [w.BACKEND, "tunnel", w.OPENCLAW])
+        journal = w.read(self.path)
+        self.assertTrue(journal["health"]["http://127.0.0.1:20241/ready"])
+        self.assertTrue(journal["health"]["http://127.0.0.1:18880" + w.MOVIE_LIST])
+
+    def test_backend_port_repair_is_bound_to_boot_original_image_and_target_port(self):
+        self.cfg["backendHostPort"] = 18880
+        self.state["stopped"] = [w.BACKEND]
+        proof = {"originalId": self.original["id"], "replacementId": "b" * 64,
+                 "image": self.original["image"], "oldPort": 8880, "newPort": 18880}
+        self.state["backendPortRepair"] = proof
+        self.assertEqual(w.recovery_container(self.cfg, self.state, w.BACKEND, True)["id"], "b" * 64)
+        with self.assertRaises(w.Blocked):
+            w.recovery_container(self.cfg, self.state, w.BACKEND, False)
+        for change in [{"image": "wrong"}, {"originalId": "wrong"}, {"newPort": 8880}, {"replacementId": "x" * 64}]:
+            self.state["backendPortRepair"] = {**proof, **change}
+            with self.assertRaises(w.Blocked):
+                w.recovery_container(self.cfg, self.state, w.BACKEND, True)
+
     def test_journal_outside_state_root_rejected(self):
         self.cfg["stateRoot"] = str(pathlib.Path(self.temp.name) / "private")
         pathlib.Path(self.cfg["stateRoot"]).mkdir()
