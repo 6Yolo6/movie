@@ -1231,6 +1231,78 @@ class QqBotServiceImplTest {
         org.mockito.Mockito.verifyNoInteractions(resourceDiscoveryService, quarkTransferRunnerService, xunleiTransferRunnerService);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"qq:expired-share", "web:expired-share"})
+    void searchFallsThroughToFreshCandidatesWhenLibrarySharesAreExcluded(String userKey) {
+        resourceHubProperties.setEnabled(true);
+        MovieMetadata local = movie("expired-share", "临时分享测试", 2024);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(local));
+        when(tmdbMetadataSyncService.searchCandidatesByKeyword(local.getTitleCn(), 10))
+                .thenReturn(List.of(candidate(9909L, "临时分享测试之外", 2023, 120)));
+        when(resourceDiscoveryService.enqueue(any())).thenReturn(task(9912L));
+        ResourceDiscoveryRunResult found = new ResourceDiscoveryRunResult();
+        found.setDiscovered(1);
+        when(resourceDiscoveryService.runTask(9912L)).thenReturn(found);
+        when(discoveryResultService.list(any(QueryWrapper.class))).thenReturn(List.of(discovery(
+                9913L, local.getId(), "QUARK", "临时分享测试 4K", "https://pan.quark.cn/s/fresh-source")));
+
+        String reply = service.buildSearchReply(local.getTitleCn(), userKey);
+
+        assertTrue(reply.contains("请选择资源"));
+        assertTrue(reply.contains("临时分享测试 4K"));
+        assertFalse(reply.contains("资源库已有资源"));
+        verify(resourceDiscoveryService).enqueue(any());
+        ArgumentCaptor<QueryWrapper> queries = ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(resourceLinkService, times(3)).list(queries.capture());
+        for (QueryWrapper query : queries.getAllValues()) {
+            String sql = query.getSqlSegment();
+            assertTrue(sql.contains("NOT EXISTS (SELECT 1 FROM qq_transfer_cleanup_job"));
+            assertTrue(sql.contains("cleanup.resource_link_id = resource_link.id"));
+            assertTrue(sql.contains("cleanup.status = 'SUCCEEDED' OR cleanup.delete_after <= #{"));
+            assertTrue(sql.contains("quark.share_url_hash = resource_link.url_hash"));
+            assertTrue(sql.contains("xunlei.share_url_hash = resource_link.url_hash"));
+        }
+    }
+
+    @Test
+    void exactTitleWithDifferentYearStillRequiresFilmConfirmationWhenLibraryIsEmpty() {
+        MovieMetadata local = movie("exact-title-local", "同名确认测试", 2024);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(local));
+        when(tmdbMetadataSyncService.searchCandidatesByKeyword(local.getTitleCn(), 10))
+                .thenReturn(List.of(candidate(9915L, local.getTitleCn(), 2023, 120)));
+
+        String reply = service.buildSearchReply(local.getTitleCn(), "qq:exact-title-confirmation");
+
+        assertTrue(reply.contains("请选择要搜索的影片"));
+        assertTrue(reply.contains("2023"));
+        assertTrue(reply.contains("2024"));
+        verify(resourceDiscoveryService, never()).enqueue(any());
+    }
+
+    @Test
+    void cachedOwnedChoiceIsNotReturnedAfterItExpires() {
+        MovieMetadata local = movie("expired-choice", "候选到期测试", 2024);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(local));
+        ResourceLink cached = link("QUARK", "候选到期测试 4K", "https://pan.quark.cn/s/expiring-choice");
+        cached.setId(9914L);
+        cached.setMovieId(local.getId());
+        cached.setSource("RESOURCE_HUB");
+        when(resourceLinkService.list(any(QueryWrapper.class)))
+                .thenReturn(List.of(), List.of(cached), List.of());
+        when(panSouClient.checkLink(cached.getUrl()))
+                .thenReturn(new LinkCheckResult(cached.getUrl(), true, true, "ok"));
+        assertTrue(service.buildSearchReply(local.getTitleCn(), "qq:expired-choice").contains(cached.getUrl()));
+
+        String reply = service.buildSearchReply("1", "qq:expired-choice");
+
+        assertTrue(reply.contains("已失效"));
+        assertFalse(reply.contains(cached.getUrl()));
+        verify(panSouClient).checkLink(cached.getUrl());
+        ArgumentCaptor<QueryWrapper> query = ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(resourceLinkService).count(query.capture());
+        assertTrue(query.getValue().getSqlSegment().contains("NOT EXISTS (SELECT 1 FROM qq_transfer_cleanup_job"));
+    }
+
     @Test
     void qqLibraryContinuationStillHonorsChangedModerationPolicy() {
         MovieMetadata local = movie("qq-library-policy", "库内策略测试", 2099);

@@ -419,7 +419,7 @@ public class QqBotServiceImpl implements IQqBotService {
                     .orElse(null);
             if (exactLocalMovie != null) {
                 List<MovieSearchCandidate> candidates = findSearchCandidates(safeKeyword, localCandidates);
-                if (hasDistinctCandidate(exactLocalMovie, candidates)) {
+                if (hasDistinctExactCandidate(exactLocalMovie, safeKeyword, candidates)) {
                     rememberSuggestedCandidates(userKey, candidates);
                     return finishSearch(userKey, safeKeyword, "AMBIGUOUS", null, 0,
                             MovieSearchCandidateUtils.formatReply(safeKeyword, candidates),
@@ -590,13 +590,13 @@ public class QqBotServiceImpl implements IQqBotService {
     }
 
     private List<ResourceLink> loadLibraryResources(String movieId, boolean cloudDiskOnly) {
-        List<ResourceLink> stored = resourceLinkService.list(new QueryWrapper<ResourceLink>()
+        List<ResourceLink> stored = resourceLinkService.list(excludeExpiredTemporaryShares(new QueryWrapper<ResourceLink>()
                 .eq("movie_id", movieId).eq("audit_status", 1).eq("status", "ACTIVE")
                 .and(q -> q.isNull("source").or().ne("source", BaiduTemporaryScope.RESOURCE_SOURCE))
                 .eq(cloudDiskOnly, "type", "DISK")
                 .apply("LOWER(url) NOT REGEXP {0}", "^https?://[^/]+/dbt(/|[?#]|$)")
                 .isNull("deleted_at")
-                .and(query -> query.isNull("link_status").or().eq("link_status", "NORMAL").or().eq("link_status", ""))
+                .and(query -> query.isNull("link_status").or().eq("link_status", "NORMAL").or().eq("link_status", "")))
                 .orderByDesc("created_at").last("LIMIT 50"));
         Map<String, ResourceLink> unique = new LinkedHashMap<>();
         if (stored == null) return List.of();
@@ -617,6 +617,19 @@ public class QqBotServiceImpl implements IQqBotService {
             if (unique.size() == 10) break;
         }
         return List.copyOf(unique.values());
+    }
+
+    private QueryWrapper<ResourceLink> excludeExpiredTemporaryShares(QueryWrapper<ResourceLink> query) {
+        return query.notExists("""
+                SELECT 1 FROM qq_transfer_cleanup_job cleanup
+                LEFT JOIN quark_transfer_task quark ON cleanup.provider = 'QUARK' AND quark.id = cleanup.transfer_task_id
+                LEFT JOIN xunlei_transfer_task xunlei ON cleanup.provider = 'XUNLEI' AND xunlei.id = cleanup.transfer_task_id
+                WHERE cleanup.resource_link_id = resource_link.id
+                  AND (cleanup.status = 'SUCCEEDED' OR cleanup.delete_after <= {0})
+                  AND cleanup.provider = resource_link.provider
+                  AND (quark.share_url_hash = resource_link.url_hash OR BINARY quark.share_url = BINARY resource_link.url
+                    OR xunlei.share_url_hash = resource_link.url_hash OR BINARY xunlei.share_url = BINARY resource_link.url)
+                """, LocalDateTime.now());
     }
 
     // Provider alone is insufficient: P2P metadata archives also use QUARK/XUNLEI shares.
@@ -806,7 +819,12 @@ public class QqBotServiceImpl implements IQqBotService {
             ResourceCandidates candidates,
             ResourceChoice choice) {
         if (choice.resourceLink() != null) {
-            ResourceLink ready = prepareResourceForReply(choice.resourceLink());
+            ResourceLink selected = choice.resourceLink();
+            boolean stillAvailable = selected.getId() == null || resourceLinkService.count(
+                    excludeExpiredTemporaryShares(new QueryWrapper<ResourceLink>()
+                            .eq("id", selected.getId()).eq("url", selected.getUrl())
+                            .eq("status", "ACTIVE").isNull("deleted_at"))) > 0;
+            ResourceLink ready = stillAvailable ? prepareResourceForReply(selected) : null;
             if (ready == null) {
                 rememberFailedResourceSelection(userKey, candidates);
                 return finishSearch(userKey, requestedKeyword, "INVALID_RESOURCE", candidates.movieId(), 0,
@@ -1337,13 +1355,17 @@ public class QqBotServiceImpl implements IQqBotService {
         return syncExactMovieMetadata(candidateTitle(candidate));
     }
 
-    private boolean hasDistinctCandidate(
+    private boolean hasDistinctExactCandidate(
             MovieMetadata exactLocalMovie,
+            String keyword,
             List<MovieSearchCandidate> candidates) {
         if (exactLocalMovie == null || candidates == null || candidates.size() < 2) {
             return false;
         }
-        return candidates.stream().anyMatch(candidate -> !matchesCandidate(exactLocalMovie, candidate));
+        return candidates.stream().anyMatch(candidate -> !matchesCandidate(exactLocalMovie, candidate)
+                && (MovieTitleMatcher.normalizedEquals(candidateTitle(candidate), keyword)
+                    || MovieTitleMatcher.normalizedEquals(candidate.getOriginalTitle(), keyword)
+                    || MovieTitleMatcher.isExactMatch(exactLocalMovie, candidateTitle(candidate))));
     }
 
     private boolean matchesCandidate(MovieMetadata movie, MovieSearchCandidate candidate) {
@@ -1644,13 +1666,13 @@ public class QqBotServiceImpl implements IQqBotService {
 
     private List<ResourceLink> loadOwnedResources(String movieId, Set<String> providers, int maxResults) {
         int limit = Math.min(Math.max(maxResults, 1), 100);
-        return resourceLinkService.list(new QueryWrapper<ResourceLink>()
+        return resourceLinkService.list(excludeExpiredTemporaryShares(new QueryWrapper<ResourceLink>()
                 .eq("movie_id", movieId)
                 .in("provider", providers)
                 .eq("type", "DISK")
                 .isNull("deleted_at")
                 .eq("audit_status", 1)
-                .eq("status", "ACTIVE")
+                .eq("status", "ACTIVE"))
                 .orderByDesc("created_at")
                 .last("LIMIT " + limit)).stream()
                 .filter(this::isOwnedShare)
@@ -1686,7 +1708,7 @@ public class QqBotServiceImpl implements IQqBotService {
         if (!hasText(baseTitle) || baseTitle.length() < 2) {
             return selectOwnedResources(unique.values(), providers, limit);
         }
-        List<ResourceLink> relatedCandidates = resourceLinkService.list(new QueryWrapper<ResourceLink>()
+        List<ResourceLink> relatedCandidates = resourceLinkService.list(excludeExpiredTemporaryShares(new QueryWrapper<ResourceLink>()
                 .ne("movie_id", movie.getId())
                 .in("provider", providers)
                 .eq("type", "DISK")
@@ -1694,7 +1716,7 @@ public class QqBotServiceImpl implements IQqBotService {
                 .eq("source", "RESOURCE_HUB")
                 .eq("audit_status", 1)
                 .eq("status", "ACTIVE")
-                .like("name", baseTitle)
+                .like("name", baseTitle))
                 .orderByDesc("created_at")
                 .last("LIMIT 50"));
         for (ResourceLink candidate : relatedCandidates) {

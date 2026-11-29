@@ -93,6 +93,10 @@ ADMIN `GET /api/admin/resource-hub/baidu/transfers` 查看摘要，`POST /api/ad
 
 宿主扫码配置proxyServer仅接受显式loopback HTTP代理，现用7897。任务保持Limited/Interactive、Enabled/Ready；更新backend镜像时同步expectedBackendImage。既有private/profile只核所有者和ACL，异常直接失败，不取回所有权。[无控制台启动修复](evaluation/console-window-fix-20261109/README.md)保留真实自然运行证据。
 
+## QQ 群和网站资源搜索
+
+搜片名时优先返回库内可用资源。夸克、迅雷临时分享到了清理时间或已完成清理，即使旧记录仍被标为正常，也不再返回；同一条记录后来换成其他分享地址时，不受旧清理任务影响。如果没有可用的库内资源，本次请求就会继续搜索候选，无需再发送“资源”。明确命中的片名不会被近似片名打断；真正同名的影片仍需确认。回复资源序号才会触发对应的转存。
+
 ## 百度永久归档与临时搜索
 
 上传兼容修复的新视频计划与种子归档已随048795f上线，按影片类别写到保存根下的 `mv/tv/ac`：默认 `/GYing Resource Hub/mv`、`tv`、`ac`；movie/anime 别名映射到 mv/ac。未知类别在百度云写入前停止。只复用同类别目录；仅用于新计划，历史保存计划、路径与 UNKNOWN 检查点保持原位，未搬迁生产文件。
