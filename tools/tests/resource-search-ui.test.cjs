@@ -31,6 +31,15 @@ test('post-transfer continuation never invents buttons from stale candidate numb
     const result = parseSearchReply('已选择资源：测试\nhttps://pan.quark.cn/s/fixture\n\n还可以继续选择其他资源：回复当前页序号 1-9');
     assert.equal(result.hasMoreResources, true); assert.equal(result.hasChoices, false);
 });
+test('remaining resource buttons keep the original numbers after a middle selection', () => {
+    const result = parseSearchReply('已选择资源：版本3\nhttps://pan.quark.cn/s/selected\n\n剩余候选编号保持不变。\n请选择资源（回复当前页序号）：\n1. 版本1 [夸克]\n2. 版本2 [夸克]\n4. 版本4 [迅雷]\n5. 版本5 [百度]\n6. 版本6 [百度]\n\n还可以继续选择其他资源：回复当前页序号 1、2、4、5、6；当前第 1/2 页，可回复“下一页”或“上一页”翻页');
+    const choices = result.parts.filter(part => part.type === 'choice');
+    assert.equal(choices.map(choice => choice.command).join(','), '1,2,4,5,6');
+    assert.equal(choices.find(choice => choice.title === '版本4').command, '4');
+    assert.equal(result.hasMoreResources, false);
+    assert.equal(result.page.current, 1);
+    assert.equal(result.page.total, 2);
+});
 test('arbitrary lists and unrelated paragraphs are not executable commands', () => {
     assert.equal(parseSearchReply('操作提示：\n1. 不要重复转存').hasChoices, false);
     const result = parseSearchReply('请选择资源（回复当前页序号）：\n1. 测试 [夸克]\n\n2. 后续说明');

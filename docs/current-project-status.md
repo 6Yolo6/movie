@@ -68,11 +68,11 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 ## 当前部署与恢复基线
 
-后端为11月29日发布观测；前端与百度扫码助手程序仍为11月28日版本，本次仅同步扫码助手的后端镜像指向。其余保留各自的交付记录。
+后端为12月2日发布观测；前端与百度扫码助手程序仍为11月28日版本，本次仅同步扫码助手的后端镜像指向。其余保留各自的交付记录。
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:c2d1f435fd65eb20159ae3fd90272ac9601f8abdc5e3de681122a069582f669e | 2026-11-29 13:33:49；Compose34层，QQ 临时分享搜索修复 |
+| backend | sha256:93917bb34246decdcf72165f6d890ffcf28fdec8ac9d5df27894ea45c49da61f | 2026-12-02 13:01:03；Compose35层，QQ 剩余候选编号修复 |
 | frontend | sha256:958e2e174073fb78a91062bb6e5713ef5086db8ea74b9bfbd3d043aeb42c0998 | 2026-11-28 22:57:47；Compose19层 |
 | gying-source | sha256:f24203be8b93f2d64b0bfeec6069e13a1b072cd03ae667edc98f45f60bb083ed | 2026-11-18 13:05:58 |
 | 本机Agent | JAR 1d1ad1800339f94ffb4b85fa3d93bd6a495e37bd8e1dad5e2dbb59383aaa8a64；代码6c277a4 | 2026-11-04 22:42:34 |
@@ -81,7 +81,7 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 | 回退对象 | 保留材料 |
 | --- | --- |
-| backend | sha256:0314e7430025d5dd64338ed0deb017ae6a209e8fc01997ea6a59668bc1d0f4d1；本次回退用 `E:/gying-tools/releases/qq-expired-shares-20261129/deploy.py rollback` |
+| backend | sha256:c2d1f435fd65eb20159ae3fd90272ac9601f8abdc5e3de681122a069582f669e；本次回退用 `E:/gying-tools/releases/qq-candidate-numbers-20261202/deploy.py rollback` |
 | frontend | sha256:a8e00af6b8c2e90f45a6211c1a85df8cb9108f6b540ba5d410c070cbc9ef39a6 |
 | 11月28日两应用覆盖 | 历史回退脚本 `E:/gying-tools/releases/drive-backup-accounts-20261128/release.py` 仍探测旧端口 `8880`，不可直接执行；如需进一步回退，须先核对现役端口 `18880` 和备用扫码票据兼容性 |
 | gying-source | 旧镜像76fe318b24b1…；覆盖及三age认证检查点见[百度恢复](evaluation/baidu-torrent-recovery-20261118/README.md) |

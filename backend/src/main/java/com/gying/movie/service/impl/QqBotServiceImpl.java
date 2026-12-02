@@ -365,13 +365,15 @@ public class QqBotServiceImpl implements IQqBotService {
                     isPreviousResourcePage(requestedKeyword) ? -1 : 1);
         }
         if (activeResources != null && candidateSelection) {
-            int index = Integer.parseInt(requestedKeyword.trim()) - 1;
-            if (index < 0 || index >= activeResources.resources().size()) {
+            int number = Integer.parseInt(requestedKeyword.trim());
+            ResourceChoice selected = activeResources.resources().stream()
+                    .filter(choice -> resourceChoiceNumber(activeResources, choice) == number)
+                    .findFirst().orElse(null);
+            if (selected == null) {
                 return finishSearch(userKey, requestedKeyword, "AMBIGUOUS", activeResources.movieId(), 0,
-                        "资源序号无效，请回复 1-" + activeResources.resources().size() + " 之间的序号。",
+                        "资源序号无效或已选择，请回复当前页剩余序号：" + resourceSelectionNumbers(activeResources) + "。",
                         "invalid resource selection");
             }
-            ResourceChoice selected = activeResources.resources().get(index);
             return completeResourceSelection(userKey, requestedKeyword, activeResources, selected);
         }
         if (!candidateSelection) {
@@ -725,6 +727,8 @@ public class QqBotServiceImpl implements IQqBotService {
                 : candidates.allResources().stream()
                         .filter(choice -> preference.provider().equalsIgnoreCase(choice.provider()))
                         .toList();
+        Set<String> selectedIdentities = candidates.selectedIdentities();
+        filtered = filtered.stream().filter(choice -> !selectedIdentities.contains(resourceChoiceIdentity(choice))).toList();
         if (filtered.isEmpty()) {
             return finishSearch(userKey, requestedCommand, "NO_RESOURCE", movie.getId(), 0,
                     "当前没有" + QqResourcePreferenceParser.label(preference.provider())
@@ -738,7 +742,7 @@ public class QqBotServiceImpl implements IQqBotService {
                 candidates.allResources(),
                 candidates.resources(),
                 1,
-                allProviders ? null : preference.provider()), 1);
+                allProviders ? null : preference.provider(), candidates.selectedIdentities()), 1);
         resourceCandidates.put(candidateUserKey(userKey), filteredCandidates);
         String note = QqResourcePreferenceParser.hasExplicitCount(requestedCommand)
                 ? "已忽略数量指令，仅展示候选；请回复单个资源序号，避免重复转存。"
@@ -872,8 +876,8 @@ public class QqBotServiceImpl implements IQqBotService {
         rememberFailedResourceSelection(userKey, candidates);
         String reply = containsInvalidShareError(transferNotes)
                 ? invalidResourceSelectionReply(candidates)
-                : "所选资源处理失败：" + detail + "\n请继续回复其他资源序号（1-"
-                        + candidates.resources().size() + "），无需重新搜索。";
+                : "所选资源处理失败：" + detail + "\n请继续回复其他资源序号（"
+                        + resourceSelectionNumbers(candidates) + "），无需重新搜索。";
         return finishSearch(userKey, requestedKeyword, "NO_RESOURCE", candidates.movieId(), 0, reply, String.join("；", transferNotes));
     }
 
@@ -917,8 +921,8 @@ public class QqBotServiceImpl implements IQqBotService {
     }
 
     private String invalidResourceSelectionReply(ResourceCandidates candidates) {
-        return "该分享已失效，不可访问。\n请继续回复其他资源序号（1-"
-                + candidates.resources().size() + "），无需重新搜索。";
+        return "该分享已失效，不可访问。\n请继续回复其他资源序号（"
+                + resourceSelectionNumbers(candidates) + "），无需重新搜索。";
     }
 
     private boolean containsInvalidShareError(List<String> notes) {
@@ -1440,9 +1444,24 @@ public class QqBotServiceImpl implements IQqBotService {
         int safePage = Math.min(Math.max(page, 1), totalPages);
         int from = (safePage - 1) * RESOURCE_PAGE_SIZE;
         int to = Math.min(from + RESOURCE_PAGE_SIZE, visible.size());
+        List<ResourceChoice> remaining = visible.subList(from, to).stream()
+                .filter(choice -> !candidates.selectedIdentities().contains(resourceChoiceIdentity(choice))).toList();
+        if (remaining.isEmpty()) {
+            for (int offset = 1; offset < totalPages; offset++) {
+                int nextPage = (safePage - 1 + offset) % totalPages + 1;
+                int nextFrom = (nextPage - 1) * RESOURCE_PAGE_SIZE;
+                List<ResourceChoice> next = visible.subList(nextFrom, Math.min(nextFrom + RESOURCE_PAGE_SIZE, visible.size()))
+                        .stream().filter(choice -> !candidates.selectedIdentities().contains(resourceChoiceIdentity(choice))).toList();
+                if (!next.isEmpty()) {
+                    safePage = nextPage;
+                    remaining = next;
+                    break;
+                }
+            }
+        }
         return new ResourceCandidates(candidates.expiresAt(), candidates.movieId(), candidates.movieTitle(),
-                candidates.allResources(), List.copyOf(visible.subList(from, to)), safePage,
-                candidates.providerFilter());
+                candidates.allResources(), remaining, safePage,
+                candidates.providerFilter(), candidates.selectedIdentities());
     }
 
     private List<ResourceChoice> visibleResourceCandidates(ResourceCandidates candidates) {
@@ -1455,26 +1474,24 @@ public class QqBotServiceImpl implements IQqBotService {
     }
 
     private ResourceCandidates removeSelectedResource(ResourceCandidates candidates, ResourceChoice selected) {
-        String identity = selected == null ? "" : firstText(selected.identity(), "").toLowerCase(Locale.ROOT);
-        List<ResourceChoice> remaining = candidates.allResources().stream()
-                .filter(choice -> !identity.equals(firstText(choice == null ? null : choice.identity(), "")
-                        .toLowerCase(Locale.ROOT)))
-                .toList();
-        if (remaining.isEmpty()) return null;
+        Set<String> selectedIdentities = new LinkedHashSet<>(candidates.selectedIdentities());
+        selectedIdentities.add(resourceChoiceIdentity(selected));
+        if (candidates.allResources().stream().allMatch(choice -> selectedIdentities.contains(resourceChoiceIdentity(choice)))) return null;
         return resourceCandidatesForPage(new ResourceCandidates(
-                candidates.expiresAt(), candidates.movieId(), candidates.movieTitle(), remaining, List.of(),
-                candidates.page(), candidates.providerFilter()), candidates.page());
+                candidates.expiresAt(), candidates.movieId(), candidates.movieTitle(), candidates.allResources(), List.of(),
+                candidates.page(), candidates.providerFilter(), Set.copyOf(selectedIdentities)), candidates.page());
     }
 
     private String continuationReply(ResourceCandidates candidates) {
-        return candidates == null ? "" : "\n\n" + resourcePageHint(candidates);
+        if (candidates == null) return "";
+        if (candidates.resources().isEmpty()) return "\n\n当前网盘候选已选完，可回复“资源”查看其他网盘。";
+        return "\n\n剩余候选编号保持不变。\n" + resourcePageOnlyReply(candidates);
     }
 
     private String resourcePageOnlyReply(ResourceCandidates candidates) {
         StringBuilder reply = new StringBuilder("请选择资源（回复当前页序号）：");
-        int index = 1;
         for (ResourceChoice choice : candidates.resources()) {
-            reply.append("\n").append(index++).append(". ")
+            reply.append("\n").append(resourceChoiceNumber(candidates, choice)).append(". ")
                     .append(displayResourceChoiceName(choice, candidates.movieTitle()))
                     .append(" [").append(resourceProviderLabel(choice.provider())).append("]");
         }
@@ -1483,13 +1500,30 @@ public class QqBotServiceImpl implements IQqBotService {
 
     private String resourcePageHint(ResourceCandidates candidates) {
         int totalPages = Math.max(1, (visibleResourceCandidates(candidates).size() + RESOURCE_PAGE_SIZE - 1) / RESOURCE_PAGE_SIZE);
-        StringBuilder reply = new StringBuilder("还可以继续选择其他资源：回复当前页序号 1-")
-                .append(candidates.resources().size());
+        StringBuilder reply = new StringBuilder("还可以继续选择其他资源：回复当前页序号 ")
+                .append(resourceSelectionNumbers(candidates));
         if (totalPages > 1) {
             reply.append("；当前第 ").append(candidates.page()).append('/').append(totalPages)
                     .append(" 页，可回复“下一页”或“上一页”翻页");
         }
         return reply.toString();
+    }
+
+    private int resourceChoiceNumber(ResourceCandidates candidates, ResourceChoice choice) {
+        return visibleResourceCandidates(candidates).indexOf(choice) % RESOURCE_PAGE_SIZE + 1;
+    }
+
+    private String resourceChoiceIdentity(ResourceChoice choice) {
+        return choice.provider().toUpperCase(Locale.ROOT) + ":" + resourceIdentity(choice.provider(), choice.identity());
+    }
+
+    private String resourceSelectionNumbers(ResourceCandidates candidates) {
+        List<Integer> numbers = candidates.resources().stream().map(choice -> resourceChoiceNumber(candidates, choice)).toList();
+        if (numbers.isEmpty()) return "无";
+        int first = numbers.get(0);
+        int last = numbers.get(numbers.size() - 1);
+        if (numbers.size() > 1 && last - first + 1 == numbers.size()) return first + "-" + last;
+        return numbers.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining("、"));
     }
 
     private void rememberResourceCandidates(String userKey, MovieMetadata movie, List<ResourceChoice> links) {
@@ -1506,7 +1540,7 @@ public class QqBotServiceImpl implements IQqBotService {
                 all,
                 all,
                 1,
-                null), 1));
+                null, Set.of()), 1));
     }
 
     private boolean removeExpiredResourceCandidates(String userKey) {
@@ -2272,11 +2306,7 @@ public class QqBotServiceImpl implements IQqBotService {
     }
 
     private String buildResourceSelectionReply(MovieMetadata movie, ResourceCandidates candidates, List<String> transferNotes) {
-        return buildResourceSelectionReply(movie, candidates.resources(), transferNotes)
-                + "\n\n" + resourcePageHint(candidates);
-    }
-
-    private String buildResourceSelectionReply(MovieMetadata movie, List<ResourceChoice> links, List<String> transferNotes) {
+        List<ResourceChoice> links = candidates.resources();
         StringBuilder reply = new StringBuilder("片名：").append(title(movie));
         if (movie.getYear() != null) {
             reply.append(" (").append(movie.getYear()).append(")");
@@ -2295,16 +2325,15 @@ public class QqBotServiceImpl implements IQqBotService {
         } else {
             reply.append("\n\n请选择资源（回复序号后再返回对应资源）：");
         }
-        int index = 1;
         for (ResourceChoice choice : links) {
-            reply.append("\n").append(index++).append(". ")
+            reply.append("\n").append(resourceChoiceNumber(candidates, choice)).append(". ")
                     .append(displayResourceChoiceName(choice, title(movie)))
                     .append(" [").append(resourceProviderLabel(choice.provider())).append("]");
         }
         if (transferNotes != null && !transferNotes.isEmpty()) {
             reply.append("\n\n处理提示：").append(String.join("；", transferNotes));
         }
-        return reply.toString();
+        return reply.append("\n\n").append(resourcePageHint(candidates)).toString();
     }
 
     private String displayResourceChoiceName(ResourceChoice choice, String movieTitle) {
@@ -2699,7 +2728,8 @@ public class QqBotServiceImpl implements IQqBotService {
             List<ResourceChoice> allResources,
             List<ResourceChoice> resources,
             int page,
-            String providerFilter) {
+            String providerFilter,
+            Set<String> selectedIdentities) {
     }
 
     private record ResourceChoice(String name, String provider, String identity, ResourceLink resourceLink, Long discoveryId) {

@@ -578,6 +578,86 @@ class QqBotServiceImplTest {
                 .contains("资源候选已过期，请重新搜索影片并选择资源"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"qq:stable-numbers", "web:stable-numbers"})
+    void selectingMiddleOwnedResourcePreservesRemainingNumbers(String userKey) {
+        MovieMetadata local = movie("stable-numbers", "固定序号测试", 2025);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(local));
+        when(movieService.getById(local.getId())).thenReturn(local);
+        List<ResourceLink> resources = new java.util.ArrayList<>();
+        for (int number = 1; number <= 6; number++) {
+            ResourceLink owned = link("QUARK", "固定序号测试 版本" + number,
+                    "https://pan.quark.cn/s/stable-" + number);
+            owned.setSource("RESOURCE_HUB");
+            resources.add(owned);
+            when(panSouClient.checkLink(owned.getUrl())).thenReturn(new LinkCheckResult(owned.getUrl(), true, true, "ok"));
+        }
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(resources);
+        assertTrue(service.buildSearchReply(local.getTitleCn(), userKey).contains("6. 固定序号测试 版本6"));
+
+        String selected = service.buildSearchReply("3", userKey);
+
+        assertTrue(selected.contains(resources.get(2).getUrl()));
+        assertTrue(selected.contains("4. 固定序号测试 版本4"));
+        assertFalse(selected.contains("3. 固定序号测试 版本4"));
+        assertTrue(selected.contains("当前页序号 1、2、4、5、6"));
+        assertFalse(selected.contains("当前页序号 1-5"));
+        assertTrue(service.buildSearchReply("3", userKey).contains("无效或已选择"));
+        String next = service.buildSearchReply("4", userKey);
+        assertTrue(next.contains(resources.get(3).getUrl()));
+        assertFalse(next.contains(resources.get(4).getUrl()));
+        assertTrue(next.contains("当前页序号 1、2、5、6"));
+        String refreshed = service.buildSearchReply("资源", userKey);
+        assertTrue(refreshed.contains("5. 固定序号测试 版本5"));
+        assertFalse(refreshed.contains("3. 固定序号测试 版本3"));
+        assertFalse(refreshed.contains("4. 固定序号测试 版本4"));
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, xunleiTransferRunnerService);
+    }
+
+    @Test
+    void selectingBaiduResourceDoesNotShiftPagesOrDuplicateTransfers() {
+        resourceHubProperties.setEnabled(true);
+        MovieMetadata local = movie("stable-baidu-pages", "百度分页序号测试", 2025);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(local));
+        when(movieService.getById(local.getId())).thenReturn(local);
+        when(resourceDiscoveryService.enqueue(any())).thenReturn(task(12000L));
+        ResourceDiscoveryRunResult found = emptyDiscovery(12000L);
+        found.setDiscovered(12);
+        when(resourceDiscoveryService.runTask(12000L)).thenReturn(found);
+        List<ResourceDiscoveryResult> discoveries = new java.util.ArrayList<>();
+        var baidu = mock(BaiduTemporaryTransferService.class);
+        service.configureBaiduSearch(baidu);
+        for (int number = 1; number <= 12; number++) {
+            ResourceDiscoveryResult source = discovery(12000L + number, local.getId(), "BAIDU",
+                    "百度分页序号测试 版本" + number, "https://pan.baidu.com/s/source-" + number);
+            discoveries.add(source);
+            ResourceLink owned = link("BAIDU", source.getTitle(), "https://pan.baidu.com/s/own-" + number);
+            when(baidu.select(source.getId(), "qq:stable-baidu-pages")).thenReturn(
+                    new BaiduTemporaryTransferService.SelectionResult(owned, "SUCCEEDED", 13000L + number,
+                            java.time.LocalDateTime.of(2026, 12, 2, 13, 0)));
+        }
+        when(discoveryResultService.list(any(QueryWrapper.class))).thenReturn(discoveries);
+        assertTrue(service.buildSearchReply(local.getTitleCn(), "qq:stable-baidu-pages").contains("当前第 1/2 页"));
+        assertTrue(service.buildSearchReply("3", "qq:stable-baidu-pages").contains("4. 百度分页序号测试 版本4"));
+        assertTrue(service.buildSearchReply("下一页", "qq:stable-baidu-pages").contains("1. 百度分页序号测试 版本11"));
+        String pageTwo = service.buildSearchReply("1", "qq:stable-baidu-pages");
+        assertTrue(pageTwo.contains("2. 百度分页序号测试 版本12"));
+        assertTrue(pageTwo.contains("当前页序号 2；当前第 2/2 页"));
+        String pageOne = service.buildSearchReply("上一页", "qq:stable-baidu-pages");
+        assertTrue(pageOne.contains("4. 百度分页序号测试 版本4"));
+        assertFalse(pageOne.contains("3. 百度分页序号测试 版本4"));
+        for (int number : new int[] {1, 2, 4, 5, 6, 7, 8, 9, 10}) {
+            service.buildSearchReply(String.valueOf(number), "qq:stable-baidu-pages");
+        }
+        String finalSelection = service.buildSearchReply("2", "qq:stable-baidu-pages");
+        assertTrue(finalSelection.contains("https://pan.baidu.com/s/own-12"));
+        assertFalse(finalSelection.contains("请选择资源"));
+        for (ResourceDiscoveryResult discovery : discoveries) {
+            verify(baidu).select(discovery.getId(), "qq:stable-baidu-pages");
+        }
+        verify(resourceHubPublishService, never()).publishDiscovery(any());
+    }
+
     @Test
     void createsAndRunsOnlySelectedQuarkTransferTask() {
         resourceHubProperties.setEnabled(true);
