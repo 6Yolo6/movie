@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新时间：2026-11-26（Asia/Shanghai；本次复核QQ频道与群机器人，其余内容保留各自观测日期）。
+更新时间：2026-12-05（Asia/Shanghai；本次更新每日视频转存发布与最近更新来源，其余内容保留各自观测日期）。
 
 [文档导航](README.md) · [部署与回退](deployment.md) · [发布台账](history/releases.md) · [问题台账](history/issues.md)
 
@@ -57,7 +57,9 @@ QQBot每日推荐、原腾讯频道CLI、social-publisher分别维护。NapCat�
 | TMDB→GYING资源跟进 | 独立预算每24小时10次，单项最多3次，失败至少24小时后再试 | 新TMDB元数据严格匹配GYING，再交既有P2P归档；未上映延后 |
 | 百度存量种子补全 | enabled=true，每10分钟1条 | 父17583；11月18日阻塞恢复，原deferred UNKNOWN保留 |
 | 迅雷网盘工作流 | 六开关全部false | 11月13日暂停，保持关闭 |
-| GYING三个周榜 | 各榜独立，默认7天/5部 | 与元数据采集及已有夸克追更分开，实际自然结果仍需核对 |
+| GYING视频转存发布 | 电影/剧集/动漫均启用，每1天、每来源5部 | 周榜与首页最近更新，同片去重，每类最多10部；仍使用原第二夸克账号（当前首位），1,364条旧追更保持停用 |
+
+12月5日保存并回读三类每日计划；下次到期均为12月6日00:01:31（Asia/Shanghai），Worker每60秒按类顺次领取，实际开始可能略晚。旧首轮失败审计18604/18605/18606保留，本次未立即触发转存或发布；首页最近更新真实读取电影/剧集/动漫各12部，新的自然发布结果待观察。
 
 Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图保留，当前使用UPDATES。榜单前2页和请求上限不代表全库已采完；仅集数/清晰度/资源变化仍需手动刷新。TVmaze只补剧集元数据，按精确跨库ID关联，不近似猜片；保留中文/人工字段及TVmaze、CC BY-SA 4.0署名。
 
@@ -68,12 +70,12 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 ## 当前部署与恢复基线
 
-后端为12月2日发布观测；前端与百度扫码助手程序仍为11月28日版本，本次仅同步扫码助手的后端镜像指向。其余保留各自的交付记录。
+前后端为12月5日发布观测：每日视频转存及最近更新来源已部署，百度扫码助手程序仍为11月28日版本，仅同步其后端镜像指向。其他服务和网盘账号配置保持。
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:93917bb34246decdcf72165f6d890ffcf28fdec8ac9d5df27894ea45c49da61f | 2026-12-02 13:01:03；Compose35层，QQ 剩余候选编号修复 |
-| frontend | sha256:958e2e174073fb78a91062bb6e5713ef5086db8ea74b9bfbd3d043aeb42c0998 | 2026-11-28 22:57:47；Compose19层 |
+| backend | sha256:f1b1c3b40eddc0e7be56ee337e6bd3f35d0337302caaeb01397e9197c938f5b9 | 2026-12-04 23:59:55；每日视频计划与最近更新 |
+| frontend | sha256:02340c668be9160714933306314413d4319f967232076a04e8675ca6bc357848 | 2026-12-05 00:00:15；每日默认及双来源说明 |
 | gying-source | sha256:f24203be8b93f2d64b0bfeec6069e13a1b072cd03ae667edc98f45f60bb083ed | 2026-11-18 13:05:58 |
 | 本机Agent | JAR 1d1ad1800339f94ffb4b85fa3d93bd6a495e37bd8e1dad5e2dbb59383aaa8a64；代码6c277a4 | 2026-11-04 22:42:34 |
 | social-publisher | sha256:8b6dd6e77fa93f012add7fb7cc6f17082d13fa937a9d5b21bfb62697185381cb；代码7152edb | 2026-11-01登录/身份预检修复 |
@@ -81,8 +83,8 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 | 回退对象 | 保留材料 |
 | --- | --- |
-| backend | sha256:c2d1f435fd65eb20159ae3fd90272ac9601f8abdc5e3de681122a069582f669e；本次回退用 `E:/gying-tools/releases/qq-candidate-numbers-20261202/deploy.py rollback` |
-| frontend | sha256:a8e00af6b8c2e90f45a6211c1a85df8cb9108f6b540ba5d410c070cbc9ef39a6 |
+| backend | sha256:93917bb34246decdcf72165f6d890ffcf28fdec8ac9d5df27894ea45c49da61f；本次两应用回退用 `E:/gying-tools/releases/gying-daily-video-20261204/deploy.py rollback`，保留每日配置及审计，旧版本不处理最近更新 |
+| frontend | sha256:958e2e174073fb78a91062bb6e5713ef5086db8ea74b9bfbd3d043aeb42c0998 |
 | 11月28日两应用覆盖 | 历史回退脚本 `E:/gying-tools/releases/drive-backup-accounts-20261128/release.py` 仍探测旧端口 `8880`，不可直接执行；如需进一步回退，须先核对现役端口 `18880` 和备用扫码票据兼容性 |
 | gying-source | 旧镜像76fe318b24b1…；覆盖及三age认证检查点见[百度恢复](evaluation/baidu-torrent-recovery-20261118/README.md) |
 | Agent | G:/gying-backups/ai-agent-identity-theme-20261104-20261104T144159.678847Z；旧包及配置/state/key认证检查点 |

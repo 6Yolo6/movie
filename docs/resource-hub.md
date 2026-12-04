@@ -12,7 +12,7 @@ canonical 主模型为 movie_metadata/resource_link；外部身份独立保存�
 | --- | --- |
 | 高频 TMDB/GYING、手动元数据 | 元数据/海报/原始 P2P；独立小文件 P2P_ARCHIVE，不发现或转存视频 |
 | 普通 Worker | METADATA_SYNC；不消费旧发现/转存/发布，定时 discovered retry 不执行 |
-| 三个 GYING 周榜 | 独立 WEEKLY_TRANSFER 视频计划，默认各 7 天/前 5 部；不新增夸克每日追更 |
+| GYING 周榜与最近更新 | 三类独立 WEEKLY_TRANSFER 视频计划，默认每天每来源前 5 部，同片去重；不新增或恢复夸克每日追更 |
 | 手动发现/修复、QQ 按需 | 候选→确认→按 provider 转存→完整落位→自有分享→resource_link；外部源 URL 不直接入库 |
 | 历史夸克追更 | 独立上游任务继续，不能因新策略推断已停用 |
 

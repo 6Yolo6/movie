@@ -65,6 +65,10 @@
 
 发现筛选 `keyword/movieId/status/source/sortOrder/page/size`。内部 `/api/internal/resource-hub` 的定向 p2p sync、发现发布、双盘任务 run、ingest/health 需内部认证，公网拒绝；百度登录助手新增的两条内部回调使用专属一次性 ticket/nonce，见下文。高频 Worker 的元数据政策与独立队列见[资源中心](resource-hub.md)，不能由旧接口字段推断自动视频消费已启用。
 
+### 每日视频转存计划
+
+ADMIN config 的 `weeklyTransferSchedules` 及内部认证的 GET/PUT `/api/internal/resource-hub/gying-video-schedules` 管理相同三类计划。内部 PUT body 为完整 mv/tv/ac 计划数组；间隔1–365天、每来源1–20部，只保存开关/间隔/数量，忽略客户端时间、状态和任务ID。修改间隔或开关后等待完整间隔，不立即发布。默认每天从周榜和首页最近更新各取前5部、按同类mid去重；分来源失败隔离、审计持久化及回退边界见[视频转存手册](metadata-weekly-transfer.md)。
+
 ### 重复候选审核与合并
 
 ADMIN 全库扫描仍使用 `POST cleanup/duplicate-tmdb?dryRun=true&limit=100&page=1`，候选不等于已确认重复。旧扫描接口拒绝 `dryRun=false`。审核流程见[重复影片合并](duplicate-movie-merge.md)。

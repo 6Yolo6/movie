@@ -1,4 +1,4 @@
-# 元数据采集与周榜转存
+# 元数据采集与每日视频转存
 
 [当前配置](current-project-status.md#当前采集配置) · [Resource Hub](resource-hub.md) · [网盘工作流](cloud-drive-workflows.md) · [来源研究](evaluation/metadata-update-watch-20261115/sources/metadata-sources-research.md)
 
@@ -16,19 +16,19 @@ TVmaze使用精确IMDb/TVDB→TMDB剧集身份，不近似猜片；保留已有�
 
 GYING元数据沿可信来源读取resources并保存P2P，种子下载/上传由归档任务完成；TMDB新增资源跟进也复用该链路，资源失败不重抓元数据。P2P_ARCHIVE只上传磁力文本/种子，不启动BT视频下载；旧视频、发现/发布队列不因Worker启用而恢复。ARCHIVE_QUEUED只表示入队，云端成功需独立任务结果。
 
-## 三个独立周榜
+## 三类每日视频转存
 
 | 参数 | 约束 |
 | --- | --- |
-| 来源 | /hits/mv/week、/hits/tv/week、/hits/ac/week；缺失/错类型/非week失败，不回退综合榜 |
-| enabled | 各榜独立，默认true；受Resource Hub/Worker及对应网盘阶段控制 |
-| intervalDays | 默认7，范围1–365 |
-| maxItems | 默认5部，范围1–20 |
+| 来源 | 三个本周热门榜 /hits/mv/week、/hits/tv/week、/hits/ac/week，以及首页“最近更新”；周榜缺失/错类型/非week失败，不回退综合榜 |
+| enabled | 电影/剧集/动漫独立，默认true；受Resource Hub/Worker及对应网盘阶段控制 |
+| intervalDays | 默认1天，范围1–365；现役频率见状态手册 |
+| maxItems | 默认每来源各5部，范围1–20；同类周榜与最近更新按mid去重，默认每类最多10部、三类最多30部 |
 | 时间 | 初始化/改频率或开关等待完整间隔；改数量不改下次时间 |
 
-副作用前持久化nextRunAt，每次最多领一榜，失败/中断不每分钟重放。当前使用单实例锁，多实例需DB租约。优先复用自有分享，夸克即时执行不登记每日追更，不自动排PanSou fallback。已有quark-auto-save追更独立运行，本页不改其周期。
+副作用前持久化nextRunAt及审计任务，每次最多领一类，失败/中断不每分钟重放。两个来源独立处理，一个来源失败不阻断另一个；整批保留失败状态及分来源结果。最近更新先读取首页完整有界列表，再筛选类型和前N部，不为未选影片补详情。当前使用单实例锁，多实例需DB租约。优先复用自有分享，夸克即时执行不登记每日追更，不自动排PanSou fallback。已有quark-auto-save追更独立运行，本页不改其周期，也不恢复停用的旧追更。
 
-ADMIN config GET/PUT的weeklyTransferSchedules须完整包含mv/tv/ac；客户端运行时间、状态和任务ID忽略。sys_config键resource.hub.gying.weekly_transfer_schedules使用版本化紧凑JSON，任务WEEKLY_TRANSFER/GYING_WEEKLY不由普通Worker消费。source认证GET /weekly-popular?typeCode=mv&limit=5。
+ADMIN config GET/PUT的weeklyTransferSchedules须完整包含mv/tv/ac；客户端运行时间、状态和任务ID忽略。受既有内部令牌保护的GET/PUT `/api/internal/resource-hub/gying-video-schedules` 复用相同校验和保存机制，仅管理这三类计划，不设置账号或其他Worker开关。sys_config键resource.hub.gying.weekly_transfer_schedules及任务WEEKLY_TRANSFER/GYING_WEEKLY保留兼容命名，不由普通Worker消费；审计payload记录intervalDays、maxItemsPerSource、来源和逐片结果。source认证GET /weekly-popular?typeCode=mv&limit=5及GET /recent?limit=100。
 
 ## 保存与历史清理
 
@@ -37,6 +37,8 @@ ADMIN config GET/PUT的weeklyTransferSchedules须完整包含mv/tv/ac；客户�
 历史目录、追更和已发布文件不批量清理。迁移前核ID/父目录/分享、保存清单并按批准小批执行。旧目录容量和失败流水从[Git原文](history/README.md#git-history)追溯，不能作为今天删除依据。
 
 ## 验收与回退
+
+12月5日每日计划与最近更新已上线，三类频率、下次执行时间、自有流程及账号保持见[状态](current-project-status.md#当前采集配置)；定向测试、真实来源及入口通过不等于首轮视频已发布。应用回退保留现有配置和审计，旧版本仍按保存间隔执行周榜，但不包含最近更新；如需停止副作用，先关闭对应计划，不恢复历史队列。
 
 10月5日三周榜真实GET及本机入口通过，实际首轮/完整公网与真实视频转存未全验；初次预计10月12日已过，仍按待验记录处理。[发布台账](history/releases.md#metadata-weekly-20261005)保留原检查点/回退边界。
 

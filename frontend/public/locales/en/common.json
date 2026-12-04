@@ -1009,8 +1009,8 @@
     "RESUMED": "Resumed, awaiting next run"
   },
   "resourceHubMetadataOnlyHelp": "Metadata collection saves movie details, posters and GYING magnet/torrent links only. It never creates cloud discovery, transfer, share or publishing jobs. The scheduled worker no longer drains legacy cloud queues. Explicit manual and QQ selections remain available.",
-  "resourceHubWeeklyTitle": "This week's popular · Cloud workflow",
-  "resourceHubWeeklyHelp": "Uses only the three GYING weekly charts: /hits/mv/week, /hits/tv/week and /hits/ac/week. Each runs independently, defaulting to the top 5 titles every 7 days. Existing shares are reused; additional providers are not filled automatically. New schedules and interval/enable changes wait one full interval. Failures do not cause frequent retries. Existing quark-auto-save follow-up schedules are separate and unchanged.",
+  "resourceHubWeeklyTitle": "Weekly charts and recent updates · Video publishing",
+  "resourceHubWeeklyHelp": "Uses the three GYING weekly charts and homepage recent updates. Movies, series and anime run independently, defaulting to the top 5 titles from each source daily, with duplicate titles processed once. Own shares are reused; additional providers are not filled automatically. New schedules and interval/enable changes wait one full interval. Failures do not cause frequent retries or block the other source. Existing quark-auto-save follow-up schedules remain separate and unchanged.",
   "resourceHubWeeklyType": {
     "mv": "Movies · This week",
     "tv": "TV · This week",
@@ -1018,7 +1018,7 @@
   },
   "resourceHubWeeklyEnabled": "Enabled",
   "resourceHubWeeklyDays": "Interval (days)",
-  "resourceHubWeeklyLimit": "Top N per run",
+  "resourceHubWeeklyLimit": "Top N per source",
   "resourceHubWeeklyNext": "Next run",
   "resourceHubWeeklyLast": "Last run",
   "socialPublishingProcessing": "In progress",

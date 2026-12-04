@@ -33,7 +33,7 @@ public class GyingWeeklyTransferSettings {
             for (String type : TYPES) {
                 var schedule = new GyingWeeklyTransferSchedule();
                 schedule.setTypeCode(type);
-                schedule.setNextRunAt(LocalDateTime.now().plusDays(7).toString());
+                schedule.setNextRunAt(LocalDateTime.now().plusDays(schedule.getIntervalDays()).toString());
                 schedule.setLastStatus("NOT_STARTED");
                 defaults.add(schedule);
             }
@@ -59,7 +59,7 @@ public class GyingWeeklyTransferSettings {
                 || schedules.stream().anyMatch(s -> s.getIntervalDays() < 1 || s.getIntervalDays() > 365
                         || s.getMaxItems() < 1 || s.getMaxItems() > 20)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "本周热门须包含电影/剧集/动漫；间隔 1–365 天，每轮 1–20 部");
+                    "视频转存计划须包含电影/剧集/动漫；间隔 1–365 天，每来源每轮 1–20 部");
         }
     }
 
@@ -136,7 +136,7 @@ public class GyingWeeklyTransferSettings {
             SysConfig config = row();
             boolean created = config == null;
             if (created) { config = new SysConfig(); config.setConfigKey(KEY); }
-            config.setConfigValue(value); config.setDescription("GYING 本周热门独立转存计划（电影/剧集/动漫）");
+            config.setConfigValue(value); config.setDescription("GYING 周榜与最近更新视频转存计划（电影/剧集/动漫）");
             if (!(created ? configs.save(config) : configs.updateById(config))) {
                 throw new IllegalStateException("Weekly transfer schedule was not persisted");
             }

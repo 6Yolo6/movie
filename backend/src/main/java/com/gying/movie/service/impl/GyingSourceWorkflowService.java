@@ -159,6 +159,15 @@ public class GyingSourceWorkflowService {
         return items;
     }
 
+    public List<Map<String, Object>> recentTransferCandidates(String typeCode, int limit) {
+        if (!TYPE_CODES.contains(typeCode)) throw new IllegalArgumentException("Invalid recent transfer type");
+        int safeLimit = Math.min(Math.max(limit, 1), 20);
+        return mapList(gyingSourceClient.get("/recent?limit=100").get("items")).stream()
+                .filter(item -> typeCode.equals(item.get("typeCode")))
+                .limit(safeLimit)
+                .toList();
+    }
+
     public List<MovieSearchCandidate> searchCandidates(String keyword, int limit) {
         return searchCandidates(keyword, limit, true);
     }

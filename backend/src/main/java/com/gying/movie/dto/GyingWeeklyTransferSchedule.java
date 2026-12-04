@@ -6,7 +6,7 @@ import lombok.Data;
 public class GyingWeeklyTransferSchedule {
     private String typeCode;
     private boolean enabled = true;
-    private int intervalDays = 7;
+    private int intervalDays = 1;
     private int maxItems = 5;
     private String nextRunAt;
     private String lastRunAt;

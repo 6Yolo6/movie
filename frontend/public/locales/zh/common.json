@@ -1009,8 +1009,8 @@
     "RESUMED": "已继续，等待下一轮"
   },
   "resourceHubMetadataOnlyHelp": "元数据采集仅保存影片资料、海报及 GYING 磁力/种子链接，不再创建网盘发现、转存、分享或发布任务。旧网盘队列不再由定时 Worker 自动推进；手动和 QQ 点选操作不受影响。",
-  "resourceHubWeeklyTitle": "本周热门 · 独立网盘工作流",
-  "resourceHubWeeklyHelp": "仅使用 GYING /hits/mv/week、/hits/tv/week、/hits/ac/week 三个本周热门榜单。各榜单独立计时，默认每 7 天处理前 5 部；优先复用已有分享，不自动补齐所有网盘。新建计划及修改间隔/开关后，从保存时重新等待完整间隔；失败也不会高频重跑。已有 quark-auto-save 追更计划独立运行，不在此处修改。",
+  "resourceHubWeeklyTitle": "周榜与最近更新 · 视频转存发布",
+  "resourceHubWeeklyHelp": "使用 GYING 三个本周热门榜单和首页最近更新。电影、剧集、动漫独立计时，默认每天从每个来源各取前 5 部，同一影片去重；优先复用自有分享，不自动补齐所有网盘。新建计划及修改间隔/开关后等待完整间隔；失败不会高频重跑，一个来源失败不阻断另一来源。已有 quark-auto-save 追更计划独立运行，不在此处修改。",
   "resourceHubWeeklyType": {
     "mv": "电影 · 本周热门",
     "tv": "剧集 · 本周热门",
@@ -1018,7 +1018,7 @@
   },
   "resourceHubWeeklyEnabled": "启用",
   "resourceHubWeeklyDays": "间隔（天）",
-  "resourceHubWeeklyLimit": "每轮前 N 部",
+  "resourceHubWeeklyLimit": "每来源前 N 部",
   "resourceHubWeeklyNext": "下次执行",
   "resourceHubWeeklyLast": "最近执行",
   "socialPublishingProcessing": "处理中",

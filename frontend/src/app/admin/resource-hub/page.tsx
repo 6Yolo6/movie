@@ -457,7 +457,7 @@ export default function ResourceHubAdminPage() {
             tvmazeAutoSyncMaxItems: config.tvmazeAutoSyncMaxItems ?? 10,
             tvmazeAutoSyncIntervalHours: config.tvmazeAutoSyncIntervalHours ?? 24,
             weeklyTransferSchedules: config.weeklyTransferSchedules || ['mv', 'tv', 'ac'].map(typeCode => ({
-                typeCode: typeCode as WeeklyTransferSchedule['typeCode'], enabled: false, intervalDays: 7, maxItems: 5,
+                typeCode: typeCode as WeeklyTransferSchedule['typeCode'], enabled: false, intervalDays: 1, maxItems: 5,
             })),
             tmdbAutoSyncEndPage: config.tmdbAutoSyncEndPage ?? config.tmdbAutoSyncPage,
             tmdbAutoSyncRanges: Object.fromEntries(TMDB_SOURCE_KEYS.map(source => [source,

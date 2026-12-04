@@ -63,6 +63,30 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 class GyingSourceWorkflowServiceTest {
+    @Test
+    void scheduledRecentReadsAllHomepageCategoriesWithoutEnrichingOtherTitles() {
+        var homepage = new java.util.ArrayList<Map<String, Object>>();
+        for (int index = 0; index < 60; index++) homepage.add(Map.of("typeCode", "mv", "mid", "MOVIE" + index));
+        homepage.add(Map.of("typeCode", "ac", "mid", "ANIME1"));
+        homepage.add(Map.of("typeCode", "ac", "mid", "ANIME2"));
+        when(gyingSourceClient.get("/recent?limit=100")).thenReturn(Map.of("items", homepage));
+        var selected = service.recentTransferCandidates("ac", 1);
+        assertEquals(List.of(Map.of("typeCode", "ac", "mid", "ANIME1")), selected);
+        verify(gyingSourceClient).get("/recent?limit=100");
+        verifyNoMoreInteractions(gyingSourceClient);
+        verifyNoInteractions(movieService, transferTaskService, panSouClient, tmdbClient);
+    }
+
+    @Test
+    void scheduledRecentRejectsUnknownTypeBeforeNetworkAndCapsTwenty() {
+        assertThrows(IllegalArgumentException.class, () -> service.recentTransferCandidates("unknown", 5));
+        verifyNoInteractions(gyingSourceClient);
+        var homepage = new java.util.ArrayList<Map<String, Object>>();
+        for (int index = 0; index < 25; index++) homepage.add(Map.of("typeCode", "tv", "mid", "TV" + index));
+        when(gyingSourceClient.get("/recent?limit=100")).thenReturn(Map.of("items", homepage));
+        assertEquals(20, service.recentTransferCandidates("tv", 100).size());
+    }
+
     private com.gying.movie.config.ResourceHubProperties properties;
     private GyingSourceClient gyingSourceClient;
     private TmdbClient tmdbClient;
