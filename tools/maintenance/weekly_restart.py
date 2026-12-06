@@ -380,6 +380,10 @@ def validate_config(c):
     port = c.get("backendHostPort", 8880)
     if type(port) is not int or not 1024 <= port <= 65535:
         raise Blocked("Invalid backendHostPort")
+    if type(c.get("mysqlCrashRecovery", False)) is not bool:
+        raise Blocked("mysqlCrashRecovery must be a boolean")
+    if c.get("mysqlCrashRecovery") and c["mysqlService"] != "MySQL":
+        raise Blocked("Only the reviewed MySQL service may receive crash recovery actions")
 
 def validate_diagnostics(c, current):
     import hashlib
@@ -573,6 +577,18 @@ def recovery_container(c, state, name, new_boot):
     return {**original, "id": replacement}
 
 
+def mysql_status(c):
+    return ps("(Get-Service -Name " + q(c["mysqlService"]) + ").Status.ToString()", 10)
+
+
+def probe_database(c):
+    result = cmd([c["mysql"], "--defaults-extra-file=" + c["mysqlDefaults"], "--connect-timeout=3",
+                  "--batch", "--skip-column-names", "gying", "-e",
+                  "SET SESSION TRANSACTION READ ONLY;START TRANSACTION READ ONLY;SELECT 1;ROLLBACK;"], 8)
+    if result != "1":
+        raise Blocked("Database read-only probe failed")
+
+
 def recover(c, path):
     """Caller must hold the global lock. Failed recovery retains its journal for retry."""
     state = read(path)
@@ -661,6 +677,7 @@ def recover(c, path):
     if failures:
         raise Blocked("Recovery failed at: " + ", ".join(failures))
     state["recoveredAt"] = now()
+    state["recoveryBoot"] = boot()
     state["phase"] = "recovered"
     state.pop("pendingStop", None)
     save(path, state)
@@ -675,6 +692,125 @@ def attempt_recovery(c, path):
         state["recoveryError"] = str(error) if isinstance(error, Blocked) else type(error).__name__
         save(path, state)
         return False
+
+
+def recovery_sample(c, state):
+    failures = []
+    status = "Unavailable"
+    try:
+        status = mysql_status(c)
+        if status != "Running":
+            raise Blocked("Database service is not running")
+        probe_database(c)
+    except Blocked:
+        failures.append("mysql")
+    try:
+        current = containers(c)
+        for name, original in state["baseline"]["containers"].items():
+            if not original["running"] or name in c.get("recoveryExcluded", {}):
+                continue
+            expected = recovery_container(c, state, name, True)
+            value = current.get(name)
+            if (not value or not same(value, expected) or not value["running"] or value["paused"]
+                    or value["restarting"] or value["health"] not in (None, "healthy")):
+                failures.append(name)
+    except Blocked:
+        failures.append("docker-inspection")
+    urls = list(dict.fromkeys([f"http://127.0.0.1:{c.get('backendHostPort', 8880)}{MOVIE_LIST}",
+                              "http://127.0.0.1/", *c["healthUrls"]]))
+    for url in urls:
+        if not healthy(url):
+            failures.append(url)
+    return {"mysqlState": status, "failures": failures}
+
+
+def observe_recovery(c, path, seconds=600, interval=20):
+    """Observe after recovery; retry a late-stopped DB twice, never restart a live DB."""
+    current_boot = boot()
+    began = time.monotonic()
+    stable_since = None
+    failures_in_row = 0
+    while True:
+        with lock(c):
+            state = read(path)
+            # A newer maintenance owns its services. Never undo its intentional stop.
+            if (boot() != current_boot or state.get("recoveryBoot") != current_boot
+                    or state["phase"] != "recovered" or any(p != path for p in pending(c))):
+                return
+            record = state.setdefault("verification", {"boot": current_boot, "startedAt": now(),
+                                                        "samples": 0, "repairs": 0})
+            if record.get("phase") == "stable" and record.get("boot") == current_boot:
+                return
+            record.update(phase="observing", lastCheckedAt=now())
+            sample = recovery_sample(c, state)
+            record.update(lastSample=sample, samples=record["samples"] + 1)
+            if sample["failures"]:
+                stable_since = None
+                failures_in_row += 1
+            else:
+                failures_in_row = 0
+                if stable_since is None:
+                    stable_since = time.monotonic()
+            if failures_in_row >= 2:
+                state["phase"] = "recovery_failed"
+                state["recoveryError"] = "Post-recovery verification failed: " + ", ".join(sample["failures"])
+                can_repair = sample["mysqlState"] == "Stopped" and record["repairs"] < 2
+                record["phase"] = "repairing" if can_repair else "failed"
+                if can_repair:
+                    record["repairs"] += 1
+                save(path, state)
+                if not can_repair or not attempt_recovery(c, path):
+                    raise Blocked("Post-recovery verification incomplete; inspect journal")
+                stable_since = None
+                failures_in_row = 0
+            elif not sample["failures"] and time.monotonic() - stable_since >= seconds:
+                record.update(phase="stable", completedAt=now(), continuousSeconds=seconds)
+                save(path, state)
+                return
+            else:
+                save(path, state)
+            if time.monotonic() - began >= seconds * 3:
+                state = read(path)
+                state["verification"]["phase"] = "failed"
+                state["phase"] = "recovery_failed"
+                state["recoveryError"] = "Post-recovery observation exceeded its bounded window"
+                save(path, state)
+                raise Blocked("Post-recovery verification timed out")
+        time.sleep(interval)
+
+
+def recover_and_verify(c):
+    with lock(c):
+        targets = pending(c)
+        for path in targets:
+            state = read(path)
+            if state.get("verification", {}).get("repairs", 0) >= 2:
+                raise Blocked("Automatic database recovery limit reached; inspect journal")
+            if not attempt_recovery(c, path):
+                raise Blocked("Recovery incomplete; inspect maintenance journal")
+        if not targets:
+            # Repeated task starts may resume an interrupted observation, but never
+            # reopen a historical journal or follow an earlier boot into a new one.
+            current_boot = boot()
+            candidates = []
+            for path in Path(c["stateRoot"]).glob("*/state.json"):
+                state = read(path)
+                if state["phase"] == "recovered" and state.get("recoveryBoot") == current_boot:
+                    candidates.append((state["recoveredAt"], path))
+            if candidates:
+                targets = [max(candidates)[1]]
+    for path in targets:
+        observe_recovery(c, path)
+    # A custom/denied service-policy update must not prevent service restoration.
+    if c.get("mysqlCrashRecovery", False):
+        import runpy
+        with lock(c):
+            try:
+                helper = runpy.run_path(str(Path(__file__).with_name("windows_service_recovery.py")))
+                helper["ensure_policy"](Path(c["stateRoot"]) / "mysql-failure-actions.before.json")
+            except Exception as error:
+                raise Blocked("Service restoration completed; MySQL crash recovery policy needs review (" +
+                              type(error).__name__ + ")") from None
 
 def oneoff_permit(c, config, path):
     import hashlib
@@ -889,10 +1025,7 @@ def main():
     elif args.watch:
         watch(c, state_path(c, args.watch))
     elif args.recover:
-        with lock(c):
-            for path in pending(c):
-                if not attempt_recovery(c, path):
-                    raise Blocked("Recovery incomplete; inspect maintenance journal")
+        recover_and_verify(c)
         print("Recovery check complete")
     elif args.execute or args.rehearse:
         run_locked(c, config, args.execute, args.once_window)

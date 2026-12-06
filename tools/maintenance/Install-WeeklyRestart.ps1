@@ -38,6 +38,7 @@ foreach ($sid in @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 }
 Set-Acl -LiteralPath $root -AclObject $acl
 Copy-Item -LiteralPath $controller -Destination (Join-Path $runtime 'weekly_restart.py')
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'windows_service_recovery.py') -Destination (Join-Path $runtime 'windows_service_recovery.py')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'bounded_backup.py') -Destination (Join-Path $runtime 'bounded_backup.py')
 Copy-Item -LiteralPath $config.backupScript -Destination (Join-Path $runtime 'backup.py')
 Copy-Item -LiteralPath $config.verifyBackupScript -Destination (Join-Path $runtime 'verify_backup.py')
