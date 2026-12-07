@@ -79,7 +79,7 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 | backend | sha256:65f024823903c13868cc6a9d086b1d5bc2ec6dec376cabd0001c7251b0a155ed | 2026-12-07 19:12:05；独立备用模型名及客户端标识 |
 | frontend | sha256:70d8629bfdf913a6005d648abc8f3ab0ba8e8d566b54dd9f355a2d900fdaf0a0 | 2026-12-07 18:55:37；备用模型名称编辑器 |
 | gying-source | sha256:f24203be8b93f2d64b0bfeec6069e13a1b072cd03ae667edc98f45f60bb083ed | 2026-11-18 13:05:58 |
-| 本机Agent | JAR 66a5a2f707decace97675bb888031e7045a23b5d5b3254c23b130de23b9608a3 | 2026-12-07 19:10:23；独立备用模型名及客户端标识 |
+| 本机Agent | JAR 0ecca4de61ed89ded83274a3d0749991b6229030b1368ac963c60b14e089d07b | 2026-12-07 19:36:02；成功响应error:null兼容修复 |
 | social-publisher | sha256:8b6dd6e77fa93f012add7fb7cc6f17082d13fa937a9d5b21bfb62697185381cb；代码7152edb | 2026-11-01登录/身份预检修复 |
 | 模型/索引 | 目录/影视/聊天主站均为chatflow、gpt-6.1-sol、Responses；星驰保留为备用并显式配置原模型名，本地BGE-M3索引11,272条 | 索引SHA f74cb9c6afd7c5b029305a3c0a141a3d1348eb5116285fb7de43bcdbc9b43eb4 |
 
@@ -89,12 +89,12 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 | frontend | sha256:60f29fd52a7cb9c92eaa1ec615e82289db34a7ea8055904e2a7ec6c641a2bc34；客户端补丁未更改前端，整项功能回退按后端所述顺序执行；历史版备用请求沿用主站模型名，异名站点须先核适用性 |
 | 11月28日两应用覆盖 | 历史回退脚本 `E:/gying-tools/releases/drive-backup-accounts-20261128/release.py` 仍探测旧端口 `8880`，不可直接执行；如需进一步回退，须先核对现役端口 `18880` 和备用扫码票据兼容性 |
 | gying-source | 旧镜像76fe318b24b1…；覆盖及三age认证检查点见[百度恢复](evaluation/baidu-torrent-recovery-20261118/README.md) |
-| Agent | 上一JAR 2bfef7f3…及历史包保留在`.local/runtime/backend`；按当前受管身份正常排空，恢复匹配不可变JAR再独立启动，不恢复旧state或索引；上一版支持独立备用模型名但缺项目客户端标识，部分上游可能拒绝默认标识；沿用既有加密备份 |
+| Agent | 上一JAR 66a5a2f7…及历史包保留在`.local/runtime/backend`；按当前受管身份正常排空，恢复匹配不可变JAR再独立启动，不恢复旧state或索引；上一版包含客户端标识但仍误判error:null，回退后可能恢复该故障；沿用既有加密备份 |
 | 日常/灾备 | 沿用[加密备份计划](security/backup-plan.md)；已记录的dry-run不等于完整自然备份或异机恢复 |
 
 12月7日发布验收：Movie25项定向及compile/package、网页表单/ESLint/TS/生产构建通过；Agent238项verify及最终39项协议/同步回归通过。独立模型名发送、留空继承、密钥/排序隔离、客户端标识和旧路由兼容通过；管理入口、部署包编辑器、匿名拒绝、600存储、当时版本15确认和启动日志通过，发布阶段配置原字节、索引及其他服务保持。原星驰主站流式探针仍403；当时chatflow备用项目标识请求200，17×19正确且约2.95秒，默认Python标识403。同一8个合成夹具备用GPT8项严格匹配、复用旧本地4B基线5项，中位耗时4.69秒/2.89秒，备用两题约26–30秒；仅小样本，非完整生产或真人能力评估，原目录20秒预算保持。
 
-主备交换验收：三用途管理员保存、加密密钥配对回读及版本18同步通过，实际管理入口200、匿名401、私有配置600和索引hash保持，无重建或重启。新chatflow主站含工具定义的Responses请求200/completed，17×19正确；真实Agent对话仍为业务500/MODEL_RESPONSE_INVALID，定位为客户端将成功响应的`error:null`误判为错误，不能宣称助手已恢复。此次仅配置交换，未改业务代码、真实转存或发布；修复解析待后续授权。配置回退须经管理员接口按最新版本恢复原主备，不恢复旧state或索引。[脱敏验收](E:/gying-tools/releases/model-route-names-20261207/site-switch-acceptance.json)。
+12月7日响应解析修复验收：Agent兼容成功响应`error:null`，非null错误仍拒绝、脱敏且不自动切换。243项verify通过，仅Agent后端19:36上线；实际Vue入口算术、只读文件工具及简短历史追问均业务200/completed，版本18真实同步、模型配置原字节、600存储、索引hash、其他服务及启动日志保持。较长追问仍出现上游403（31–34秒），不能据简短用例宣称复杂追问稳定，原30秒单站预算未改。无真实转存或发布；配置回退须经管理员接口按最新版本恢复原主备，应用回退不恢复旧state或索引。[脱敏验收](E:/gying-tools/releases/responses-null-20261207/acceptance.json)。
 
 当前SQL、来源身份、别名、任务审计、上传文件及state/key在应用回退时保留；有新身份历史、百度未决意图或不兼容进度时禁止直接启动旧消费者。早期检查点和旧版本从[发布台账](history/releases.md)及[Git原文](history/README.md#git-history)追溯。
 
