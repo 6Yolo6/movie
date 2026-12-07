@@ -3,6 +3,7 @@ package com.gying.movie.service.impl;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.gying.movie.config.ResourceHubProperties;
 import com.gying.movie.utils.EncryptedAiState;
 import jakarta.annotation.PreDestroy;
@@ -46,7 +47,11 @@ public class AiModelSettingsService implements AutoCloseable {
     }
 
     private ObjectNode defaults(String role) {
-        if ("directory".equals(role)) return mapper.valueToTree(properties.getQuark().getDirectoryAi());
+        if ("directory".equals(role)) {
+            ObjectNode directory = mapper.valueToTree(properties.getQuark().getDirectoryAi());
+            directory.remove(Set.of("fallbacks", "apiFormat"));
+            return directory;
+        }
         String model = switch (role) {
             case "chat" -> "qwen3:1.7b";
             case "research" -> "qwen3:4b-instruct-2507-q4_K_M";
@@ -65,7 +70,16 @@ public class AiModelSettingsService implements AutoCloseable {
     public synchronized ResourceHubProperties.DirectoryAi directory() {
         ObjectNode directory = profile("directory");
         directory.remove("revision");
-        return mapper.convertValue(directory, ResourceHubProperties.DirectoryAi.class);
+        var settings = mapper.convertValue(directory, ResourceHubProperties.DirectoryAi.class);
+        settings.setFallbacks(mapper.convertValue(routes("directory"),
+                new com.fasterxml.jackson.core.type.TypeReference<java.util.List<ResourceHubProperties.ApiFallback>>() {}));
+        settings.setApiFormat(saved.path("apiFormats").path("directory").asText("AUTO"));
+        return settings;
+    }
+
+    private ArrayNode routes(String role) {
+        JsonNode routes = saved.path("routes").path(role);
+        return routes.isArray() ? (ArrayNode) routes.deepCopy() : mapper.createArrayNode();
     }
 
     public synchronized ObjectNode view() {
@@ -81,6 +95,14 @@ public class AiModelSettingsService implements AutoCloseable {
                     || !profile.path("apiKeyFile").asText().isBlank());
             profile.put("overridden", saved.path("profiles").has(role));
             profile.remove(Set.of("apiKey", "apiKeyFile"));
+            ArrayNode fallbacks = routes(role);
+            for (JsonNode entry : fallbacks) {
+                ObjectNode site = (ObjectNode) entry;
+                site.put("apiKeyConfigured", !site.path("apiKey").asText().isBlank());
+                site.remove("apiKey");
+            }
+            profile.set("fallbacks", fallbacks);
+            profile.put("apiFormat", saved.path("apiFormats").path(role).asText("AUTO"));
             profiles.set(role, profile);
         }
         return result;
@@ -88,7 +110,7 @@ public class AiModelSettingsService implements AutoCloseable {
 
     public synchronized ObjectNode save(JsonNode request) {
         if (vault == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "私有加密配置存储未配置");
-        if (!request.isObject() || request.toString().length() > 12000) throw invalid();
+        if (!request.isObject() || request.toString().length() > 28000) throw invalid();
         String role = request.path("role").asText();
         if (!ROLES.contains(role)) throw invalid();
         if (!request.path("version").isIntegralNumber() || request.path("version").asLong() != saved.path("version").asLong())
@@ -96,6 +118,7 @@ public class AiModelSettingsService implements AutoCloseable {
         JsonNode input = request.path("profile");
         if (!input.isObject()) throw invalid();
         ObjectNode next = profile(role);
+        String previousAddress = next.path("baseUrl").asText();
         for (String field : Set.of("provider", "baseUrl", "model", "structuredMode", "revision")) {
             if (input.has(field)) {
                 if (!input.path(field).isTextual()) throw invalid();
@@ -107,6 +130,7 @@ public class AiModelSettingsService implements AutoCloseable {
             next.put("enabled", input.path("enabled").asBoolean());
         }
         if (input.path("clearApiKey").asBoolean()) { next.put("apiKey", ""); next.put("apiKeyFile", ""); }
+        if (!previousAddress.equals(next.path("baseUrl").asText())) { next.put("apiKey", ""); next.put("apiKeyFile", ""); }
         if (input.has("apiKey")) {
             if (!input.path("apiKey").isTextual()) throw invalid();
             String key = input.path("apiKey").asText();
@@ -116,12 +140,58 @@ public class AiModelSettingsService implements AutoCloseable {
             }
         }
         validate(next, role, request.path("externalConsent").asBoolean());
+        ArrayNode fallbacks = routes(role);
+        if (input.has("fallbacks")) fallbacks = validateRoutes(input.path("fallbacks"), role, next,
+                request.path("externalConsent").asBoolean());
         ObjectNode updated = saved.deepCopy();
+        if (input.has("apiFormat")) {
+            if (!Set.of("AUTO", "CHAT_COMPLETIONS", "RESPONSES").contains(input.path("apiFormat").asText())) throw invalid();
+            updated.with("apiFormats").set(role, input.path("apiFormat"));
+        }
         ((ObjectNode) updated.path("profiles")).set(role, next);
+        updated.with("routes").set(role, fallbacks);
         updated.put("version", saved.path("version").asLong() + 1);
         vault.write(updated);
         saved = updated;
         return view();
+    }
+
+    private ArrayNode validateRoutes(JsonNode input, String role, ObjectNode primary, boolean consent) {
+        if (!input.isArray() || input.size() > 3 || "embedding".equals(role) && !input.isEmpty()) throw invalid();
+        ArrayNode result = mapper.createArrayNode();
+        Set<String> ids = new java.util.HashSet<>();
+        Set<String> addresses = new java.util.HashSet<>();
+        addresses.add(primary.path("baseUrl").asText().replaceAll("/+$", ""));
+        for (JsonNode entry : input) {
+            if (!entry.isObject() || !entry.path("id").asText().matches("[A-Za-z0-9_-]{1,64}")
+                    || !ids.add(entry.path("id").asText()) || !entry.path("label").isTextual()
+                    || entry.path("label").asText().isBlank() || entry.path("label").asText().length() > 60
+                    || !entry.path("enabled").isBoolean() || !entry.path("baseUrl").isTextual()) throw invalid();
+            String address = entry.path("baseUrl").asText().trim();
+            if (!addresses.add(address.replaceAll("/+$", ""))) throw invalid();
+            ObjectNode site = mapper.createObjectNode().put("id", entry.path("id").asText())
+                    .put("label", entry.path("label").asText().trim()).put("baseUrl", address)
+                    .put("enabled", entry.path("enabled").asBoolean()).put("apiKey", "");
+            String apiFormat = entry.path("apiFormat").asText("AUTO");
+            if (!Set.of("AUTO", "CHAT_COMPLETIONS", "RESPONSES").contains(apiFormat)) throw invalid();
+            site.put("apiFormat", apiFormat);
+            for (JsonNode previous : routes(role)) {
+                if (previous.path("id").asText().equals(site.path("id").asText())
+                        && previous.path("baseUrl").asText().equals(address)) site.set("apiKey", previous.path("apiKey"));
+            }
+            if (entry.path("clearApiKey").asBoolean()) site.put("apiKey", "");
+            if (entry.has("apiKey")) {
+                if (!entry.path("apiKey").isTextual()) throw invalid();
+                String key = entry.path("apiKey").asText();
+                if (key.length() > 4096 || key.chars().anyMatch(character -> character < 33 || character > 126)) throw invalid();
+                if (!key.isEmpty()) site.put("apiKey", key);
+            }
+            ObjectNode endpoint = primary.deepCopy();
+            endpoint.put("provider", "OPENAI").put("baseUrl", address);
+            validate(endpoint, role, consent);
+            result.add(site);
+        }
+        return result;
     }
 
     private void validate(ObjectNode profile, String role, boolean consent) {
@@ -152,7 +222,12 @@ public class AiModelSettingsService implements AutoCloseable {
         ObjectNode result = mapper.createObjectNode().put("version", version);
         ObjectNode profiles = result.putObject("profiles");
         for (String role : Set.of("chat", "research", "embedding"))
-            if (saved.path("profiles").has(role)) profiles.set(role, profile(role));
+            if (saved.path("profiles").has(role)) {
+                ObjectNode profile = profile(role);
+                profile.set("fallbacks", routes(role));
+                profile.put("apiFormat", saved.path("apiFormats").path(role).asText("AUTO"));
+                profiles.set(role, profile);
+            }
         return result;
     }
 

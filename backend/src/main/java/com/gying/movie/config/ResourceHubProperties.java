@@ -212,7 +212,20 @@ public class ResourceHubProperties {
         @lombok.ToString.Exclude
         private String apiKeyFile = "";
         private String structuredMode = "JSON_SCHEMA";
+        private String apiFormat = "AUTO";
         private int timeoutSeconds = 20;
+        private java.util.List<ApiFallback> fallbacks = java.util.List.of();
+    }
+
+    @Data
+    public static class ApiFallback {
+        private String id = "";
+        private String label = "";
+        private String baseUrl = "";
+        private boolean enabled = true;
+        private String apiFormat = "AUTO";
+        @lombok.ToString.Exclude
+        private String apiKey = "";
     }
 
     @Data

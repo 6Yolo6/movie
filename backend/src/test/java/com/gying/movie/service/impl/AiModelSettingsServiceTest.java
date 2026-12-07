@@ -66,4 +66,84 @@ class AiModelSettingsServiceTest {
         assertEquals("OLLAMA", service.directory().getProvider());
         assertThrows(ResponseStatusException.class, () -> service.save(request("chat", 0, "OLLAMA", "http://127.0.0.1:21434")));
     }
+
+    @Test void fallbackSecretsAreIndependentEncryptedAndPreservedByStableIdentity() throws Exception {
+        try (var service = service()) {
+            var input = request("directory", 0, "OPENAI", "https://primary.example/v1").put("externalConsent", true);
+            var sites = ((com.fasterxml.jackson.databind.node.ObjectNode) input.path("profile")).putArray("fallbacks");
+            sites.addObject().put("id", "backup-one").put("label", "备用一").put("baseUrl", "https://backup.example/v1")
+                    .put("enabled", true).put("apiKey", "backup-secret");
+            var view = service.save(input);
+            assertFalse(view.toString().contains("backup-secret"));
+            assertTrue(view.path("profiles").path("directory").path("fallbacks").get(0).path("apiKeyConfigured").asBoolean());
+            assertEquals("backup-secret", service.directory().getFallbacks().get(0).getApiKey());
+            ((com.fasterxml.jackson.databind.node.ObjectNode) sites.get(0)).put("apiKey", "");
+            input.put("version", 1);
+            service.save(input);
+            assertEquals("backup-secret", service.directory().getFallbacks().get(0).getApiKey());
+            ((com.fasterxml.jackson.databind.node.ObjectNode) sites.get(0)).put("baseUrl", "https://replacement.example/v1");
+            input.put("version", 2);
+            service.save(input);
+            assertEquals("", service.directory().getFallbacks().get(0).getApiKey());
+            assertFalse(new String(Files.readAllBytes(temp.resolve("state.models")), java.nio.charset.StandardCharsets.ISO_8859_1).contains("backup-secret"));
+        }
+        try (var restored = service()) {
+            assertEquals("https://replacement.example/v1", restored.directory().getFallbacks().get(0).getBaseUrl());
+        }
+    }
+
+    @Test void routesRemainSeparateFromLegacyProfilesAndReachAuthenticatedBridge() throws Exception {
+        try (var service = service()) {
+            var input = request("chat", 0, "OPENAI", "https://primary.example/v1").put("externalConsent", true);
+            ((com.fasterxml.jackson.databind.node.ObjectNode) input.path("profile")).put("apiFormat", "RESPONSES");
+            ((com.fasterxml.jackson.databind.node.ObjectNode) input.path("profile")).putArray("fallbacks")
+                    .addObject().put("id", "backup").put("label", "备用").put("enabled", true)
+                    .put("baseUrl", "https://backup.example/v1").put("apiKey", "bridge-only-key");
+            service.save(input);
+            var bridge = service.bridge(mapper.createObjectNode());
+            assertEquals("bridge-only-key", bridge.path("profiles").path("chat").path("fallbacks").get(0).path("apiKey").asText());
+            assertFalse(service.view().toString().contains("bridge-only-key"));
+            service.save(request("chat", 1, "OPENAI", "https://primary.example/v1").put("externalConsent", true));
+            assertEquals(1, service.view().path("profiles").path("chat").path("fallbacks").size());
+        }
+        try (var vault = new com.gying.movie.utils.EncryptedAiState(mapper, temp.resolve("state.models").toString(), temp.resolve("key").toString())) {
+            var saved = vault.read();
+            assertFalse(saved.path("profiles").path("chat").has("fallbacks"));
+            assertFalse(saved.path("profiles").path("chat").has("apiFormat"));
+            assertEquals("RESPONSES", saved.path("apiFormats").path("chat").asText());
+            assertEquals("ai-model-settings-v1", saved.path("kind").asText());
+        }
+    }
+
+    @Test void rejectsTooManyDuplicateInsecureAndEmbeddingFallbacks() throws Exception {
+        try (var service = service()) {
+            for (String address : java.util.List.of("http://remote.example/v1", "https://primary.example/v1", "https://user@backup.example/v1")) {
+                var input = request("chat", 0, "OPENAI", "https://primary.example/v1").put("externalConsent", true);
+                ((com.fasterxml.jackson.databind.node.ObjectNode) input.path("profile")).putArray("fallbacks").addObject()
+                        .put("id", "backup").put("label", "备用").put("enabled", true).put("baseUrl", address);
+                assertThrows(ResponseStatusException.class, () -> service.save(input));
+            }
+            var embedding = request("embedding", 0, "OPENAI", "https://primary.example/v1").put("externalConsent", true);
+            ((com.fasterxml.jackson.databind.node.ObjectNode) embedding.path("profile")).put("revision", "pinned-v1")
+                    .putArray("fallbacks").addObject().put("id", "backup").put("label", "备用").put("enabled", true)
+                    .put("baseUrl", "https://backup.example/v1");
+            assertThrows(ResponseStatusException.class, () -> service.save(embedding));
+            var excessive = request("chat", 0, "OPENAI", "https://primary.example/v1").put("externalConsent", true);
+            var sites = ((com.fasterxml.jackson.databind.node.ObjectNode) excessive.path("profile")).putArray("fallbacks");
+            for (int index = 0; index < 4; index++) sites.addObject().put("id", "backup-" + index).put("label", "备用")
+                    .put("enabled", true).put("baseUrl", "https://backup" + index + ".example/v1");
+            assertThrows(ResponseStatusException.class, () -> service.save(excessive));
+            assertEquals(0, service.view().path("version").asInt());
+        }
+    }
+
+    @Test void changingPrimaryAddressNeverCarriesOldSecretToTheNewSite() throws Exception {
+        try (var service = service()) {
+            var first = request("directory", 0, "OPENAI", "https://primary.example/v1").put("externalConsent", true);
+            ((com.fasterxml.jackson.databind.node.ObjectNode) first.path("profile")).put("apiKey", "primary-secret");
+            service.save(first);
+            service.save(request("directory", 1, "OPENAI", "https://replacement.example/v1").put("externalConsent", true));
+            assertEquals("", service.directory().getApiKey());
+        }
+    }
 }

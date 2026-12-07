@@ -7,8 +7,9 @@ async function suite({ React, createRoot, loadPage }) {
     const calls = [], notices = [], clears = [];
     const profile = { enabled: true, provider: 'OLLAMA', baseUrl: 'http://127.0.0.1:21434', model: 'fixture-model', structuredMode: 'JSON_SCHEMA', apiKeyConfigured: true, overridden: false };
     let current = { version: 0, persistent: true, agentAppliedVersion: 0, profiles: Object.fromEntries(['directory', 'chat', 'research', 'embedding'].map(role => [role, { ...profile }])) };
-    const form = { resetFields() {}, setFieldsValue: values => clears.push(values) };
+    const form = { resetFields() {}, setFieldsValue: values => clears.push(values), getFieldValue: () => 'backup-one' };
     const Form = capture('Form'); Form.useForm = () => [form]; Form.Item = capture('Item');
+    Form.List = props => React.createElement('div', { 'data-fixture': 'List' }, props.children([{ key: 0, name: 0 }], { add() {}, remove() {}, move() {} }));
     const Input = capture('Input'); Input.Password = capture('Password');
     const notification = { error: value => notices.push(value), success: value => notices.push(value) };
     let role = 'ADMIN';
@@ -31,11 +32,15 @@ async function suite({ React, createRoot, loadPage }) {
     await act(() => root.render(React.createElement(Page)));
     if (calls.length !== 1 || calls[0].options.headers.Authorization !== 'Bearer fixture-admin') throw new Error('Authenticated read missing');
     if (props('Password').value) throw new Error('Existing API key echoed');
-    await act(() => props('Form').onFinish({ ...profile, apiKey: 'fixture-private-key', externalConsent: true }));
+    if (!container.textContent.includes('添加备用站点')) throw new Error('Fallback editor missing');
+    await act(() => props('Form').onFinish({ ...profile, apiKey: 'fixture-private-key', externalConsent: true,
+        fallbacks: [{ id: 'backup-one', label: '备用', baseUrl: 'https://backup.example/v1', enabled: true, apiKey: 'backup-secret' }] }));
     const saved = JSON.parse(calls.find(call => call.options.method === 'PUT').options.body);
     if (saved.role !== 'directory' || saved.version !== 0 || !saved.externalConsent) throw new Error('Role/version/consent missing');
     if (!clears.some(value => value.apiKey === '' && value.clearApiKey === false)) throw new Error('Secret input not cleared');
+    if (saved.profile.fallbacks[0].id !== 'backup-one' || !clears.some(value => value.fallbacks?.[0]?.apiKey === '')) throw new Error('Fallback identity/secret handling missing');
     await act(() => props('Tabs').onChange('embedding'));
+    if (container.querySelector('[data-fixture="List"]')) throw new Error('Embedding must not offer cross-site switching');
     if (!container.textContent.includes('固定向量模型版本')) {
         const items = [...container.querySelectorAll('[data-fixture="Item"]')].map(node => node.fixtureProps);
         if (!items.some(item => item.name === 'revision')) throw new Error('Embedding revision missing');

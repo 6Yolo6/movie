@@ -48,6 +48,8 @@ public class QuarkMovieDirectoryAiClient {
     private final ResourceHubProperties properties;
     private final HttpClient http;
     private final Semaphore inference = new Semaphore(1);
+    private final java.util.Map<String, Long> unavailableUntil = new java.util.HashMap<>();
+    private final Set<String> responsesSites = new java.util.HashSet<>();
 
     public record Candidate(String id, String path, List<String> videoNames) { }
 
@@ -120,30 +122,12 @@ public class QuarkMovieDirectoryAiClient {
                     format.putObject("json_schema").put("name", "movie_directory").put("strict", true).set("schema", schema(ids, titles));
                 } else return null;
             }
-            int timeout = Math.max(1, Math.min(20, settings.getTimeoutSeconds()));
-            HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(timeout))
-                    .header("Content-Type", "application/json");
-            if (compatibleApi) {
-                String key = settings.getApiKey();
-                if (!settings.getApiKeyFile().isBlank()) {
-                    var file = java.nio.file.Path.of(settings.getApiKeyFile());
-                    if (!java.nio.file.Files.isRegularFile(file) || java.nio.file.Files.size(file) > 8192) return null;
-                    key = java.nio.file.Files.readString(file, StandardCharsets.UTF_8).strip();
-                }
-                if (key.length() > 4096 || key.chars().anyMatch(character -> character < 33 || character > 126)) return null;
-                if (!key.isBlank()) requestBuilder.header("Authorization", "Bearer " + key);
-            }
-            HttpRequest request = requestBuilder.POST(HttpRequest.BodyPublishers.ofString(payload.toString(), StandardCharsets.UTF_8)).build();
-            CompletableFuture<HttpResponse<byte[]>> pending = http.sendAsync(request, info -> new LimitedBodySubscriber(MAX_RESPONSE_BYTES));
-            HttpResponse<byte[]> response;
-            try {
-                response = pending.get(timeout, TimeUnit.SECONDS);
-            } finally {
-                if (!pending.isDone()) pending.cancel(true);
-            }
+            HttpResponse<byte[]> response = exchange(settings, payload, compatibleApi);
+            if (response == null) return null;
             if (response.statusCode() != 200 || response.body() == null || response.body().length > MAX_RESPONSE_BYTES) return null;
             JsonNode body = readOne(response.body());
             if (compatibleApi) {
+                if (body != null && body.has("output")) body = DirectoryResponsesProtocol.response(body);
                 if (body == null || !body.path("choices").isArray() || body.path("choices").size() != 1) return null;
                 JsonNode choice = body.path("choices").get(0);
                 if (!"stop".equals(choice.path("finish_reason").asText())) return null;
@@ -170,7 +154,7 @@ public class QuarkMovieDirectoryAiClient {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             return null;
-        } catch (IOException | ExecutionException | TimeoutException | RuntimeException invalid) {
+        } catch (IOException | RuntimeException invalid) {
             return null;
         } finally {
             inference.release();
@@ -178,6 +162,79 @@ public class QuarkMovieDirectoryAiClient {
     }
 
     protected ResourceHubProperties.DirectoryAi settings() { return properties.getQuark().getDirectoryAi(); }
+
+    private HttpResponse<byte[]> exchange(ResourceHubProperties.DirectoryAi settings, ObjectNode payload,
+            boolean compatibleApi) throws IOException, InterruptedException {
+        String key = compatibleApi ? settings.getApiKey() : "";
+        if (compatibleApi && !settings.getApiKeyFile().isBlank()) {
+            var file = java.nio.file.Path.of(settings.getApiKeyFile());
+            if (!java.nio.file.Files.isRegularFile(file) || java.nio.file.Files.size(file) > 8192) return null;
+            key = java.nio.file.Files.readString(file, StandardCharsets.UTF_8).strip();
+        }
+        var primary = new ResourceHubProperties.ApiFallback();
+        primary.setBaseUrl(settings.getBaseUrl()); primary.setApiKey(key);
+        primary.setApiFormat(settings.getApiFormat());
+        var sites = new java.util.ArrayList<ResourceHubProperties.ApiFallback>();
+        sites.add(primary);
+        if (compatibleApi) {
+            if (settings.getFallbacks().size() > 3) return null;
+            settings.getFallbacks().stream().filter(ResourceHubProperties.ApiFallback::isEnabled).forEach(sites::add);
+        }
+        for (var site : sites) {
+            if (endpoint(site.getBaseUrl(), compatibleApi) == null || site.getApiKey().length() > 4096
+                    || !Set.of("AUTO", "CHAT_COMPLETIONS", "RESPONSES").contains(site.getApiFormat())
+                    || site.getApiKey().chars().anyMatch(character -> character < 33 || character > 126)) return null;
+        }
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(Math.max(1, Math.min(20, settings.getTimeoutSeconds())));
+        for (int index = 0; index < sites.size(); index++) {
+            var site = sites.get(index);
+            String identity = site.getBaseUrl() + "\n" + settings.getModel() + "\n" + site.getApiKey().hashCode();
+            if (sites.size() > 1 && unavailableUntil.getOrDefault(identity, 0L) > System.nanoTime()) continue;
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) return null;
+            long budget = remaining / (sites.size() - index);
+            try {
+                boolean responses = compatibleApi && ("RESPONSES".equals(site.getApiFormat())
+                        || "AUTO".equals(site.getApiFormat()) && responsesSites.contains(identity));
+                var response = perform(site, payload, compatibleApi, responses, budget,
+                        sites.size() == 1 ? Duration.ofSeconds(Math.max(1, Math.min(20, settings.getTimeoutSeconds()))) : Duration.ofNanos(Math.max(1, budget)));
+                if (compatibleApi && !responses && "AUTO".equals(site.getApiFormat()) && response.statusCode() == 400
+                        && response.body() != null && response.body().length <= MAX_RESPONSE_BYTES) {
+                    JsonNode diagnostic = readOne(response.body());
+                    if (diagnostic != null && DirectoryResponsesProtocol.required(diagnostic)) {
+                        if (responsesSites.size() >= 64) responsesSites.clear();
+                        responsesSites.add(identity);
+                        long nextBudget = Math.min(budget, deadline - System.nanoTime());
+                        if (nextBudget <= 0) return null;
+                        response = perform(site, payload, true, true, nextBudget, Duration.ofNanos(nextBudget));
+                    }
+                }
+                int status = response.statusCode();
+                if (status != 408 && status != 429 && (status < 500 || status > 599)) {
+                    unavailableUntil.remove(identity);
+                    return response;
+                }
+            } catch (ExecutionException | TimeoutException unavailable) {
+                if (unavailable instanceof ExecutionException && (!(unavailable.getCause() instanceof IOException)
+                        || unavailable.getCause() instanceof ResponseLimitException)) return null;
+            }
+            unavailableUntil.entrySet().removeIf(entry -> entry.getValue() < System.nanoTime());
+            unavailableUntil.put(identity, System.nanoTime() + TimeUnit.SECONDS.toNanos(30));
+        }
+        return null;
+    }
+
+    private HttpResponse<byte[]> perform(ResourceHubProperties.ApiFallback site, ObjectNode payload, boolean compatibleApi,
+            boolean responses, long budget, Duration timeout) throws InterruptedException, ExecutionException, TimeoutException {
+        URI endpoint = endpoint(site.getBaseUrl(), compatibleApi);
+        if (responses) endpoint = URI.create(endpoint.toString().replaceAll("/chat/completions$", "/responses"));
+        HttpRequest.Builder builder = HttpRequest.newBuilder(endpoint).timeout(timeout).header("Content-Type", "application/json");
+        if (!site.getApiKey().isBlank()) builder.header("Authorization", "Bearer " + site.getApiKey());
+        var request = builder.POST(HttpRequest.BodyPublishers.ofString((responses ? DirectoryResponsesProtocol.request(payload) : payload).toString(), StandardCharsets.UTF_8)).build();
+        CompletableFuture<HttpResponse<byte[]>> pending = http.sendAsync(request, info -> new LimitedBodySubscriber(MAX_RESPONSE_BYTES));
+        try { return pending.get(Math.max(1, budget), TimeUnit.NANOSECONDS); }
+        finally { if (!pending.isDone()) pending.cancel(true); }
+    }
 
     private boolean fitsContext(String text) {
         int ascii = 0;
@@ -232,6 +289,10 @@ public class QuarkMovieDirectoryAiClient {
         return schema;
     }
 
+    private static final class ResponseLimitException extends IOException {
+        private ResponseLimitException() { super("Local model response exceeded the limit"); }
+    }
+
     /** Reject excess body bytes before buffering them; the future deadline also bounds body completion. */
     static final class LimitedBodySubscriber implements HttpResponse.BodySubscriber<byte[]> {
         private final int limit;
@@ -250,7 +311,7 @@ public class QuarkMovieDirectoryAiClient {
             for (ByteBuffer buffer : buffers) {
                 if (buffer.remaining() > limit - bytes.size()) {
                     subscription.cancel();
-                    result.completeExceptionally(new IOException("Local model response exceeded the limit"));
+                    result.completeExceptionally(new ResponseLimitException());
                     return;
                 }
                 byte[] chunk = new byte[buffer.remaining()]; buffer.get(chunk); bytes.writeBytes(chunk);
