@@ -28,7 +28,7 @@ git ls-tree -r --name-only 49fe7fd7072ac9ef3c6d1bda7da4bce7d9cf5156 -- docs
 | 旧文件（在上述提交中） | 已提炼到哪里 |
 | --- | --- |
 | ai-system-chain-20261023.md | [AI架构](../ai-architecture.md)，更新结构化研究/embedding/Bing/网页幂等现状 |
-| ai-strengthening-roadmap-20261022.md、ai-career-project-analysis-20261016.md | [求职路线](../ai-career-roadmap.md)，区分已交付与下一阶段 |
+| ai-strengthening-roadmap-20261022.md、ai-career-project-analysis-20261016.md | 项目技术边界见[AI架构](../ai-architecture.md)与[评测手册](../ai-evaluation.md)；旧文档仅按上述历史提交查阅 |
 | ai-comparable-evaluation-20261023.md | [评测手册](../ai-evaluation.md)，保留原判分与复现约束 |
 | ai-assistant-20261019.md、ai-recommendations-20261020.md、catalog-features-search-20261021.md | AI架构的桥接/推荐/检索及[发布台账](releases.md#earlier-releases) |
 | ai-execution-reliability-20261022.md、ai-reliability-deployment-20261023.md | AI架构的租约/回执契约及[可靠性启用证据](releases.md#ai-reliability-20261023) |

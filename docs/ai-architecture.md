@@ -1,6 +1,6 @@
 # GYing AI 架构：从问题到可核查回答
 
-基础机制按2026-10-25源码整理，后续变更各保留来源日期；当前双后端身份/主题机制按本轮实际部署回执更新。版本、包 hash 与回退见[当前状态](current-project-status.md)和[发布台账](history/releases.md)。本文解释当前系统；历次测试结果见[评测手册](ai-evaluation.md)。
+机制以2026-10-25基础源码及11月3–4日身份/主题交付证据为依据；2026-11-20补充Harness职责分层。版本、包 hash 与回退见[当前状态](current-project-status.md)和[发布台账](history/releases.md)，原运行与测试结果见[评测手册](ai-evaluation.md)。文档整理不替代新的运行验收。
 
 ## 1. 系统各层负责什么
 
@@ -13,6 +13,31 @@
 | MySQL | 影片身份、主创、评分、简介、审核资源与用户互动的业务来源 | [数据库](database.md)、[片库服务](../backend/src/main/java/com/gying/movie/service/impl/CatalogResearchService.java) |
 
 Agent 表示模型在受控流程中使用资料和工具完成任务。Harness 是包住执行的权限、预算、上下文、trace、租约和恢复机制。评测器是发送问题并检查结果的外部程序。三者职责分开，不能把模型输出、执行成功和回答正确混为一谈。
+
+<a id="harness-scope"></a>
+### 影窝为什么已经算小型 Harness
+
+可以把现有系统描述为**受限影视检索流程 + 应用级小型Harness**。Harness的职责分布在Movie业务后端与本机Agent中，围绕模型执行管理权限、状态、预算、上下文和恢复。当前影视流程主要是有界结构化查询编排；工作区原生tool_calls循环另有自己的契约。
+
+| 对象 | 本项目中的职责 |
+| --- | --- |
+| 模型 | 抽取条件、判断资料相关性、生成有限回答 |
+| 查询流程 | 计划→片库/混合召回→硬条件→身份/简介核对→受控联网→正文与依据 |
+| Harness | 身份/工具边界、队列、上下文、deadline、job/attempt/lease、检查点/回执与幂等确认 |
+| 外部评测器 | 发题采集，检查执行契约，绑定观测和质量评分 |
+
+| Harness机制 | 已有落点 | 必须解释的边界 |
+| --- | --- | --- |
+| 身份与工具权限 | [控制器](../backend/src/main/java/com/gying/movie/controller/AiAssistantController.java)、任务归属、固定内部查询与工具白名单 | 模型输出和客户端history不能授予权限或可信ID |
+| 有界调度 | [任务服务](../backend/src/main/java/com/gying/movie/service/impl/AiAssistantService.java)的submit/claim/expire | 当前单实例有界队列，有限吞吐 |
+| 执行预算 | 创建后总deadline、Agent子调用/上下文/候选核对预算 | 原生工具循环与结构化研究分别计预算，续期不会延长总上限 |
+| 可信上下文 | previousJobId、同用户成功候选链与原完成时间TTL | 旧候选过期要澄清，新对话不刷新旧TTL |
+| 租约与执行权 | claim/renew/complete及GyingBridge独立续期 | 旧lease不能覆盖新attempt，租约丢失可能产生新推理 |
+| 持久恢复 | [加密状态](../backend/src/main/java/com/gying/movie/utils/EncryptedAiState.java)、Agent领取检查点和完整回执 | 完整回执可重传；仅领取检查点时报告中断，不续算所有工具步骤 |
+| 可诊断结果 | trace、queryPlan、evidence、临时任务结果和脱敏观测 | 本机trace在内存，长期usage/成本审计尚待补齐 |
+
+“小型”描述当前应用范围。队列是单实例，回执幂等受lease、结果hash与保留窗口限制，不能承诺分布式exactly-once。恢复机制可以承接正确执行的结果，也可以承接误解需求后的结果；Harness可靠性与回答质量需要分别验证。
+
 
 ```mermaid
 flowchart TD
@@ -153,7 +178,7 @@ sequenceDiagram
 
 先看实际queryPlan是否表达原要求，再看候选身份、评分来源和简介。trace中的planning、retrieval、tool及耗时证明执行到了哪里；evidence中的queriedAt说明本次读库时间，NORMAL和validatedAt仅说明历史资源检查状态。最后单独判断回答是否忠于依据、是否对用户有用。
 
-本机TraceStore最多200条内存记录，重启不保留；网站临时加密结果和脱敏评测报告是另外两类证据。HTTP200、completed/SUCCEEDED、调用过工具、人工答对分别评估。持久usage、按用户成本账本、独立盲评、文档RAG和线上点击评价仍在[求职路线](ai-career-roadmap.md)中。
+本机TraceStore最多200条内存记录，重启不保留；网站临时加密结果和脱敏评测报告是另外两类证据。HTTP200、completed/SUCCEEDED、调用过工具、人工答对分别评估。持久usage、按用户成本账本、独立盲评、文档RAG和线上点击评价仍属待完善能力，实际完成情况按[评测手册](ai-evaluation.md)与[问题台账](history/issues.md)记录。
 
 ## 10. 源码阅读顺序
 
@@ -188,3 +213,7 @@ sequenceDiagram
 旧快照无tmdbType但8244条有season；裸季号不得单独证剧集。详情保留受限公共来源/季字段并重新生成身份，保留未知。新字段进入任务历史后旧Movie不能直接解析；本次已先Movie再Agent上线，新的停止窗口检查点认证通过。应用回退保持当前SQL/state/key；回退旧Movie前先比较持久化filmIdentityRequired历史，并在候选写入者正常停止后再次核对。新增或竞态历史阻断旧版启动，必要时恢复当前候选保持运行。这些保护由已审查助手与回归验证，不称生产竞态注入；不恢复旧dump或数据。旧Agent055f…直接拷贝queryPlan，传输能保留新字段，恢复旧Agent应用通常无需回退Movie，但会失去本轮电影身份与第二主题审查机制。
 
 原七轮仍为部署前隔离开发观测，7/7 completed不等于7条满足；模型诊断满足3/部分有用1/证据不足2/未满足1、事实null4、真人0保持。本次上线后只读GET与入口检查没有模型推理或新USER任务，网站USER、跨owner、自然TTL、真实浏览器、主题回答和真人质量仍未验。 [部署验收](evaluation/identity-theme-20261104/deployment.md)。
+
+## 当前能力边界
+
+已有片库流程使用检索增强回答的思想。通用文档RAG的导入、切分、片段引用、版本/删除与权限闭环仍未完成，不能仅凭已有embedding或来源链接视为完整文档RAG已交付。

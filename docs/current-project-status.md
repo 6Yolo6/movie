@@ -110,7 +110,7 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 | 安全/维护 | G01–G11、完整自然备份/重启/登录恢复、异机与离线私钥验证未闭环 |
 | QQ/发布/UI | 真实群内端到端、主动消息权限、周榜、临时删除/配额、外部发布、真机/部分真实事务、Gmail免费域拒收仍待处理 |
 
-工具中间步骤、长期usage/成本和增量索引等计划见[AI路线](ai-career-roadmap.md)；完整未决清单见[问题台账](history/issues.md)。Wikidata、IMDb、Trakt尚未接入，许可与选型见[来源研究](evaluation/metadata-update-watch-20261115/sources/metadata-sources-research.md)。
+工具中间步骤、长期usage/成本和增量索引等仍属待完善能力，架构边界见[AI架构](ai-architecture.md)，完整未决清单见[问题台账](history/issues.md)。Wikidata、IMDb、Trakt尚未接入，许可与选型见[来源研究](evaluation/metadata-update-watch-20261115/sources/metadata-sources-research.md)。
 
 ## 长期不变量
 

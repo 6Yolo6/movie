@@ -123,6 +123,8 @@ job表示用户任务，attempt表示一次执行尝试，lease表示当前执�
 
 AI的完整回执落盘后可只重传，不再次推理；只保存领取检查点时报告中断，不续算工具中间状态。外部发布的“不确定”还要核远端，两者不能套用同一自动重试规则。核查：[AI恢复](ai-architecture.md#7-租约回执与恢复)、[AiAssistantService](../backend/src/main/java/com/gying/movie/service/impl/AiAssistantService.java)、[加密状态](../backend/src/main/java/com/gying/movie/utils/EncryptedAiState.java)。
 
+身份、预算、上下文、任务、lease和加密回执共同构成影窝的应用级小型Harness，职责跨Movie后端与Agent。各层保证与恢复边界见[Harness分层](ai-architecture.md#harness-scope)。
+
 ## 14. 部署、备份和计划任务怎样证明有效
 
 源码提交说明代码来源，镜像/JAR hash说明运行产物，健康/真实入口说明特定调用正常，日志窗口说明当时未见异常。固定候选、只换受影响服务、核有效覆盖并保留旧包，可以避免顺带改动未审查依赖。
@@ -143,4 +145,4 @@ AI的完整回执落盘后可只重传，不再次推理；只保存领取检查
 
 AI质量练习可再按[角色、主题与可信历史](ai-answer-quality-guide.md)核对：作者为何不能恢复成演员，“150分钟”为何不能匹配演员“50分”；真实引文为何未必支持完整核心场景；为什么旧列表ID必须来自同用户且未过期的服务端任务链；为什么幂等输入与实时上下文要分别处理。本轮[查询候选验收](evaluation/query-quality-20261103/README.md)将行为测试、原15轮模型观测与仍存在的语义错误分别记录。21:12 Agent/21:47 Movie已上线，新增网站4轮机械通过、模型满足2/未满足1/缺证1、真人0；[上线验收](evaluation/query-quality-20261103/deployment.md)保留来源绑定、检查点/回退、账号清理与未知，第一阶段未完成。
 
-每个模块记录“输入、可信来源、状态、正常结果、失败结果、并发边界、可以验证什么”。完成一个正常例和一个失败例后，用[求职路线](ai-career-roadmap.md)整理可演示设计，而不是按工具名堆技术关键词。
+每个模块记录“输入、可信来源、状态、正常结果、失败结果、并发边界、可以验证什么”。使用正常例和失败例说明设计边界，具体实现与验收按[AI架构](ai-architecture.md)及[评测手册](ai-evaluation.md)核查。

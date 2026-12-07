@@ -65,3 +65,11 @@ quark_config.json
 *cookie*.json
 *credentials*.json
 xunlei-auth*.json
+
+# Personal AI career, resume, interview and learning notes stay local
+/docs/ai-career-roadmap.md
+/docs/ai-interview-handbook.md
+/docs/ai-learning-workbook.md
+/docs/project-interview-dialogue.md
+/docs/talent-project-resume-guide.md
+/docs/local-career/

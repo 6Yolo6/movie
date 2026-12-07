@@ -11,7 +11,7 @@
 | 对接接口、修改数据库 | [API](docs/api.md) · [数据库](docs/database.md) |
 | 发布、回滚、迁移 | [部署](docs/deployment.md) · [迁移恢复](MIGRATION.md) |
 | 安全与故障 | [安全导航](docs/security/README.md) · [排障](.agents/skills/gying-project-ops/references/troubleshooting.md) |
-| AI 架构与求职补强 | [完整架构](docs/ai-architecture.md) · [求职路线](docs/ai-career-roadmap.md) · [评测](docs/ai-evaluation.md) |
+| AI 架构与评测 | [架构/Harness](docs/ai-architecture.md) · [评测](docs/ai-evaluation.md) · [回答质量](docs/ai-answer-quality-guide.md) |
 
 `backend/` 为 Java 17 / Spring Boot API；`frontend/` 为 Next.js；`crawler/` 为 Python 数据源；`social-publisher/` 为独立发布器；`tools/` 为测试及运维工具。
 

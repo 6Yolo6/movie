@@ -27,3 +27,9 @@
 - Prefer Python or Node.js for structured data and batch edits. Avoid apply_patch for large edits.
 - Prefer native tools for the current environment. Use PowerShell for Windows-specific operations; use bash/native Linux tools in WSL/Linux unless Windows integration is required.
 - Keep commands short and composable; avoid long or unnecessary shell pipelines.
+
+## Local-only personal materials
+
+- Personal AI career preparation, resume notes, interview dialogues and learning-progress records remain local. Keep them in the ignored paths listed under the personal-materials section of `.gitignore`, or under `docs/local-career/`.
+- Do not force-add these files, copy their contents into public manuals or release notes, or include them in commits/pushes. Preserve local files when removing Git tracking.
+- Project AI architecture, implementation, evaluation evidence and operational documentation remain versioned; keep their navigation independent of local personal materials.
