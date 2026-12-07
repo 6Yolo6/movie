@@ -1,14 +1,11 @@
 package com.gying.movie.utils;
 
-import com.ibm.icu.text.Transliterator;
 import java.text.Normalizer;
 import java.util.*;
 import java.util.regex.Pattern;
 
 /** Full-title alignment only; spelling recognition never selects a collection or transfer scope. */
 public final class ObfuscatedTitleMatcher {
-    private static final ThreadLocal<Transliterator> SIMPLIFY = ThreadLocal.withInitial(() -> Transliterator.getInstance("Traditional-Simplified"));
-    private static final ThreadLocal<Transliterator> PINYIN = ThreadLocal.withInitial(() -> Transliterator.getInstance("Han-Latin; NFD; [:Nonspacing Mark:] Remove; NFC"));
     private static final Map<Character, List<String>> PARTS = Map.ofEntries(
         Map.entry('明', List.of("日月")), Map.entry('林', List.of("木木")), Map.entry('森', List.of("木木木")),
         Map.entry('休', List.of("亻木")), Map.entry('好', List.of("女子")), Map.entry('海', List.of("氵每")),
@@ -37,7 +34,7 @@ public final class ObfuscatedTitleMatcher {
         var prefix = Pattern.compile("(?i)^([a-z])\\s+(.+)$").matcher(spelling);
         if (prefix.matches() && !expected.isEmpty()) {
             String first = new String(Character.toChars(expected.codePointAt(0)));
-            String syllable = compact(PINYIN.get().transliterate(first));
+            String syllable = compact(IcuPool.toPinyin(first));
             if (syllable.startsWith(prefix.group(1).toLowerCase(Locale.ROOT))) spelling = prefix.group(2);
         }
         String candidate=compact(spelling);
@@ -48,7 +45,7 @@ public final class ObfuscatedTitleMatcher {
             boolean han=Character.UnicodeScript.of(cp)==Character.UnicodeScript.HAN;
             Map<String, Integer> variants=new LinkedHashMap<>(); variants.put(literal, han?1:0);
             if (han) {
-                String syllable=compact(PINYIN.get().transliterate(literal));
+                String syllable=compact(IcuPool.toPinyin(literal));
                 if (syllable.matches("[a-z]+")) { variants.put(syllable,0); variants.put(syllable.substring(0,1),0); }
                 if (cp<=Character.MAX_VALUE) for (String part:PARTS.getOrDefault((char)cp,List.of())) variants.put(compact(part),1);
             }
@@ -62,7 +59,7 @@ public final class ObfuscatedTitleMatcher {
         return positions.getOrDefault(candidate.length(),0)>=Math.max(3,(count+1)/2);
     }
     private static String compact(String value) {
-        return SIMPLIFY.get().transliterate(Normalizer.normalize(value,Normalizer.Form.NFKC))
+        return IcuPool.toSimplified(Normalizer.normalize(value,Normalizer.Form.NFKC))
                 .toLowerCase(Locale.ROOT).replaceAll("[\\p{P}\\p{S}\\s]", "");
     }
 }

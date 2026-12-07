@@ -1,13 +1,14 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { SITE_NAME } from '../lib/site';
-import { App, Avatar, Badge, Button, Drawer, Dropdown, Form, Input, MenuProps, Modal, Select, Space, Switch, Tag, Tooltip } from 'antd';
+import { App, Avatar, Badge, Button, Dropdown, Input, MenuProps, Space, Switch, Tooltip } from 'antd';
 import {
-    BellOutlined, CloudDownloadOutlined, CloudSyncOutlined, CloudUploadOutlined, CommentOutlined, DatabaseOutlined, ExclamationCircleOutlined, FireOutlined, HeartOutlined, HomeOutlined,
-    LoginOutlined, LogoutOutlined, MenuOutlined, MoonOutlined, SunOutlined, TranslationOutlined, RobotOutlined,
-    NotificationOutlined, PlaySquareOutlined, DesktopOutlined, SwapOutlined, UserOutlined, VideoCameraOutlined,
+    BellOutlined, CloudDownloadOutlined, CloudSyncOutlined, CloudUploadOutlined, CommentOutlined, DatabaseOutlined, ExclamationCircleOutlined, FireOutlined, HeartOutlined,
+    LoginOutlined, LogoutOutlined, MenuOutlined, MoonOutlined, SunOutlined, TranslationOutlined,
+    NotificationOutlined, SwapOutlined, UserOutlined,
 } from '@ant-design/icons';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
@@ -17,11 +18,65 @@ import { api } from '../lib/api';
 
 const ADMIN_BACKUP_KEY = 'admin-auth-backup';
 
-interface SwitchableUser {
-    id: number;
-    username: string;
-    role: string;
-    enabled: boolean;
+const NavbarMobileDrawer = dynamic(() => import('./NavbarMobileDrawer'), { ssr: false });
+const NavbarSwitchAccountModal = dynamic(() => import('./NavbarSwitchAccountModal'), { ssr: false });
+
+function NavbarDesktopSearch({
+    onSearch,
+    hotOpen,
+    setHotOpen,
+    loadHotSearches,
+    hotSearchPanel,
+}: {
+    onSearch: (value: string) => void;
+    hotOpen: boolean;
+    setHotOpen: React.Dispatch<React.SetStateAction<boolean>>;
+    loadHotSearches: () => Promise<void>;
+    hotSearchPanel: React.ReactNode;
+}) {
+    const { t } = useTranslation();
+    const searchParams = useSearchParams();
+    const keyword = searchParams.get('keyword') || '';
+    const hotBoxRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        if (!hotOpen) return;
+        const onPointerDown = (event: MouseEvent) => {
+            if (hotBoxRef.current && !hotBoxRef.current.contains(event.target as Node)) setHotOpen(false);
+        };
+        document.addEventListener('mousedown', onPointerDown);
+        return () => document.removeEventListener('mousedown', onPointerDown);
+    }, [hotOpen, setHotOpen]);
+
+    return (
+        <div ref={hotBoxRef} className="relative hidden md:block">
+            <div className="flex items-center">
+                <Input.Search
+                    key={keyword}
+                    placeholder={t('searchMovies')}
+                    defaultValue={keyword}
+                    onSearch={onSearch}
+                    onFocus={() => { setHotOpen(true); void loadHotSearches(); }}
+                    style={{ width: 250 }}
+                    allowClear
+                />
+                <Tooltip title={t('recentHotSearches')}>
+                    <Button
+                        type="text"
+                        size="small"
+                        aria-label={t('recentHotSearches')}
+                        onClick={() => { setHotOpen((open) => !open); void loadHotSearches(); }}
+                        icon={<FireOutlined className="text-orange-500" />}
+                    />
+                </Tooltip>
+            </div>
+            {hotOpen && (
+                <div className="absolute right-0 top-full z-50 mt-2 rounded-xl border border-gray-200 bg-white p-3 shadow-lg dark:border-zinc-700 dark:bg-[#1f1f1f]">
+                    {hotSearchPanel}
+                </div>
+            )}
+        </div>
+    );
 }
 
 export default function Navbar() {
@@ -30,21 +85,14 @@ export default function Navbar() {
     const { t, i18n } = useTranslation();
     const { message } = App.useApp();
     const router = useRouter();
-    const searchParams = useSearchParams();
-    const keyword = searchParams.get('keyword') || '';
     const [drawerOpen, setDrawerOpen] = useState(false);
     const [unreadCount, setUnreadCount] = useState(0);
     const [mounted, setMounted] = useState(false);
     const [switchModalOpen, setSwitchModalOpen] = useState(false);
-    const [switchingAccount, setSwitchingAccount] = useState(false);
-    const [switchUsers, setSwitchUsers] = useState<SwitchableUser[]>([]);
-    const [loadingSwitchUsers, setLoadingSwitchUsers] = useState(false);
     const [hasAdminBackup, setHasAdminBackup] = useState(false);
-    const [switchForm] = Form.useForm();
     const [hotOpen, setHotOpen] = useState(false);
     const [hotKeywords, setHotKeywords] = useState<string[]>([]);
     const [hotLoaded, setHotLoaded] = useState(false);
-    const hotBoxRef = React.useRef<HTMLDivElement>(null);
 
     const loadHotSearches = useCallback(async () => {
         if (hotLoaded) return;
@@ -60,15 +108,6 @@ export default function Navbar() {
             setHotKeywords([]);
         }
     }, [hotLoaded]);
-
-    useEffect(() => {
-        if (!hotOpen) return;
-        const onPointerDown = (event: MouseEvent) => {
-            if (hotBoxRef.current && !hotBoxRef.current.contains(event.target as Node)) setHotOpen(false);
-        };
-        document.addEventListener('mousedown', onPointerDown);
-        return () => document.removeEventListener('mousedown', onPointerDown);
-    }, [hotOpen]);
 
     const fetchUnreadCount = useCallback(async () => {
         if (!user || !token) {
@@ -105,58 +144,8 @@ export default function Navbar() {
         router.push('/');
     };
 
-    const fetchSwitchUsers = async () => {
-        if (!token || user?.role !== 'ADMIN') return;
-        setLoadingSwitchUsers(true);
-        try {
-            const res = await api('/api/admin/users?page=1&size=100', {
-                headers: { Authorization: `Bearer ${token}` },
-            });
-            if (res.ok) {
-                const data = await res.json();
-                setSwitchUsers((data.records || []).filter((item: SwitchableUser) => item.enabled));
-            } else {
-                message.error(t('usersLoadFailed'));
-            }
-        } catch {
-            message.error(t('networkError'));
-        } finally {
-            setLoadingSwitchUsers(false);
-        }
-    };
-
     const openSwitchModal = () => {
         setSwitchModalOpen(true);
-        fetchSwitchUsers();
-    };
-
-    const handleSwitchAccount = async (values: { userId: number }) => {
-        if (!token || !user || user.role !== 'ADMIN') return;
-        setSwitchingAccount(true);
-        try {
-            const res = await api(`/api/admin/users/${values.userId}/impersonate`, {
-                method: 'POST',
-                headers: { Authorization: `Bearer ${token}` },
-            });
-            const data = await res.json();
-            if (!res.ok) {
-                message.error(data.error || t('accountSwitchFailed'));
-                return;
-            }
-
-            window.localStorage.setItem(ADMIN_BACKUP_KEY, JSON.stringify({ token, user }));
-            setHasAdminBackup(true);
-            login(data.token, data.user);
-            setSwitchModalOpen(false);
-            setDrawerOpen(false);
-            switchForm.resetFields();
-            message.success(t('accountSwitched'));
-            router.refresh();
-        } catch {
-            message.error(t('networkError'));
-        } finally {
-            setSwitchingAccount(false);
-        }
     };
 
     const handleReturnAdmin = () => {
@@ -186,16 +175,6 @@ export default function Navbar() {
             </nav>
         );
     }
-
-    const navLinks = [
-        { href: '/', label: t('home'), icon: <HomeOutlined /> },
-        { href: '/?category=mv', label: t('movies'), icon: <PlaySquareOutlined /> },
-        { href: '/?category=tv', label: t('tvShows'), icon: <DesktopOutlined /> },
-        { href: '/?category=ac', label: t('anime'), icon: <VideoCameraOutlined /> },
-        { href: '/hot', label: t('hot'), icon: <FireOutlined /> },
-        { href: '/resource-search', label: t('navSearchResources'), icon: <CloudDownloadOutlined /> },
-        { href: '/ai-assistant', label: t('navAiAssistant'), icon: <RobotOutlined /> },
-    ];
 
     const userMenuItems: MenuProps['items'] = [
         {
@@ -377,33 +356,15 @@ export default function Navbar() {
 
                 <div className="flex items-center gap-3 sm:gap-6">
                     {/* Desktop search with recent hot searches */}
-                    <div ref={hotBoxRef} className="relative hidden md:block">
-                        <div className="flex items-center">
-                            <Input.Search
-                                key={keyword}
-                                placeholder={t('searchMovies')}
-                                defaultValue={keyword}
-                                onSearch={onSearch}
-                                onFocus={() => { setHotOpen(true); void loadHotSearches(); }}
-                                style={{ width: 250 }}
-                                allowClear
-                            />
-                            <Tooltip title={t('recentHotSearches')}>
-                                <Button
-                                    type="text"
-                                    size="small"
-                                    aria-label={t('recentHotSearches')}
-                                    onClick={() => { setHotOpen((open) => !open); void loadHotSearches(); }}
-                                    icon={<FireOutlined className="text-orange-500" />}
-                                />
-                            </Tooltip>
-                        </div>
-                        {hotOpen && (
-                            <div className="absolute right-0 top-full z-50 mt-2 rounded-xl border border-gray-200 bg-white p-3 shadow-lg dark:border-zinc-700 dark:bg-[#1f1f1f]">
-                                {hotSearchPanel}
-                            </div>
-                        )}
-                    </div>
+                    <Suspense fallback={null}>
+                        <NavbarDesktopSearch
+                            onSearch={onSearch}
+                            hotOpen={hotOpen}
+                            setHotOpen={setHotOpen}
+                            loadHotSearches={loadHotSearches}
+                            hotSearchPanel={hotSearchPanel}
+                        />
+                    </Suspense>
 
                     {/* Theme toggle: keep a compact, visible control on phones. */}
                     <span className="hidden sm:inline-flex">
@@ -471,154 +432,33 @@ export default function Navbar() {
                 </div>
             </nav>
 
-            {/* Mobile Drawer - use styles.wrapper instead of deprecated width */}
-            <Drawer
-                title={
-                    <div className="flex items-center gap-2">
-                        <span className="text-xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-blue-500 to-teal-400">{t('siteName')}</span>
-                    </div>
-                }
-                placement="left"
-                open={drawerOpen}
-                onClose={closeDrawer}
-                styles={{ wrapper: { width: 280 }, body: { padding: '8px 0' } }}
-            >
-                {/* Mobile search with recent hot searches */}
-                <div className="px-4 mb-4">
-                    <Input.Search
-                        placeholder={t('searchMovies')}
-                        defaultValue={keyword}
-                        onSearch={(v) => { onSearch(v); closeDrawer(); }}
-                        onFocus={() => void loadHotSearches()}
-                        allowClear
-                    />
-                    {hotKeywords.length > 0 && (
-                        <div className="mt-3">{hotSearchPanel}</div>
-                    )}
-                </div>
+            {drawerOpen && (
+                <NavbarMobileDrawer
+                    open={drawerOpen}
+                    onClose={closeDrawer}
+                    onSearch={onSearch}
+                    loadHotSearches={loadHotSearches}
+                    hotKeywords={hotKeywords}
+                    hotSearchPanel={hotSearchPanel}
+                    user={user}
+                    unreadCount={unreadCount}
+                    hasAdminBackup={hasAdminBackup}
+                    onOpenSwitchModal={openSwitchModal}
+                    onReturnAdmin={handleReturnAdmin}
+                />
+            )}
 
-                {/* Nav links */}
-                <div className="flex flex-col">
-                    {navLinks.map(link => (
-                        <Link
-                            key={link.href}
-                            href={link.href}
-                            onClick={closeDrawer}
-                            className="flex items-center gap-3 px-6 py-3 text-gray-700 dark:text-gray-300 hover:bg-blue-50 dark:hover:bg-blue-900/20 hover:text-blue-600 transition-colors text-base"
-                        >
-                            {link.icon}
-                            <span>{link.label}</span>
-                        </Link>
-                    ))}
-                </div>
-
-                {/* User section at bottom */}
-                {user && (
-                    <>
-                        <div className="border-t border-gray-200 dark:border-gray-700 my-2" />
-                        <Link
-                            href="/notifications"
-                            onClick={closeDrawer}
-                            className="flex items-center gap-3 px-6 py-3 text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors text-base"
-                        >
-                            <BellOutlined />
-                            <span>{t('notifications')}</span>
-                            <Badge count={unreadCount} size="small" />
-                        </Link>
-                        <Link
-                            href="/devices"
-                            onClick={closeDrawer}
-                            className="flex items-center gap-3 px-6 py-3 text-gray-700 dark:text-gray-300 hover:bg-blue-50 dark:hover:bg-blue-900/20 hover:text-blue-600 transition-colors text-base"
-                        >
-                            <UserOutlined />
-                            <span>{t('loginDevices')}</span>
-                        </Link>
-                        <Link
-                            href="/favorites"
-                            onClick={closeDrawer}
-                            className="flex items-center gap-3 px-6 py-3 text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors text-base"
-                        >
-                            <HeartOutlined />
-                            <span>{t('myFavorites')}</span>
-                        </Link>
-                        {(user.role === 'ADMIN' || user.role === 'PUBLISHER') && (
-                            <Link
-                                href="/my-resources"
-                                onClick={closeDrawer}
-                                className="flex items-center gap-3 px-6 py-3 text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors text-base"
-                            >
-                                <CloudUploadOutlined />
-                                <span>{t('myResources')}</span>
-                            </Link>
-                        )}
-                        {user.role === 'ADMIN' && (
-                            <button
-                                type="button"
-                                onClick={openSwitchModal}
-                                className="flex items-center gap-3 px-6 py-3 text-gray-700 dark:text-gray-300 hover:bg-blue-50 dark:hover:bg-blue-900/20 hover:text-blue-600 transition-colors text-base text-left w-full"
-                            >
-                                <SwapOutlined />
-                                <span>{t('switchAccount')}</span>
-                            </button>
-                        )}
-                        {hasAdminBackup && (
-                            <button
-                                type="button"
-                                onClick={handleReturnAdmin}
-                                className="flex items-center gap-3 px-6 py-3 text-gray-700 dark:text-gray-300 hover:bg-blue-50 dark:hover:bg-blue-900/20 hover:text-blue-600 transition-colors text-base text-left w-full"
-                            >
-                                <SwapOutlined />
-                                <span>{t('returnToAdmin')}</span>
-                            </button>
-                        )}
-                    </>
-                )}
-            </Drawer>
-
-            <Modal
-                title={t('switchAccount')}
-                open={switchModalOpen}
-                onCancel={() => setSwitchModalOpen(false)}
-                footer={null}
-                destroyOnHidden
-            >
-                <Form
-                    form={switchForm}
-                    layout="vertical"
-                    onFinish={handleSwitchAccount}
-                >
-                    <Form.Item name="userId" label={t('switchTargetUser')} rules={[{ required: true }]}>
-                        <Select
-                            showSearch
-                            loading={loadingSwitchUsers}
-                            placeholder={t('selectUser')}
-                            optionFilterProp="label"
-                        >
-                            {switchUsers.map(item => (
-                                <Select.Option
-                                    key={item.id}
-                                    value={item.id}
-                                    label={item.username}
-                                    disabled={item.id === user?.id}
-                                >
-                                    <div className="flex items-center justify-between gap-3">
-                                        <span>{item.username}</span>
-                                        <Tag color={item.role === 'ADMIN' ? 'red' : item.role === 'PUBLISHER' ? 'blue' : 'default'}>
-                                            {item.role}
-                                        </Tag>
-                                    </div>
-                                </Select.Option>
-                            ))}
-                        </Select>
-                    </Form.Item>
-                    <div className="flex justify-end gap-3">
-                        <Button onClick={() => setSwitchModalOpen(false)}>{t('cancel')}</Button>
-                        <Button type="primary" htmlType="submit" loading={switchingAccount}>
-                            {t('switchAccount')}
-                        </Button>
-                    </div>
-                </Form>
-            </Modal>
+            {switchModalOpen && (
+                <NavbarSwitchAccountModal
+                    open={switchModalOpen}
+                    onClose={() => setSwitchModalOpen(false)}
+                    onSwitched={() => {
+                        setHasAdminBackup(true);
+                        setSwitchModalOpen(false);
+                        setDrawerOpen(false);
+                    }}
+                />
+            )}
         </>
     );
 }

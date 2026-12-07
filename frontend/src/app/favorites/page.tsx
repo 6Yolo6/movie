@@ -13,7 +13,7 @@ import Link from 'next/link';
 export default function FavoritesPage() {
     const { token } = useAuthStore();
     const { message } = App.useApp();
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const [items, setItems] = useState<FavoriteItem[]>([]);
     const [loading, setLoading] = useState(true);
     const [total, setTotal] = useState(0);
@@ -33,11 +33,11 @@ export default function FavoritesPage() {
                 setPage(p);
             }
         } catch {
-            message.error(t('networkError'));
+            message.error(i18n.t('networkError'));
         } finally {
             setLoading(false);
         }
-    }, [token, message, t]);
+    }, [i18n, token, message]);
 
     useEffect(() => {
         if (token) fetchFavorites(1);

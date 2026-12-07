@@ -42,7 +42,7 @@ class ApiSecurityFilterTest {
     }
     @Test void rateRejectionHasRetryAfterAndNoDownstreamWork() throws Exception {
         var limiter=mock(RedisRateLimiter.class); var chain=mock(FilterChain.class);
-        doThrow(new RedisRateLimiter.RateLimitExceededException(1001)).when(limiter).require(anyString(),anyString(),anyInt(),any());
+        doThrow(new RedisRateLimiter.RateLimitExceededException(1001)).when(limiter).requireAll(anyList());
         var req=new MockHttpServletRequest("POST", "/api/auth/login"); var res=new MockHttpServletResponse();
         filter(limiter).doFilter(req,res,chain);
         assertEquals(429,res.getStatus()); assertEquals("2",res.getHeader("Retry-After")); verifyNoInteractions(chain);
@@ -50,13 +50,13 @@ class ApiSecurityFilterTest {
     @Test void redisOutageIs503NotUnrestrictedTraffic() throws Exception {
         var limiter=mock(RedisRateLimiter.class); var chain=mock(FilterChain.class);
         doThrow(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Security service temporarily unavailable"))
-                .when(limiter).require(anyString(),anyString(),anyInt(),any());
+                .when(limiter).requireAll(anyList());
         var res=new MockHttpServletResponse(); filter(limiter).doFilter(new MockHttpServletRequest("GET","/api/movies"),res,chain);
         assertEquals(503,res.getStatus()); verifyNoInteractions(chain);
     }
     @Test void encodedApiPrefixCannotBypassTheFilter() throws Exception {
         var limiter=mock(RedisRateLimiter.class); var chain=mock(FilterChain.class);
-        doThrow(new RedisRateLimiter.RateLimitExceededException(1000)).when(limiter).require(anyString(),anyString(),anyInt(),any());
+        doThrow(new RedisRateLimiter.RateLimitExceededException(1000)).when(limiter).requireAll(anyList());
         var res=new MockHttpServletResponse();
         filter(limiter).doFilter(new MockHttpServletRequest("POST","/%61pi/auth/login"),res,chain);
         assertEquals(429,res.getStatus()); verifyNoInteractions(chain);

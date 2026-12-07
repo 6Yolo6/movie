@@ -1,7 +1,6 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useRouter } from 'next/navigation';
 import {
     App,
     Button,
@@ -134,10 +133,9 @@ const isMultilineConfig = (config: ConfigItem) => (
 );
 
 export default function SystemSettingsPage() {
-    const { user, token } = useAuthStore();
-    const router = useRouter();
+    const { token } = useAuthStore();
     const { message } = App.useApp();
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState<string>();
     const [configs, setConfigs] = useState<ConfigItem[]>([]);
@@ -154,7 +152,7 @@ export default function SystemSettingsPage() {
                 headers: { Authorization: `Bearer ${token}` },
             });
             if (!response.ok) {
-                message.error(t('configurationLoadFailed'));
+                message.error(i18n.t('configurationLoadFailed'));
                 return;
             }
 
@@ -163,24 +161,15 @@ export default function SystemSettingsPage() {
             setConfigs(sorted);
             setDraftValues(Object.fromEntries(sorted.map(item => [item.configKey, item.configValue])));
         } catch {
-            message.error(t('networkError'));
+            message.error(i18n.t('networkError'));
         } finally {
             setLoading(false);
         }
-    }, [message, t, token]);
+    }, [i18n, message, token]);
 
     useEffect(() => {
-        const timer = setTimeout(() => {
-            if (!user || user.role !== 'ADMIN') {
-                message.error(t('adminAccessRequired'));
-                router.push('/');
-                return;
-            }
-            fetchConfig();
-        }, 100);
-
-        return () => clearTimeout(timer);
-    }, [fetchConfig, message, router, t, user]);
+        fetchConfig();
+    }, [fetchConfig]);
 
     const groupedConfigs = useMemo(() => {
         const normalizedKeyword = keyword.trim().toLowerCase();

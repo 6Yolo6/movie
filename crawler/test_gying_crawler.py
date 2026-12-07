@@ -626,5 +626,244 @@ class TorrentMetadataFileTest(unittest.TestCase):
             with self.assertRaises(RuntimeError): fetch_torrent_file("mv", "MOVIE1", "BT1")
         get.assert_not_called()
 
+
+class CrawlerOptimizationTest(unittest.TestCase):
+    def test_minio_singleton_list_objects_and_cookie_free_image_session(self):
+        import io
+        import requests
+        from crawler import gying_crawler as source
+
+        fake_client = Mock()
+        fake_client.bucket_exists.return_value = True
+        existing_obj = Mock(object_name="mv/EXIST/256.webp")
+        fake_client.list_objects.return_value = [existing_obj]
+
+        with patch.object(source, "_MINIO_CLIENT", None), \
+             patch.object(source, "_BUCKET_READY", False), \
+             patch.object(source, "Minio", return_value=fake_client) as minio_ctor:
+            self.assertEqual("mv/EXIST/256.webp", source.upload_image_by_pattern("mv", "EXIST"))
+            self.assertEqual("mv/EXIST/256.webp", source.upload_image_by_pattern("mv", "EXIST"))
+            minio_ctor.assert_called_once()
+            fake_client.bucket_exists.assert_called_once_with(source.MINIO_BUCKET)
+            fake_client.stat_object.assert_not_called()
+            self.assertEqual(2, fake_client.list_objects.call_count)
+
+        fake_client.list_objects.return_value = []
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+        img_resp = requests.Response()
+        img_resp.status_code = 200
+        img_resp.headers["Content-Type"] = "image/png"
+        img_resp.raw = io.BytesIO(png_bytes)
+        img_resp.close = Mock(wraps=img_resp.close)
+
+        oversized_resp = requests.Response()
+        oversized_resp.status_code = 200
+        oversized_resp.headers["Content-Length"] = str(source.IMAGE_MAX_BYTES + 1)
+        oversized_resp.raw = io.BytesIO(b"x")
+        oversized_resp.close = Mock(wraps=oversized_resp.close)
+
+        with patch.object(source, "_MINIO_CLIENT", fake_client), \
+             patch.object(source, "_BUCKET_READY", True), \
+             patch.object(source, "_IMAGE_SESSION", None), \
+             patch.object(source, "COOKIE_STR", "app_auth=secret-cookie"), \
+             patch.object(source, "IMAGE_SIZES", ("384",)), \
+             patch.object(source, "IMAGE_EXTENSIONS", ("avif", "png")):
+            image_session = source.get_image_session()
+            self.assertNotIn("Cookie", image_session.headers)
+            self.assertEqual(0, len(image_session.cookies))
+            with patch.object(image_session, "get", side_effect=[oversized_resp, img_resp]) as img_get:
+                uploaded = source.upload_image_by_pattern("mv", "NEW1")
+            self.assertEqual("mv/NEW1/384.png", uploaded)
+            for call in img_get.call_args_list:
+                self.assertTrue(call.kwargs["stream"])
+                self.assertNotIn("Cookie", call.kwargs["headers"])
+            oversized_resp.close.assert_called_once()
+            img_resp.close.assert_called_once()
+            fake_client.put_object.assert_called_once()
+
+    def test_rate_limit_sleeps_outside_session_lock_and_deduplicates_pow(self):
+        import io
+        import threading
+        import requests
+        from crawler import gying_crawler as source
+
+        sleep_calls = []
+        def fake_sleep(seconds):
+            sleep_calls.append(seconds)
+
+        with patch.object(source, "SITE_REQUEST_INTERVAL_SECONDS", 1.0), \
+             patch.object(source, "_SITE_LAST_REQUEST_AT", 0.0), \
+             patch.object(source.time, "monotonic", side_effect=[10.0, 10.1, 10.2]), \
+             patch.object(source.time, "sleep", side_effect=fake_sleep):
+            source.wait_for_site_request_slot()
+            source.wait_for_site_request_slot()
+            source.wait_for_site_request_slot()
+        self.assertEqual([0.9, 1.8], [round(x, 2) for x in sleep_calls])
+
+        barrier = threading.Barrier(2)
+        pow_calls = []
+        def make_resp(body):
+            resp = requests.Response()
+            resp.status_code = 200
+            resp.encoding = "utf-8"
+            resp.raw = io.BytesIO(body)
+            return resp
+
+        session = Mock()
+        first_hit = threading.local()
+        def fake_get(url, **kwargs):
+            if not getattr(first_hit, "seen", False):
+                first_hit.seen = True
+                barrier.wait(timeout=5)
+                return make_resp(b'{"code":419}')
+            return make_resp(b'{"code":200}')
+        session.get.side_effect = fake_get
+
+        def fake_pow(sess, url):
+            pow_calls.append(url)
+            return True
+
+        results = []
+        with patch.object(source, "get_site_session", return_value=session), \
+             patch.object(source, "wait_for_site_request_slot"), \
+             patch.object(source, "solve_browser_pow", side_effect=fake_pow):
+            threads = [threading.Thread(target=lambda: results.append(source.site_get("https://fixture.invalid/x").text))
+                       for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=5)
+        self.assertEqual(['{"code":200}', '{"code":200}'], results)
+        self.assertEqual(1, len(pow_calls))
+
+    def test_reset_site_session_closes_old_session_on_ingest_retry(self):
+        from unittest.mock import MagicMock
+        from crawler import gying_crawler as source
+
+        old_session = Mock()
+        with patch.object(source, "_SITE_SESSION", old_session), \
+             patch.object(source, "fetch_movie_metadata", return_value=None), \
+             patch.object(source.time, "sleep"):
+            with self.assertRaises(RuntimeError):
+                source.ingest_movie(MagicMock(), "mv", "MISS1", upload_poster=False, include_resources=False)
+        old_session.close.assert_called_once()
+
+    def test_db_connection_pool_reuses_pings_discards_on_error_and_closes(self):
+        from crawler import gying_crawler as source
+
+        created = []
+        def factory():
+            conn = Mock(open=True)
+            created.append(conn)
+            return conn
+
+        pool = source.DbConnectionPool(max_connections=2, acquire_timeout=1)
+        with patch.object(source, "get_db_connection", side_effect=factory):
+            with pool.connection() as conn1:
+                self.assertIs(created[0], conn1)
+            with pool.connection() as conn2:
+                self.assertIs(created[0], conn2)
+                conn2.ping.assert_called_once_with(reconnect=True)
+            with self.assertRaises(RuntimeError):
+                with pool.connection() as conn3:
+                    self.assertIs(created[0], conn3)
+                    raise RuntimeError("boom")
+            created[0].close.assert_called_once()
+            with pool.connection() as conn4:
+                self.assertIs(created[1], conn4)
+            pool.close_all()
+            created[1].close.assert_called_once()
+
+    def test_ingest_movie_batches_existing_resource_link_lookup(self):
+        from unittest.mock import MagicMock
+        from crawler import gying_crawler as source
+
+        db = MagicMock()
+        cursor = db.cursor.return_value.__enter__.return_value
+        cursor.fetchone.side_effect = [None, None]
+        cursor.fetchall.return_value = [
+            {"id": 10, "url": "https://pan.quark.cn/s/existing", "source": "RESOURCE_HUB"},
+        ]
+        cursor.lastrowid = 11
+        resources = [
+            {"url": "https://pan.quark.cn/s/existing", "title": "Existing", "provider": "QUARK", "type": "DISK", "is_own": True},
+            {"url": "https://pan.quark.cn/s/new1", "title": "New 1", "provider": "QUARK", "type": "DISK", "is_own": True},
+            {"url": "https://pan.quark.cn/s/new2", "title": "New 2", "provider": "QUARK", "type": "DISK", "is_own": True},
+        ]
+        with patch.object(source, "fetch_movie_metadata", return_value={"title": "Test", "year": 2026}), \
+             patch.object(source, "fetch_download_resources", return_value=resources):
+            result = source.ingest_movie(db, "mv", "BATCH1", upload_poster=False, include_resources=True)
+        self.assertEqual(2, result["resourcesInserted"])
+        self.assertEqual(1, result["resourcesUpdated"])
+        select_calls = [call.args[0] for call in cursor.execute.call_args_list
+                        if "FROM resource_link" in call.args[0]]
+        self.assertEqual(1, len(select_calls))
+
+    def test_http11_keep_alive_is_pow_fast_path_raw_decode_and_crawl_dedup(self):
+        import http.client
+        import threading
+        from crawler import gying_crawler as source
+
+        # HTTP/1.1 keep-alive reuses a single TCP connection across requests
+        server = source.BoundedThreadingHTTPServer(("127.0.0.1", 0), source.GyingSourceApiHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+            try:
+                for _ in range(2):
+                    conn.request("GET", "/health")
+                    resp = conn.getresponse()
+                    self.assertEqual(200, resp.status)
+                    self.assertEqual(11, resp.version)
+                    self.assertIsNotNone(resp.getheader("Content-Length"))
+                    self.assertEqual(b'{"ok": true}', resp.read())
+            finally:
+                conn.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+        # is_pow_challenge_response skips resp.json() on normal HTML pages
+        html_resp = Mock(text="<html><body>Movie 419</body></html>", headers={"Content-Type": "text/html"})
+        html_resp.json.side_effect = AssertionError("must not call json() on HTML")
+        self.assertFalse(source.is_pow_challenge_response(html_resp))
+
+        # extract_js_assignment_json uses raw_decode and preserves edge cases
+        self.assertEqual(
+            {"title": "a}b", "nested": {"x": 1}},
+            source.extract_js_assignment_json('var x=1; _obj.d = {"title": "a}b", "nested": {"x": 1}}; _obj.end=1;', "_obj.d"),
+        )
+        self.assertIsNone(source.extract_js_assignment_json("_obj.d = {invalid};", "_obj.d"))
+        self.assertIsNone(source.extract_js_assignment_json("no assignment here", "_obj.d"))
+
+        # select_p2p_versions evaluates has_chinese_subtitle_label once per unique item type
+        with patch.object(source, "has_chinese_subtitle_label", wraps=source.has_chinese_subtitle_label) as sub_check:
+            selected = source.select_p2p_versions([
+                {"source_ref": "BT1", "title": "Movie.1080p.中文字幕", "provider": "P2P", "type": "MAGNET", "url": "magnet:?xt=urn:btih:" + "a" * 40},
+                {"source_ref": "BT1", "title": "Movie.1080p.中文字幕", "provider": "P2P", "type": "MAGNET", "url": "magnet:?xt=urn:btih:" + "a" * 40},
+            ])
+        self.assertEqual(1, len(selected))
+        self.assertEqual(1, sub_check.call_count)
+
+        # crawl_user_content reuses fetch_user_content_page and ingest_movie
+        page_payload = {
+            "resources": [
+                {"mid": "M1", "type_code": "mv", "movie_title": "Movie 1", "title": "Link 1", "url": "https://pan.quark.cn/s/1"},
+                {"mid": "M1", "type_code": "mv", "movie_title": "Movie 1", "title": "Link 2", "url": "https://pan.quark.cn/s/2"},
+            ],
+            "page": {"curr": 1, "pages": 1},
+        }
+        fake_db = Mock()
+        with patch.object(source, "fetch_user_content_page", return_value=page_payload) as fetch_page, \
+             patch.object(source, "ingest_movie") as ingest_mock:
+            source.crawl_user_content(fake_db)
+        fetch_page.assert_called_once_with(1)
+        ingest_mock.assert_called_once_with(
+            fake_db, "mv", "M1", upload_poster=True, include_resources=True,
+            fallback_resources=page_payload["resources"],
+        )
+
 if __name__ == "__main__":
     unittest.main()

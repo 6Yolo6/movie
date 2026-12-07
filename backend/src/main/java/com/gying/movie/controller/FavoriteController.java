@@ -8,13 +8,17 @@ import com.gying.movie.entity.UserFavorite;
 import com.gying.movie.mapper.UserFavoriteMapper;
 import com.gying.movie.service.IMovieMetadataService;
 import com.gying.movie.service.IUserFavoriteService;
+import com.gying.movie.service.impl.MovieMergeAliasResolver;
 import com.gying.movie.utils.AuthHelper;
+import com.gying.movie.utils.BoundedTtlCache;
 import com.gying.movie.utils.PosterUrlUtils;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
@@ -28,6 +32,11 @@ public class FavoriteController {
     private final IMovieMetadataService movieService;
     private final UserFavoriteMapper favoriteMapper;
     private final AuthHelper authHelper;
+    private final BoundedTtlCache<String, List<Map<String, Object>>> hotCache = new BoundedTtlCache<>(Duration.ofSeconds(60), 32);
+    private final BoundedTtlCache<Integer, List<Map<String, Object>>> tmdbHotCache = new BoundedTtlCache<>(Duration.ofSeconds(60), 16);
+
+    @Autowired(required = false)
+    private MovieMergeAliasResolver mergeAliases;
 
     @Value("${minio.url-prefix}")
     private String minioUrlPrefix;
@@ -96,6 +105,7 @@ public class FavoriteController {
         // Get current count
         long count = favoriteService.count(new LambdaQueryWrapper<UserFavorite>()
                 .eq(UserFavorite::getMovieId, movieId));
+        hotCache.invalidateAll();
 
         Map<String, Object> result = new HashMap<>();
         result.put("favorited", favorited);
@@ -113,8 +123,12 @@ public class FavoriteController {
             @RequestParam String movieId) {
         AuthUser user = authHelper.requireUser(token);
 
-        MovieMetadata canonical = movieService.getById(movieId);
-        if (canonical != null) movieId = canonical.getId();
+        if (mergeAliases != null) {
+            movieId = mergeAliases.resolve(movieId);
+        } else {
+            MovieMetadata canonical = movieService.getById(movieId);
+            if (canonical != null) movieId = canonical.getId();
+        }
 
         boolean isFavorited = favoriteService.count(new LambdaQueryWrapper<UserFavorite>()
                 .eq(UserFavorite::getUserId, user.getId())
@@ -135,8 +149,12 @@ public class FavoriteController {
      */
     @GetMapping("/count")
     public Map<String, Object> getCount(@RequestParam String movieId) {
-        MovieMetadata canonical = movieService.getById(movieId);
-        if (canonical != null) movieId = canonical.getId();
+        if (mergeAliases != null) {
+            movieId = mergeAliases.resolve(movieId);
+        } else {
+            MovieMetadata canonical = movieService.getById(movieId);
+            if (canonical != null) movieId = canonical.getId();
+        }
         long count = favoriteService.count(new LambdaQueryWrapper<UserFavorite>()
                 .eq(UserFavorite::getMovieId, movieId));
         return Map.of("count", count);
@@ -152,6 +170,9 @@ public class FavoriteController {
             @RequestParam(defaultValue = "30") int limit) {
 
         int maxLimit = Math.min(Math.max(limit, 1), 60);
+        String cacheKey = period.toLowerCase(Locale.ROOT) + ":" + maxLimit;
+        List<Map<String, Object>> cached = hotCache.get(cacheKey);
+        if (cached != null) return cached;
         List<Map<String, Object>> stats;
 
         switch (period.toLowerCase()) {
@@ -201,6 +222,7 @@ public class FavoriteController {
             result.add(item);
         }
 
+        hotCache.put(cacheKey, result);
         return result;
     }
 
@@ -211,6 +233,8 @@ public class FavoriteController {
     @GetMapping("/tmdb-hot")
     public List<Map<String, Object>> tmdbHot(@RequestParam(defaultValue = "30") int limit) {
         int maxLimit = Math.min(Math.max(limit, 1), 60);
+        List<Map<String, Object>> cached = tmdbHotCache.get(maxLimit);
+        if (cached != null) return cached;
         List<MovieMetadata> movies = movieService.list(new LambdaQueryWrapper<MovieMetadata>()
                 .eq(MovieMetadata::getStatus, "ACTIVE")
                 .isNull(MovieMetadata::getDeletedAt)
@@ -230,6 +254,7 @@ public class FavoriteController {
             item.put("rankSource", "TMDB");
             result.add(item);
         }
+        tmdbHotCache.put(maxLimit, result);
         return result;
     }
 

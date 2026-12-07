@@ -14,7 +14,7 @@ interface Policy { publicRegistrationEnabled: boolean; invitationEnabled: boolea
 export default function RegisterPage() {
     const router = useRouter();
     const { message } = App.useApp();
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const [form] = Form.useForm<Values>();
     const [policy, setPolicy] = useState<Policy | null>(null);
     const [checking, setChecking] = useState(false);
@@ -27,11 +27,11 @@ export default function RegisterPage() {
             const q = invite?.trim() ? `?invite=${encodeURIComponent(invite.trim())}` : '';
             const r = await api(`/api/auth/registration-policy${q}`);
             if (r.ok) setPolicy(await r.json());
-            else message.error(await readApiError(r, t('registerPolicyLoadFailed')));
+            else message.error(await readApiError(r, i18n.t('registerPolicyLoadFailed')));
         } finally {
             setChecking(false);
         }
-    }, [message, t]);
+    }, [i18n, message]);
 
     useEffect(() => {
         const code = new URLSearchParams(window.location.search).get('invite') || '';

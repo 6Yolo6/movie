@@ -1,7 +1,6 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { useRouter } from 'next/navigation';
 import {
     Alert,
     App,
@@ -377,9 +376,10 @@ function providerUpdatesOnly(config: ResourceHubConfig | undefined, provider: st
 export default function ResourceHubAdminPage() {
     const hydrated = useSyncExternalStore(subscribeToHydration, () => true, () => false);
     const { user, token } = useAuthStore();
-    const router = useRouter();
     const { message } = App.useApp();
     const { t } = useTranslation();
+    const tRef = useRef(t);
+    useEffect(() => { tRef.current = t; }, [t]);
     const [configForm] = Form.useForm<ResourceHubConfigFormValues>();
     const [xunleiCredentialForm] = Form.useForm<XunleiCredentialFormValues>();
     const [tmdbForm] = Form.useForm<TmdbFormValues>();
@@ -408,6 +408,10 @@ export default function ResourceHubAdminPage() {
     const [selectedDiscoveryIds, setSelectedDiscoveryIds] = useState<React.Key[]>([]);
     const [retryDiscoveredItems, setRetryDiscoveredItems] = useState<Record<string, unknown>[]>([]);
     const [missingResources, setMissingResources] = useState<MissingResourceMovie[]>([]);
+    const [activeTab, setActiveTab] = useState('dashboard');
+    const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>({ dashboard: true });
+    const discoveriesVisited = Boolean(visitedTabs.discoveries);
+    const missingVisited = Boolean(visitedTabs['missing-resources']);
     const [missingLoading, setMissingLoading] = useState(false);
     const [missingPage, setMissingPage] = useState(1);
     const [missingTotal, setMissingTotal] = useState(0);
@@ -441,10 +445,10 @@ export default function ResourceHubAdminPage() {
             },
         });
         if (!res.ok) {
-            throw new Error(await readApiError(res, t('operationFailed')));
+            throw new Error(await readApiError(res, tRef.current('operationFailed')));
         }
         return unwrap<T>(await res.json());
-    }, [authHeaders, t]);
+    }, [authHeaders]);
 
     const normalizeConfigForm = (config: ResourceHubConfig): ResourceHubConfigFormValues => {
         const fields = { ...config };
@@ -492,11 +496,11 @@ export default function ResourceHubAdminPage() {
             configForm.setFieldsValue(normalizeConfigForm(data.config));
             setPublishLimit(data.worker.publishLimit || 20);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : t('resourceHubLoadFailed'));
+            message.error(error instanceof Error ? error.message : tRef.current('resourceHubLoadFailed'));
         } finally {
             setLoading(false);
         }
-    }, [configForm, message, requestJson, t, token]);
+    }, [configForm, message, requestJson, token]);
 
     const fetchTasks = useCallback(async () => {
         if (!token) return;
@@ -509,11 +513,11 @@ export default function ResourceHubAdminPage() {
             setTasks(data.records || []);
             setTaskTotal(data.total || 0);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : t('resourceHubTasksLoadFailed'));
+            message.error(error instanceof Error ? error.message : tRef.current('resourceHubTasksLoadFailed'));
         } finally {
             setTasksLoading(false);
         }
-    }, [message, requestJson, t, taskPage, taskStatus, taskType, token]);
+    }, [message, requestJson, taskPage, taskStatus, taskType, token]);
 
     const fetchDiscoveries = useCallback(async () => {
         if (!token) return;
@@ -528,11 +532,11 @@ export default function ResourceHubAdminPage() {
             setDiscoveries(data.records || []);
             setDiscoveryTotal(data.total || 0);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : t('resourceHubDiscoveriesLoadFailed'));
+            message.error(error instanceof Error ? error.message : tRef.current('resourceHubDiscoveriesLoadFailed'));
         } finally {
             setDiscoveriesLoading(false);
         }
-    }, [discoveryKeyword, discoveryMovieId, discoveryPage, discoverySortOrder, discoveryStatus, message, requestJson, t, token]);
+    }, [discoveryKeyword, discoveryMovieId, discoveryPage, discoverySortOrder, discoveryStatus, message, requestJson, token]);
 
     const fetchMissingResources = useCallback(async () => {
         if (!token) return;
@@ -550,36 +554,36 @@ export default function ResourceHubAdminPage() {
             setMissingResources(data.records || []);
             setMissingTotal(data.total || 0);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : t('operationFailed'));
+            message.error(error instanceof Error ? error.message : tRef.current('operationFailed'));
         } finally {
             setMissingLoading(false);
         }
-    }, [message, missingKeyword, missingPage, missingSortOrder, requestJson, t, token]);
+    }, [message, missingKeyword, missingPage, missingSortOrder, requestJson, token]);
 
     useEffect(() => {
-        if (!user) return;
-        if (user.role !== 'ADMIN') {
-            message.error(t('adminAccessRequired'));
-            router.push('/');
-            return;
-        }
+        if (!user || user.role !== 'ADMIN') return;
         fetchOverview();
-    }, [fetchOverview, message, router, t, user]);
+    }, [fetchOverview, user]);
 
     useEffect(() => {
         fetchTasks();
     }, [fetchTasks]);
 
     useEffect(() => {
+        if (!discoveriesVisited) return;
         fetchDiscoveries();
-    }, [fetchDiscoveries]);
+    }, [discoveriesVisited, fetchDiscoveries]);
 
     useEffect(() => {
+        if (!missingVisited) return;
         fetchMissingResources();
-    }, [fetchMissingResources]);
+    }, [fetchMissingResources, missingVisited]);
 
     const refreshAll = async () => {
-        await Promise.all([fetchOverview(), fetchTasks(), fetchDiscoveries(), fetchMissingResources()]);
+        const requests: Promise<void>[] = [fetchOverview(), fetchTasks()];
+        if (discoveriesVisited) requests.push(fetchDiscoveries());
+        if (missingVisited) requests.push(fetchMissingResources());
+        await Promise.all(requests);
     };
 
     const saveConfig = async (values: ResourceHubConfigFormValues) => {
@@ -1327,6 +1331,11 @@ export default function ResourceHubAdminPage() {
                 </Row>
 
                 <Tabs
+                    activeKey={activeTab}
+                    onChange={(key) => {
+                        setActiveTab(key);
+                        setVisitedTabs((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
+                    }}
                     items={[
                         {
                             key: 'dashboard',

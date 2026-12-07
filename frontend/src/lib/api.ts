@@ -4,6 +4,12 @@
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || '';
 const AUTH_STORAGE_KEY = 'auth-storage';
 
+let authTokenGetter: (() => string | null) | null = null;
+
+export function registerAuthTokenGetter(getter: () => string | null): void {
+    authTokenGetter = getter;
+}
+
 function readPersistedAuthToken(): string | null {
     if (typeof window === 'undefined') {
         return null;
@@ -23,6 +29,14 @@ function readPersistedAuthToken(): string | null {
     }
 }
 
+function getAuthToken(): string | null {
+    if (authTokenGetter) {
+        const token = authTokenGetter();
+        return typeof token === 'string' && token.trim() ? token : null;
+    }
+    return readPersistedAuthToken();
+}
+
 export async function api(path: string, options: RequestInit = {}): Promise<Response> {
     const { headers: customHeaders, ...rest } = options;
     const headers = new Headers(customHeaders);
@@ -36,7 +50,7 @@ export async function api(path: string, options: RequestInit = {}): Promise<Resp
     // the token persisted by the Zustand auth store so new pages cannot
     // accidentally issue unauthenticated requests after a browser refresh.
     if (!headers.has('Authorization') && !path.startsWith('/api/auth/login')) {
-        const token = readPersistedAuthToken();
+        const token = getAuthToken();
         if (token) {
             headers.set('Authorization', `Bearer ${token}`);
         }
@@ -75,4 +89,25 @@ export async function readApiError(response: Response, fallback = 'Operation fai
     } catch {
         return fallback;
     }
+}
+
+export interface ApiEnvelope<T> {
+    code?: number;
+    message?: string;
+    data: T;
+}
+
+export function unwrapEnvelope<T>(payload: ApiEnvelope<T> | T): T {
+    if (payload && typeof payload === 'object' && 'data' in payload) {
+        return (payload as ApiEnvelope<T>).data;
+    }
+    return payload as T;
+}
+
+export async function apiJson<T>(path: string, options: RequestInit = {}, fallbackError = 'Operation failed'): Promise<T> {
+    const response = await api(path, options);
+    if (!response.ok) {
+        throw new Error(await readApiError(response, fallbackError));
+    }
+    return unwrapEnvelope<T>(await response.json());
 }

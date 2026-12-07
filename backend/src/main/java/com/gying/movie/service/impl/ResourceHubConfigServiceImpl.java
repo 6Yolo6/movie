@@ -78,6 +78,7 @@ public class ResourceHubConfigServiceImpl implements IResourceHubConfigService {
     private final ResourceHubProperties properties;
     private final ISysConfigService sysConfigService;
     private final ObjectMapper objectMapper;
+    private volatile boolean defaultsEnsured;
 
     @Autowired(required = false)
     private XunleiClient xunleiClient;
@@ -105,7 +106,7 @@ public class ResourceHubConfigServiceImpl implements IResourceHubConfigService {
     @PostConstruct
     public void init() {
         try {
-            reload();
+            refreshProperties();
         } catch (Exception e) {
             log.warn("Resource Hub database config reload skipped", e);
         }
@@ -113,59 +114,68 @@ public class ResourceHubConfigServiceImpl implements IResourceHubConfigService {
 
     @Override
     public synchronized ResourceHubConfigResponse reload() {
+        refreshProperties();
+        return fromProperties();
+    }
+
+    @Override
+    public synchronized void refreshProperties() {
+        Map<String, String> snapshot = sysConfigService.getAllConfigValues();
         ResourceHubProperties.Tmdb tmdb = properties.getTmdb();
         ResourceHubProperties.Gying gying = properties.getGying();
         ResourceHubProperties.Worker worker = properties.getWorker();
 
-        properties.setEnabled(readBoolean(KEY_ENABLED, properties.isEnabled()));
-        properties.setAutoApprove(readBoolean(KEY_AUTO_APPROVE, properties.isAutoApprove()));
-        tmdb.setAutoSyncEnabled(readBoolean(KEY_TMDB_AUTO_SYNC_ENABLED, tmdb.isAutoSyncEnabled()));
-        tmdb.setAutoSyncUpdatesOnly(readBoolean(KEY_TMDB_AUTO_SYNC_UPDATES_ONLY, tmdb.isAutoSyncUpdatesOnly()));
-        tmdb.setAutoSyncSources(readString(KEY_TMDB_AUTO_SYNC_SOURCES, tmdb.getAutoSyncSources()));
-        tmdb.setAutoSyncPage(readInt(KEY_TMDB_AUTO_SYNC_PAGE, tmdb.getAutoSyncPage(), 1, 500));
+        properties.setEnabled(readBoolean(snapshot, KEY_ENABLED, properties.isEnabled()));
+        properties.setAutoApprove(readBoolean(snapshot, KEY_AUTO_APPROVE, properties.isAutoApprove()));
+        tmdb.setAutoSyncEnabled(readBoolean(snapshot, KEY_TMDB_AUTO_SYNC_ENABLED, tmdb.isAutoSyncEnabled()));
+        tmdb.setAutoSyncUpdatesOnly(readBoolean(snapshot, KEY_TMDB_AUTO_SYNC_UPDATES_ONLY, tmdb.isAutoSyncUpdatesOnly()));
+        tmdb.setAutoSyncSources(readString(snapshot, KEY_TMDB_AUTO_SYNC_SOURCES, tmdb.getAutoSyncSources()));
+        tmdb.setAutoSyncPage(readInt(snapshot, KEY_TMDB_AUTO_SYNC_PAGE, tmdb.getAutoSyncPage(), 1, 500));
         tmdb.setAutoSyncEndPage(Math.max(tmdb.getAutoSyncPage(),
-                readInt(KEY_TMDB_AUTO_SYNC_END_PAGE, tmdb.getAutoSyncEndPage(), 1, 500)));
-        tmdb.setAutoSyncRanges(readRanges(KEY_TMDB_AUTO_SYNC_RANGES, "TMDB", tmdb.getAutoSyncRanges()));
-        tmdb.setAutoSyncMaxItems(readInt(KEY_TMDB_AUTO_SYNC_MAX_ITEMS, tmdb.getAutoSyncMaxItems(), 1, 100));
-        tmdb.setAutoSyncIntervalHours(readInt(KEY_TMDB_AUTO_SYNC_INTERVAL_HOURS, tmdb.getAutoSyncIntervalHours(), 1, 720));
-        tmdb.setAutoDiscoveryEnabled(readBoolean(KEY_TMDB_AUTO_DISCOVERY_ENABLED, tmdb.isAutoDiscoveryEnabled()));
-        tmdb.setDiscoveryMaxResults(readInt(KEY_TMDB_DISCOVERY_MAX_RESULTS, tmdb.getDiscoveryMaxResults(), 1, 50));
-        tmdb.setDiscoveryCooldownHours(readInt(KEY_TMDB_DISCOVERY_COOLDOWN_HOURS, tmdb.getDiscoveryCooldownHours(), 1, 720));
-        gying.setDiscoveryEnabled(readBoolean(KEY_GYING_DISCOVERY_ENABLED, gying.isDiscoveryEnabled()));
-        gying.setAutoSyncEnabled(readBoolean(KEY_GYING_AUTO_SYNC_ENABLED, gying.isAutoSyncEnabled()));
-        gying.setAutoSyncUpdatesOnly(readBoolean(KEY_GYING_AUTO_SYNC_UPDATES_ONLY, gying.isAutoSyncUpdatesOnly()));
-        gying.setAutoSyncSources(readString(KEY_GYING_AUTO_SYNC_SOURCES, gying.getAutoSyncSources()));
-        gying.setAutoSyncPausedSources(readGyingPausedSources());
-        gying.setAutoSyncPage(readInt(KEY_GYING_AUTO_SYNC_PAGE, gying.getAutoSyncPage(), 1, MetadataCrawlRange.maxPages("GYING")));
+                readInt(snapshot, KEY_TMDB_AUTO_SYNC_END_PAGE, tmdb.getAutoSyncEndPage(), 1, 500)));
+        tmdb.setAutoSyncRanges(readRanges(snapshot, KEY_TMDB_AUTO_SYNC_RANGES, "TMDB", tmdb.getAutoSyncRanges()));
+        tmdb.setAutoSyncMaxItems(readInt(snapshot, KEY_TMDB_AUTO_SYNC_MAX_ITEMS, tmdb.getAutoSyncMaxItems(), 1, 100));
+        tmdb.setAutoSyncIntervalHours(readInt(snapshot, KEY_TMDB_AUTO_SYNC_INTERVAL_HOURS, tmdb.getAutoSyncIntervalHours(), 1, 720));
+        tmdb.setAutoDiscoveryEnabled(readBoolean(snapshot, KEY_TMDB_AUTO_DISCOVERY_ENABLED, tmdb.isAutoDiscoveryEnabled()));
+        tmdb.setDiscoveryMaxResults(readInt(snapshot, KEY_TMDB_DISCOVERY_MAX_RESULTS, tmdb.getDiscoveryMaxResults(), 1, 50));
+        tmdb.setDiscoveryCooldownHours(readInt(snapshot, KEY_TMDB_DISCOVERY_COOLDOWN_HOURS, tmdb.getDiscoveryCooldownHours(), 1, 720));
+        gying.setDiscoveryEnabled(readBoolean(snapshot, KEY_GYING_DISCOVERY_ENABLED, gying.isDiscoveryEnabled()));
+        gying.setAutoSyncEnabled(readBoolean(snapshot, KEY_GYING_AUTO_SYNC_ENABLED, gying.isAutoSyncEnabled()));
+        gying.setAutoSyncUpdatesOnly(readBoolean(snapshot, KEY_GYING_AUTO_SYNC_UPDATES_ONLY, gying.isAutoSyncUpdatesOnly()));
+        gying.setAutoSyncSources(readString(snapshot, KEY_GYING_AUTO_SYNC_SOURCES, gying.getAutoSyncSources()));
+        gying.setAutoSyncPausedSources(readGyingPausedSources(snapshot));
+        gying.setAutoSyncPage(readInt(snapshot, KEY_GYING_AUTO_SYNC_PAGE, gying.getAutoSyncPage(), 1, MetadataCrawlRange.maxPages("GYING")));
         gying.setAutoSyncEndPage(Math.max(gying.getAutoSyncPage(),
-                readInt(KEY_GYING_AUTO_SYNC_END_PAGE, gying.getAutoSyncEndPage(), 1, MetadataCrawlRange.maxPages("GYING"))));
-        gying.setAutoSyncRanges(readRanges(KEY_GYING_AUTO_SYNC_RANGES, "GYING", gying.getAutoSyncRanges()));
-        gying.setAutoSyncMaxItems(readInt(KEY_GYING_AUTO_SYNC_MAX_ITEMS, gying.getAutoSyncMaxItems(), 1, 20));
+                readInt(snapshot, KEY_GYING_AUTO_SYNC_END_PAGE, gying.getAutoSyncEndPage(), 1, MetadataCrawlRange.maxPages("GYING"))));
+        gying.setAutoSyncRanges(readRanges(snapshot, KEY_GYING_AUTO_SYNC_RANGES, "GYING", gying.getAutoSyncRanges()));
+        gying.setAutoSyncMaxItems(readInt(snapshot, KEY_GYING_AUTO_SYNC_MAX_ITEMS, gying.getAutoSyncMaxItems(), 1, 20));
         gying.setAutoSyncIntervalHours(readInt(
-                KEY_GYING_AUTO_SYNC_INTERVAL_HOURS, gying.getAutoSyncIntervalHours(), 1, 720));
+                snapshot, KEY_GYING_AUTO_SYNC_INTERVAL_HOURS, gying.getAutoSyncIntervalHours(), 1, 720));
         var tvmaze = properties.getTvmaze();
-        tvmaze.setAutoSyncEnabled(readBoolean(KEY_TVMAZE_ENABLED, tvmaze.isAutoSyncEnabled()));
-        tvmaze.setAutoSyncMaxItems(readInt(KEY_TVMAZE_MAX_ITEMS, tvmaze.getAutoSyncMaxItems(), 1, 10));
-        tvmaze.setAutoSyncIntervalHours(readInt(KEY_TVMAZE_INTERVAL, tvmaze.getAutoSyncIntervalHours(), 1, 720));
-        worker.setEnabled(readBoolean(KEY_WORKER_ENABLED, worker.isEnabled()));
-        worker.setTaskLimit(readInt(KEY_WORKER_TASK_LIMIT, worker.getTaskLimit(), 1, 20));
-        worker.setQuarkLimit(readInt(KEY_WORKER_QUARK_LIMIT, worker.getQuarkLimit(), 1, 20));
-        worker.setPublishLimit(readInt(KEY_WORKER_PUBLISH_LIMIT, worker.getPublishLimit(), 1, 100));
-        worker.setDiscoveredRetryEnabled(readBoolean(KEY_DISCOVERED_RETRY_ENABLED, worker.isDiscoveredRetryEnabled()));
-        worker.setDiscoveredRetryLimit(readInt(KEY_DISCOVERED_RETRY_LIMIT, worker.getDiscoveredRetryLimit(), 1, 100));
-        worker.setDiscoveredRetryDelayMs(readLong(KEY_DISCOVERED_RETRY_DELAY_MS, worker.getDiscoveredRetryDelayMs(), 0, 3600000));
-        worker.setDiscoveredRetryCron(readString(KEY_DISCOVERED_RETRY_CRON, worker.getDiscoveredRetryCron()));
+        tvmaze.setAutoSyncEnabled(readBoolean(snapshot, KEY_TVMAZE_ENABLED, tvmaze.isAutoSyncEnabled()));
+        tvmaze.setAutoSyncMaxItems(readInt(snapshot, KEY_TVMAZE_MAX_ITEMS, tvmaze.getAutoSyncMaxItems(), 1, 10));
+        tvmaze.setAutoSyncIntervalHours(readInt(snapshot, KEY_TVMAZE_INTERVAL, tvmaze.getAutoSyncIntervalHours(), 1, 720));
+        worker.setEnabled(readBoolean(snapshot, KEY_WORKER_ENABLED, worker.isEnabled()));
+        worker.setTaskLimit(readInt(snapshot, KEY_WORKER_TASK_LIMIT, worker.getTaskLimit(), 1, 20));
+        worker.setQuarkLimit(readInt(snapshot, KEY_WORKER_QUARK_LIMIT, worker.getQuarkLimit(), 1, 20));
+        worker.setPublishLimit(readInt(snapshot, KEY_WORKER_PUBLISH_LIMIT, worker.getPublishLimit(), 1, 100));
+        worker.setDiscoveredRetryEnabled(readBoolean(snapshot, KEY_DISCOVERED_RETRY_ENABLED, worker.isDiscoveredRetryEnabled()));
+        worker.setDiscoveredRetryLimit(readInt(snapshot, KEY_DISCOVERED_RETRY_LIMIT, worker.getDiscoveredRetryLimit(), 1, 100));
+        worker.setDiscoveredRetryDelayMs(readLong(snapshot, KEY_DISCOVERED_RETRY_DELAY_MS, worker.getDiscoveredRetryDelayMs(), 0, 3600000));
+        worker.setDiscoveredRetryCron(readString(snapshot, KEY_DISCOVERED_RETRY_CRON, worker.getDiscoveredRetryCron()));
 
-        reloadDriveWorkflows();
-        ensureDefaults();
-        return fromProperties();
+        reloadDriveWorkflows(snapshot);
+        if (!defaultsEnsured) {
+            ensureDefaults(snapshot);
+            defaultsEnsured = true;
+        }
     }
 
-    private Map<String, Boolean> readGyingPausedSources() {
+    private Map<String, Boolean> readGyingPausedSources(Map<String, String> snapshot) {
         var paused = new LinkedHashMap<String, Boolean>();
         // Missing pause keys default to false without creating rows during a read.
         MetadataCrawlRange.sources("GYING").forEach(source ->
-                paused.put(source, readBoolean(KEY_GYING_SOURCE_PAUSED_PREFIX + source, false)));
+                paused.put(source, readBoolean(snapshot, KEY_GYING_SOURCE_PAUSED_PREFIX + source, false)));
         return Map.copyOf(paused);
     }
 
@@ -185,7 +195,7 @@ public class ResourceHubConfigServiceImpl implements IResourceHubConfigService {
         config.setDescription("GYING " + source + " 目录自动采集独立暂停");
         boolean saved = create ? sysConfigService.save(config) : sysConfigService.updateById(config);
         if (!saved) throw new IllegalStateException("GYING catalog pause was not persisted");
-        properties.getGying().setAutoSyncPausedSources(readGyingPausedSources());
+        properties.getGying().setAutoSyncPausedSources(readGyingPausedSources(sysConfigService.getAllConfigValues()));
     }
 
     @Override
@@ -474,35 +484,35 @@ public class ResourceHubConfigServiceImpl implements IResourceHubConfigService {
         return "resource.hub.drive." + provider.name().toLowerCase(Locale.ROOT) + "." + field;
     }
 
-    private void reloadDriveWorkflows() {
+    private void reloadDriveWorkflows(Map<String, String> snapshot) {
         var quark = properties.getQuark();
         var xunlei = properties.getXunlei();
         var worker = properties.getWorker();
-        quark.setDiscoveryEnabled(readBoolean(driveKey(CloudDriveProvider.QUARK, "discovery_enabled"), quark.isDiscoveryEnabled()));
-        quark.setTransferEnabled(readBoolean(driveKey(CloudDriveProvider.QUARK, "transfer_enabled"), quark.isTransferEnabled()));
-        quark.setGyingPublishEnabled(readBoolean(driveKey(CloudDriveProvider.QUARK, "gying_publish_enabled"), quark.isGyingPublishEnabled()));
-        quark.setShareEnabled(readBoolean(driveKey(CloudDriveProvider.QUARK, "share_enabled"), quark.isShareEnabled()));
-        quark.setVideoEnabled(readBoolean(driveKey(CloudDriveProvider.QUARK, "video_enabled"), quark.isVideoEnabled()));
-        quark.setTorrentEnabled(readBoolean(driveKey(CloudDriveProvider.QUARK, "torrent_enabled"), quark.isTorrentEnabled()));
-        quark.setSavePath(readString(driveKey(CloudDriveProvider.QUARK, "save_path"), quark.getSavePath()));
-        worker.setQuarkLimit(readInt(driveKey(CloudDriveProvider.QUARK, "batch_limit"), worker.getQuarkLimit(), 1, 20));
-        xunlei.setDiscoveryEnabled(readBoolean(driveKey(CloudDriveProvider.XUNLEI, "discovery_enabled"), xunlei.isDiscoveryEnabled()));
-        xunlei.setEnabled(readBoolean(driveKey(CloudDriveProvider.XUNLEI, "transfer_enabled"), xunlei.isEnabled()));
-        xunlei.setGyingPublishEnabled(readBoolean(driveKey(CloudDriveProvider.XUNLEI, "gying_publish_enabled"), xunlei.isGyingPublishEnabled()));
-        xunlei.setShareEnabled(readBoolean(driveKey(CloudDriveProvider.XUNLEI, "share_enabled"), xunlei.isShareEnabled()));
-        xunlei.setVideoEnabled(readBoolean(driveKey(CloudDriveProvider.XUNLEI, "video_enabled"), xunlei.isVideoEnabled()));
-        xunlei.setTorrentEnabled(readBoolean(driveKey(CloudDriveProvider.XUNLEI, "torrent_enabled"), xunlei.isTorrentEnabled()));
-        xunlei.setSavePath(readString(driveKey(CloudDriveProvider.XUNLEI, "save_path"), xunlei.getSavePath()));
-        worker.setXunleiLimit(readInt(driveKey(CloudDriveProvider.XUNLEI, "batch_limit"), worker.getXunleiLimit(), 1, 20));
+        quark.setDiscoveryEnabled(readBoolean(snapshot, driveKey(CloudDriveProvider.QUARK, "discovery_enabled"), quark.isDiscoveryEnabled()));
+        quark.setTransferEnabled(readBoolean(snapshot, driveKey(CloudDriveProvider.QUARK, "transfer_enabled"), quark.isTransferEnabled()));
+        quark.setGyingPublishEnabled(readBoolean(snapshot, driveKey(CloudDriveProvider.QUARK, "gying_publish_enabled"), quark.isGyingPublishEnabled()));
+        quark.setShareEnabled(readBoolean(snapshot, driveKey(CloudDriveProvider.QUARK, "share_enabled"), quark.isShareEnabled()));
+        quark.setVideoEnabled(readBoolean(snapshot, driveKey(CloudDriveProvider.QUARK, "video_enabled"), quark.isVideoEnabled()));
+        quark.setTorrentEnabled(readBoolean(snapshot, driveKey(CloudDriveProvider.QUARK, "torrent_enabled"), quark.isTorrentEnabled()));
+        quark.setSavePath(readString(snapshot, driveKey(CloudDriveProvider.QUARK, "save_path"), quark.getSavePath()));
+        worker.setQuarkLimit(readInt(snapshot, driveKey(CloudDriveProvider.QUARK, "batch_limit"), worker.getQuarkLimit(), 1, 20));
+        xunlei.setDiscoveryEnabled(readBoolean(snapshot, driveKey(CloudDriveProvider.XUNLEI, "discovery_enabled"), xunlei.isDiscoveryEnabled()));
+        xunlei.setEnabled(readBoolean(snapshot, driveKey(CloudDriveProvider.XUNLEI, "transfer_enabled"), xunlei.isEnabled()));
+        xunlei.setGyingPublishEnabled(readBoolean(snapshot, driveKey(CloudDriveProvider.XUNLEI, "gying_publish_enabled"), xunlei.isGyingPublishEnabled()));
+        xunlei.setShareEnabled(readBoolean(snapshot, driveKey(CloudDriveProvider.XUNLEI, "share_enabled"), xunlei.isShareEnabled()));
+        xunlei.setVideoEnabled(readBoolean(snapshot, driveKey(CloudDriveProvider.XUNLEI, "video_enabled"), xunlei.isVideoEnabled()));
+        xunlei.setTorrentEnabled(readBoolean(snapshot, driveKey(CloudDriveProvider.XUNLEI, "torrent_enabled"), xunlei.isTorrentEnabled()));
+        xunlei.setSavePath(readString(snapshot, driveKey(CloudDriveProvider.XUNLEI, "save_path"), xunlei.getSavePath()));
+        worker.setXunleiLimit(readInt(snapshot, driveKey(CloudDriveProvider.XUNLEI, "batch_limit"), worker.getXunleiLimit(), 1, 20));
         var baidu = properties.getBaidu();
-        baidu.setDiscoveryEnabled(readBoolean(driveKey(CloudDriveProvider.BAIDU, "discovery_enabled"), baidu.isDiscoveryEnabled()));
-        baidu.setEnabled(readBoolean(driveKey(CloudDriveProvider.BAIDU, "transfer_enabled"), baidu.isEnabled()));
-        baidu.setGyingPublishEnabled(readBoolean(driveKey(CloudDriveProvider.BAIDU, "gying_publish_enabled"), baidu.isGyingPublishEnabled()));
-        baidu.setShareEnabled(readBoolean(driveKey(CloudDriveProvider.BAIDU, "share_enabled"), baidu.isShareEnabled()));
-        baidu.setVideoEnabled(readBoolean(driveKey(CloudDriveProvider.BAIDU, "video_enabled"), baidu.isVideoEnabled()));
-        baidu.setTorrentEnabled(readBoolean(driveKey(CloudDriveProvider.BAIDU, "torrent_enabled"), baidu.isTorrentEnabled()));
-        baidu.setSavePath(readString(driveKey(CloudDriveProvider.BAIDU, "save_path"), baidu.getSavePath()));
-        worker.setBaiduLimit(readInt(driveKey(CloudDriveProvider.BAIDU, "batch_limit"), worker.getBaiduLimit(), 1, 20));
+        baidu.setDiscoveryEnabled(readBoolean(snapshot, driveKey(CloudDriveProvider.BAIDU, "discovery_enabled"), baidu.isDiscoveryEnabled()));
+        baidu.setEnabled(readBoolean(snapshot, driveKey(CloudDriveProvider.BAIDU, "transfer_enabled"), baidu.isEnabled()));
+        baidu.setGyingPublishEnabled(readBoolean(snapshot, driveKey(CloudDriveProvider.BAIDU, "gying_publish_enabled"), baidu.isGyingPublishEnabled()));
+        baidu.setShareEnabled(readBoolean(snapshot, driveKey(CloudDriveProvider.BAIDU, "share_enabled"), baidu.isShareEnabled()));
+        baidu.setVideoEnabled(readBoolean(snapshot, driveKey(CloudDriveProvider.BAIDU, "video_enabled"), baidu.isVideoEnabled()));
+        baidu.setTorrentEnabled(readBoolean(snapshot, driveKey(CloudDriveProvider.BAIDU, "torrent_enabled"), baidu.isTorrentEnabled()));
+        baidu.setSavePath(readString(snapshot, driveKey(CloudDriveProvider.BAIDU, "save_path"), baidu.getSavePath()));
+        worker.setBaiduLimit(readInt(snapshot, driveKey(CloudDriveProvider.BAIDU, "batch_limit"), worker.getBaiduLimit(), 1, 20));
     }
 
     private List<CloudDriveWorkflowConfig> driveWorkflowResponse(boolean xunleiCredentialConfigured) {
@@ -665,7 +675,7 @@ public class ResourceHubConfigServiceImpl implements IResourceHubConfigService {
         }
     }
 
-    private void ensureDefaults() {
+    private void ensureDefaults(Map<String, String> snapshot) {
         Map<String, String[]> defaults = new LinkedHashMap<>();
         defaults.put(KEY_ENABLED, values(Boolean.toString(properties.isEnabled()), "影视资源中心总开关"));
         defaults.put(KEY_AUTO_APPROVE, values(Boolean.toString(properties.isAutoApprove()), "影视资源中心自动入库资源是否直接通过审核"));
@@ -709,7 +719,7 @@ public class ResourceHubConfigServiceImpl implements IResourceHubConfigService {
         defaults.put(KEY_DISCOVERED_RETRY_LIMIT, values(Integer.toString(properties.getWorker().getDiscoveredRetryLimit()), "每轮定时重试最多处理的发现结果数"));
         defaults.put(KEY_DISCOVERED_RETRY_DELAY_MS, values(Long.toString(properties.getWorker().getDiscoveredRetryDelayMs()), "批量重试每条资源之间的等待时间（毫秒）"));
         defaults.put(KEY_DISCOVERED_RETRY_CRON, values(properties.getWorker().getDiscoveredRetryCron(), "已发现资源定时重试的 Cron 表达式"));
-        defaults.forEach((key, value) -> upsertMissing(key, value[0], value[1]));
+        defaults.forEach((key, value) -> upsertMissing(snapshot, key, value[0], value[1]));
     }
 
     private void addProgress(java.util.List<MetadataCrawlProgress> progress, MetadataCrawlPlanner planner,
@@ -729,9 +739,9 @@ public class ResourceHubConfigServiceImpl implements IResourceHubConfigService {
         }
     }
 
-    private Map<String, MetadataCrawlRange> readRanges(String key, String provider,
+    private Map<String, MetadataCrawlRange> readRanges(Map<String, String> snapshot, String key, String provider,
             Map<String, MetadataCrawlRange> defaults) {
-        String json = sysConfigService.getConfigValue(key, "");
+        String json = readString(snapshot, key, "");
         if (json == null || json.isBlank()) return normalizeSavedRanges(provider, defaults);
         try {
             var type = objectMapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, MetadataCrawlRange.class);
@@ -794,12 +804,12 @@ public class ResourceHubConfigServiceImpl implements IResourceHubConfigService {
         return new String[] {value, description};
     }
 
-    private boolean readBoolean(String key, boolean defaultValue) {
-        return Boolean.parseBoolean(sysConfigService.getConfigValue(key, Boolean.toString(defaultValue)));
+    private boolean readBoolean(Map<String, String> snapshot, String key, boolean defaultValue) {
+        return Boolean.parseBoolean(readString(snapshot, key, Boolean.toString(defaultValue)));
     }
 
-    private int readInt(String key, int defaultValue, int min, int max) {
-        String value = sysConfigService.getConfigValue(key, Integer.toString(defaultValue));
+    private int readInt(Map<String, String> snapshot, String key, int defaultValue, int min, int max) {
+        String value = readString(snapshot, key, Integer.toString(defaultValue));
         try {
             return clamp(Integer.parseInt(value), min, max);
         } catch (NumberFormatException e) {
@@ -807,8 +817,8 @@ public class ResourceHubConfigServiceImpl implements IResourceHubConfigService {
         }
     }
 
-    private long readLong(String key, long defaultValue, long min, long max) {
-        String value = sysConfigService.getConfigValue(key, Long.toString(defaultValue));
+    private long readLong(Map<String, String> snapshot, String key, long defaultValue, long min, long max) {
+        String value = readString(snapshot, key, Long.toString(defaultValue));
         try {
             return Math.min(Math.max(Long.parseLong(value), min), max);
         } catch (NumberFormatException e) {
@@ -816,12 +826,18 @@ public class ResourceHubConfigServiceImpl implements IResourceHubConfigService {
         }
     }
 
-    private String readString(String key, String defaultValue) {
+    private String readString(Map<String, String> snapshot, String key, String defaultValue) {
+        if (snapshot != null && !snapshot.isEmpty()) {
+            String value = snapshot.get(key);
+            return value != null ? value : defaultValue;
+        }
         return sysConfigService.getConfigValue(key, defaultValue);
     }
 
-    private void upsertMissing(String key, String value, String description) {
-        if (sysConfigService.count(new QueryWrapper<SysConfig>().eq("config_key", key)) > 0) {
+    private void upsertMissing(Map<String, String> snapshot, String key, String value, String description) {
+        if (snapshot != null && !snapshot.isEmpty()) {
+            if (snapshot.containsKey(key)) return;
+        } else if (sysConfigService.count(new QueryWrapper<SysConfig>().eq("config_key", key)) > 0) {
             return;
         }
         insert(key, value, description);

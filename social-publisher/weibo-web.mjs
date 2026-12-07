@@ -31,7 +31,7 @@ export function weiboRuntimeSession() {
   return runtimeSession ? { ...runtimeSession } : null;
 }
 
-function compact(value, limit = 300) {
+export function compact(value, limit = 300) {
   const text = String(value || '').replace(/\s+/g, ' ').trim();
   return text.length > limit ? `${text.slice(0, limit)}...` : text;
 }

@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { App, Button, Card, Input, Select, Space, Table, Tag, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore } from '@/store/authStore';
 import { api } from '@/lib/api';
@@ -25,10 +24,9 @@ interface AdminComment {
 }
 
 export default function CommentManagementPage() {
-    const { user, token } = useAuthStore();
-    const router = useRouter();
+    const { token } = useAuthStore();
     const { message } = App.useApp();
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const [loading, setLoading] = useState(true);
     const [comments, setComments] = useState<AdminComment[]>([]);
     const [page, setPage] = useState(1);
@@ -60,26 +58,18 @@ export default function CommentManagementPage() {
                 setComments(data.records);
                 setTotal(data.total);
             } else {
-                message.error(t('commentsLoadFailed'));
+                message.error(i18n.t('commentsLoadFailed'));
             }
         } catch {
-            message.error(t('networkError'));
+            message.error(i18n.t('networkError'));
         } finally {
             setLoading(false);
         }
-    }, [keyword, message, page, relateId, statusFilter, t, token, typeFilter]);
+    }, [i18n, keyword, message, page, relateId, statusFilter, token, typeFilter]);
 
     useEffect(() => {
-        const timer = setTimeout(() => {
-            if (!user || user.role !== 'ADMIN') {
-                message.error(t('adminAccessRequired'));
-                router.push('/');
-                return;
-            }
-            fetchComments();
-        }, 100);
-        return () => clearTimeout(timer);
-    }, [fetchComments, message, router, t, user]);
+        fetchComments();
+    }, [fetchComments]);
 
     const updateStatus = async (id: number, status: number) => {
         try {

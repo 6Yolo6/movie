@@ -1,17 +1,13 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
-import { cookieValue, setWeiboRuntimeSession } from './weibo-web.mjs';
+import { compact, cookieValue, setWeiboRuntimeSession } from './weibo-web.mjs';
 
 const root = path.resolve(process.env.WEIBO_PROFILE_ROOT || '/data/weibo');
 const stateFile = path.join(root, 'session.json');
 const attempts = new Map();
 const userAgent = String(process.env.WEIBO_WEB_USER_AGENT || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/138.0.0.0 Safari/537.36').trim();
-
-function compact(value, limit = 300) {
-  const text = String(value || '').replace(/\s+/g, ' ').trim();
-  return text.length > limit ? `${text.slice(0, limit)}...` : text;
-}
 
 function jsonp(text) {
   const start = String(text).indexOf('({');
@@ -58,40 +54,43 @@ function view(attempt) {
 export async function startWeiboLogin() {
   const current = attempts.get('default');
   if (current?.status === 'WAITING') return view(current);
-  if (current?.browser) await current.browser.close().catch(() => {});
   await fs.mkdir(root, { recursive: true });
-  const browser = await chromium.launch({ headless: true, executablePath: process.env.WEIBO_BROWSER_PATH || '/usr/bin/chromium' });
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'zh-CN', userAgent });
-  const page = await context.newPage();
   const qr = await createQrCode();
-  const attempt = { status: 'WAITING', browser, context, page, qrid: qr.qrid, verificationImage: qr.verificationImage, expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(), error: null };
+  const attempt = { status: 'WAITING', qrid: qr.qrid, verificationImage: qr.verificationImage, expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(), error: null };
   attempts.set('default', attempt);
   void waitForLogin(attempt);
   return view(attempt);
 }
 
-async function finishSso(attempt, alt) {
-  const callback = `STK_${Date.now()}`;
-  const params = new URLSearchParams({ entry: 'weibo', returntype: 'TEXT', crossdomain: '1', cdult: '3', domain: 'weibo.com', alt, savestate: '30', callback });
-  const response = await attempt.page.goto(`https://login.sina.com.cn/sso/login.php?${params}`, { waitUntil: 'domcontentloaded', timeout: 45000 });
-  const payload = jsonp(await response.text());
-  if (Number(payload.retcode) !== 0) throw new Error(`Weibo SSO login failed: ${compact(payload.reason || payload.retcode)}`);
-  for (const url of payload.crossDomainUrlList || []) await attempt.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
-  await attempt.page.goto('https://weibo.com/', { waitUntil: 'domcontentloaded', timeout: 45000 });
-  await attempt.page.waitForTimeout(2000);
-  return saveSession(attempt.context, attempt.page);
+async function finishSso(alt) {
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.WEIBO_BROWSER_PATH || '/usr/bin/chromium' });
+  try {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'zh-CN', userAgent });
+    const page = await context.newPage();
+    const callback = `STK_${Date.now()}`;
+    const params = new URLSearchParams({ entry: 'weibo', returntype: 'TEXT', crossdomain: '1', cdult: '3', domain: 'weibo.com', alt, savestate: '30', callback });
+    const response = await page.goto(`https://login.sina.com.cn/sso/login.php?${params}`, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    const payload = jsonp(await response.text());
+    if (Number(payload.retcode) !== 0) throw new Error(`Weibo SSO login failed: ${compact(payload.reason || payload.retcode)}`);
+    for (const url of payload.crossDomainUrlList || []) await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+    await page.goto('https://weibo.com/', { waitUntil: 'domcontentloaded', timeout: 45000 });
+    await page.waitForTimeout(2000);
+    return await saveSession(context, page);
+  } finally {
+    await browser.close().catch(() => {});
+  }
 }
 
 async function waitForLogin(attempt) {
   try {
     while (Date.now() < Date.parse(attempt.expiresAt)) {
-      await attempt.page.waitForTimeout(2500);
+      await delay(2500);
       const callback = `STK_${Date.now()}`;
       const payload = await requestJsonp(`https://login.sina.com.cn/sso/qrcode/check?entry=weibo&qrid=${encodeURIComponent(attempt.qrid)}&callback=${callback}`);
       const code = Number(payload.retcode);
       if ([50114001, 50114002].includes(code)) continue;
       if (code === 20000000 && payload.data?.alt) {
-        const session = await finishSso(attempt, payload.data.alt);
+        const session = await finishSso(payload.data.alt);
         attempt.status = 'AUTHORIZED';
         attempt.updatedAt = session.updatedAt;
         return;
@@ -104,8 +103,7 @@ async function waitForLogin(attempt) {
     attempt.status = 'FAILED';
     attempt.error = compact(error.message);
   } finally {
-    await attempt.browser.close().catch(() => {});
-    attempt.browser = null;
+    attempt.verificationImage = null;
   }
 }
 

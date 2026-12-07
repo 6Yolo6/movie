@@ -47,9 +47,9 @@ public class BaiduBackfillService {
             String currentChildStatus, String currentChildError, String lastResult, Long legacyTaskId, long revision,
             int deferredCount, List<BaiduBackfillTaskStore.DeferredItem> deferredItems) { }
 
-    public Status status() { config.reload(); return view(store.read()); }
+    public Status status() { config.refreshProperties(); return view(store.read()); }
     public Status settings(boolean enabled, int intervalMinutes, int batchLimit) {
-        config.reload(); return view(store.settings(enabled, intervalMinutes, batchLimit));
+        config.refreshProperties(); return view(store.settings(enabled, intervalMinutes, batchLimit));
     }
     public Status runOnce() { return run(true); }
     public Status deferUnknown(long taskId, long childId, long revision, Long administratorId) {
@@ -60,7 +60,7 @@ public class BaiduBackfillService {
     public void runDue() { run(false); }
 
     private Status run(boolean manual) {
-        config.reload();
+        config.refreshProperties();
         BaiduBackfillTaskStore.State state = store.claim(manual);
         if (state == null) return view(store.read());
         String runOwner = state.leaseOwner;

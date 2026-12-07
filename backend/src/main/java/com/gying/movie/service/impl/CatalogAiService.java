@@ -1,6 +1,7 @@
 package com.gying.movie.service.impl;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -13,6 +14,7 @@ import static com.gying.movie.service.impl.CatalogRecommendationEngine.*;
 /** Retrieval/recommendation owns the complete result set; the small model never truncates recall. */
 @Service
 public class CatalogAiService {
+    private static final TypeReference<List<String>> STRING_LIST_TYPE = new TypeReference<>() {};
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
     private static final class Snapshot {
@@ -20,7 +22,8 @@ public class CatalogAiService {
         private final FeatureIndex features;
         private volatile CatalogTextIndex text;
         private final long generation;
-        private Snapshot(List<Film> films) {this.films=films;this.features=new FeatureIndex(films);this.generation=System.currentTimeMillis();}
+        private final String watermark;
+        private Snapshot(List<Film> films, String watermark) {this.films=films;this.features=new FeatureIndex(films);this.generation=System.currentTimeMillis();this.watermark=watermark;}
         private List<Film> films() {return films;}
         private FeatureIndex features() {return features;}
         private synchronized CatalogTextIndex text() {
@@ -136,10 +139,27 @@ public class CatalogAiService {
     private List<Film> catalog() { return snapshot().films(); }
     private synchronized Snapshot snapshot() {
         if(System.currentTimeMillis()-refreshed<60000&&cached!=null)return cached;
-        List<Film> films=List.copyOf(jdbc.query("SELECT "+columns()+" FROM movie_metadata m WHERE m.status='ACTIVE' AND m.deleted_at IS NULL ORDER BY m.id LIMIT 50000",this::film));
+        String watermark = catalogWatermark();
+        if (cached != null && watermark != null && watermark.equals(cached.watermark)) {
+            refreshed = System.currentTimeMillis();
+            return cached;
+        }
+        List<Film> films=List.copyOf(jdbc.query("SELECT "+columnsWithJoin()+" FROM movie_metadata m "
+                + "LEFT JOIN (SELECT movie_id, COUNT(*) cnt FROM resource_link WHERE status='ACTIVE' AND audit_status=1 AND deleted_at IS NULL AND link_status='NORMAL' GROUP BY movie_id) rc ON rc.movie_id = m.id "
+                + "WHERE m.status='ACTIVE' AND m.deleted_at IS NULL ORDER BY m.id LIMIT 50000",this::film));
         // Preserve a built text index when a TTL refresh returns identical catalog data.
-        Snapshot next=cached!=null&&cached.films().equals(films)?cached:new Snapshot(films);
+        Snapshot next=cached!=null&&cached.films().equals(films)?cached:new Snapshot(films, watermark);
         cached=next;refreshed=System.currentTimeMillis();return next;
+    }
+    private String catalogWatermark() {
+        try {
+            Map<String, Object> m = jdbc.queryForMap("SELECT COUNT(*) c, COALESCE(MAX(updated_at),'1970-01-01') u FROM movie_metadata WHERE status='ACTIVE' AND deleted_at IS NULL");
+            Map<String, Object> r = jdbc.queryForMap("SELECT COUNT(*) c, COALESCE(MAX(updated_at),'1970-01-01') u FROM resource_link WHERE status='ACTIVE' AND audit_status=1 AND deleted_at IS NULL AND link_status='NORMAL'");
+            if (m == null || r == null || m.get("c") == null || r.get("c") == null) return null;
+            return m.get("c") + ":" + m.get("u") + "|" + r.get("c") + ":" + r.get("u");
+        } catch (Exception ignored) {
+            return null;
+        }
     }
     private NaturalMovieQuery.Plan parseQuery(String query) {
         try { return NaturalMovieQuery.parse(query); }
@@ -160,10 +180,13 @@ public class CatalogAiService {
     private String columns() {
         return "m.id,m.title_cn,m.title_en,m.year,m.category,m.poster_url,m.series_name,m.genres,m.directors,m.actors,m.summary,m.aliases,m.regions,m.languages,m.runtime,GREATEST(COALESCE(m.douban_score,0),COALESCE(m.imdb_score,0),COALESCE(m.tmdb_vote_average,0)) rating,COALESCE(m.tmdb_popularity,0)+COALESCE(m.popularity,0) heat,(SELECT COUNT(*) FROM resource_link r WHERE r.movie_id=m.id AND r.status='ACTIVE' AND r.audit_status=1 AND r.deleted_at IS NULL AND r.link_status='NORMAL') resources";
     }
+    private String columnsWithJoin() {
+        return "m.id,m.title_cn,m.title_en,m.year,m.category,m.poster_url,m.series_name,m.genres,m.directors,m.actors,m.summary,m.aliases,m.regions,m.languages,m.runtime,GREATEST(COALESCE(m.douban_score,0),COALESCE(m.imdb_score,0),COALESCE(m.tmdb_vote_average,0)) rating,COALESCE(m.tmdb_popularity,0)+COALESCE(m.popularity,0) heat,COALESCE(rc.cnt,0) resources";
+    }
     private Film film(java.sql.ResultSet rs,int n)throws java.sql.SQLException {
         return new Film(rs.getString("id"),rs.getString("title_cn"),rs.getString("title_en"),(Integer)rs.getObject("year"),rs.getString("category"),rs.getString("poster_url"),rs.getString("series_name"),list(rs.getString("genres")),list(rs.getString("directors")),list(rs.getString("actors")),rs.getDouble("rating"),rs.getDouble("heat"),rs.getInt("resources"),rs.getString("summary"),rs.getString("aliases"),list(rs.getString("regions")),list(rs.getString("languages")),NaturalMovieQuery.runtimeMinutes(rs.getString("runtime")));
     }
-    private List<String> list(String value) {try {return value==null?List.of():mapper.readValue(value,mapper.getTypeFactory().constructCollectionType(List.class,String.class));}catch(Exception e){return List.of();}}
+    private List<String> list(String value) {try {return value==null?List.of():mapper.readValue(value,STRING_LIST_TYPE);}catch(Exception e){return List.of();}}
     private ObjectNode view(Film f) {
         ObjectNode item=mapper.createObjectNode().put("id",f.id()).put("titleCn",f.title()).put("category",Objects.toString(f.category(),"")).put("rating",f.rating()).put("resourceCount",f.resources());
         if(f.year()!=null)item.put("year",f.year());if(f.posterUrl()!=null)item.put("posterUrl",com.gying.movie.utils.PosterUrlUtils.toPublicUrl(f.posterUrl(),posterPrefix));item.set("genres",mapper.valueToTree(f.genres()));return item;

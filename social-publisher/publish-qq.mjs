@@ -11,9 +11,11 @@ export async function publishQqPost(row, content, posterPath, {
   const contentFile = path.join(os.tmpdir(), `gying-social-${randomUUID()}.txt`);
   // Exclusive creation: concurrent publications cannot share or overwrite their content file.
   const handle = await files.open(contentFile, 'wx', 0o600);
+  let handleClosed = false;
   try {
     await handle.writeFile(content, 'utf8');
     await handle.close();
+    handleClosed = true;
     const args = ['feed', 'publish-feed', '--guild-id', String(destination.guildId),
       '--channel-id', String(destination.channelId), '--content-file', contentFile];
     if (posterPath) args.push('--image', posterPath);
@@ -24,7 +26,9 @@ export async function publishQqPost(row, content, posterPath, {
     return { externalUrl: result.data?.share_url || null, result };
   } finally {
     // Cleanup failure must not turn an acknowledged publication into a retryable failure.
-    try { await handle.close(); } catch (error) { onCleanupError(error); }
+    if (!handleClosed) {
+      try { await handle.close(); } catch (error) { onCleanupError(error); }
+    }
     try { await files.rm(contentFile, { force: true }); } catch (error) { onCleanupError(error); }
   }
 }

@@ -137,19 +137,43 @@ public class QqAutomationAdminController {
                     "SUCCEEDED", "NO_RESOURCE", "NO_METADATA", "TRAILER", "AMBIGUOUS",
                     "BLOCKED", "RATE_LIMITED", "REJECTED", "FAILED"
             }) {
-                QueryWrapper<QqBotSearchLog> query = new QueryWrapper<QqBotSearchLog>().eq("status", status);
-                if (since != null) {
-                    query.ge("created_at", since);
+                result.put(status, 0L);
+            }
+            QueryWrapper<QqBotSearchLog> query = new QueryWrapper<QqBotSearchLog>()
+                    .select("status", "COUNT(*) AS cnt")
+                    .groupBy("status");
+            if (since != null) {
+                query.ge("created_at", since);
+            }
+            for (Map<String, Object> row : qqBotSearchLogService.listMaps(query)) {
+                Object statusObj = row.get("status");
+                Object cntObj = row.get("cnt");
+                if (statusObj != null && cntObj instanceof Number number) {
+                    String key = String.valueOf(statusObj);
+                    if (result.containsKey(key)) {
+                        result.put(key, number.longValue());
+                    }
                 }
-                result.put(status, qqBotSearchLogService.count(query));
             }
         } else {
             for (String status : new String[] {"POSTED", "FAILED", "SKIPPED"}) {
-                QueryWrapper<QqChannelPostLog> query = new QueryWrapper<QqChannelPostLog>().eq("status", status);
-                if (since != null) {
-                    query.ge("created_at", since);
+                result.put(status, 0L);
+            }
+            QueryWrapper<QqChannelPostLog> query = new QueryWrapper<QqChannelPostLog>()
+                    .select("status", "COUNT(*) AS cnt")
+                    .groupBy("status");
+            if (since != null) {
+                query.ge("created_at", since);
+            }
+            for (Map<String, Object> row : qqChannelPostLogService.listMaps(query)) {
+                Object statusObj = row.get("status");
+                Object cntObj = row.get("cnt");
+                if (statusObj != null && cntObj instanceof Number number) {
+                    String key = String.valueOf(statusObj);
+                    if (result.containsKey(key)) {
+                        result.put(key, number.longValue());
+                    }
                 }
-                result.put(status, qqChannelPostLogService.count(query));
             }
         }
         return result;

@@ -3,6 +3,7 @@ package com.gying.movie.client;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gying.movie.config.ResourceHubProperties;
+import com.gying.movie.utils.BoundedTtlCache;
 import com.gying.movie.util.PrivateFileWriter;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -74,7 +75,7 @@ public class XunleiClient {
     private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper;
     private final ResourceHubProperties properties;
-    private final Map<String, CaptchaEntry> captchaCache = new ConcurrentHashMap<>();
+    private final BoundedTtlCache<String, CaptchaEntry> captchaCache = new BoundedTtlCache<>(Duration.ofSeconds(240), 256);
     private final Object authLock = new Object();
     private volatile AuthState authState;
     private volatile boolean authStateLoaded;

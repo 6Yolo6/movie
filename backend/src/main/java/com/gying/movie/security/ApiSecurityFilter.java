@@ -14,6 +14,8 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -62,7 +64,6 @@ public class ApiSecurityFilter extends OncePerRequestFilter {
                     && request.getContentType().toLowerCase(Locale.ROOT).startsWith("multipart/");
             long bodyLimit = multipart ? 9 * JSON_LIMIT : JSON_LIMIT;
             if (request.getContentLengthLong() > bodyLimit) throw new BodyTooLargeException();
-            limiter.require("api-client", client, perMinute, Duration.ofMinutes(1));
             String category = category(request);
             int limit = switch (category) {
                 case "auth" -> 10;
@@ -72,8 +73,14 @@ public class ApiSecurityFilter extends OncePerRequestFilter {
                 case "internal" -> 120;
                 default -> perMinute;
             };
-            if (!"read".equals(category)) limiter.require("api-" + category, client, limit, Duration.ofMinutes(1));
-            limiter.require("api-global", "all", globalPerMinute, Duration.ofMinutes(1));
+            Duration oneMinute = Duration.ofMinutes(1);
+            List<RedisRateLimiter.Bucket> buckets = new ArrayList<>(3);
+            buckets.add(new RedisRateLimiter.Bucket("api-client", client, perMinute, oneMinute));
+            if (!"read".equals(category)) {
+                buckets.add(new RedisRateLimiter.Bucket("api-" + category, client, limit, oneMinute));
+            }
+            buckets.add(new RedisRateLimiter.Bucket("api-global", "all", globalPerMinute, oneMinute));
+            limiter.requireAll(buckets);
             chain.doFilter(new LimitedRequest(request, bodyLimit), response);
         } catch (RedisRateLimiter.RateLimitExceededException error) {
             response.setHeader("Retry-After", Long.toString(error.retryAfterSeconds()));

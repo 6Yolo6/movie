@@ -1,11 +1,10 @@
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { Avatar, Input, Button, Form, message, Spin, Typography, Popconfirm, Select } from 'antd';
+import { App, Avatar, Input, Button, Form, Spin, Typography, Popconfirm, Select } from 'antd';
 import { useAuthStore } from '@/store/authStore';
 import { api, readApiError } from '@/lib/api';
-import { formatDistanceToNow } from 'date-fns/formatDistanceToNow';
-import { zhCN, enUS } from 'date-fns/locale';
+import { formatRelativeTime } from '@/lib/formatters';
 import { useTranslation } from 'react-i18next';
 import { DeleteOutlined, LikeFilled, LikeOutlined, MessageOutlined } from '@ant-design/icons';
 
@@ -50,6 +49,7 @@ const CommentSection: React.FC<CommentSectionProps> = ({ relateId, commentType, 
     const [form] = Form.useForm();
     const { user, token } = useAuthStore();
     const { t, i18n } = useTranslation();
+    const { message } = App.useApp();
     const [replyTo, setReplyTo] = useState<CommentItem | null>(null);
     const [selectedType, setSelectedType] = useState(commentType || 'GENERAL');
 
@@ -65,15 +65,15 @@ const CommentSection: React.FC<CommentSectionProps> = ({ relateId, commentType, 
                 setTotal(data.total);
                 setPage(p);
             } else {
-                message.error(t('failedToFetchComments'));
+                message.error(i18n.t('failedToFetchComments'));
             }
         } catch (error) {
             console.error('Error fetching comments:', error);
-            message.error(t('networkErrorFetchingComments'));
+            message.error(i18n.t('networkErrorFetchingComments'));
         } finally {
             setLoading(false);
         }
-    }, [commentType, relateId, selectedType, t]);
+    }, [commentType, i18n, message, relateId, selectedType]);
 
     useEffect(() => {
         if (relateId) {
@@ -259,7 +259,7 @@ const CommentSection: React.FC<CommentSectionProps> = ({ relateId, commentType, 
                                 </Text>
                             )}
                             <Text type="secondary" className="text-xs">
-                                {formatDistanceToNow(new Date(item.createdAt), { addSuffix: true, locale: i18n.language === 'zh' || i18n.language === 'cn' ? zhCN : enUS })}
+                                {formatRelativeTime(item.createdAt, i18n.language)}
                             </Text>
                         </div>
                         <Text className={`dark:text-gray-300 whitespace-pre-wrap block mt-1 ${isReply ? 'text-sm' : ''}`}>

@@ -1,7 +1,7 @@
 'use client';
 
-import React, { createContext, ReactNode, useContext, useEffect, useState } from 'react';
-import { ConfigProvider, theme as antdTheme } from 'antd';
+import React, { createContext, ReactNode, useContext, useEffect, useRef, useState } from 'react';
+import { App as AntdApp, ConfigProvider, theme as antdTheme } from 'antd';
 
 type Theme = 'light' | 'dark';
 
@@ -12,24 +12,41 @@ interface ThemeContextType {
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
-const getInitialTheme = (): Theme => {
-  if (typeof window === 'undefined') return 'light';
-  const savedTheme = localStorage.getItem('theme');
-  if (savedTheme === 'dark' || savedTheme === 'light') return savedTheme;
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+const readClientTheme = (): Theme => {
+  try {
+    const savedTheme = window.localStorage.getItem('theme');
+    if (savedTheme === 'dark' || savedTheme === 'light') return savedTheme;
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  } catch {
+    return 'light';
+  }
 };
 
 export const ThemeProvider = ({ children }: { children: ReactNode }) => {
-  const [theme, setTheme] = useState<Theme>(getInitialTheme);
+  const [theme, setTheme] = useState<Theme>('light');
+  const hydratedRef = useRef(false);
 
   useEffect(() => {
-    localStorage.setItem('theme', theme);
+    if (hydratedRef.current) return;
+    hydratedRef.current = true;
+    const resolved = readClientTheme();
     document.documentElement.classList.remove('light', 'dark');
-    document.documentElement.classList.add(theme);
-  }, [theme]);
+    document.documentElement.classList.add(resolved);
+    if (resolved !== 'light') {
+      queueMicrotask(() => setTheme(resolved));
+    }
+  }, []);
 
   const toggleTheme = () => {
-    setTheme(prevTheme => prevTheme === 'light' ? 'dark' : 'light');
+    setTheme((prevTheme) => {
+      const nextTheme: Theme = prevTheme === 'light' ? 'dark' : 'light';
+      try {
+        window.localStorage.setItem('theme', nextTheme);
+      } catch { /* storage unavailable */ }
+      document.documentElement.classList.remove('light', 'dark');
+      document.documentElement.classList.add(nextTheme);
+      return nextTheme;
+    });
   };
 
   return (
@@ -43,7 +60,9 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
           },
         }}
       >
-        {children}
+        <AntdApp className="flex min-h-screen flex-col">
+          {children}
+        </AntdApp>
       </ConfigProvider>
     </ThemeContext.Provider>
   );

@@ -55,10 +55,10 @@ type WorkflowJob = {
 };
 
 export default function AdminMoviesPage() {
-    const { user, token } = useAuthStore();
+    const { token } = useAuthStore();
     const router = useRouter();
     const { message } = App.useApp();
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const [movies, setMovies] = useState<MovieMetadata[]>([]);
     const [loading, setLoading] = useState(true);
     const [page, setPage] = useState(1);
@@ -87,28 +87,22 @@ export default function AdminMoviesPage() {
                 headers: { Authorization: `Bearer ${token}` },
             });
             if (!res.ok) {
-                message.error(await readApiError(res, t('moviesLoadFailed')));
+                message.error(await readApiError(res, i18n.t('moviesLoadFailed')));
                 return;
             }
             const data = await res.json();
             setMovies(data.records || []);
             setTotal(data.total || 0);
         } catch {
-            message.error(t('networkError'));
+            message.error(i18n.t('networkError'));
         } finally {
             setLoading(false);
         }
-    }, [includeDeleted, keyword, message, page, t, token]);
+    }, [i18n, includeDeleted, keyword, message, page, token]);
 
     useEffect(() => {
-        if (!user) return;
-        if (user.role !== 'ADMIN') {
-            message.error(t('adminAccessRequired'));
-            router.push('/');
-            return;
-        }
         fetchMovies();
-    }, [fetchMovies, message, router, t, user]);
+    }, [fetchMovies]);
 
     const runGyingJob = async (key: string, path: string, body?: unknown) => {
         if (!token) return;

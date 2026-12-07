@@ -2,6 +2,7 @@ package com.gying.movie.service.impl;
 
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.*;
+import com.gying.movie.utils.IcuPool;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import java.text.Normalizer;
@@ -21,10 +22,11 @@ public class CatalogResearchService {
         final List<Film> films;
         final Map<String,ObjectNode> byId;
         final Map<String,Film> filmById;
+        final String watermark;
         private volatile CatalogTextIndex lexical;
         private volatile PeopleDictionary actors,directors;
-        Dataset(List<ObjectNode> docs,List<Film> films,Map<String,ObjectNode> byId,Map<String,Film> filmById){
-            this.docs=docs;this.films=films;this.byId=byId;this.filmById=filmById;
+        Dataset(List<ObjectNode> docs,List<Film> films,Map<String,ObjectNode> byId,Map<String,Film> filmById,String watermark){
+            this.docs=docs;this.films=films;this.byId=byId;this.filmById=filmById;this.watermark=watermark;
         }
         synchronized CatalogTextIndex lexical(){
             if(lexical==null)lexical=new CatalogTextIndex(films);
@@ -64,8 +66,7 @@ public class CatalogResearchService {
         }
     }
     public CatalogResearchService(JdbcTemplate jdbc,ObjectMapper mapper){this.jdbc=jdbc;this.mapper=mapper;}
-    private static final ThreadLocal<com.ibm.icu.text.Transliterator> SIMPLIFY=ThreadLocal.withInitial(()->com.ibm.icu.text.Transliterator.getInstance("Traditional-Simplified"));
-    public static String key(String text){return SIMPLIFY.get().transliterate(Normalizer.normalize(Objects.toString(text,""),Normalizer.Form.NFKC).toLowerCase(Locale.ROOT).replaceAll("[\\p{P}\\s]",""));}
+    public static String key(String text){return IcuPool.toSimplified(Normalizer.normalize(Objects.toString(text,""),Normalizer.Form.NFKC).toLowerCase(Locale.ROOT).replaceAll("[\\p{P}\\s]",""));}
     private static final Map<String,String> REGION_EQUIVALENTS=new HashMap<>(),LANGUAGE_EQUIVALENTS=new HashMap<>();
     private static void alias(Map<String,String> map,String code,String... names){map.put(key(code),code);for(String name:names)map.put(key(name),code);}
     static{
@@ -91,7 +92,12 @@ public class CatalogResearchService {
     private static Set<String> canonicalGenres(Collection<String> values){Set<String> out=new HashSet<>();for(String value:values)out.add(canonicalGenre(value));return out;}
     private synchronized Dataset dataset(){
         if(cached!=null&&System.currentTimeMillis()-refreshed<60000)return cached;
-        List<ObjectNode> docs=jdbc.query("SELECT m.id,m.title_cn,m.title_en,m.year,m.category,m.tmdb_type,m.season,m.series_name,m.genres,m.directors,m.actors,m.summary,m.aliases,m.regions,m.languages,m.runtime,m.douban_score,m.imdb_score,m.tmdb_vote_average,COALESCE(m.tmdb_popularity,0)+COALESCE(m.popularity,0) heat,(SELECT COUNT(*) FROM resource_link r WHERE r.movie_id=m.id AND r.status='ACTIVE' AND r.audit_status=1 AND r.deleted_at IS NULL AND r.link_status='NORMAL') resources FROM movie_metadata m WHERE m.status='ACTIVE' AND m.deleted_at IS NULL ORDER BY m.id LIMIT 50000",(rs,n)->{
+        String watermark = catalogWatermark();
+        if (cached != null && watermark != null && watermark.equals(cached.watermark)) {
+            refreshed = System.currentTimeMillis();
+            return cached;
+        }
+        List<ObjectNode> docs=jdbc.query("SELECT m.id,m.title_cn,m.title_en,m.year,m.category,m.tmdb_type,m.season,m.series_name,m.genres,m.directors,m.actors,m.summary,m.aliases,m.regions,m.languages,m.runtime,m.douban_score,m.imdb_score,m.tmdb_vote_average,COALESCE(m.tmdb_popularity,0)+COALESCE(m.popularity,0) heat,COALESCE(rc.cnt,0) resources FROM movie_metadata m LEFT JOIN (SELECT movie_id, COUNT(*) cnt FROM resource_link WHERE status='ACTIVE' AND audit_status=1 AND deleted_at IS NULL AND link_status='NORMAL' GROUP BY movie_id) rc ON rc.movie_id=m.id WHERE m.status='ACTIVE' AND m.deleted_at IS NULL ORDER BY m.id LIMIT 50000",(rs,n)->{
             ObjectNode d=mapper.createObjectNode();for(String k:List.of("id","title_cn","title_en","category","tmdb_type","series_name","summary","aliases")){
                 String value=rs.getString(k);if(value!=null)d.put(switch(k){case "title_cn"->"titleCn";case "title_en"->"titleEn";case "series_name"->"seriesName";case "tmdb_type"->"tmdbType";default->k;},value);
             }
@@ -109,7 +115,17 @@ public class CatalogResearchService {
         List<Film> films=new ArrayList<>();Map<String,ObjectNode> byId=new HashMap<>();for(ObjectNode d:docs){
             films.add(new Film(d.path("id").asText(),d.path("titleCn").asText(),d.path("titleEn").asText(),d.has("year")?d.path("year").asInt():null,d.path("category").asText(),null,d.path("seriesName").asText(),strings(d,"genres"),strings(d,"directors"),strings(d,"actors"),rating(d,"any"),d.path("popularity").asDouble(),d.path("resourceCount").asInt(),d.path("summary").asText(),d.path("aliases").asText(),strings(d,"regions"),strings(d,"languages"),d.has("runtimeMinutes")?d.path("runtimeMinutes").asInt():null));byId.put(d.path("id").asText(),d);
         }
-        cached=new Dataset(List.copyOf(docs),List.copyOf(films),Map.copyOf(byId),films.stream().collect(java.util.stream.Collectors.toUnmodifiableMap(Film::id,f->f)));refreshed=System.currentTimeMillis();return cached;
+        cached=new Dataset(List.copyOf(docs),List.copyOf(films),Map.copyOf(byId),films.stream().collect(java.util.stream.Collectors.toUnmodifiableMap(Film::id,f->f)),watermark);refreshed=System.currentTimeMillis();return cached;
+    }
+    private String catalogWatermark() {
+        try {
+            Map<String, Object> m = jdbc.queryForMap("SELECT COUNT(*) c, COALESCE(MAX(updated_at),'1970-01-01') u FROM movie_metadata WHERE status='ACTIVE' AND deleted_at IS NULL");
+            Map<String, Object> r = jdbc.queryForMap("SELECT COUNT(*) c, COALESCE(MAX(updated_at),'1970-01-01') u FROM resource_link WHERE status='ACTIVE' AND audit_status=1 AND deleted_at IS NULL AND link_status='NORMAL'");
+            if (m == null || r == null || m.get("c") == null || r.get("c") == null) return null;
+            return m.get("c") + ":" + m.get("u") + "|" + r.get("c") + ":" + r.get("u");
+        } catch (Exception ignored) {
+            return null;
+        }
     }
     public static String fingerprint(String text){try{return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)));}catch(Exception e){throw new IllegalStateException(e);}}
     public ObjectNode documents(int page,int size){Dataset data=dataset();int n=Math.max(1,Math.min(200,size)),start=Math.max(0,page-1)*n;var result=mapper.createObjectNode().put("total",data.docs.size()).put("truncated",data.docs.size()==50000).put("queriedAt",Instant.now().toString());var items=result.putArray("documents");for(int i=start;i<Math.min(start+n,data.docs.size());i++)items.add(data.docs.get(i).deepCopy());return result;}

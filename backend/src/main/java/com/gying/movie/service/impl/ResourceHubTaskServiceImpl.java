@@ -45,7 +45,20 @@ public class ResourceHubTaskServiceImpl extends ServiceImpl<ResourceHubTaskMappe
     public Map<String, Long> countByStatus() {
         Map<String, Long> result = new LinkedHashMap<>();
         for (String status : KNOWN_STATUSES) {
-            result.put(status, count(new QueryWrapper<ResourceHubTask>().eq("status", status)));
+            result.put(status, 0L);
+        }
+        QueryWrapper<ResourceHubTask> query = new QueryWrapper<ResourceHubTask>()
+                .select("status", "COUNT(*) AS cnt")
+                .groupBy("status");
+        for (Map<String, Object> row : listMaps(query)) {
+            Object statusObj = row.get("status");
+            Object cntObj = row.get("cnt");
+            if (statusObj != null && cntObj instanceof Number number) {
+                String key = String.valueOf(statusObj);
+                if (result.containsKey(key)) {
+                    result.put(key, number.longValue());
+                }
+            }
         }
         return result;
     }

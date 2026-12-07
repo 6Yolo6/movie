@@ -112,7 +112,7 @@ public class ResourceHubWorkerServiceImpl implements IResourceHubWorkerService {
 
     @Override
     public ResourceHubWorkerResult runOnce(boolean force) {
-        resourceHubConfigService.reload();
+        resourceHubConfigService.refreshProperties();
         ResourceHubWorkerResult result = baseResult(force);
         if (!resourceHubProperties.isEnabled()) {
             return skip(result, "Resource Hub is disabled");
@@ -208,7 +208,7 @@ public class ResourceHubWorkerServiceImpl implements IResourceHubWorkerService {
         if (!force) {
             return skippedRetry(new LinkedHashMap<>(), "Automatic legacy transfers disabled; use weekly charts");
         }
-        resourceHubConfigService.reload();
+        resourceHubConfigService.refreshProperties();
         ResourceHubProperties.Worker worker = resourceHubProperties.getWorker();
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("enabled", resourceHubProperties.isEnabled() && (force || worker.isEnabled()));

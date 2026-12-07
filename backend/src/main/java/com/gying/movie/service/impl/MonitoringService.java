@@ -1,14 +1,21 @@
 package com.gying.movie.service.impl;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import com.gying.movie.security.ClientIpResolver;
+import com.gying.movie.utils.BoundedTtlCache;
 import java.net.URI;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,23 +28,87 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public class MonitoringService {
     private static final Logger log = LoggerFactory.getLogger(MonitoringService.class);
+    private static final String ACCESS_SQL = "INSERT INTO site_access_log(request_path,method,status_code,visitor_hash,user_agent_hash,referer,duration_ms,event_type,client_ip,user_agent) VALUES (?,?,?,?,?,?,?,?,?,?)";
+    private static final String SEARCH_SQL = "INSERT INTO site_search_log(keyword,visitor_hash,source,result_count) VALUES (?,?,'WEB',?)";
+    private static final String RESOURCE_OP_SQL = "INSERT INTO resource_operation_log(visitor_hash,movie_id,resource_link_id,operation_type,provider,status,error_message) VALUES (?,?,?,?,?,?,?)";
+    private static final int BATCH_CAPACITY = 2048;
+    private static final int BATCH_DRAIN_LIMIT = 256;
     private final JdbcTemplate jdbc;
     private final StringRedisTemplate redis;
+    private final BoundedTtlCache<String, List<Map<String, Object>>> hotKeywordsCache = new BoundedTtlCache<>(Duration.ofSeconds(60), 64);
+    private final ArrayBlockingQueue<Object[]> accessQueue = new ArrayBlockingQueue<>(BATCH_CAPACITY);
+    private final ArrayBlockingQueue<Object[]> searchQueue = new ArrayBlockingQueue<>(BATCH_CAPACITY);
+    private final ArrayBlockingQueue<Object[]> resourceOpQueue = new ArrayBlockingQueue<>(BATCH_CAPACITY);
+    private volatile boolean asyncBatching;
+    private ScheduledExecutorService flusher;
     public MonitoringService(JdbcTemplate jdbc, StringRedisTemplate redis) { this.jdbc=jdbc; this.redis=redis; }
 
+    @PostConstruct
+    public void startAsyncFlush() {
+        asyncBatching = true;
+        flusher = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "gying-telemetry-flush");
+            thread.setDaemon(true);
+            return thread;
+        });
+        flusher.scheduleWithFixedDelay(this::flushAll, 1500, 1500, TimeUnit.MILLISECONDS);
+    }
+
+    @PreDestroy
+    public void stopAsyncFlush() {
+        asyncBatching = false;
+        if (flusher != null) {
+            flusher.shutdown();
+            try {
+                flusher.awaitTermination(3, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        flushAll();
+    }
+
+    private void flushAll() {
+        flushQueue(accessQueue, ACCESS_SQL, "access batch");
+        flushQueue(searchQueue, SEARCH_SQL, "search batch");
+        flushQueue(resourceOpQueue, RESOURCE_OP_SQL, "resource operation batch");
+    }
+
+    private void flushQueue(ArrayBlockingQueue<Object[]> queue, String sql, String label) {
+        if (queue.isEmpty()) return;
+        List<Object[]> batch = new ArrayList<>(Math.min(queue.size(), BATCH_DRAIN_LIMIT));
+        while (!queue.isEmpty()) {
+            batch.clear();
+            queue.drainTo(batch, BATCH_DRAIN_LIMIT);
+            if (batch.isEmpty()) break;
+            recordBestEffort(label, () -> jdbc.batchUpdate(sql, batch));
+        }
+    }
+
     public void access(String path,String method,int status,long duration,HttpServletRequest request,String eventType) {
-        try { jdbc.update("INSERT INTO site_access_log(request_path,method,status_code,visitor_hash,user_agent_hash,referer,duration_ms,event_type,client_ip,user_agent) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                safePath(path),cut(method,10),status,visitorHash(request),RegistrationService.sha256(header(request,"User-Agent")),safePath(header(request,"Referer")),duration,eventType,
-                clientIp(request),rawUserAgent(request)); }
+        Object[] row = new Object[] {
+                safePath(path), cut(method, 10), status, visitorHash(request),
+                RegistrationService.sha256(header(request, "User-Agent")), safePath(header(request, "Referer")),
+                duration, eventType, clientIp(request), rawUserAgent(request)
+        };
+        if (asyncBatching) {
+            accessQueue.offer(row);
+            return;
+        }
+        try { jdbc.update(ACCESS_SQL, row); }
         catch(Exception ignored) { }
     }
     public void search(String keyword,long resultCount,HttpServletRequest request) {
         String normalized = normalizeKeyword(keyword);
         if (normalized == null) return;
+        long boundedCount = Math.max(0, Math.min(Integer.MAX_VALUE, resultCount));
+        Object[] row = new Object[] { normalized, visitorHash(request), boundedCount };
         // Neither telemetry store is a prerequisite for returning the movie query.
-        recordBestEffort("search database", () -> jdbc.update(
-                "INSERT INTO site_search_log(keyword,visitor_hash,source,result_count) VALUES (?,?,'WEB',?)",
-                normalized, visitorHash(request), Math.max(0, Math.min(Integer.MAX_VALUE, resultCount))));
+        if (asyncBatching) {
+            searchQueue.offer(row);
+        } else {
+            recordBestEffort("search database", () -> jdbc.update(SEARCH_SQL, normalized, row[1], boundedCount));
+        }
         recordBestEffort("search cache", () -> {
             String key = "hot:search:" + LocalDate.now();
             redis.opsForZSet().incrementScore(key, normalized, 1D);
@@ -45,9 +116,14 @@ public class MonitoringService {
         });
     }
     public void resourceOperation(String movieId,Long resourceId,String type,String provider,String status,String error,HttpServletRequest request) {
-        recordBestEffort("resource operation database", () -> jdbc.update(
-                "INSERT INTO resource_operation_log(visitor_hash,movie_id,resource_link_id,operation_type,provider,status,error_message) VALUES (?,?,?,?,?,?,?)",
-                visitorHash(request), cut(movieId,64), resourceId, cut(type,30), cut(provider,50), cut(status,30), cut(error,500)));
+        Object[] row = new Object[] {
+                visitorHash(request), cut(movieId, 64), resourceId, cut(type, 30), cut(provider, 50), cut(status, 30), cut(error, 500)
+        };
+        if (asyncBatching) {
+            resourceOpQueue.offer(row);
+            return;
+        }
+        recordBestEffort("resource operation database", () -> jdbc.update(RESOURCE_OP_SQL, row));
     }
 
     private void recordBestEffort(String destination, Runnable action) {
@@ -114,6 +190,11 @@ public class MonitoringService {
     public List<Map<String,Object>> hotKeywords(int days,int limit) {
         int safeDays=Math.min(Math.max(days,1),30);
         int safeLimit=Math.min(Math.max(limit,1),20);
+        String cacheKey = safeDays + ":" + safeLimit;
+        if (asyncBatching) {
+            List<Map<String, Object>> cached = hotKeywordsCache.get(cacheKey);
+            if (cached != null) return cached;
+        }
         Map<String,Double> merged=new LinkedHashMap<>();
         try {
             LocalDate today=LocalDate.now();
@@ -140,12 +221,16 @@ public class MonitoringService {
                     });
             } catch(Exception ignored) { }
         }
-        return merged.entrySet().stream()
+        List<Map<String, Object>> result = merged.entrySet().stream()
                 .filter(entry->!entry.getKey().isEmpty())
                 .sorted((left,right)->Double.compare(right.getValue(),left.getValue()))
                 .limit(safeLimit)
                 .map(entry->Map.<String,Object>of("keyword",entry.getKey(),"count",entry.getValue().longValue()))
                 .toList();
+        if (asyncBatching) {
+            hotKeywordsCache.put(cacheKey, result);
+        }
+        return result;
     }
     public Map<String,Object> logs(String q,int page,int size) {
         String term=q==null?"":q.trim(); int limit=Math.min(Math.max(size,1),100),offset=(Math.max(page,1)-1)*limit; String like="%"+term+"%";

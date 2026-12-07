@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { App, Button, Card, Form, Input, Modal, Select, Space, Table, Tag, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore } from '@/store/authStore';
 import { api, readApiError } from '@/lib/api';
@@ -30,9 +29,8 @@ interface User {
 
 export default function UserManagementPage() {
     const { user, token } = useAuthStore();
-    const router = useRouter();
     const { message } = App.useApp();
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const [loading, setLoading] = useState(true);
     const mounted = useSyncExternalStore(subscribeHydration, clientHydration, serverHydration);
     const [createOpen, setCreateOpen] = useState(false);
@@ -76,26 +74,18 @@ export default function UserManagementPage() {
                 setUsers(data.records);
                 setTotal(data.total);
             } else {
-                message.error(t('usersLoadFailed'));
+                message.error(i18n.t('usersLoadFailed'));
             }
         } catch {
-            message.error(t('networkError'));
+            message.error(i18n.t('networkError'));
         } finally {
             setLoading(false);
         }
-    }, [enabledFilter, keyword, message, page, roleFilter, t, token]);
+    }, [enabledFilter, i18n, keyword, message, page, roleFilter, token]);
 
     useEffect(() => {
-        const timer = setTimeout(() => {
-            if (!user || user.role !== 'ADMIN') {
-                message.error(t('adminAccessRequired'));
-                router.push('/');
-                return;
-            }
-            fetchUsers();
-        }, 100);
-        return () => clearTimeout(timer);
-    }, [fetchUsers, message, router, t, user]);
+        fetchUsers();
+    }, [fetchUsers]);
 
     const handleRoleChange = async (userId: number, newRole: string) => {
         setUpdating(userId);

@@ -6,6 +6,7 @@ import { MailOutlined, SafetyCertificateOutlined, SmileOutlined } from '@ant-des
 import { useAuthStore } from '@/store/authStore';
 import { useRouter } from 'next/navigation';
 import { api, readApiError } from '@/lib/api';
+import { formatDateTime } from '@/lib/formatters';
 import { useTranslation } from 'react-i18next';
 
 interface NicknameValues { nickname: string }
@@ -14,12 +15,6 @@ interface ResetPasswordValues { password: string; confirm: string; emailCode?: s
 
 function isFormValidationError(error: unknown): boolean {
     return !!error && typeof error === 'object' && 'errorFields' in error;
-}
-
-function formatDateTime(value?: string | null): string {
-    if (!value) return '';
-    const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
 export default function ProfilePage() {

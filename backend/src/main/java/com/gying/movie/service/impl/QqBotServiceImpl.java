@@ -49,6 +49,7 @@ import java.time.format.DateTimeParseException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -325,7 +326,7 @@ public class QqBotServiceImpl implements IQqBotService {
 
     private static class SearchTiming {
         final long started = System.nanoTime();
-        final Map<String, Long> stages = new LinkedHashMap<>();
+        final Map<String, Long> stages = Collections.synchronizedMap(new LinkedHashMap<>());
         String status = "ERROR";
     }
 
@@ -1235,6 +1236,19 @@ public class QqBotServiceImpl implements IQqBotService {
                         movie.getTmdbId() == null ? movie.getId() : String.valueOf(movie.getTmdbId()),
                         movie.getId()))
                 .toList();
+        SearchTiming callerTiming = searchTiming.get();
+        java.util.concurrent.CompletableFuture<List<MovieSearchCandidate>> tmdbFuture =
+                java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                    long started = System.nanoTime();
+                    try {
+                        return tmdbMetadataSyncService.searchCandidatesByKeyword(keyword, MAX_CANDIDATE_SUGGESTIONS);
+                    } finally {
+                        if (callerTiming != null) {
+                            callerTiming.stages.merge("tmdb_candidates",
+                                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), Long::sum);
+                        }
+                    }
+                });
         List<MovieSearchCandidate> gying;
         try {
             gying = timedSearchStage("gying_candidates", () -> gyingSourceWorkflowService.suggestCandidates(keyword, MAX_CANDIDATE_SUGGESTIONS));
@@ -1244,7 +1258,7 @@ public class QqBotServiceImpl implements IQqBotService {
         }
         List<MovieSearchCandidate> tmdb;
         try {
-            tmdb = timedSearchStage("tmdb_candidates", () -> tmdbMetadataSyncService.searchCandidatesByKeyword(keyword, MAX_CANDIDATE_SUGGESTIONS));
+            tmdb = tmdbFuture.join();
             tmdb.forEach(candidate -> {
                 if (!hasText(candidate.getSource())) {
                     candidate.setSource("TMDB");

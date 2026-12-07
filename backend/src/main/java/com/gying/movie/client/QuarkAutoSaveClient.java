@@ -15,7 +15,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.text.Normalizer;
-import com.ibm.icu.text.Transliterator;
+import com.gying.movie.utils.IcuPool;
 import org.springframework.beans.factory.annotation.Autowired;
 import java.util.regex.Pattern;
 import org.springframework.boot.web.client.RestTemplateBuilder;
@@ -47,8 +47,6 @@ public class QuarkAutoSaveClient {
     private final ObjectMapper objectMapper;
     private final ResourceHubProperties properties;
     private final QuarkMovieDirectoryAiClient directoryAi;
-    private static final ThreadLocal<Transliterator> DIRECTORY_PINYIN = ThreadLocal.withInitial(
-            () -> Transliterator.getInstance("Han-Latin; NFD; [:Nonspacing Mark:] Remove; NFC"));
 
     public QuarkAutoSaveClient(RestTemplateBuilder restTemplateBuilder, ObjectMapper objectMapper,
             ResourceHubProperties properties) {
@@ -512,7 +510,7 @@ public class QuarkAutoSaveClient {
                 int cp = chars[end];
                 if (Character.UnicodeScript.of(cp) != Character.UnicodeScript.HAN) break;
                 String literal = new String(Character.toChars(cp));
-                String pinyin = normalizeDirectoryTitle(DIRECTORY_PINYIN.get().transliterate(literal));
+                String pinyin = normalizeDirectoryTitle(IcuPool.toPinyin(literal));
                 Set<Integer> next = new HashSet<>();
                 for (int position : positions) {
                     if (core.startsWith(literal, position)) next.add(position + literal.length());

@@ -20,8 +20,8 @@ server:
     max-swallow-size: 1MB
     connection-timeout: 10s
     threads:
-      max: 80
-      min-spare: 8
+      max: 48
+      min-spare: 4
     max-connections: 512
     accept-count: 64
   port: 8880
@@ -46,13 +46,13 @@ spring:
     timeout-per-shutdown-phase: 30s
 
   datasource:
-    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:gying}?useSSL=true&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=false&useUnicode=true&characterEncoding=UTF-8
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:gying}?useSSL=true&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=false&useUnicode=true&characterEncoding=UTF-8&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048&useServerPrepStmts=true&rewriteBatchedStatements=true
     username: ${DB_USER}
     password: ${DB_PASSWORD}
     driver-class-name: com.mysql.cj.jdbc.Driver
     hikari:
-      maximum-pool-size: 20
-      minimum-idle: 5
+      maximum-pool-size: 12
+      minimum-idle: 2
       idle-timeout: 300000
       connection-timeout: 30000
       max-lifetime: 1800000

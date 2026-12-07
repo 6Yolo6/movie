@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Alert, Button, Spin, Empty, Segmented } from 'antd';
 import { FireOutlined, HeartFilled } from '@ant-design/icons';
 import { api, readApiError } from '@/lib/api';
@@ -16,10 +16,12 @@ export default function HotPage() {
     const [period, setPeriod] = useState<Period>('all');
     const [refresh, setRefresh] = useState(0);
     const { t } = useTranslation();
+    const tRef = useRef(t);
+    useEffect(() => { tRef.current = t; }, [t]);
     const query = mode === 'tmdb'
         ? '/api/favorites/tmdb-hot?limit=30'
         : '/api/favorites/hot?period=' + period + '&limit=30';
-    const request = useMemo(() => ({ query, refresh, t }), [query, refresh, t]);
+    const request = useMemo(() => ({ query, refresh }), [query, refresh]);
     const [snapshot, setSnapshot] = useState<{
         request: typeof request | null;
         items: HotItem[];
@@ -41,13 +43,13 @@ export default function HotPage() {
             try {
                 const response = await api(request.query, { signal: controller.signal });
                 if (!response.ok) {
-                    fail(await readApiError(response, request.t('hotLoadFailed')));
+                    fail(await readApiError(response, tRef.current('hotLoadFailed')));
                     return;
                 }
                 const items: HotItem[] = await response.json();
                 if (active) setSnapshot({ request, items, error: null });
             } catch {
-                fail(request.t('networkError'));
+                fail(tRef.current('networkError'));
             }
         })();
         // Guard even when a transport ignores abort or JSON parsing finishes late.

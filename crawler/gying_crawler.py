@@ -1,4 +1,5 @@
 import requests
+from requests.adapters import HTTPAdapter
 import re
 import hashlib
 import base64
@@ -9,8 +10,10 @@ import os
 import argparse
 import html as html_lib
 import threading
+import queue
 import signal
 import pymysql
+from contextlib import contextmanager
 from minio import Minio
 from io import BytesIO
 from http.cookies import SimpleCookie
@@ -48,7 +51,16 @@ SESSION_HEADERS = {k: v for k, v in HEADERS.items() if k.lower() != "cookie"}
 POW_MIN_SECONDS = 3
 _SITE_SESSION = None
 _SITE_SESSION_LOCK = threading.RLock()
+_RATE_LIMIT_LOCK = threading.Lock()
 _SITE_LAST_REQUEST_AT = 0.0
+_SITE_POW_EPOCH = 0
+_SITE_LOGIN_EPOCH = 0
+_SITE_SESSION_WARMED = False
+_MINIO_CLIENT = None
+_MINIO_LOCK = threading.Lock()
+_BUCKET_READY = False
+_IMAGE_SESSION = None
+_IMAGE_SESSION_LOCK = threading.Lock()
 _ACCOUNT_SOURCE = "ENV"
 _ACCOUNT_UPDATED_AT = None
 API_TOKEN = os.getenv("GYING_SOURCE_API_TOKEN", "")
@@ -57,43 +69,174 @@ API_PORT = int(os.getenv("GYING_SOURCE_API_PORT", "8091"))
 IMAGE_CONNECT_TIMEOUT = float(os.getenv("GYING_IMAGE_CONNECT_TIMEOUT", "5"))
 IMAGE_READ_TIMEOUT = float(os.getenv("GYING_IMAGE_READ_TIMEOUT", "30"))
 IMAGE_MAX_ATTEMPTS = max(int(os.getenv("GYING_IMAGE_MAX_ATTEMPTS", "3")), 1)
+IMAGE_MAX_BYTES = 10 * 1024 * 1024
 IMAGE_EXTENSIONS = ("avif", "webp", "jpg", "png")
 SITE_REQUEST_INTERVAL_SECONDS = max(float(os.getenv("GYING_REQUEST_INTERVAL_MS", "1000")) / 1000.0, 0.0)
 IMAGE_SIZES = tuple(value.strip() for value in os.getenv("GYING_IMAGE_SIZES", "384,256").split(",")
                     if value.strip().isdigit())
+DB_POOL_MAX_CONNECTIONS = 6
+
+_JSON_DECODER = json.JSONDecoder()
+_RE_CN_SEASON = re.compile(r'^(.*?)\s*第([0-9一二三四五六七八九十]+)季')
+_RE_EN_SEASON = re.compile(r'^(.*?)\s+(?:Season\s*|S)(\d{1,2})(?=\s|$|[:：])', re.I)
+_RE_FINAL_SEASON = re.compile(r'^(.*?)\s*(?:最终季|最終季|The\s+Final\s+Season|Final\s+Season)', re.I)
+_RE_PART_SUFFIX = re.compile(r'(?i)(?<![a-z])part\s*\.?\s*\d+')
+_RE_INSTALLMENT = re.compile(r'^(.*?[^\d\s])\s*(\d{1,2})(?:\s*[:：]\s*.+)?$')
+_RE_SHARE_PWD = re.compile(r"[?&]pwd=([^&#]+)")
+_RE_SHARE_HASH = re.compile(r"#([A-Za-z0-9]{4})$")
+_RE_BT_DETAIL_ID = re.compile(r"/(?:bt|torrent)/([A-Za-z0-9]+)(?:[/?#]|$)", re.IGNORECASE)
+_RE_TORRENT_URL = re.compile(r"\.torrent(?:[?#]|$)", re.IGNORECASE)
+_RE_HTML_MAGNET = re.compile(r"magnet:\?[^\s\"'<>]+", re.IGNORECASE)
+_RE_HTML_TORRENT = re.compile(r"(?:https?://|/)[^\s\"'<>]+\.torrent(?:\?[^\s\"'<>]+)?", re.IGNORECASE)
+_RE_ALNUM_ID = re.compile(r"[A-Za-z0-9]+")
+_RE_HEX40 = re.compile(r"[0-9a-fA-F]{40}")
+_RE_HEX40_LOWER = re.compile(r"[0-9a-f]{40}")
+_RE_BT_TICKET = re.compile(r"[A-Za-z0-9_-]{1,256}")
+_RE_NO_CN_SUB = re.compile(r"(?i)无中文字幕|无中字|无字幕|不含中文字幕|不带中文字幕|没有字幕|未附字幕|no[ ._-]*(?:chinese[ ._-]*)?subtitles?")
+_RE_CN_SUB = re.compile(r"(?i)中文字幕|中字|简中|繁中|简繁|中英.{0,8}字幕|中英双字|简体中文.{0,4}字幕|繁体中文.{0,4}字幕|(?<![a-z])(?:chs|cht)(?![a-z])|chinese[ ._-]*subtitles?")
+_RE_QUALITY_4K = re.compile(r"(?i)(?<![a-z0-9])(?:4k|2160p?)(?![a-z0-9])")
+_RE_QUALITY_1080P = re.compile(r"(?i)(?<![a-z0-9])1080p?(?![a-z0-9])")
+_RE_BENCODE_INT = re.compile(rb'-?(0|[1-9][0-9]{0,18})')
+_RE_BENCODE_LEN = re.compile(rb'0|[1-9][0-9]{0,8}')
+_RE_PEOPLE_SPLIT = re.compile(r"\s*(?:/|,|，|;|；)\s*")
+_RE_SERIES_NORM = re.compile(r"[\s\W_]+")
+_RE_ROUTE_RESOURCES = re.compile(r"/resources/(mv|tv|ac)/([A-Za-z0-9]+)")
+_RE_ROUTE_TORRENT_FILE = re.compile(r"/torrent-file/(mv|tv|ac)/([A-Za-z0-9]+)/([A-Za-z0-9]+)")
+_RE_ROUTE_BT = re.compile(r"/bt/([A-Za-z0-9]+)")
+_RE_ROUTE_MOVIE = re.compile(r"/movie/(mv|tv|ac)/([A-Za-z0-9]+)")
 
 # ================= Services =================
 
 def get_db_connection():
     return pymysql.connect(host=DB_HOST, port=DB_PORT, user=DB_USER, password=DB_PASS, database=DB_NAME, connect_timeout=5, read_timeout=30, write_timeout=30, cursorclass=pymysql.cursors.DictCursor)
 
-def get_minio_client():
-    return Minio(MINIO_ENDPOINT, access_key=MINIO_ACCESS_KEY, secret_key=MINIO_SECRET_KEY, secure=False)
 
-def upload_image_to_minio(url, movie_id):
-    """Downloads image and uploads to MinIO. Returns the object name or URL."""
-    if not url: return None
-    try:
-        # Special logic for gying specific image pattern if needed, or just download
-        # User mentioned: https://s.tutu.pm/img/mv/31z0/384.avif
-        # But url provided in _obj.d might be different?
-        # Actually _obj.d doesn't seem to have the full image URL.
-        # https://s.tutu.pm/img/mv/{id}/384.avif"
-        
-        # We construct the URL if it's not present, or if we know the pattern.
-        # Let's assume the pattern based on user input:
-        if "http" not in url:
-             # Fallback to the pattern user discovered
-             # Need to know the category (mv, tv etc). Assuming 'mv' for now based on context or we pass it
-             pass 
-             
-        # Use a constructing logic
-        # Default gying pattern: https://s.tutu.pm/img/{type}/{id}/384.avif
-        # We need to pass type_code (mv/tv)
-        return None # Placeholder, logic in main loop
-    except Exception as e:
-        print(f"Image upload failed: {e}")
-        return None
+class DbConnectionPool:
+    def __init__(self, max_connections=DB_POOL_MAX_CONNECTIONS, acquire_timeout=30):
+        self._pool = queue.Queue(maxsize=max_connections)
+        self._slots = threading.BoundedSemaphore(max_connections)
+        self._acquire_timeout = acquire_timeout
+        self._lock = threading.Lock()
+        self._generation = 0
+
+    @staticmethod
+    def _safe_close(conn):
+        if conn is None:
+            return
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    def acquire(self):
+        if not self._slots.acquire(timeout=self._acquire_timeout):
+            raise RuntimeError("Database connection pool exhausted")
+        try:
+            with self._lock:
+                generation = self._generation
+            while True:
+                try:
+                    conn = self._pool.get_nowait()
+                except queue.Empty:
+                    return get_db_connection(), generation
+                try:
+                    conn.ping(reconnect=True)
+                    return conn, generation
+                except Exception:
+                    self._safe_close(conn)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def release(self, conn, generation, discard=False):
+        try:
+            if conn is None:
+                return
+            with self._lock:
+                current_generation = self._generation
+            if discard or generation != current_generation or not getattr(conn, "open", True):
+                self._safe_close(conn)
+                return
+            try:
+                self._pool.put_nowait(conn)
+            except queue.Full:
+                self._safe_close(conn)
+        finally:
+            self._slots.release()
+
+    @contextmanager
+    def connection(self):
+        conn, generation = self.acquire()
+        failed = False
+        try:
+            yield conn
+        except BaseException:
+            failed = True
+            raise
+        finally:
+            self.release(conn, generation, discard=failed)
+
+    def close_all(self):
+        with self._lock:
+            self._generation += 1
+        while True:
+            try:
+                conn = self._pool.get_nowait()
+            except queue.Empty:
+                break
+            self._safe_close(conn)
+
+
+_DB_POOL = DbConnectionPool()
+
+
+@contextmanager
+def get_pooled_db_connection():
+    with _DB_POOL.connection() as conn:
+        yield conn
+
+
+def close_db_pool():
+    _DB_POOL.close_all()
+
+
+def get_minio_client():
+    global _MINIO_CLIENT
+    if _MINIO_CLIENT is None:
+        with _MINIO_LOCK:
+            if _MINIO_CLIENT is None:
+                _MINIO_CLIENT = Minio(
+                    MINIO_ENDPOINT,
+                    access_key=MINIO_ACCESS_KEY,
+                    secret_key=MINIO_SECRET_KEY,
+                    secure=False,
+                )
+    return _MINIO_CLIENT
+
+
+def ensure_minio_bucket(client):
+    global _BUCKET_READY
+    if _BUCKET_READY:
+        return
+    with _MINIO_LOCK:
+        if not _BUCKET_READY:
+            if not client.bucket_exists(MINIO_BUCKET):
+                client.make_bucket(MINIO_BUCKET)
+            _BUCKET_READY = True
+
+
+def get_image_session():
+    global _IMAGE_SESSION
+    if _IMAGE_SESSION is None:
+        with _IMAGE_SESSION_LOCK:
+            if _IMAGE_SESSION is None:
+                session = requests.Session()
+                adapter = HTTPAdapter(pool_connections=8, pool_maxsize=16)
+                session.mount("https://", adapter)
+                session.mount("http://", adapter)
+                session.headers.update({"User-Agent": SESSION_HEADERS.get("User-Agent", HEADERS["User-Agent"])})
+                _IMAGE_SESSION = session
+    return _IMAGE_SESSION
 
 def detect_image_content_type(body, content_type=""):
     if not body:
@@ -112,39 +255,49 @@ def detect_image_content_type(body, content_type=""):
 
 def upload_image_by_pattern(type_code, movie_id):
     client = get_minio_client()
-    sizes = IMAGE_SIZES or ("384",)
-    for size in sizes:
-        for extension in ("avif", "webp", "jpg", "png"):
-            object_name = f"{type_code}/{movie_id}/{size}.{extension}"
-            try:
-                client.stat_object(MINIO_BUCKET, object_name)
-                print(f"   图片已存在 (MinIO): {object_name}")
-                return object_name
-            except Exception:
-                pass
-
     try:
-        if not client.bucket_exists(MINIO_BUCKET):
-            client.make_bucket(MINIO_BUCKET)
+        ensure_minio_bucket(client)
     except Exception as error:
         print(f"   ⚠️ Image storage warning: {error}")
         return None
 
+    sizes = IMAGE_SIZES or ("384",)
+    prefix = f"{type_code}/{movie_id}/"
+    existing_objects = set()
+    try:
+        for obj in client.list_objects(MINIO_BUCKET, prefix=prefix):
+            name = getattr(obj, "object_name", None)
+            if name:
+                existing_objects.add(name)
+    except Exception:
+        pass
+
+    for size in sizes:
+        for extension in IMAGE_EXTENSIONS:
+            object_name = f"{prefix}{size}.{extension}"
+            if object_name in existing_objects:
+                print(f"   图片已存在 (MinIO): {object_name}")
+                return object_name
+
+    image_session = get_image_session()
     failures = []
     for size in sizes:
         for requested_extension in IMAGE_EXTENSIONS:
             target_url = f"https://s.tutu.pm/img/{type_code}/{movie_id}/{size}.{requested_extension}"
             for attempt in range(1, IMAGE_MAX_ATTEMPTS + 1):
+                resp = None
                 try:
                     print(f"   下载图片: {target_url} (attempt {attempt}/{IMAGE_MAX_ATTEMPTS})")
-                    resp = requests.get(
+                    resp = image_session.get(
                         target_url,
-                        headers={**HEADERS, "Referer": f"{BASE_URL}/{type_code}/{movie_id}"},
+                        headers={"Referer": f"{BASE_URL}/{type_code}/{movie_id}"},
                         timeout=(IMAGE_CONNECT_TIMEOUT, IMAGE_READ_TIMEOUT),
+                        stream=True,
                     )
                     if resp.status_code != 200:
                         failures.append(f"{size}.{requested_extension}: HTTP {resp.status_code}")
                         break
+                    buffer_bounded_response(resp, IMAGE_MAX_BYTES)
                     content_type = detect_image_content_type(resp.content, resp.headers.get("Content-Type"))
                     if not content_type:
                         failures.append(f"{size}.{requested_extension}: invalid image response")
@@ -164,6 +317,9 @@ def upload_image_by_pattern(type_code, movie_id):
                 except Exception as error:
                     failures.append(f"{size}.{requested_extension}/{attempt}: {error}")
                     break
+                finally:
+                    if resp is not None:
+                        resp.close()
 
     print(f"   ⚠️ Image upload warning: {'; '.join(failures[-5:])}")
     return None
@@ -179,7 +335,7 @@ def parse_season(text, type_code=None):
         return None, None
     text = text.strip()
     # A season marker outranks a Part suffix: 第三季 Part.2 is season 3, not 2.
-    match = re.search(r'^(.*?)\s*第([0-9一二三四五六七八九十]+)季', text)
+    match = _RE_CN_SEASON.search(text)
     if match and match.group(1).strip():
         token = match.group(2)
         if token.isdigit():
@@ -191,17 +347,17 @@ def parse_season(text, type_code=None):
             value = CN_MAP.get(token, 0)
         if 0 < value <= 99:
             return match.group(1).strip(), value
-    english = re.search(r'^(.*?)\s+(?:Season\s*|S)(\d{1,2})(?=\s|$|[:：])', text, re.I)
+    english = _RE_EN_SEASON.search(text)
     if english and english.group(1).strip() and int(english.group(2)) > 0:
         return english.group(1).strip(), int(english.group(2))
     # Final/Part labels do not identify a season ordinal. Keep it unknown rather
     # than comparing an invented season 1/2 with a verified local season.
-    final = re.search(r'^(.*?)\s*(?:最终季|最終季|The\s+Final\s+Season|Final\s+Season)', text, re.I)
+    final = _RE_FINAL_SEASON.search(text)
     if final:
         return final.group(1).strip() or text, None
-    if re.search(r'(?i)(?<![a-z])part\s*\.?\s*\d+', text):
+    if _RE_PART_SUFFIX.search(text):
         return text, None
-    installment = re.search(r'^(.*?[^\d\s])\s*(\d{1,2})(?:\s*[:：]\s*.+)?$', text)
+    installment = _RE_INSTALLMENT.search(text)
     if installment and len(installment.group(1).strip()) >= 2 and 0 < int(installment.group(2)) <= 99:
         return installment.group(1).strip(), int(installment.group(2))
     # Four-digit years/numbers in a title (大明王朝1566, 1984) are not seasons.
@@ -293,11 +449,11 @@ def extract_share_code(url, explicit_code=""):
     if not url:
         return ""
 
-    match = re.search(r"[?&]pwd=([^&#]+)", url)
+    match = _RE_SHARE_PWD.search(url)
     if match:
         return match.group(1)
 
-    match = re.search(r"#([A-Za-z0-9]{4})$", url)
+    match = _RE_SHARE_HASH.search(url)
     if match:
         return match.group(1)
 
@@ -306,7 +462,7 @@ def extract_share_code(url, explicit_code=""):
 def bt_detail_id(url):
     if not url:
         return ""
-    match = re.search(r"/(?:bt|torrent)/([A-Za-z0-9]+)(?:[/?#]|$)", str(url), re.IGNORECASE)
+    match = _RE_BT_DETAIL_ID.search(str(url))
     return match.group(1) if match else ""
 
 
@@ -315,7 +471,7 @@ def is_bt_detail_url(url):
 
 
 def is_torrent_url(url):
-    return bool(re.search(r"\.torrent(?:[?#]|$)", str(url or ""), re.IGNORECASE))
+    return bool(_RE_TORRENT_URL.search(str(url or "")))
 
 
 def _absolute_site_url(value, base_url):
@@ -359,11 +515,11 @@ def _collect_bt_resource_urls(value, base_url, key_hint="", result=None):
 def _collect_bt_resource_urls_from_html(text, base_url):
     decoded = html_lib.unescape(text or "")
     result = []
-    for match in re.findall(r"magnet:\?[^\s\"'<>]+", decoded, re.IGNORECASE):
+    for match in _RE_HTML_MAGNET.findall(decoded):
         value = match.rstrip("),;]")
         if value not in result:
             result.append(value)
-    for match in re.findall(r"(?:https?://|/)[^\s\"'<>]+\.torrent(?:\?[^\s\"'<>]+)?", decoded, re.IGNORECASE):
+    for match in _RE_HTML_TORRENT.findall(decoded):
         value = _absolute_site_url(match.rstrip("),;]"), base_url)
         if value not in result:
             result.append(value)
@@ -373,7 +529,7 @@ def _collect_bt_resource_urls_from_html(text, base_url):
 def fetch_bt_resources(bt_id, title_hint=""):
     """Fetch a GYING BT detail page and return only actual magnet/torrent links."""
     safe_id = str(bt_id or "").strip()
-    if not re.fullmatch(r"[A-Za-z0-9]+", safe_id):
+    if not _RE_ALNUM_ID.fullmatch(safe_id):
         raise ValueError("invalid GYING BT id")
     detail_url = f"{BASE_URL}/bt/{safe_id}"
     resp = site_get(
@@ -469,11 +625,43 @@ def load_cookie_string(session, cookie_str):
 
 def get_site_session():
     global _SITE_SESSION
-    if _SITE_SESSION is None:
-        _SITE_SESSION = requests.Session()
-        _SITE_SESSION.headers.update(SESSION_HEADERS)
-        load_cookie_string(_SITE_SESSION, COOKIE_STR)
-    return _SITE_SESSION
+    with _SITE_SESSION_LOCK:
+        if _SITE_SESSION is None:
+            session = requests.Session()
+            adapter = HTTPAdapter(pool_connections=8, pool_maxsize=16)
+            session.mount("https://", adapter)
+            session.mount("http://", adapter)
+            session.headers.update(SESSION_HEADERS)
+            load_cookie_string(session, COOKIE_STR)
+            _SITE_SESSION = session
+        return _SITE_SESSION
+
+
+def reset_site_session():
+    global _SITE_SESSION, _SITE_SESSION_WARMED
+    with _SITE_SESSION_LOCK:
+        old_session = _SITE_SESSION
+        _SITE_SESSION = None
+        _SITE_SESSION_WARMED = False
+    if old_session is not None:
+        try:
+            old_session.close()
+        except Exception:
+            pass
+
+
+def close_runtime_resources():
+    global _IMAGE_SESSION
+    close_db_pool()
+    reset_site_session()
+    with _IMAGE_SESSION_LOCK:
+        old_image_session = _IMAGE_SESSION
+        _IMAGE_SESSION = None
+    if old_image_session is not None:
+        try:
+            old_image_session.close()
+        except Exception:
+            pass
 
 def account_status():
     return {
@@ -487,7 +675,7 @@ def account_status():
 
 def configure_site_account(payload):
     global TARGET_USER, COOKIE_STR, LOGIN_USERNAME, LOGIN_PASSWORD
-    global HEADERS, SESSION_HEADERS, _SITE_SESSION, _ACCOUNT_SOURCE, _ACCOUNT_UPDATED_AT
+    global HEADERS, SESSION_HEADERS, _SITE_SESSION, _SITE_SESSION_WARMED, _ACCOUNT_SOURCE, _ACCOUNT_UPDATED_AT
 
     username = str(payload.get("username") or "").strip()
     target_user = str(payload.get("targetUser") or "").strip()
@@ -512,22 +700,32 @@ def configure_site_account(payload):
             "Cookie": COOKIE_STR,
         }
         SESSION_HEADERS = {k: v for k, v in HEADERS.items() if k.lower() != "cookie"}
-        if _SITE_SESSION is not None:
-            _SITE_SESSION.close()
+        old_session = _SITE_SESSION
         _SITE_SESSION = None
+        _SITE_SESSION_WARMED = False
         _ACCOUNT_SOURCE = "RUNTIME"
         _ACCOUNT_UPDATED_AT = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    if old_session is not None:
+        try:
+            old_session.close()
+        except Exception:
+            pass
     return account_status()
 
 def is_pow_challenge_response(resp):
-    text = resp.text if resp is not None else ""
-    if resp is not None:
-        try:
-            payload = resp.json()
-            if isinstance(payload, dict) and payload.get("code") == 419:
-                return True
-        except ValueError:
-            pass
+    if resp is None:
+        return False
+    text = resp.text or ""
+    if "419" in text:
+        headers = getattr(resp, "headers", None)
+        content_type = (headers.get("Content-Type") or "").lower() if headers else ""
+        if "json" in content_type or text.lstrip().startswith("{"):
+            try:
+                payload = resp.json()
+                if isinstance(payload, dict) and payload.get("code") == 419:
+                    return True
+            except ValueError:
+                pass
     return "powSolve" in text or ("/res/pow" in text and any(flag in text for flag in ("浏览器验证", "浏览器安全验证", "安全验证")))
 def is_login_required_response(resp):
     text = resp.text if resp is not None else ""
@@ -625,12 +823,41 @@ def login_site_session(session):
 
 def wait_for_site_request_slot():
     global _SITE_LAST_REQUEST_AT
-    if SITE_REQUEST_INTERVAL_SECONDS <= 0:
+    interval = SITE_REQUEST_INTERVAL_SECONDS
+    if interval <= 0:
         return
-    remaining = SITE_REQUEST_INTERVAL_SECONDS - (time.monotonic() - _SITE_LAST_REQUEST_AT)
-    if remaining > 0:
-        time.sleep(remaining)
-    _SITE_LAST_REQUEST_AT = time.monotonic()
+    with _RATE_LIMIT_LOCK:
+        now = time.monotonic()
+        if _SITE_LAST_REQUEST_AT <= 0.0:
+            scheduled = now
+        else:
+            scheduled = max(now, _SITE_LAST_REQUEST_AT + interval)
+        _SITE_LAST_REQUEST_AT = scheduled
+    delay = scheduled - now
+    if delay > 0:
+        time.sleep(delay)
+
+
+def _ensure_browser_pow(session, referer_url, seen_epoch):
+    global _SITE_POW_EPOCH
+    with _SITE_SESSION_LOCK:
+        if _SITE_POW_EPOCH != seen_epoch:
+            return True
+        if solve_browser_pow(session, referer_url):
+            _SITE_POW_EPOCH += 1
+            return True
+        return False
+
+
+def _ensure_site_login(session, seen_epoch):
+    global _SITE_LOGIN_EPOCH
+    with _SITE_SESSION_LOCK:
+        if _SITE_LOGIN_EPOCH != seen_epoch:
+            return True
+        if login_site_session(session):
+            _SITE_LOGIN_EPOCH += 1
+            return True
+        return False
 
 
 def buffer_bounded_response(response, max_bytes):
@@ -657,68 +884,109 @@ def buffer_bounded_response(response, max_bytes):
 
 
 def site_get(url, *, timeout=10, headers=None, max_response_bytes=None, **kwargs):
+    global _SITE_SESSION_WARMED
     if max_response_bytes is not None:
         if isinstance(max_response_bytes, bool) or not isinstance(max_response_bytes, int) or max_response_bytes <= 0:
             raise ValueError("max_response_bytes must be a positive integer")
         # A non-streaming Session.get would consume the body before we can bound it.
         kwargs["stream"] = True
-    with _SITE_SESSION_LOCK:
-        session = get_site_session()
-        request_headers = headers or {}
-        resp = None
 
-        def request_response():
-            nonlocal resp
-            if resp is not None:
-                resp.close()
-                resp = None
-            wait_for_site_request_slot()
-            resp = session.get(url, timeout=timeout, headers=request_headers, **kwargs)
-            if max_response_bytes is not None:
-                buffer_bounded_response(resp, max_response_bytes)
-            return resp
+    session = get_site_session()
+    request_headers = headers or {}
+    resp = None
 
-        try:
-            request_response()
-            if is_pow_challenge_response(resp):
-                if solve_browser_pow(session, url):
-                    request_response()
+    def request_response():
+        nonlocal resp
+        if resp is not None:
+            resp.close()
+            resp = None
+        wait_for_site_request_slot()
+        resp = session.get(url, timeout=timeout, headers=request_headers, **kwargs)
+        if max_response_bytes is not None:
+            buffer_bounded_response(resp, max_response_bytes)
+        return resp
 
-            if is_login_required_response(resp):
-                if login_site_session(session):
-                    request_response()
-                    if is_pow_challenge_response(resp) and solve_browser_pow(session, url):
+    try:
+        pow_epoch = _SITE_POW_EPOCH
+        login_epoch = _SITE_LOGIN_EPOCH
+        request_response()
+        pow_challenged = is_pow_challenge_response(resp)
+        if pow_challenged:
+            if _ensure_browser_pow(session, url, pow_epoch):
+                request_response()
+                pow_challenged = False
+
+        login_required = is_login_required_response(resp)
+        if login_required:
+            if _ensure_site_login(session, login_epoch):
+                pow_epoch = _SITE_POW_EPOCH
+                request_response()
+                login_required = False
+                if is_pow_challenge_response(resp):
+                    if _ensure_browser_pow(session, url, pow_epoch):
                         request_response()
-            return resp
-        except BaseException:
-            if resp is not None:
-                resp.close()
-            raise
+                    else:
+                        pow_challenged = True
+        if (not pow_challenged and not login_required
+                and resp is not None and resp.status_code == 200 and session is _SITE_SESSION):
+            _SITE_SESSION_WARMED = True
+        return resp
+    except BaseException:
+        if resp is not None:
+            resp.close()
+        raise
 
 
 def site_post(url, *, data=None, timeout=15, headers=None, **kwargs):
-    with _SITE_SESSION_LOCK:
-        session = get_site_session()
-        request_headers = headers or {}
-        referer = request_headers.get("Referer", BASE_URL + "/")
+    global _SITE_SESSION_WARMED
+    session = get_site_session()
+    request_headers = headers or {}
+    referer = request_headers.get("Referer", BASE_URL + "/")
 
-        wait_for_site_request_slot()
-        warmup = session.get(referer, timeout=timeout)
-        if is_pow_challenge_response(warmup) and solve_browser_pow(session, referer):
+    if not _SITE_SESSION_WARMED:
+        warmup = None
+        try:
+            pow_epoch = _SITE_POW_EPOCH
+            login_epoch = _SITE_LOGIN_EPOCH
             wait_for_site_request_slot()
             warmup = session.get(referer, timeout=timeout)
-        if is_login_required_response(warmup) and not login_site_session(session):
-            raise RuntimeError("Gying login is required")
+            if is_pow_challenge_response(warmup) and _ensure_browser_pow(session, referer, pow_epoch):
+                warmup.close()
+                warmup = None
+                wait_for_site_request_slot()
+                warmup = session.get(referer, timeout=timeout)
+            if is_login_required_response(warmup) and not _ensure_site_login(session, login_epoch):
+                raise RuntimeError("Gying login is required")
+            if session is _SITE_SESSION:
+                _SITE_SESSION_WARMED = True
+        finally:
+            if warmup is not None:
+                warmup.close()
 
+    resp = None
+
+    def post_response():
+        nonlocal resp
+        if resp is not None:
+            resp.close()
+            resp = None
         wait_for_site_request_slot()
         resp = session.post(url, data=data or {}, timeout=timeout, headers=request_headers, **kwargs)
-        if is_pow_challenge_response(resp) and solve_browser_pow(session, referer):
-            wait_for_site_request_slot()
-            resp = session.post(url, data=data or {}, timeout=timeout, headers=request_headers, **kwargs)
-        if is_login_required_response(resp) and login_site_session(session):
-            wait_for_site_request_slot()
-            resp = session.post(url, data=data or {}, timeout=timeout, headers=request_headers, **kwargs)
         return resp
+
+    try:
+        pow_epoch = _SITE_POW_EPOCH
+        login_epoch = _SITE_LOGIN_EPOCH
+        post_response()
+        if is_pow_challenge_response(resp) and _ensure_browser_pow(session, referer, pow_epoch):
+            post_response()
+        if is_login_required_response(resp) and _ensure_site_login(session, login_epoch):
+            post_response()
+        return resp
+    except BaseException:
+        if resp is not None:
+            resp.close()
+        raise
 
 def parse_site_action_response(resp):
     try:
@@ -744,38 +1012,11 @@ def extract_js_assignment_json(text, assignment):
     if start == -1:
         return None
 
-    depth = 0
-    in_string = False
-    escaped = False
-    quote = ""
-
-    for pos in range(start, len(text)):
-        char = text[pos]
-
-        if in_string:
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == quote:
-                in_string = False
-            continue
-
-        if char in ('"', "'"):
-            in_string = True
-            quote = char
-        elif char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                snippet = text[start:pos + 1]
-                try:
-                    return json.loads(snippet)
-                except json.JSONDecodeError:
-                    return None
-
-    return None
+    try:
+        value, _ = _JSON_DECODER.raw_decode(text, start)
+        return value
+    except json.JSONDecodeError:
+        return None
 
 def fetch_movie_metadata(type_code, mid):
     url = f"{BASE_URL}/{type_code}/{mid}"
@@ -877,7 +1118,7 @@ def normalize_compact_bt_section(section):
             continue
         info_hash = str(value or "").strip()
         source_id = str(rows["u"][index] or "").strip()
-        if not re.fullmatch(r"[0-9a-fA-F]{40}", info_hash) or not re.fullmatch(r"[A-Za-z0-9]+", source_id):
+        if not _RE_HEX40.fullmatch(info_hash) or not _RE_ALNUM_ID.fullmatch(source_id):
             raise RuntimeError("Invalid GYING compact BT identity")
         common = {
             "source_id": source_id, "source_ref": source_id,
@@ -887,7 +1128,7 @@ def normalize_compact_bt_section(section):
         }
         # Keep magnet identity stable when display titles change.
         result.append({**common, "type": "MAGNET", "url": "magnet:?xt=urn:btih:" + info_hash.lower()})
-        if ticket and re.fullmatch(r"[A-Za-z0-9_-]{1,256}", ticket):
+        if ticket and _RE_BT_TICKET.fullmatch(ticket):
             result.append({**common, "type": "TORRENT", "url": f"{BASE_URL}/dbt/{source_id}/{ticket}"})
     return result
 
@@ -984,11 +1225,13 @@ def normalize_download_section(section, target_user=None):
             255,
             "Magnet Link" if link_type == "MAGNET" else "Torrent File" if link_type == "TORRENT" else url,
         )
+        bt_id = bt_detail_id(url)
+        source_id = str(list_get(ids, i) if isinstance(ids, list) else ids or "").strip()
 
         resources.append({
-            "source_id": str(list_get(ids, i) if isinstance(ids, list) else ids or "").strip(),
-            "source_ref": str(list_get(ids, i) if isinstance(ids, list) else ids or "").strip(),
-            "source_url": f"{BASE_URL}/bt/{bt_detail_id(url)}" if bt_detail_id(url) else "",
+            "source_id": source_id,
+            "source_ref": source_id,
+            "source_url": f"{BASE_URL}/bt/{bt_id}" if bt_id else "",
             "title": name,
             "url": url,
             "code": extract_share_code(url, list_get(passwords, i) if isinstance(passwords, list) else passwords),
@@ -1067,9 +1310,9 @@ def normalize_content_list_resources(resources):
 
 def has_chinese_subtitle_label(item):
     text = " ".join(str(item.get(key) or "") for key in ("title", "subtitle", "subtitles"))
-    if re.search(r"(?i)无中文字幕|无中字|无字幕|不含中文字幕|不带中文字幕|没有字幕|未附字幕|no[ ._-]*(?:chinese[ ._-]*)?subtitles?", text):
+    if _RE_NO_CN_SUB.search(text):
         return False
-    return bool(re.search(r"(?i)中文字幕|中字|简中|繁中|简繁|中英.{0,8}字幕|中英双字|简体中文.{0,4}字幕|繁体中文.{0,4}字幕|(?<![a-z])(?:chs|cht)(?![a-z])|chinese[ ._-]*subtitles?", text))
+    return bool(_RE_CN_SUB.search(text))
 
 
 def select_p2p_versions(resources):
@@ -1081,17 +1324,23 @@ def select_p2p_versions(resources):
             other.append(item)
             continue
         text = " ".join(str(item.get(key) or "") for key in ("quality", "resolution", "title"))
-        if re.search(r"(?i)(?<![a-z0-9])(?:4k|2160p?)(?![a-z0-9])", text):
+        if _RE_QUALITY_4K.search(text):
             quality = "4K"
-        elif re.search(r"(?i)(?<![a-z0-9])1080p?(?![a-z0-9])", text):
+        elif _RE_QUALITY_1080P.search(text):
             quality = "1080P"
         else:
             continue
         identity = str(item.get("source_ref") or item.get("source_id") or item.get("title") or item.get("url"))
         group = groups.setdefault((quality, identity), {})
-        group.setdefault(item["type"], {**item, "quality": quality, "collection_slot": quality,
-                                      "chinese_subtitles": has_chinese_subtitle_label(item),
-                                      "subtitle": "中文字幕（来源标注）" if has_chinese_subtitle_label(item) else ""})
+        if item["type"] not in group:
+            has_cn_sub = has_chinese_subtitle_label(item)
+            group[item["type"]] = {
+                **item,
+                "quality": quality,
+                "collection_slot": quality,
+                "chinese_subtitles": has_cn_sub,
+                "subtitle": "中文字幕（来源标注）" if has_cn_sub else "",
+            }
     selected = []
     for quality in ("1080P", "4K"):
         candidates = [group for (q, _), group in groups.items() if q == quality]
@@ -1189,11 +1438,11 @@ def torrent_info_hash(content):
         if token == b'i':
             end = content.find(b'e', pos + 1)
             digits = content[pos + 1:end]
-            if end < 0 or not re.fullmatch(rb'-?(0|[1-9][0-9]{0,18})', digits):
+            if end < 0 or not _RE_BENCODE_INT.fullmatch(digits):
                 raise RuntimeError("Invalid torrent integer")
             return int(digits), end + 1
         colon = content.find(b':', pos, min(pos + 12, len(content)))
-        if colon < 0 or not re.fullmatch(rb'0|[1-9][0-9]{0,8}', content[pos:colon]):
+        if colon < 0 or not _RE_BENCODE_LEN.fullmatch(content[pos:colon]):
             raise RuntimeError("Invalid torrent string")
         end = colon + 1 + int(content[pos:colon])
         if end > len(content): raise RuntimeError("Truncated torrent string")
@@ -1225,7 +1474,7 @@ def fetch_torrent_file(type_code, mid, source_ref):
     if parsed.scheme != 'https' or parsed.netloc != urlparse(BASE_URL).netloc or not parsed.path.startswith('/dbt/' + source_ref + '/'):
         raise RuntimeError("Torrent download endpoint is not allowed")
     expected = parse_qs(urlparse(magnet['url']).query).get('xt', [''])[0].removeprefix('urn:btih:').lower()
-    if not re.fullmatch('[0-9a-f]{40}', expected): raise RuntimeError("Torrent magnet identity missing")
+    if not _RE_HEX40_LOWER.fullmatch(expected): raise RuntimeError("Torrent magnet identity missing")
     response = site_get(url, timeout=15, stream=True, allow_redirects=False,
                         max_response_bytes=2 * 1024 * 1024)
     try:
@@ -1265,7 +1514,7 @@ def export_download_resources(resources):
         exported = dict(item)
         ref = item.get("source_ref") or item.get("source_id")
         if (item.get("type") == "MAGNET" and item.get("provider") == "P2P"
-                and ref and re.fullmatch(r"[A-Za-z0-9]+", str(ref)) and version_key(item) in torrents):
+                and ref and _RE_ALNUM_ID.fullmatch(str(ref)) and version_key(item) in torrents):
             exported["archive_torrent"] = True
             # The same BT release may label subtitles only on its torrent entry.
             if has_chinese_subtitle_label(torrents[version_key(item)]):
@@ -1419,7 +1668,7 @@ def split_search_people(value):
     for raw in values:
         if not raw:
             continue
-        for name in re.split(r"\s*(?:/|,|，|;|；)\s*", str(raw)):
+        for name in _RE_PEOPLE_SPLIT.split(str(raw)):
             normalized = html_lib.unescape(name).strip()
             if normalized and normalized not in people:
                 people.append(normalized)
@@ -1580,7 +1829,9 @@ def fetch_catalog_movies(type_code, sort="score", page=1, limit=30):
     safe_sort = sort if sort in ("score", "time", "hits", "cscore") else "score"
     safe_page = min(max(int(page), 1), 500)
     safe_limit = min(max(int(limit), 1), 100)
-    site_get(f"{BASE_URL}/{type_code}", timeout=15)
+    if not _SITE_SESSION_WARMED:
+        warmup = site_get(f"{BASE_URL}/{type_code}", timeout=15)
+        warmup.close()
     resp = site_get(
         f"{BASE_URL}/res/{type_code}?sort={safe_sort}&page={safe_page}",
         timeout=20,
@@ -1590,12 +1841,15 @@ def fetch_catalog_movies(type_code, sort="score", page=1, limit=30):
             "X-Requested-With": "XMLHttpRequest",
         },
     )
-    if resp.status_code != 200:
-        raise RuntimeError(f"Gying catalog HTTP {resp.status_code}")
-    payload = resp.json()
-    if payload.get("code") == 419:
-        raise RuntimeError(payload.get("msg") or "Gying browser verification expired")
-    return normalize_catalog_items(type_code, payload)[:safe_limit]
+    try:
+        if resp.status_code != 200:
+            raise RuntimeError(f"Gying catalog HTTP {resp.status_code}")
+        payload = resp.json()
+        if payload.get("code") == 419:
+            raise RuntimeError(payload.get("msg") or "Gying browser verification expired")
+        return normalize_catalog_items(type_code, payload)[:safe_limit]
+    finally:
+        resp.close()
 
 
 def parse_weekly_popular(type_code, html, limit=5):
@@ -1605,7 +1859,7 @@ def parse_weekly_popular(type_code, html, limit=5):
         match = re.search(r"_obj\." + name + r"\s*=\s*", html)
         if not match:
             raise RuntimeError("Weekly chart payload missing")
-        return json.JSONDecoder().raw_decode(html[match.end():])[0]
+        return _JSON_DECODER.raw_decode(html, match.end())[0]
     section = embedded("inlist")
     hits = embedded("hits")
     if not isinstance(section, dict) or section.get("ty") != type_code or hits.get("by") != "week":
@@ -1630,7 +1884,7 @@ def find_series_seasons(type_code, mid, max_pages=20):
     anchor = fetch_movie_metadata(type_code, mid) or {}
     anchor_title = anchor.get("title") or anchor.get("name") or anchor.get("ename") or mid
     base_title, anchor_season = parse_season(anchor_title, type_code)
-    normalize = lambda value: re.sub(r"[\s\W_]+", "", value or "").lower()
+    normalize = lambda value: _RE_SERIES_NORM.sub("", value or "").lower()
     expected = normalize(base_title or anchor_title)
     found = {}
 
@@ -1711,8 +1965,7 @@ def preserve_existing_resource_source(source):
     return value or "GYING"
 
 
-def ingest_movie(db, type_code, mid, upload_poster=True, target_movie_id=None, include_resources=True):
-    global _SITE_SESSION
+def ingest_movie(db, type_code, mid, upload_poster=True, target_movie_id=None, include_resources=True, fallback_resources=None):
     movie_id = str(target_movie_id or mid).strip()
     if not movie_id:
         raise ValueError("target movie id is required")
@@ -1721,8 +1974,7 @@ def ingest_movie(db, type_code, mid, upload_poster=True, target_movie_id=None, i
         meta = fetch_movie_metadata(type_code, mid)
         if meta:
             break
-        with _SITE_SESSION_LOCK:
-            _SITE_SESSION = None
+        reset_site_session()
         if attempt < 2:
             time.sleep(1)
     if not meta:
@@ -1777,7 +2029,7 @@ def ingest_movie(db, type_code, mid, upload_poster=True, target_movie_id=None, i
         series_name,
         season,
     )
-    resources = export_download_resources(fetch_download_resources(type_code, mid, [])) if include_resources else []
+    resources = export_download_resources(fetch_download_resources(type_code, mid, fallback_resources or [])) if include_resources else []
     inserted = 0
     updated = 0
 
@@ -1789,21 +2041,30 @@ def ingest_movie(db, type_code, mid, upload_poster=True, target_movie_id=None, i
                              or existing.get("status") == "DELETED"):
                 raise ValueError("Local movie identity collision or deleted movie requires review")
             cursor.execute(sql_movie, values)
-        for resource in resources:
-            resource_url = (resource.get("url") or "").strip()
-            if not resource_url or not should_ingest_resource(resource):
-                continue
-            provider = detect_provider_from_url(
-                resource_url, resource.get("provider") or detect_provider(resource.get("tname", "")))
-            link_type = resource.get("type") or detect_resource_type(resource_url, provider)
-            source_id = resource.get("source_id") or None
-            with db.cursor() as cursor:
+            eligible_resources = []
+            for resource in resources:
+                resource_url = (resource.get("url") or "").strip()
+                if not resource_url or not should_ingest_resource(resource):
+                    continue
+                eligible_resources.append((resource, resource_url))
+            existing_links = {}
+            if eligible_resources:
                 cursor.execute(
-                    "SELECT id, source FROM resource_link WHERE movie_id=%s AND url=%s LIMIT 1",
-                    (movie_id, resource_url),
+                    "SELECT id, url, source FROM resource_link WHERE movie_id=%s",
+                    (movie_id,),
                 )
-                existing = cursor.fetchone()
-                if existing:
+                for row in cursor.fetchall() or []:
+                    row_url = row.get("url")
+                    if row_url and row_url not in existing_links:
+                        existing_links[row_url] = row
+            source_page_url = f"{BASE_URL}/{type_code}/{mid}"
+            for resource, resource_url in eligible_resources:
+                provider = detect_provider_from_url(
+                    resource_url, resource.get("provider") or detect_provider(resource.get("tname", "")))
+                link_type = resource.get("type") or detect_resource_type(resource_url, provider)
+                source_id = resource.get("source_id") or None
+                existing_link = existing_links.get(resource_url)
+                if existing_link:
                     cursor.execute(
                         """
                         UPDATE resource_link
@@ -1818,10 +2079,10 @@ def ingest_movie(db, type_code, mid, upload_poster=True, target_movie_id=None, i
                             link_type,
                             provider,
                             resource.get("code") or "",
-                            preserve_existing_resource_source(existing.get("source")),
+                            preserve_existing_resource_source(existing_link.get("source")),
                             source_id,
-                            f"{BASE_URL}/{type_code}/{mid}",
-                            existing["id"],
+                            source_page_url,
+                            existing_link["id"],
                         ),
                     )
                     updated += 1
@@ -1845,11 +2106,12 @@ def ingest_movie(db, type_code, mid, upload_poster=True, target_movie_id=None, i
                             resource_url,
                             resource.get("code") or "",
                             source_id,
-                            f"{BASE_URL}/{type_code}/{mid}",
+                            source_page_url,
                         ),
                     )
+                    if getattr(cursor, "lastrowid", None):
+                        existing_links[resource_url] = {"id": cursor.lastrowid, "source": "GYING"}
                     inserted += 1
-        with db.cursor() as cursor:
             cursor.execute(
                 "UPDATE movie_metadata SET resource_status=%s, updated_at=NOW() WHERE id=%s",
                 ("AVAILABLE" if resources else "TRAILER", movie_id),
@@ -1931,12 +2193,14 @@ def serve_source(server):
     finally:
         # Stop accepting requests, then wait for existing handlers to finish.
         server.server_close()
+        close_runtime_resources()
         for signum, handler in previous.items():
             signal.signal(signum, handler)
 
 
 class GyingSourceApiHandler(BaseHTTPRequestHandler):
     server_version = "GyingSource/1.0"
+    protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
         print("[gying-source] event=http_response method=" + self.command)
@@ -2017,16 +2281,16 @@ class GyingSourceApiHandler(BaseHTTPRequestHandler):
                 limit = int((query.get("limit") or ["30"])[0])
                 self.send_json(200, {"items": fetch_catalog_movies(type_code, sort, page, limit)})
                 return
-            match = re.fullmatch(r"/resources/(mv|tv|ac)/([A-Za-z0-9]+)", path)
+            match = _RE_ROUTE_RESOURCES.fullmatch(path)
             if match:
                 resources = fetch_download_resources(match.group(1), match.group(2), [], target_user="", strict=True)
                 self.send_json(200, {"resources": export_download_resources(resources)})
                 return
-            match = re.fullmatch(r"/torrent-file/(mv|tv|ac)/([A-Za-z0-9]+)/([A-Za-z0-9]+)", path)
+            match = _RE_ROUTE_TORRENT_FILE.fullmatch(path)
             if match:
                 self.send_json(200, fetch_torrent_file(*match.groups()))
                 return
-            match = re.fullmatch(r"/bt/([A-Za-z0-9]+)", path)
+            match = _RE_ROUTE_BT.fullmatch(path)
             if match:
                 self.send_json(200, {
                     "btId": match.group(1),
@@ -2063,7 +2327,7 @@ class GyingSourceApiHandler(BaseHTTPRequestHandler):
             if path == "/account":
                 self.send_json(200, account_status())
                 return
-            match = re.fullmatch(r"/movie/(mv|tv|ac)/([A-Za-z0-9]+)", path)
+            match = _RE_ROUTE_MOVIE.fullmatch(path)
             if match:
                 self.send_json(200, fetch_movie_resource_snapshot(match.group(1), match.group(2)))
                 return
@@ -2084,8 +2348,7 @@ class GyingSourceApiHandler(BaseHTTPRequestHandler):
             if self.path == "/account":
                 result = configure_site_account(payload)
             elif self.path == "/ingest":
-                db = get_db_connection()
-                try:
+                with get_pooled_db_connection() as db:
                     result = ingest_movie(
                         db,
                         payload["typeCode"],
@@ -2094,16 +2357,11 @@ class GyingSourceApiHandler(BaseHTTPRequestHandler):
                         payload.get("targetMovieId"),
                         bool(payload.get("includeResources", True)),
                     )
-                finally:
-                    db.close()
             elif self.path == "/poster":
-                db = get_db_connection()
-                try:
+                with get_pooled_db_connection() as db:
                     result = repair_movie_poster(
                         db, payload["typeCode"], payload["mid"], payload["targetMovieId"]
                     )
-                finally:
-                    db.close()
             elif self.path == "/publish":
                 result = publish_pan_resource(
                     payload["typeCode"],
@@ -2116,8 +2374,7 @@ class GyingSourceApiHandler(BaseHTTPRequestHandler):
                 item = find_pan_resource(payload["typeCode"], payload["mid"], payload["panurl"])
                 source_id = (item or {}).get("source_id") or result.get("id")
                 if payload.get("resourceId"):
-                    db = get_db_connection()
-                    try:
+                    with get_pooled_db_connection() as db:
                         mark_resource_published(
                             db,
                             payload["resourceId"],
@@ -2125,8 +2382,6 @@ class GyingSourceApiHandler(BaseHTTPRequestHandler):
                             payload["typeCode"],
                             payload["mid"],
                         )
-                    finally:
-                        db.close()
                 result = {"action": "published", "sourceId": source_id, "site": result}
             elif self.path == "/update":
                 result = update_pan_resource(
@@ -2152,204 +2407,57 @@ class GyingSourceApiHandler(BaseHTTPRequestHandler):
 def crawl_user_content(db):
     page = 1
     processed_movies = set()
-    
-    while True:
-        url = f"{BASE_URL}/res/user/content_list?page={page}"
-        print(f"📡 Crawling Page {page}...")
-        
-        try:
-            resp = site_get(
-                url,
-                timeout=15,
-                headers={
-                    "Accept": "application/json, text/javascript, */*; q=0.01",
-                    "Referer": f"{BASE_URL}/user/content_list",
-                    "X-Requested-With": "XMLHttpRequest",
-                },
-            )
-            if resp.status_code != 200:
-                print(f"❌ Request failed: HTTP {resp.status_code}")
-                print("Upstream response body omitted for security")
-                break
 
-            try:
-                data = resp.json()
-            except ValueError as e:
-                print(f"❌ JSON decode failed: {e}")
-                print("Upstream response body omitted for security")
-                break
-            
-            # Validation
-            if "inlist" not in data or "title" not in data["inlist"]:
-                print("❌ Invalid response or end of list")
-                break
-                
-            inlist = data["inlist"]
-            titles = inlist.get("title", [])
-            count = len(titles)
-            
-            if count == 0:
+    while True:
+        print(f"📡 Crawling Page {page}...")
+
+        try:
+            result = fetch_user_content_page(page)
+            page_resources = result.get("resources") or []
+            if not page_resources:
                 print("⚠️ No items on this page.")
                 break
-                
-            # Parallel Arrays
-            dirs = inlist.get("dir", [])
-            tnames = inlist.get("tname", [])
-            ids = inlist.get("id", [])
-            id2s = inlist.get("id2", [])
-            urls = inlist.get("url", [])
-            atitles = inlist.get("atitle", [])
-            
-            # Group by Movie ID (id2)
+
             grouped = {}
-            for i in range(count):
-                mid = id2s[i]
-                if mid not in grouped: grouped[mid] = []
-                grouped[mid].append({
-                    "title": titles[i],
-                    "atitle": atitles[i],
-                    "dir": dirs[i],
-                    "id": ids[i], # resource ID
-                    "url": urls[i],
-                    "tname": tnames[i]
-                })
-            
+            for item in page_resources:
+                mid = item.get("mid")
+                if not mid:
+                    continue
+                grouped.setdefault(mid, []).append(item)
+
             print(f"   Found {len(grouped)} unique movies on page {page}.")
-            
-            # Process Movies
+
             for mid, resources in grouped.items():
+                if mid in processed_movies:
+                    continue
+                processed_movies.add(mid)
                 first = resources[0]
-                type_code = first["dir"]
-                atitle = first["atitle"]
-                
-                # Parse Series/Season
-                series_name, season = parse_season(atitle, type_code)
-                
-                print(f"   🎬 Processing {atitle} ({mid})... Season: {season}")
-
+                type_code = first.get("type_code") or ""
+                atitle = first.get("movie_title") or first.get("title") or mid
+                if not type_code:
+                    continue
+                print(f"   🎬 Processing {atitle} ({mid})...")
                 try:
-                    meta = fetch_movie_metadata(type_code, mid)
-                    
-                    if meta:
-                        
-                        # Upload Poster
-                        poster_url = ""
-                        try:
-                            poster_url = upload_image_by_pattern(type_code, mid)
-                        except Exception as e:
-                            print(f"      ⚠️ Image Upload Failed (MinIO not running?): {e}")
-                        
-                        # DB Insert Movie
-                        pf = meta.get("pf", {})
-                        db_score = pf.get("db", {}).get("s", 0)
-                        im_score = pf.get("im", {}).get("s", 0)
-                        
-                        # Ensure JSON fields are strings
-                        directors = json.dumps(meta.get("daoyan", []), ensure_ascii=False)
-                        actors = json.dumps(meta.get("zhuyan", []), ensure_ascii=False)
-                        genres = json.dumps(meta.get("leixing", []), ensure_ascii=False)
-                        regions = json.dumps(meta.get("diqu", []), ensure_ascii=False)
-                        
-                        sql_movie = """
-                            INSERT INTO movie_metadata (
-                                id, title_cn, title_en, year, runtime, directors, actors, genres, 
-                                regions, languages, release_dates, poster_url, 
-                                douban_score, imdb_score, summary, category, series_name, season
-                            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                            ON DUPLICATE KEY UPDATE 
-                                updated_at=NOW(), 
-                                douban_score=VALUES(douban_score), 
-                                imdb_score=VALUES(imdb_score),
-                                series_name=VALUES(series_name),
-                                season=VALUES(season)
-                        """
-                        val_movie = (
-                            mid, # Use id2
-                            meta.get("title"),
-                            meta.get("name") or meta.get("ename"),
-                            meta.get("year"),
-                            meta.get("times"),
-                            directors, actors, genres, regions, 
-                            json.dumps(meta.get("yuyan", []), ensure_ascii=False),
-                            meta.get("stime"),
-                            poster_url,
-                            db_score, im_score,
-                            meta.get("introduce") or meta.get("summary"),
-                            type_code,
-                            series_name, season
-                        )
-                        
-                        with db.cursor() as cursor:
-                            cursor.execute(sql_movie, val_movie)
-                            
-                    else:
-                        print(f"      ⚠️ No metadata found for {mid}")
-
-                    # Insert resources from the new downurl endpoint. Fall back to content_list if needed.
-                    resources_to_save = fetch_download_resources(type_code, mid, resources)
-                    for res in resources_to_save:
-                        r_url = (res.get("url") or "").strip()
-                        if not r_url or not should_ingest_resource(res):
-                            continue
-                        provider = detect_provider_from_url(
-                            r_url, res.get("provider") or detect_provider(res.get("tname", "")))
-                        link_type = res.get("type") or detect_resource_type(r_url, provider)
-                        r_code = res.get("code") or extract_share_code(r_url)
-                        r_name = bounded_text(
-                            res.get("title"),
-                            255,
-                            "Magnet Link" if link_type == "MAGNET" else "Torrent File" if link_type == "TORRENT" else r_url,
-                        )
-                        r_source_ref = str(res.get("source_ref") or res.get("source_id") or "").strip() or None
-                        r_source_url = str(res.get("source_url") or f"{BASE_URL}/{type_code}/{mid}").strip()
-                        r_url_hash = hashlib.sha256(r_url.encode("utf-8")).hexdigest()
-
-                        check_sql = "SELECT id FROM resource_link WHERE movie_id=%s AND url=%s LIMIT 1"
-                        with db.cursor() as cursor:
-                            cursor.execute(check_sql, (mid, r_url))
-                            existing_row = cursor.fetchone()
-
-                        if existing_row:
-                            resid = existing_row['id']
-                            update_sql = """
-                                UPDATE resource_link
-                                SET code=%s, provider=%s, name=%s, type=%s, url_hash=%s,
-                                    uploader_id=1, audit_status=1, status='ACTIVE', link_status='NORMAL',
-                                    source='GYING', source_ref=%s, source_url=%s, auto_collected=1,
-                                    validated_at=NOW(), last_check_error=NULL, updated_at=NOW()
-                                WHERE id=%s
-                            """
-                            with db.cursor() as cursor:
-                                cursor.execute(update_sql, (r_code, provider, r_name, link_type, r_url_hash,
-                                                             r_source_ref, r_source_url, resid))
-                        else:
-                            insert_sql = """
-                                INSERT INTO resource_link (movie_id, name, type, provider, url, url_hash, code,
-                                    uploader_id, audit_status, status, link_status, source, source_ref, source_url,
-                                    auto_collected, validated_at, created_at, updated_at)
-                                VALUES (%s, %s, %s, %s, %s, %s, %s, 1, 1, 'ACTIVE', 'NORMAL',
-                                    'GYING', %s, %s, 1, NOW(), NOW(), NOW())
-                            """
-                            with db.cursor() as cursor:
-                                cursor.execute(insert_sql, (mid, r_name, link_type, provider, r_url, r_url_hash,
-                                                             r_code, r_source_ref, r_source_url))
-                    db.commit()
-                    print(f"      ✅ Saved.")
-                    
+                    ingest_movie(
+                        db,
+                        type_code,
+                        mid,
+                        upload_poster=True,
+                        include_resources=True,
+                        fallback_resources=resources,
+                    )
+                    print("      ✅ Saved.")
                 except Exception as e:
                     print(f"      ❌ Error processing {mid}: {e}")
-                    db.rollback()
-            
-            # Pagination Check
-            curr = data['page']['curr']
+
+            page_info = result.get("page") or {}
+            curr = int(page_info.get("curr") or page)
             pages = 1
-            # pages = data['page']['pages']
             if curr >= pages:
                 print("🏁 All pages processed.")
                 break
             page += 1
-            time.sleep(1) # Polite delay
-            
+            time.sleep(1)
         except Exception as e:
             print(f"❌ Page Error: {e}")
             break

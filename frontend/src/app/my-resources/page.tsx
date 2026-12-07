@@ -20,7 +20,7 @@ type MyResource = ResourceLink & {
 export default function MyResourcesPage() {
     const { token } = useAuthStore();
     const { message } = App.useApp();
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const [loading, setLoading] = useState(true);
     const [resources, setResources] = useState<MyResource[]>([]);
     const [page, setPage] = useState(1);
@@ -55,14 +55,14 @@ export default function MyResourcesPage() {
                 setResources(data.records);
                 setTotal(data.total);
             } else {
-                message.error(t('myResourcesLoadFailed'));
+                message.error(i18n.t('myResourcesLoadFailed'));
             }
         } catch {
-            message.error(t('networkError'));
+            message.error(i18n.t('networkError'));
         } finally {
             setLoading(false);
         }
-    }, [linkStatusFilter, message, page, statusFilter, t, token]);
+    }, [i18n, linkStatusFilter, message, page, statusFilter, token]);
 
     useEffect(() => {
         fetchResources();

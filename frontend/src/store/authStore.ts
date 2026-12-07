@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { registerAuthTokenGetter } from '../lib/api';
 
 interface User {
     id: number;
@@ -32,3 +33,5 @@ export const useAuthStore = create<AuthState>()(
         }
     )
 );
+
+registerAuthTokenGetter(() => useAuthStore.getState().token);

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { Card, Tag, Typography, Descriptions, Button, Space, Tabs, Modal, Form, Input, Select, App, Divider, Tooltip, Dropdown, MenuProps, Popconfirm } from 'antd';
 import type { InputRef } from 'antd';
 import { DownloadOutlined, StarFilled, CloudUploadOutlined, CopyOutlined, PlayCircleOutlined, DownOutlined, UpOutlined, CheckOutlined, HeartOutlined, HeartFilled, WarningOutlined, EditOutlined, SearchOutlined } from '@ant-design/icons';
@@ -10,10 +11,11 @@ import { api, readApiError } from '@/lib/api';
 import { groupResources, resourceCreatedDate } from '@/lib/resourceCategories';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import CommentSection from '@/components/CommentSection';
 import RelatedMovies from '@/components/RelatedMovies';
 import { useTranslation } from 'react-i18next';
 import { inferResourceProvider, insertQuickParam, materializeQuickParam, normalizeResourceUrlWithCode, parseResourceQuickParams, readResourceClipboard, RESOURCE_QUICK_PARAMS } from '@/lib/resourceForm';
+
+const CommentSection = dynamic(() => import('@/components/CommentSection'), { ssr: false });
 
 const { Title, Paragraph, Text } = Typography;
 const { Option } = Select;
@@ -96,6 +98,7 @@ export default function MovieDetailClient({ data }: { data: MovieDetailDTO }) {
     const [resourceItems, setResourceItems] = useState(resources);
     const [editingResource, setEditingResource] = useState<ResourceLink | null>(null);
     const [quickParams, setQuickParams] = useState(RESOURCE_QUICK_PARAMS);
+    const formConfigLoadedRef = useRef(false);
     const [bindCandidates, setBindCandidates] = useState<{ value: string; label: string }[]>([]);
     const [bindLoading, setBindLoading] = useState(false);
     const isP2PType = resourceType === 'MAGNET' || resourceType === 'TORRENT';
@@ -154,6 +157,8 @@ export default function MovieDetailClient({ data }: { data: MovieDetailDTO }) {
     };
 
     useEffect(() => {
+        if (!isModalOpen || formConfigLoadedRef.current) return;
+        formConfigLoadedRef.current = true;
         api('/api/resources/form-config').then(async response => {
             if (!response.ok) return;
             const data = await response.json();
@@ -161,7 +166,7 @@ export default function MovieDetailClient({ data }: { data: MovieDetailDTO }) {
                 setQuickParams(parseResourceQuickParams(data.quickParams.join(',')));
             }
         }).catch(() => undefined);
-    }, []);
+    }, [isModalOpen]);
 
     // Summary Expanded State
     const [summaryExpanded, setSummaryExpanded] = useState(false);
@@ -579,7 +584,7 @@ export default function MovieDetailClient({ data }: { data: MovieDetailDTO }) {
                 <div className="absolute inset-0 bg-gradient-to-b from-transparent to-[#f5f7fa] dark:to-black z-10" />
                 <div
                     className="w-full h-full bg-cover bg-center opacity-30 dark:opacity-20 blur-3xl scale-110"
-                    style={{ backgroundImage: `url(${movie.posterUrl || 'https://via.placeholder.com/300x450'})` }}
+                    style={{ backgroundImage: `url(${movie.posterUrl || '/poster-placeholder.svg'})` }}
                 />
             </div>
 
@@ -591,7 +596,9 @@ export default function MovieDetailClient({ data }: { data: MovieDetailDTO }) {
                         <div className="w-[200px] md:w-full rounded-lg overflow-hidden shadow-2xl hover:shadow-3xl transition-shadow duration-300 border-4 border-white dark:border-zinc-800 md:rotate-1 md:hover:rotate-0">
                             <img
                                 alt={movie.titleCn}
-                                src={movie.posterUrl || 'https://via.placeholder.com/300x450'}
+                                src={movie.posterUrl || '/poster-placeholder.svg'}
+                                fetchPriority="high"
+                                decoding="async"
                                 className="w-full h-auto object-cover"
                             />
                         </div>

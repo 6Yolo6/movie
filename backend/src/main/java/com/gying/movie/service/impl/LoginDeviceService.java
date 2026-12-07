@@ -1,10 +1,12 @@
 package com.gying.movie.service.impl;
 
 import com.gying.movie.utils.JwtUtils;
+import com.gying.movie.utils.BoundedTtlCache;
 import io.jsonwebtoken.Claims;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -16,6 +18,7 @@ import java.util.Map;
 public class LoginDeviceService {
     private final JdbcTemplate jdbc;
     private final JwtUtils jwtUtils;
+    private final BoundedTtlCache<String, Boolean> touchedRecently = new BoundedTtlCache<>(Duration.ofSeconds(60), 4096);
 
     public LoginDeviceService(JdbcTemplate jdbc, JwtUtils jwtUtils) {
         this.jdbc = jdbc;
@@ -42,6 +45,9 @@ public class LoginDeviceService {
 
     public void touch(Long userId, String jti) {
         if (userId == null || jti == null || jti.isBlank()) return;
+        String cacheKey = userId + ":" + jti;
+        if (touchedRecently.get(cacheKey) != null) return;
+        touchedRecently.put(cacheKey, Boolean.TRUE);
         jdbc.update("UPDATE login_device SET last_seen_at=CURRENT_TIMESTAMP WHERE user_id=? AND jti=? AND revoked_at IS NULL AND last_seen_at < DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 1 MINUTE)", userId, jti);
     }
 
@@ -63,10 +69,12 @@ public class LoginDeviceService {
     }
 
     public void revokeAll(Long userId) {
+        touchedRecently.invalidateAll();
         jdbc.update("UPDATE login_device SET revoked_at=CURRENT_TIMESTAMP WHERE user_id=? AND revoked_at IS NULL", userId);
     }
 
     public boolean revoke(Long userId, Long id) {
+        touchedRecently.invalidateAll();
         return jdbc.update("UPDATE login_device SET revoked_at=CURRENT_TIMESTAMP WHERE id=? AND user_id=? AND revoked_at IS NULL", id, userId) > 0;
     }
 

@@ -56,6 +56,8 @@ public class MovieDuplicateMergeService {
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final TransactionTemplate transactions;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private MovieMergeAliasResolver mergeAliases;
     public MovieDuplicateMergeService(JdbcTemplate jdbc, ObjectMapper json, PlatformTransactionManager manager) {
         this.jdbc=jdbc; this.json=json; transactions=new TransactionTemplate(manager);
         transactions.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ); transactions.setTimeout(60);
@@ -493,6 +495,7 @@ public class MovieDuplicateMergeService {
             jdbc.update("UPDATE movie_merge_alias SET canonical_movie_id=? WHERE source_movie_id=?",pair.toMovieId(),row.get("source_movie_id"));
         }
         jdbc.update("INSERT INTO movie_merge_alias(source_movie_id,canonical_movie_id,review_id,actor_id,created_at) VALUES(?,?,?,?,?)",pair.fromMovieId(),pair.toMovieId(),reviewId,actor,utc(Instant.now()));
+        if (mergeAliases != null) mergeAliases.invalidate();
     }
 
     public static List<TriggerDefinition> triggerDefinitions() {

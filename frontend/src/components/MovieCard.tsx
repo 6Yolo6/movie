@@ -1,5 +1,4 @@
 import React from 'react';
-import { Card } from 'antd';
 import { PlayCircleOutlined, FireFilled } from '@ant-design/icons';
 import Link from 'next/link';
 import { MovieMetadata } from '@/types';
@@ -8,16 +7,19 @@ interface MovieCardProps {
     movie: MovieMetadata;
     highlightKeyword?: string;
     offsetPopularityBadge?: boolean;
+    priority?: boolean;
 }
 
 const HighlightText: React.FC<{ text: string; keyword?: string }> = ({ text, keyword }) => {
     if (!keyword || !text) return <>{text}</>;
-    const regex = new RegExp(`(${keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
+    const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`(${escaped})`, 'gi');
     const parts = text.split(regex);
+    const lowerKeyword = keyword.toLowerCase();
     return (
         <>
             {parts.map((part, i) =>
-                regex.test(part)
+                part.toLowerCase() === lowerKeyword
                     ? <mark key={i} className="bg-yellow-300/80 dark:bg-yellow-500/40 text-inherit rounded-sm px-0.5">{part}</mark>
                     : <React.Fragment key={i}>{part}</React.Fragment>
             )}
@@ -25,7 +27,7 @@ const HighlightText: React.FC<{ text: string; keyword?: string }> = ({ text, key
     );
 };
 
-const MovieCard: React.FC<MovieCardProps> = ({ movie, highlightKeyword }) => {
+const MovieCard: React.FC<MovieCardProps> = ({ movie, highlightKeyword, priority = false }) => {
     const popularity = Math.max(movie.popularity || 0, Number(movie.tmdbPopularity || 0));
     const ratings = [
         movie.doubanScore > 0 ? { value: movie.doubanScore, source: '豆瓣', icon: '豆', color: 'bg-emerald-500 text-white' } : null,
@@ -36,31 +38,29 @@ const MovieCard: React.FC<MovieCardProps> = ({ movie, highlightKeyword }) => {
 
     return (
         <Link href={`/movie/${movie.id}`}>
-            <Card
-                hoverable
-                cover={
-                    <div className="relative group overflow-hidden">
-                        <img
-                            alt={movie.titleCn}
-                            src={movie.posterUrl || 'https://via.placeholder.com/300x450'}
-                            className="h-[220px] sm:h-[280px] md:h-[380px] w-full object-cover transition-transform duration-500 group-hover:scale-110"
-                        />
-                        {/* Overlay Gradient on Hover */}
-                        <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-center justify-center">
-                            <PlayCircleOutlined className="text-5xl text-white/90 drop-shadow-lg" />
-                        </div>
+            <div className="rounded-lg border border-zinc-800 bg-zinc-900 overflow-hidden shadow-lg transition-shadow duration-300 hover:shadow-xl">
+                <div className="relative group overflow-hidden">
+                    <img
+                        alt={movie.titleCn}
+                        src={movie.posterUrl || '/poster-placeholder.svg'}
+                        loading={priority ? 'eager' : 'lazy'}
+                        decoding="async"
+                        fetchPriority={priority ? 'high' : undefined}
+                        className="h-[220px] sm:h-[280px] md:h-[380px] w-full object-cover transition-transform duration-500 group-hover:scale-110"
+                    />
+                    {/* Overlay Gradient on Hover */}
+                    <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-center justify-center">
+                        <PlayCircleOutlined className="text-5xl text-white/90 drop-shadow-lg" />
+                    </div>
 
-                        <div className="absolute bottom-0 left-0 right-0 p-2 bg-gradient-to-t from-black via-black/80 to-transparent pt-9">
-                            <div className="flex items-center gap-2 text-[11px] text-white/95">
-                                {ratings.map(rating => <span key={rating.source} title={rating.source} className="inline-flex items-center gap-1"><span className={`inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-sm px-0.5 text-[8px] font-bold leading-none ${rating.color}`}>{rating.icon}</span><span className="font-semibold">{rating.value.toFixed(1)}</span></span>)}
-                                {popularity > 0 && <span className="inline-flex items-center gap-0.5 text-orange-300"><FireFilled className="text-[10px]" />{compactNumber(popularity)}</span>}
-                            </div>
+                    <div className="absolute bottom-0 left-0 right-0 p-2 bg-gradient-to-t from-black via-black/80 to-transparent pt-9">
+                        <div className="flex items-center gap-2 text-[11px] text-white/95">
+                            {ratings.map(rating => <span key={rating.source} title={rating.source} className="inline-flex items-center gap-1"><span className={`inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-sm px-0.5 text-[8px] font-bold leading-none ${rating.color}`}>{rating.icon}</span><span className="font-semibold">{rating.value.toFixed(1)}</span></span>)}
+                            {popularity > 0 && <span className="inline-flex items-center gap-0.5 text-orange-300"><FireFilled className="text-[10px]" />{compactNumber(popularity)}</span>}
                         </div>
                     </div>
-                }
-                styles={{ body: { padding: 0, display: 'none' } }}
-                className="bg-zinc-900 border-zinc-800 overflow-hidden shadow-lg"
-            />
+                </div>
+            </div>
             {/* External Info Line: Year / Region / Genres */}
             <div className="mt-2 text-center">
                 <div className="text-gray-700 dark:text-gray-300 text-sm font-medium truncate px-1">

@@ -19,6 +19,8 @@ export default function NotificationsPage() {
     const { token } = useAuthStore();
     const { message } = App.useApp();
     const { t } = useTranslation();
+    const tRef = useRef(t);
+    useEffect(() => { tRef.current = t; }, [t]);
     const [page, setPage] = useState(1);
     const [unreadOnly, setUnreadOnly] = useState(false);
     const mounted = useSyncExternalStore(subscribeHydration, clientHydration, serverHydration);
@@ -27,7 +29,7 @@ export default function NotificationsPage() {
     const query = '/api/notifications?' + new URLSearchParams({
         page: String(page), size: String(PAGE_SIZE), unreadOnly: String(unreadOnly),
     }).toString();
-    const request = useMemo(() => ({ page, query, token, refresh, t }), [page, query, token, refresh, t]);
+    const request = useMemo(() => ({ page, query, token, refresh }), [page, query, token, refresh]);
     const [snapshot, setSnapshot] = useState<{
         request: typeof request | null;
         notifications: UserNotification[];
@@ -52,7 +54,7 @@ export default function NotificationsPage() {
     }, [token]);
 
     useEffect(() => {
-        const { query, token, page, t } = request;
+        const { query, token, page } = request;
         if (!token) return;
         const controller = new AbortController();
         let active = true;
@@ -70,7 +72,7 @@ export default function NotificationsPage() {
                     headers: { Authorization: 'Bearer ' + token },
                 });
                 if (!response.ok) {
-                    fail(await readApiError(response, t('notificationsLoadFailed')));
+                    fail(await readApiError(response, tRef.current('notificationsLoadFailed')));
                     return;
                 }
                 const data = await response.json();
@@ -83,7 +85,7 @@ export default function NotificationsPage() {
                 }
                 setSnapshot({ request, notifications: data.records || [], total, error: null });
             } catch {
-                fail(t('networkError'));
+                fail(tRef.current('networkError'));
             }
         })();
         return () => { active = false; controller.abort(); };

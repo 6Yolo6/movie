@@ -2,6 +2,7 @@ package com.gying.movie.service;
 
 import com.baomidou.mybatisplus.extension.service.IService;
 import com.gying.movie.entity.SysConfig;
+import java.util.Map;
 
 public interface ISysConfigService extends IService<SysConfig> {
 
@@ -22,4 +23,9 @@ public interface ISysConfigService extends IService<SysConfig> {
      * @return true if update successful
      */
     boolean updateConfig(String key, String value);
+
+    /** Optional bulk cached snapshot of config_key -> config_value; null means fall back to getConfigValue. */
+    default Map<String, String> getAllConfigValues() {
+        return null;
+    }
 }

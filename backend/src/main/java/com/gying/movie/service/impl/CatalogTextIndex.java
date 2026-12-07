@@ -1,7 +1,7 @@
 package com.gying.movie.service.impl;
 
 import com.ibm.icu.text.BreakIterator;
-import com.ibm.icu.util.ULocale;
+import com.gying.movie.utils.IcuPool;
 import java.text.Normalizer;
 import java.util.*;
 import static com.gying.movie.service.impl.CatalogRecommendationEngine.*;
@@ -25,34 +25,70 @@ public final class CatalogTextIndex {
             List.of("爱情","romance"),List.of("喜剧","comedy"),List.of("恐怖","horror")
     );
     public record Hit(Film movie,double score,List<String> reasons,String snippet) { }
-    private record Posting(int document,double frequency) { }
+    private static final class PostingList {
+        final int[] docs;
+        final float[] freqs;
+        PostingList(int[] docs, float[] freqs) { this.docs = docs; this.freqs = freqs; }
+        int size() { return docs.length; }
+    }
     private final List<Film> films;
-    private final List<Set<String>> documentTerms;
-    private static final ThreadLocal<BreakIterator> WORDS=ThreadLocal.withInitial(()->BreakIterator.getWordInstance(ULocale.CHINESE));
-    private final Map<String,List<Posting>> postings;
-    private final double[] lengths;
+    private final Map<String,PostingList> postings;
+    private final float[] lengths;
     private final double averageLength;
     public CatalogTextIndex(List<Film> catalog) {
-        films=List.copyOf(catalog);List<Set<String>> documentTerms=new ArrayList<>();Map<String,List<Posting>> index=new HashMap<>();lengths=new double[films.size()];double total=0;
+        films=List.copyOf(catalog);
+        Map<String,int[]> docBuckets=new HashMap<>();
+        Map<String,float[]> freqBuckets=new HashMap<>();
+        Map<String,Integer> bucketSizes=new HashMap<>();
+        lengths=new float[films.size()];
+        double total=0;
+        Map<String,Double> terms=new HashMap<>();
         for(int i=0;i<films.size();i++) {
-            Film f=films.get(i);Map<String,Double> terms=new HashMap<>();
+            Film f=films.get(i);terms.clear();
             add(terms,f.titleCn(),4);add(terms,f.titleEn(),4);add(terms,f.aliases(),3);add(terms,f.seriesName(),3);
             add(terms,String.join(" ",f.genres()),2);add(terms,String.join(" ",f.directors()),2);add(terms,String.join(" ",f.actors()),1.5);add(terms,f.summary(),1);
-            documentTerms.add(Set.copyOf(terms.keySet()));
-            final int document=i;terms.forEach((term,count)->index.computeIfAbsent(term,k->new ArrayList<>()).add(new Posting(document,count)));
-            lengths[i]=terms.values().stream().mapToDouble(x->x).sum();total+=lengths[i];
+            double docLen=0;
+            for(var entry:terms.entrySet()) {
+                String term=entry.getKey();
+                float freq=entry.getValue().floatValue();
+                docLen+=freq;
+                int count=bucketSizes.getOrDefault(term,0);
+                int[] ds=docBuckets.get(term);
+                float[] fs=freqBuckets.get(term);
+                if(ds==null) { ds=new int[4]; fs=new float[4]; docBuckets.put(term,ds); freqBuckets.put(term,fs); }
+                else if(count==ds.length) {
+                    int nextLen=ds.length*2;
+                    ds=Arrays.copyOf(ds,nextLen); fs=Arrays.copyOf(fs,nextLen);
+                    docBuckets.put(term,ds); freqBuckets.put(term,fs);
+                }
+                ds[count]=i; fs[count]=freq; bucketSizes.put(term,count+1);
+            }
+            lengths[i]=(float)docLen;total+=docLen;
         }
-        Map<String,List<Posting>> immutable=new HashMap<>();index.forEach((k,v)->immutable.put(k,List.copyOf(v)));postings=Map.copyOf(immutable);
-        averageLength=films.isEmpty()?1:Math.max(1,total/films.size());this.documentTerms=List.copyOf(documentTerms);
+        Map<String,PostingList> compact=new HashMap<>(bucketSizes.size()*2);
+        for(var entry:bucketSizes.entrySet()) {
+            String term=entry.getKey();
+            int size=entry.getValue();
+            compact.put(term,new PostingList(Arrays.copyOf(docBuckets.get(term),size),Arrays.copyOf(freqBuckets.get(term),size)));
+        }
+        postings=Collections.unmodifiableMap(compact);
+        averageLength=films.isEmpty()?1:Math.max(1,total/films.size());
     }
     private static void add(Map<String,Double> target,String text,double weight) { tokens(text).forEach(term->target.merge(term,weight,Double::sum)); }
     public static List<String> tokens(String input) {
         String text=Normalizer.normalize(Objects.toString(input,""),Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
         if(text.length()>6000)text=text.substring(0,6000);
-        List<String> result=new ArrayList<>();BreakIterator iterator=WORDS.get();iterator.setText(text);
-        int start=iterator.first();for(int end=iterator.next();end!=BreakIterator.DONE;start=end,end=iterator.next()) {
-            String token=text.substring(start,end).trim();if(token.codePoints().anyMatch(Character::isLetterOrDigit)&&!STOP.contains(token))result.add(token);
-        }
+        final String normalized=text;
+        List<String> result=IcuPool.withChineseWordBreaker(iterator -> {
+            List<String> out=new ArrayList<>();
+            iterator.setText(normalized);
+            int start=iterator.first();
+            for(int end=iterator.next();end!=BreakIterator.DONE;start=end,end=iterator.next()) {
+                String token=normalized.substring(start,end).trim();
+                if(token.codePoints().anyMatch(Character::isLetterOrDigit)&&!STOP.contains(token))out.add(token);
+            }
+            return out;
+        });
         for(int i=0;i<CONCEPTS.size();i++) {
             boolean found=false;for(String value:CONCEPTS.get(i))if(text.contains(value)){found=true;break;}
             if(found)result.add("concept:"+i);
@@ -61,12 +97,20 @@ public final class CatalogTextIndex {
     }
     public List<Hit> search(NaturalMovieQuery.Plan plan) {
         Set<String> terms=new TreeSet<>(tokens(plan.text()));Map<Integer,Double> scores=new HashMap<>();
+        Map<Integer,Set<String>> matchedTerms=new HashMap<>();
         for(String term:terms) {
-            List<Posting> rows=postings.getOrDefault(term,List.of());double idf=Math.log(1+(films.size()-rows.size()+.5)/(rows.size()+.5));
-            for(Posting p:rows) {
-                double contribution=idf*p.frequency()*2.2/(p.frequency()+1.2*(.25+.75*lengths[p.document()]/averageLength));
-                if(term.startsWith("concept:"))contribution*=.65;
-                scores.merge(p.document(),contribution,Double::sum);
+            PostingList rows=postings.get(term);
+            if(rows==null)continue;
+            int df=rows.size();
+            double idf=Math.log(1+(films.size()-df+.5)/(df+.5));
+            boolean isConcept=term.startsWith("concept:");
+            for(int idx=0;idx<df;idx++) {
+                int docId=rows.docs[idx];
+                float freq=rows.freqs[idx];
+                double contribution=idf*freq*2.2/(freq+1.2*(.25+.75*lengths[docId]/averageLength));
+                if(isConcept)contribution*=.65;
+                scores.merge(docId,contribution,Double::sum);
+                matchedTerms.computeIfAbsent(docId,k->new HashSet<>()).add(term);
             }
         }
         Map<String,Set<String>> conceptCoverage=new HashMap<>();
@@ -75,12 +119,19 @@ public final class CatalogTextIndex {
             aliases.retainAll(terms);conceptCoverage.put(term,Set.copyOf(aliases));
         }
         List<Hit> result=new ArrayList<>();
-        for(int i=0;i<films.size();i++) {
+        if(terms.isEmpty()) {
+            for(int i=0;i<films.size();i++) {
+                Film f=films.get(i);if(!plan.constraints().matches(f))continue;
+                List<String> reasons=plan.structured()?List.of("符合本次已识别的筛选条件"):List.of();
+                result.add(new Hit(f,0D,reasons,snippet(f.summary(),List.of())));
+            }
+        } else for(var entry:scores.entrySet()) {
+            int i=entry.getKey();
             Film f=films.get(i);if(!plan.constraints().matches(f))continue;
-            Set<String> docTerms=documentTerms.get(i);
+            Set<String> docTerms=matchedTerms.getOrDefault(i,Set.of());
             Set<String> covered=new HashSet<>(terms);covered.retainAll(docTerms);
             for(var concept:conceptCoverage.entrySet())if(docTerms.contains(concept.getKey()))covered.addAll(concept.getValue());
-            if(!terms.isEmpty()&&(scores.getOrDefault(i,0D)==0||covered.size()/(double)terms.size()<.60))continue;
+            if(entry.getValue()==0||covered.size()/(double)terms.size()<.60)continue;
             List<String> reasons=new ArrayList<>();
             List<String> direct=terms.stream().filter(t->!t.startsWith("concept:")&&docTerms.contains(t)).limit(4).toList();
             if(!direct.isEmpty())reasons.add("影片资料命中："+String.join("、",direct));
@@ -88,9 +139,9 @@ public final class CatalogTextIndex {
                 int concept=Integer.parseInt(term.substring(8));String evidence=CONCEPTS.get(concept).stream().filter(v->(Objects.toString(f.summary(),"")+" "+f.title()+" "+Objects.toString(f.aliases(),"")+" "+String.join(" ",f.genres())).toLowerCase(Locale.ROOT).contains(v)).findFirst().orElse("");
                 if(!evidence.isBlank())reasons.add("主题匹配："+CONCEPTS.get(concept).get(0)+"（资料包含“"+evidence+"”）");
             }
-            if(reasons.isEmpty()&&!terms.isEmpty())reasons.add("影片资料命中本次检索词");
+            if(reasons.isEmpty())reasons.add("影片资料命中本次检索词");
             if(plan.structured())reasons.add("符合本次已识别的筛选条件");
-            result.add(new Hit(f,scores.getOrDefault(i,0D),List.copyOf(reasons),snippet(f.summary(),direct)));
+            result.add(new Hit(f,entry.getValue(),List.copyOf(reasons),snippet(f.summary(),direct)));
         }
         result.sort(Comparator.comparingDouble(Hit::score).reversed().thenComparing(Comparator.comparingDouble((Hit h)->h.movie().rating()).reversed()).thenComparing(h->h.movie().id()));
         return List.copyOf(result);
@@ -100,17 +151,25 @@ public final class CatalogTextIndex {
         Set<String> terms=new TreeSet<>(tokens(topic));terms.removeAll(RECALL_STOP);
         if(terms.isEmpty())return List.of();
         Map<Integer,Double> scores=new HashMap<>();
+        Map<Integer,Set<String>> matchedTerms=new HashMap<>();
         for(String term:terms) {
-            List<Posting> rows=postings.getOrDefault(term,List.of());
-            double idf=Math.log(1+(films.size()-rows.size()+.5)/(rows.size()+.5));
-            for(Posting p:rows) {
-                double contribution=idf*p.frequency()*2.2/(p.frequency()+1.2*(.25+.75*lengths[p.document()]/averageLength));
-                scores.merge(p.document(),term.startsWith("concept:")?contribution*.65:contribution,Double::sum);
+            PostingList rows=postings.get(term);
+            if(rows==null)continue;
+            int df=rows.size();
+            double idf=Math.log(1+(films.size()-df+.5)/(df+.5));
+            boolean isConcept=term.startsWith("concept:");
+            for(int idx=0;idx<df;idx++) {
+                int docId=rows.docs[idx];
+                float freq=rows.freqs[idx];
+                double contribution=idf*freq*2.2/(freq+1.2*(.25+.75*lengths[docId]/averageLength));
+                scores.merge(docId,isConcept?contribution*.65:contribution,Double::sum);
+                if(!isConcept)matchedTerms.computeIfAbsent(docId,k->new HashSet<>()).add(term);
             }
         }
         List<Hit> hits=new ArrayList<>();
         scores.forEach((id,score)->{Film f=films.get(id);if(!eligible.test(f))return;
-            List<String> direct=terms.stream().filter(t->!t.startsWith("concept:")&&documentTerms.get(id).contains(t)).limit(4).toList();
+            Set<String> docTerms=matchedTerms.getOrDefault(id,Set.of());
+            List<String> direct=terms.stream().filter(t->!t.startsWith("concept:")&&docTerms.contains(t)).limit(4).toList();
             hits.add(new Hit(f,score,direct.isEmpty()?List.of("主题词召回，需核对剧情"):List.of("资料关键词："+String.join("、",direct)),snippet(f.summary(),direct)));
         });
         hits.sort(Comparator.comparingDouble(Hit::score).reversed().thenComparing(h->h.movie().id()));

@@ -195,7 +195,7 @@ public class ResourceHubAdminController {
                 && hasText(resourceHubProperties.getXunlei().getAuthorization())
                 && hasText(resourceHubProperties.getXunlei().getCaptchaToken()));
         result.put("config", config);
-        result.put("worker", workerStatusMap());
+        result.put("worker", workerStatusMap(config));
         result.put("taskStatusCounts", taskService.countByStatus());
         result.put("discoveredCount", discoveryResultService.count(new QueryWrapper<ResourceDiscoveryResult>()
                 .and(q -> q.isNull("source_ref").or().notLikeRight("source_ref", BaiduTemporaryScope.DISCOVERY_PREFIX))
@@ -1664,7 +1664,10 @@ public class ResourceHubAdminController {
     }
 
     private Map<String, Object> workerStatusMap() {
-        ResourceHubConfigResponse config = resourceHubConfigService.getConfig();
+        return workerStatusMap(resourceHubConfigService.getConfig());
+    }
+
+    private Map<String, Object> workerStatusMap(ResourceHubConfigResponse config) {
         ResourceHubProperties.Worker worker = resourceHubProperties.getWorker();
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("enabled", config.isEnabled() && config.isWorkerEnabled());

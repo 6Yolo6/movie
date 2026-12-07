@@ -153,7 +153,7 @@ public class TmdbGyingResourceFollowUpService {
 
     @Scheduled(fixedDelay = 30000, initialDelay = 20000)
     public void runDue() {
-        config.reload();
+        config.refreshProperties();
         if (!enabled() || !properties.getWorker().isEnabled() || !running.compareAndSet(false, true)) return;
         try {
             List<ResourceHubTask> due = tasks.list(new QueryWrapper<ResourceHubTask>().eq("task_type", TYPE).eq("source", "GYING")
@@ -166,7 +166,7 @@ public class TmdbGyingResourceFollowUpService {
 
     /** Exact new-task verification entry; never drains historical or another movie's work. */
     public ResourceHubTask submitOne(Long id) {
-        config.reload();
+        config.refreshProperties();
         ResourceHubTask task = tasks.getById(id); payload(task);
         if (!enabled() || !running.compareAndSet(false, true)) return task;
         try { runOne(task); return tasks.getById(id); } finally { running.set(false); }
@@ -182,7 +182,7 @@ public class TmdbGyingResourceFollowUpService {
     }
 
     private void runOne(ResourceHubTask task) {
-        config.reload();
+        config.refreshProperties();
         if (!enabled()) return;
         if (!Set.of("PENDING", "FAILED").contains(Objects.toString(task.getStatus(), "")) || task.getAttempts() == null
                 || task.getMaxAttempts() == null || task.getAttempts() >= Math.min(task.getMaxAttempts(), 3)
@@ -195,7 +195,7 @@ public class TmdbGyingResourceFollowUpService {
             if (!claimed) return;
             if (!enabled()) throw new IllegalStateException("GYING_RESOURCE_COLLECTION_PAUSED");
             MovieSourceIdentity identity = workflow.resolveTmdbUpdateGyingIdentity(movie.getId());
-            config.reload();
+            config.refreshProperties();
             if (!enabled()) throw new IllegalStateException("GYING_RESOURCE_COLLECTION_PAUSED");
             MovieMetadata latest = movies.getById(task.getMovieId()); requireMetadata(latest); validateTask(task, latest);
             if (protectedHistory(movie.getId())) throw new IllegalStateException("PROTECTED_ARCHIVE_RECONCILIATION_REQUIRED");

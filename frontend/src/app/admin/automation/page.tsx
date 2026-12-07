@@ -1,7 +1,6 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useRouter } from 'next/navigation';
 import {
     Alert,
     App,
@@ -39,17 +38,14 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { useTranslation } from 'react-i18next';
-import { api, readApiError } from '@/lib/api';
+import { apiJson } from '@/lib/api';
+import { formatDateTime } from '@/lib/formatters';
 import { useAuthStore } from '@/store/authStore';
 import { SOCIAL_POST_STATUSES, type SocialPublishTarget, type SocialPostLog } from '@/lib/socialPublishing';
 import { SocialTargetMobileCards, SocialLogMobileCards, SocialPostRetryButton, SocialPostStatusTag } from '@/components/admin/SocialPublishingMobile';
 import socialMobileStyles from '@/components/admin/SocialPublishingMobile.module.css';
 
 const { Title, Text } = Typography;
-
-interface ApiEnvelope<T> {
-    data?: T;
-}
 
 interface PageResult<T> {
     records: T[];
@@ -200,22 +196,14 @@ interface SocialTargetFormValues {
 const BOT_STATUSES = ['SUCCEEDED', 'NO_RESOURCE', 'NO_METADATA', 'TRAILER', 'AMBIGUOUS', 'BLOCKED', 'RATE_LIMITED', 'REJECTED', 'FAILED'];
 const CHANNEL_STATUSES = ['POSTED', 'FAILED', 'SKIPPED'];
 
-function unwrap<T>(payload: ApiEnvelope<T> | T): T {
-    if (payload && typeof payload === 'object' && 'data' in payload) {
-        return (payload as ApiEnvelope<T>).data as T;
-    }
-    return payload as T;
-}
-
 function formatDate(value?: string) {
-    return value ? new Date(value).toLocaleString() : '-';
+    return formatDateTime(value);
 }
 
 export default function QqAutomationAdminPage() {
-    const { user, token } = useAuthStore();
-    const router = useRouter();
+    const { token } = useAuthStore();
     const { message, modal } = App.useApp();
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const screens = Grid.useBreakpoint();
     const socialMobile = screens.md === false;
     const [form] = Form.useForm<AutomationConfig>();
@@ -243,6 +231,8 @@ export default function QqAutomationAdminPage() {
     const [socialBusyId, setSocialBusyId] = useState<number | 'all'>();
     const [socialLogs, setSocialLogs] = useState<SocialPostLog[]>([]);
     const [socialLogsLoading, setSocialLogsLoading] = useState(false);
+    const [activeTab, setActiveTab] = useState('settings');
+    const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>({ settings: true });
     const [socialLogPage, setSocialLogPage] = useState(1);
     const [socialLogTotal, setSocialLogTotal] = useState(0);
     const [socialLogStatus, setSocialLogStatus] = useState<string | undefined>();
@@ -296,18 +286,14 @@ export default function QqAutomationAdminPage() {
         .map(account => ({ value: account.accountKey, label: account.accountKey }));
 
     const requestJson = useCallback(async <T,>(path: string, options: RequestInit = {}): Promise<T> => {
-        const res = await api(path, {
+        return apiJson<T>(path, {
             ...options,
             headers: {
                 ...authHeaders,
                 ...(options.headers as Record<string, string> | undefined),
             },
-        });
-        if (!res.ok) {
-            throw new Error(await readApiError(res, t('operationFailed')));
-        }
-        return unwrap<T>(await res.json());
-    }, [authHeaders, t]);
+        }, i18n.t('operationFailed'));
+    }, [authHeaders, i18n]);
 
     const statusTag = (value?: string) => {
         const status = value || 'UNKNOWN';
@@ -338,11 +324,11 @@ export default function QqAutomationAdminPage() {
             setOverview(data);
             form.setFieldsValue(data.config);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : t('qqAutomationLoadFailed'));
+            message.error(error instanceof Error ? error.message : i18n.t('qqAutomationLoadFailed'));
         } finally {
             setLoading(false);
         }
-    }, [form, message, requestJson, t, token]);
+    }, [form, i18n, message, requestJson, token]);
 
     const fetchBotLogs = useCallback(async () => {
         if (!token) return;
@@ -355,11 +341,11 @@ export default function QqAutomationAdminPage() {
             setBotLogs(data.records || []);
             setBotTotal(data.total || 0);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : t('qqAutomationBotLogsLoadFailed'));
+            message.error(error instanceof Error ? error.message : i18n.t('qqAutomationBotLogsLoadFailed'));
         } finally {
             setBotLoading(false);
         }
-    }, [botKeyword, botPage, botStatus, message, requestJson, t, token]);
+    }, [botKeyword, botPage, botStatus, i18n, message, requestJson, token]);
 
     const fetchPostLogs = useCallback(async () => {
         if (!token) return;
@@ -373,11 +359,11 @@ export default function QqAutomationAdminPage() {
             setPostLogs(data.records || []);
             setPostTotal(data.total || 0);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : t('qqAutomationPostLogsLoadFailed'));
+            message.error(error instanceof Error ? error.message : i18n.t('qqAutomationPostLogsLoadFailed'));
         } finally {
             setPostLoading(false);
         }
-    }, [message, postChannelType, postKeyword, postPage, postStatus, requestJson, t, token]);
+    }, [i18n, message, postChannelType, postKeyword, postPage, postStatus, requestJson, token]);
 
     const fetchSocialOverview = useCallback(async () => {
         if (!token) return;
@@ -385,11 +371,11 @@ export default function QqAutomationAdminPage() {
         try {
             setSocialOverview(await requestJson<SocialPublishingOverview>('/api/admin/social-publishing/overview'));
         } catch (error) {
-            message.error(error instanceof Error ? error.message : t('socialPublishingLoadFailed'));
+            message.error(error instanceof Error ? error.message : i18n.t('socialPublishingLoadFailed'));
         } finally {
             setSocialLoading(false);
         }
-    }, [message, requestJson, t, token]);
+    }, [i18n, message, requestJson, token]);
 
     const fetchSocialLogs = useCallback(async () => {
         if (!token) return;
@@ -407,54 +393,50 @@ export default function QqAutomationAdminPage() {
             setSocialLogs(data.records || []);
             setSocialLogTotal(data.total || 0);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : t('socialPublishingLogsLoadFailed'));
+            message.error(error instanceof Error ? error.message : i18n.t('socialPublishingLogsLoadFailed'));
         } finally {
             setSocialLogsLoading(false);
         }
     }, [
+        i18n,
         message,
         requestJson,
         socialLogPage,
         socialLogPlatform,
         socialLogStatus,
-        t,
         token,
     ]);
 
     useEffect(() => {
-        if (!user) return;
-        if (user.role !== 'ADMIN') {
-            message.error(t('adminAccessRequired'));
-            router.push('/');
-            return;
-        }
         fetchOverview();
-    }, [fetchOverview, message, router, t, user]);
+    }, [fetchOverview]);
 
     useEffect(() => {
+        if (!visitedTabs.bot) return;
         fetchBotLogs();
-    }, [fetchBotLogs]);
+    }, [fetchBotLogs, visitedTabs.bot]);
 
     useEffect(() => {
+        if (!visitedTabs.channel) return;
         fetchPostLogs();
-    }, [fetchPostLogs]);
+    }, [fetchPostLogs, visitedTabs.channel]);
 
     useEffect(() => {
+        if (!visitedTabs.social) return;
         fetchSocialOverview();
-    }, [fetchSocialOverview]);
+    }, [fetchSocialOverview, visitedTabs.social]);
 
     useEffect(() => {
+        if (!visitedTabs.social) return;
         fetchSocialLogs();
-    }, [fetchSocialLogs]);
+    }, [fetchSocialLogs, visitedTabs.social]);
 
     const refreshAll = async () => {
-        await Promise.all([
-            fetchOverview(),
-            fetchBotLogs(),
-            fetchPostLogs(),
-            fetchSocialOverview(),
-            fetchSocialLogs(),
-        ]);
+        const tasks: Promise<void>[] = [fetchOverview()];
+        if (visitedTabs.bot) tasks.push(fetchBotLogs());
+        if (visitedTabs.channel) tasks.push(fetchPostLogs());
+        if (visitedTabs.social) tasks.push(fetchSocialOverview(), fetchSocialLogs());
+        await Promise.all(tasks);
     };
 
     const saveConfig = async (values: AutomationConfig) => {
@@ -594,8 +576,10 @@ export default function QqAutomationAdminPage() {
         }
     };
 
+    const weiboPolling = weiboLoginOpen && weiboLoginAttempt?.status === 'WAITING';
+
     useEffect(() => {
-        if (!weiboLoginOpen || !weiboLoginAttempt || weiboLoginAttempt.status !== 'WAITING') return;
+        if (!weiboPolling) return;
         let cancelled = false;
         const timer = window.setInterval(async () => {
             try {
@@ -603,7 +587,7 @@ export default function QqAutomationAdminPage() {
                 if (cancelled) return;
                 setWeiboLoginAttempt(status);
                 if (status.status === 'AUTHORIZED') {
-                    message.success(t('socialPublishingWeiboAuthorized'));
+                    message.success(i18n.t('socialPublishingWeiboAuthorized'));
                     await fetchSocialOverview();
                 }
             } catch {
@@ -611,7 +595,7 @@ export default function QqAutomationAdminPage() {
             }
         }, 3000);
         return () => { cancelled = true; window.clearInterval(timer); };
-    }, [fetchSocialOverview, message, requestJson, t, weiboLoginAttempt, weiboLoginOpen]);
+    }, [fetchSocialOverview, i18n, message, requestJson, weiboPolling]);
 
     const removeQqAccount = (account: QqPublishingAccount) => {
         modal.confirm({
@@ -641,18 +625,22 @@ export default function QqAutomationAdminPage() {
         });
     };
 
+    const qqPollingAccountKey = qqAccountOpen && qqLoginAttempt?.status === 'WAITING'
+        ? qqLoginAttempt.accountKey
+        : null;
+
     useEffect(() => {
-        if (!qqAccountOpen || qqLoginAttempt?.status !== 'WAITING' || !qqLoginAttempt.accountKey) return;
+        if (!qqPollingAccountKey) return;
         let cancelled = false;
         const timer = window.setInterval(async () => {
             try {
                 const status = await requestJson<QqLoginAttempt>(
-                    `/api/admin/social-publishing/qq-accounts/${encodeURIComponent(qqLoginAttempt.accountKey)}/login-status`,
+                    `/api/admin/social-publishing/qq-accounts/${encodeURIComponent(qqPollingAccountKey)}/login-status`,
                 );
                 if (cancelled) return;
                 setQqLoginAttempt(status);
                 if (status.status === 'AUTHORIZED') {
-                    message.success(t('socialPublishingQqAuthorized'));
+                    message.success(i18n.t('socialPublishingQqAuthorized'));
                     await fetchSocialOverview();
                 }
             } catch {
@@ -663,7 +651,7 @@ export default function QqAutomationAdminPage() {
             cancelled = true;
             window.clearInterval(timer);
         };
-    }, [fetchSocialOverview, message, qqAccountOpen, qqLoginAttempt, requestJson, t]);
+    }, [fetchSocialOverview, i18n, message, qqPollingAccountKey, requestJson]);
 
     const openCreateSocialTarget = () => {
         socialTargetForm.resetFields();
@@ -1034,6 +1022,11 @@ export default function QqAutomationAdminPage() {
                 </Row>
 
                 <Tabs
+                    activeKey={activeTab}
+                    onChange={(key) => {
+                        setActiveTab(key);
+                        setVisitedTabs((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
+                    }}
                     items={[
                         {
                             key: 'settings',

@@ -2,7 +2,6 @@ import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 
 import enTranslations from './public/locales/en/common.json';
-import zhTranslations from './public/locales/zh/common.json';
 
 i18n
   .use(initReactI18next)
@@ -10,9 +9,6 @@ i18n
     resources: {
       en: {
         common: enTranslations,
-      },
-      zh: {
-        common: zhTranslations,
       },
     },
     fallbackLng: 'en',
@@ -23,6 +19,26 @@ i18n
       escapeValue: false,
     },
   });
+
+let zhLoadPromise: Promise<void> | null = null;
+
+async function ensureLocaleLoaded(lng?: string) {
+  if (lng === 'zh' && !i18n.hasResourceBundle('zh', 'common')) {
+    zhLoadPromise ??= import('./public/locales/zh/common.json').then((mod) => {
+      i18n.addResourceBundle('zh', 'common', mod.default, true, true);
+    });
+    await zhLoadPromise;
+  }
+}
+
+const originalChangeLanguage = i18n.changeLanguage.bind(i18n);
+i18n.changeLanguage = (async (
+  lng?: string,
+  callback?: Parameters<typeof originalChangeLanguage>[1],
+) => {
+  await ensureLocaleLoaded(lng);
+  return originalChangeLanguage(lng, callback);
+}) as typeof i18n.changeLanguage;
 
 if (typeof window !== 'undefined') {
   i18n.on('languageChanged', (lng) => {
@@ -37,6 +53,7 @@ export function restoreClientLanguage() {
   let preferred: string | null = null;
   try { preferred = window.localStorage.getItem('i18nextLng'); } catch { /* Use browser language. */ }
   const language = (preferred || window.navigator.language).toLowerCase().startsWith('zh') ? 'zh' : 'en';
+  if (language === i18n.language) return;
   return i18n.changeLanguage(language);
 }
 

@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import type { Key } from 'react';
-import { useRouter } from 'next/navigation';
 import {
     Alert,
     App,
@@ -31,7 +30,7 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { useTranslation } from 'react-i18next';
-import { api, readApiError } from '@/lib/api';
+import { apiJson } from '@/lib/api';
 import { useAuthStore } from '@/store/authStore';
 
 const { Title } = Typography;
@@ -125,10 +124,9 @@ const resultFieldKeys: Record<string, string> = {
 };
 
 export default function GyingSourcePage() {
-    const { user, token } = useAuthStore();
-    const router = useRouter();
+    const { token } = useAuthStore();
     const { message } = App.useApp();
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const [accountForm] = Form.useForm<AccountFormValues>();
     const [recent, setRecent] = useState<Candidate[]>([]);
     const [catalog, setCatalog] = useState<Candidate[]>([]);
@@ -158,19 +156,15 @@ export default function GyingSourcePage() {
     };
 
     const requestJson = useCallback(async <T,>(path: string, options?: RequestInit): Promise<T> => {
-        if (!token) throw new Error(t('adminAccessRequired'));
-        const response = await api(path, {
+        if (!token) throw new Error(i18n.t('adminAccessRequired'));
+        return apiJson<T>(path, {
             ...options,
             headers: {
                 Authorization: `Bearer ${token}`,
                 ...(options?.headers || {}),
             },
-        });
-        if (!response.ok) {
-            throw new Error(await readApiError(response, t('operationFailed')));
-        }
-        return response.json() as Promise<T>;
-    }, [t, token]);
+        }, i18n.t('operationFailed'));
+    }, [i18n, token]);
 
     const loadCandidates = useCallback(async () => {
         if (!token) return;
@@ -183,11 +177,11 @@ export default function GyingSourcePage() {
             setRecent(recentRows);
             setTrailers(trailerRows);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : t('operationFailed'));
+            message.error(error instanceof Error ? error.message : i18n.t('operationFailed'));
         } finally {
             setLoadingLists(false);
         }
-    }, [message, requestJson, t, token]);
+    }, [i18n, message, requestJson, token]);
 
     const loadCatalog = useCallback(async (typeCode = catalogType, page = catalogPage) => {
         if (!token) return;
@@ -198,11 +192,11 @@ export default function GyingSourcePage() {
             );
             setCatalog(rows);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : t('operationFailed'));
+            message.error(error instanceof Error ? error.message : i18n.t('operationFailed'));
         } finally {
             setLoadingLists(false);
         }
-    }, [catalogPage, catalogType, message, requestJson, t, token]);
+    }, [catalogPage, catalogType, i18n, message, requestJson, token]);
     const loadAccount = useCallback(async () => {
         if (!token) return;
         try {
@@ -216,21 +210,20 @@ export default function GyingSourcePage() {
                 clearCookie: false,
             });
         } catch (error) {
-            message.error(error instanceof Error ? error.message : t('operationFailed'));
+            message.error(error instanceof Error ? error.message : i18n.t('operationFailed'));
         }
-    }, [accountForm, message, requestJson, t, token]);
+    }, [accountForm, i18n, message, requestJson, token]);
 
     useEffect(() => {
-        if (!user) return;
-        if (user.role !== 'ADMIN') {
-            message.error(t('adminAccessRequired'));
-            router.push('/');
-            return;
-        }
+        if (!token) return;
         loadCandidates();
-        loadCatalog();
         loadAccount();
-    }, [loadAccount, loadCandidates, loadCatalog, message, router, t, user]);
+    }, [loadAccount, loadCandidates, token]);
+
+    useEffect(() => {
+        if (!token) return;
+        loadCatalog();
+    }, [loadCatalog, token]);
 
     const saveAccount = async (values: AccountFormValues) => {
         setAccountLoading(true);

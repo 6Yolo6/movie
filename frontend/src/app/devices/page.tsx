@@ -22,7 +22,7 @@ interface LoginDevice {
 export default function LoginDevicesPage() {
     const { user, token, logout } = useAuthStore();
     const { message } = App.useApp();
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const router = useRouter();
     const [devices, setDevices] = useState<LoginDevice[]>([]);
     const [loading, setLoading] = useState(true);
@@ -34,7 +34,7 @@ export default function LoginDevicesPage() {
         try {
             const response = await api('/api/auth/devices', { headers: { Authorization: `Bearer ${token}` } });
             if (!response.ok) {
-                message.error(await readApiError(response, t('devicesLoadFailed')));
+                message.error(await readApiError(response, i18n.t('devicesLoadFailed')));
                 return;
             }
             const data = await response.json();
@@ -42,7 +42,7 @@ export default function LoginDevicesPage() {
         } finally {
             setLoading(false);
         }
-    }, [message, t, token]);
+    }, [i18n, message, token]);
 
     useEffect(() => {
         if (!user) { router.push('/login?redirect=/devices'); return; }

@@ -49,10 +49,10 @@ type AdminResource = ResourceLink & {
 };
 
 export default function ResourceManagementPage() {
-    const { user, token } = useAuthStore();
+    const { token } = useAuthStore();
     const router = useRouter();
     const { message } = App.useApp();
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const [loading, setLoading] = useState(true);
     const [mounted, setMounted] = useState(false);
     useEffect(() => { setMounted(true); }, []);
@@ -86,28 +86,22 @@ export default function ResourceManagementPage() {
                 headers: { Authorization: `Bearer ${token}` },
             });
             if (!res.ok) {
-                message.error(await readApiError(res, t('resourcesLoadFailed')));
+                message.error(await readApiError(res, i18n.t('resourcesLoadFailed')));
                 return;
             }
             const data = await res.json();
             setResources(data.records || []);
             setTotal(data.total || 0);
         } catch {
-            message.error(t('networkError'));
+            message.error(i18n.t('networkError'));
         } finally {
             setLoading(false);
         }
-    }, [keyword, linkStatusFilter, message, page, statusFilter, t, token, typeFilter]);
+    }, [i18n, keyword, linkStatusFilter, message, page, statusFilter, token, typeFilter]);
 
     useEffect(() => {
-        if (!user) return;
-        if (user.role !== 'ADMIN') {
-            message.error(t('adminAccessRequired'));
-            router.push('/');
-            return;
-        }
         fetchResources();
-    }, [fetchResources, message, router, t, user]);
+    }, [fetchResources]);
 
     const handleAudit = async (id: number, status: number) => {
         const res = await api(`/api/resources/${id}/audit?status=${status}`, {

@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { App, Button, Card, Empty, Input, Select, Space, Table, Tag, Typography } from 'antd';
 import { CheckCircleOutlined, CloseCircleOutlined, ExclamationCircleOutlined, ToolOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
@@ -15,10 +14,9 @@ const { Title, Text } = Typography;
 const { Option } = Select;
 
 export default function ResourceReportsPage() {
-    const { user, token } = useAuthStore();
-    const router = useRouter();
+    const { token } = useAuthStore();
     const { message } = App.useApp();
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const [reports, setReports] = useState<ResourceReport[]>([]);
     const [loading, setLoading] = useState(true);
     const [savingId, setSavingId] = useState<number | null>(null);
@@ -43,28 +41,22 @@ export default function ResourceReportsPage() {
                 headers: { Authorization: `Bearer ${token}` },
             });
             if (!res.ok) {
-                message.error(await readApiError(res, t('reportsLoadFailed')));
+                message.error(await readApiError(res, i18n.t('reportsLoadFailed')));
                 return;
             }
             const data = await res.json();
             setReports(data.records || []);
             setTotal(data.total || 0);
         } catch {
-            message.error(t('networkError'));
+            message.error(i18n.t('networkError'));
         } finally {
             setLoading(false);
         }
-    }, [keyword, linkStatus, message, page, status, t, token]);
+    }, [i18n, keyword, linkStatus, message, page, status, token]);
 
     useEffect(() => {
-        if (!user) return;
-        if (user.role !== 'ADMIN') {
-            message.error(t('adminAccessRequired'));
-            router.push('/');
-            return;
-        }
         fetchReports();
-    }, [fetchReports, message, router, t, user]);
+    }, [fetchReports]);
 
     const updateStatus = async (id: number, nextStatus: string) => {
         if (!token) return;

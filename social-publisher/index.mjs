@@ -8,8 +8,11 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import mysql from 'mysql2/promise';
 import sharp from 'sharp';
-import { publishWeiboWeb, weiboWebHealth } from './weibo-web.mjs';
+import { compact, publishWeiboWeb, weiboWebHealth } from './weibo-web.mjs';
 import { restoreWeiboSession, startWeiboLogin, weiboLoginStatus } from './weibo-sso-login.mjs';
+
+sharp.cache(false);
+sharp.concurrency(1);
 
 const port = Number(process.env.SOCIAL_PUBLISHER_PORT || 8093);
 validateConfiguration(process.env);
@@ -17,6 +20,16 @@ const internalToken = process.env.SOCIAL_PUBLISHER_TOKEN;
 const qqAccountsRoot = path.resolve(process.env.QQ_CHANNEL_ACCOUNTS_ROOT || '/data/qq-accounts');
 const qqAccountKeyPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{1,31}$/;
 const qqLoginAttempts = new Map();
+const qqStatusCache = new Map();
+const qqDestinationCache = new Map();
+const QQ_STATUS_CACHE_TTL_MS = 45_000;
+const QQ_STATUS_CONCURRENCY = 2;
+const QQ_DESTINATION_CACHE_TTL_MS = 5 * 60 * 1000;
+const QQ_LOGIN_ATTEMPT_RETENTION_MS = 5 * 60 * 1000;
+const TERMINAL_QQ_ATTEMPT_STATUSES = new Set(['AUTHORIZED', 'FAILED', 'EXPIRED']);
+const MAX_CLI_OUTPUT_BYTES = 2 * 1024 * 1024;
+const SIGKILL_GRACE_MS = 2_000;
+const MAX_POSTER_BYTES = 15 * 1024 * 1024;
 const pool = mysql.createPool({
   host: process.env.DB_HOST || 'host.docker.internal',
   port: Number(process.env.DB_PORT || 3306),
@@ -72,20 +85,85 @@ function run(command, args, options = {}) {
     options.onChild?.(child);
     let stdout = '';
     let stderr = '';
-    const timer = setTimeout(() => {
-      child.kill();
-      reject(new Error(`${command} timed out`));
-    }, options.timeoutMs || 120000);
-    child.stdout.on('data', chunk => { stdout += chunk.toString(); });
-    child.stderr.on('data', chunk => { stderr += chunk.toString(); });
-    child.on('error', reject);
-    child.on('close', code => {
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let settled = false;
+    let killTimer = null;
+
+    const settleResolve = value => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      if (code !== 0) {
-        reject(new Error(`${command} exited ${code}: ${compact(stderr || stdout)}`));
+      resolve(value);
+    };
+
+    const settleReject = error => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    };
+
+    const terminate = reason => {
+      if (child.exitCode === null && child.signalCode === null) {
+        try { child.kill('SIGTERM'); } catch {}
+        if (!killTimer) {
+          killTimer = setTimeout(() => {
+            if (child.exitCode === null && child.signalCode === null) {
+              try { child.kill('SIGKILL'); } catch {}
+            }
+          }, SIGKILL_GRACE_MS);
+          killTimer.unref();
+        }
+      }
+      settleReject(new Error(reason));
+    };
+
+    const timer = setTimeout(() => {
+      terminate(`${command} timed out`);
+    }, options.timeoutMs || 120000);
+
+    child.stdout.on('data', chunk => {
+      if (settled) return;
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > MAX_CLI_OUTPUT_BYTES) {
+        terminate(`${command} stdout exceeded ${MAX_CLI_OUTPUT_BYTES} bytes`);
         return;
       }
-      resolve(stdout.trim());
+      stdout += chunk.toString();
+    });
+
+    child.stderr.on('data', chunk => {
+      if (settled) return;
+      stderrBytes += chunk.length;
+      if (stderrBytes > MAX_CLI_OUTPUT_BYTES) {
+        terminate(`${command} stderr exceeded ${MAX_CLI_OUTPUT_BYTES} bytes`);
+        return;
+      }
+      stderr += chunk.toString();
+    });
+
+    child.on('error', error => {
+      clearTimeout(timer);
+      if (killTimer) {
+        clearTimeout(killTimer);
+        killTimer = null;
+      }
+      settleReject(error);
+    });
+
+    child.on('close', code => {
+      clearTimeout(timer);
+      if (killTimer) {
+        clearTimeout(killTimer);
+        killTimer = null;
+      }
+      if (settled) return;
+      if (code !== 0) {
+        settleReject(new Error(`${command} exited ${code}: ${compact(stderr || stdout, 1000)}`));
+        return;
+      }
+      settleResolve(stdout.trim());
     });
   });
 }
@@ -126,24 +204,60 @@ function qqAttemptView(attempt) {
   };
 }
 
-async function readQqStatus(accountKey) {
+async function mapWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(limit, items.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex++;
+      results[index] = await worker(items[index], index);
+    }
+  }));
+  return results;
+}
+
+function evictFinishedQqLoginAttempts(now = Date.now()) {
+  for (const [key, attempt] of qqLoginAttempts.entries()) {
+    if (
+      TERMINAL_QQ_ATTEMPT_STATUSES.has(attempt.status)
+      && attempt.finishedAt !== null
+      && now - attempt.finishedAt >= QQ_LOGIN_ATTEMPT_RETENTION_MS
+    ) {
+      if (attempt.cleanupTimer) clearTimeout(attempt.cleanupTimer);
+      qqLoginAttempts.delete(key);
+    }
+  }
+}
+
+async function readQqStatus(accountKey, { bypassCache = false } = {}) {
+  if (!bypassCache) {
+    const cached = qqStatusCache.get(accountKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value;
+    }
+  }
   const result = parseJsonOutput(await run(
     'tencent-channel-cli',
     ['login', 'status', '--json'],
     { env: qqEnvironment(accountKey), timeoutMs: 30000 },
   ));
   const data = result.data || {};
-  return {
+  const ready = qqStatusReady(result);
+  const status = {
     accountKey,
-    status: qqStatusReady(result) ? 'AUTHORIZED' : 'UNAUTHORIZED',
-    ready: qqStatusReady(result),
+    status: ready ? 'AUTHORIZED' : 'UNAUTHORIZED',
+    ready,
     valid: Boolean(data.valid),
     message: data.message || null,
     tokenSource: data.tokenSource || null,
   };
+  qqStatusCache.set(accountKey, { value: status, expiresAt: Date.now() + QQ_STATUS_CACHE_TTL_MS });
+  return status;
 }
 
 async function qqAccountKeys() {
+  evictFinishedQqLoginAttempts();
   await fs.mkdir(qqAccountsRoot, { recursive: true });
   const entries = await fs.readdir(qqAccountsRoot, { withFileTypes: true });
   const keys = entries.filter(entry => entry.isDirectory() && qqAccountKeyPattern.test(entry.name)).map(entry => entry.name);
@@ -153,7 +267,7 @@ async function qqAccountKeys() {
 
 async function qqAccountList() {
   const keys = await qqAccountKeys();
-  return Promise.all(keys.map(async accountKey => {
+  return mapWithConcurrency(keys, QQ_STATUS_CONCURRENCY, async accountKey => {
     const attempt = qqLoginAttempts.get(accountKey);
     if (attempt && ['WAITING', 'AUTHORIZED', 'FAILED', 'EXPIRED'].includes(attempt.status)) {
       return { accountKey, status: attempt.status, ready: attempt.status === 'AUTHORIZED', error: attempt.error || null };
@@ -161,18 +275,20 @@ async function qqAccountList() {
     try {
       return await readQqStatus(accountKey);
     } catch (error) {
-      return { accountKey, status: 'UNAUTHORIZED', ready: false, error: compact(error.message) };
+      return { accountKey, status: 'UNAUTHORIZED', ready: false, error: compact(error.message, 1000) };
     }
-  }));
+  });
 }
 
 async function startQqLogin(accountKeyValue, force = false) {
+  evictFinishedQqLoginAttempts();
   const accountKey = validateQqAccountKey(accountKeyValue);
   const current = qqLoginAttempts.get(accountKey);
   if (current?.status === 'WAITING') return qqAttemptView(current);
+  if (current?.cleanupTimer) clearTimeout(current.cleanupTimer);
   if (!force) {
     try {
-      if ((await readQqStatus(accountKey)).ready) {
+      if ((await readQqStatus(accountKey, { bypassCache: true })).ready) {
         throw new Error(`QQ account ${accountKey} is already authorized`);
       }
     } catch (error) {
@@ -198,6 +314,8 @@ async function startQqLogin(accountKeyValue, force = false) {
     expiresAt: new Date(Date.now() + expiresInSeconds * 1000).toISOString(),
     error: null,
     child: null,
+    finishedAt: null,
+    cleanupTimer: null,
   };
   qqLoginAttempts.set(accountKey, attempt);
   void run(
@@ -211,17 +329,26 @@ async function startQqLogin(accountKeyValue, force = false) {
   ).then(output => {
     const result = parseJsonOutput(output);
     attempt.status = qqStatusReady(result) ? 'AUTHORIZED' : 'FAILED';
-    attempt.error = attempt.status === 'FAILED' ? compact(result.data?.message || result.message || 'QQ authorization failed') : null;
+    attempt.error = attempt.status === 'FAILED' ? compact(result.data?.message || result.message || 'QQ authorization failed', 1000) : null;
   }).catch(error => {
     attempt.status = attempt.status === 'WAITING' ? 'EXPIRED' : 'FAILED';
-    attempt.error = compact(error.message);
+    attempt.error = compact(error.message, 1000);
   }).finally(() => {
     attempt.child = null;
+    attempt.finishedAt = Date.now();
+    qqStatusCache.delete(accountKey);
+    attempt.cleanupTimer = setTimeout(() => {
+      if (qqLoginAttempts.get(accountKey) === attempt) {
+        qqLoginAttempts.delete(accountKey);
+      }
+    }, QQ_LOGIN_ATTEMPT_RETENTION_MS);
+    attempt.cleanupTimer.unref();
   });
   return qqAttemptView(attempt);
 }
 
 async function qqLoginStatus(accountKeyValue) {
+  evictFinishedQqLoginAttempts();
   const accountKey = validateQqAccountKey(accountKeyValue);
   const attempt = qqLoginAttempts.get(accountKey);
   if (attempt) return qqAttemptView(attempt);
@@ -231,15 +358,15 @@ async function qqLoginStatus(accountKeyValue) {
 async function removeQqAccount(accountKeyValue) {
   const accountKey = validateQqAccountKey(accountKeyValue);
   const attempt = qqLoginAttempts.get(accountKey);
+  if (attempt?.cleanupTimer) clearTimeout(attempt.cleanupTimer);
   if (attempt?.child) attempt.child.kill();
   qqLoginAttempts.delete(accountKey);
+  qqStatusCache.delete(accountKey);
+  for (const key of qqDestinationCache.keys()) {
+    if (key.startsWith(`${accountKey}\0`)) qqDestinationCache.delete(key);
+  }
   await fs.rm(qqAccountHome(accountKey), { recursive: true, force: true });
   return { accountKey, deleted: true };
-}
-
-function compact(value, limit = 1000) {
-  const text = String(value || '').replace(/\s+/g, ' ').trim();
-  return text.length > limit ? text.slice(0, limit) : text;
 }
 
 function parseJsonOutput(output) {
@@ -256,7 +383,7 @@ function parseJsonOutput(output) {
       }
     }
   }
-  throw new Error(`Command returned non-JSON output: ${compact(text)}`);
+  throw new Error(`Command returned non-JSON output: ${compact(text, 1000)}`);
 }
 
 function truncate(value, limit) {
@@ -320,15 +447,51 @@ function posterSourceUrl(posterUrl) {
   return `${base.replace(/\/$/, '')}/${value.replace(/^\//, '').replace(/^media\//, '')}`;
 }
 
+async function readBoundedResponse(response, maxBytes) {
+  const contentLengthHeader = response.headers.get('content-length');
+  if (contentLengthHeader !== null) {
+    const declaredLength = Number(contentLengthHeader);
+    if (Number.isFinite(declaredLength) && (declaredLength <= 0 || declaredLength > maxBytes)) {
+      await response.body?.cancel?.().catch(() => {});
+      throw new Error(`Poster download returned invalid size: ${declaredLength}`);
+    }
+  }
+  if (!response.body) {
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (!bytes.length || bytes.length > maxBytes) {
+      throw new Error(`Poster download returned invalid size: ${bytes.length}`);
+    }
+    return bytes;
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`Poster download returned invalid size: ${total}`);
+      }
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (!total) {
+    throw new Error('Poster download returned invalid size: 0');
+  }
+  return Buffer.concat(chunks, total);
+}
+
 async function preparePoster(posterUrl) {
   const url = posterSourceUrl(posterUrl);
   if (!url) return null;
   const response = await fetch(url, { signal: AbortSignal.timeout(30000) });
   if (!response.ok) throw new Error(`Poster download failed: HTTP ${response.status}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (!bytes.length || bytes.length > 15 * 1024 * 1024) {
-    throw new Error(`Poster download returned invalid size: ${bytes.length}`);
-  }
+  const bytes = await readBoundedResponse(response, MAX_POSTER_BYTES);
   const file = path.join(os.tmpdir(), `gying-social-${Date.now()}-${Math.random().toString(16).slice(2)}.jpg`);
   await sharp(bytes, { failOn: 'error' })
     .rotate()
@@ -339,7 +502,17 @@ async function preparePoster(posterUrl) {
   return file;
 }
 
+function qqDestinationCacheKey(row) {
+  return `${row.account_key}\0${row.target_ref || ''}\0${row.channel_ref || ''}`;
+}
+
 async function resolveQqDestination(row) {
+  const cacheKey = qqDestinationCacheKey(row);
+  const cached = qqDestinationCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
+  }
+  if (cached) qqDestinationCache.delete(cacheKey);
   const env = qqEnvironment(row.account_key);
   const joined = parseJsonOutput(await run(
     'tencent-channel-cli',
@@ -356,7 +529,9 @@ async function resolveQqDestination(row) {
     || String(item.guild_id || '') === String(row.target_ref || ''));
   if (!guild) throw new Error(`QQ account has not joined target channel ${row.target_ref}`);
   if (row.channel_ref) {
-    return { guildId: guild.guild_id, channelId: row.channel_ref };
+    const destination = { guildId: guild.guild_id, channelId: row.channel_ref };
+    qqDestinationCache.set(cacheKey, { value: destination, expiresAt: Date.now() + QQ_DESTINATION_CACHE_TTL_MS });
+    return destination;
   }
   const channels = parseJsonOutput(await run(
     'tencent-channel-cli',
@@ -365,7 +540,9 @@ async function resolveQqDestination(row) {
   )).data?.channels || [];
   const channel = channels.find(item => ['全部', '帖子广场'].includes(item.channel_name));
   if (!channel) throw new Error(`No post board found in QQ channel ${row.target_ref}`);
-  return { guildId: guild.guild_id, channelId: channel.channel_id };
+  const destination = { guildId: guild.guild_id, channelId: channel.channel_id };
+  qqDestinationCache.set(cacheKey, { value: destination, expiresAt: Date.now() + QQ_DESTINATION_CACHE_TTL_MS });
+  return destination;
 }
 
 function reportCleanupError(error) {
@@ -386,10 +563,15 @@ const publish = createPublishTaskRunner({
       if (row.platform === 'QQ_CHANNEL') {
         posterPath = await preparePoster(row.poster_url);
         if (row.poster_url && !posterPath) throw new Error('QQ channel poster preparation failed');
-        published = await publishQqPost(row, content, posterPath, {
-          beforeSend, resolveDestination: resolveQqDestination, run,
-          environment: qqEnvironment, parseOutput: parseJsonOutput, onCleanupError: reportCleanupError,
-        });
+        try {
+          published = await publishQqPost(row, content, posterPath, {
+            beforeSend, resolveDestination: resolveQqDestination, run,
+            environment: qqEnvironment, parseOutput: parseJsonOutput, onCleanupError: reportCleanupError,
+          });
+        } catch (error) {
+          qqDestinationCache.delete(qqDestinationCacheKey(row));
+          throw error;
+        }
       } else if (row.platform === 'WEIBO') {
         published = await publishWeiboWeb(content, { beforeSend });
       } else {
@@ -414,7 +596,7 @@ async function health() {
   } catch (error) {
     result.qq.configured = false;
     result.qq.ready = false;
-    result.qq.error = compact(error.message);
+    result.qq.error = compact(error.message, 1000);
   }
   result.weibo = weiboWebHealth();
   return result;
@@ -482,3 +664,34 @@ server.listen(port, '0.0.0.0', () => {
   void restoreWeiboSession();
   console.log(`social publisher listening on ${port}`);
 });
+
+let shuttingDown = false;
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`social publisher received ${signal}, shutting down`);
+  for (const attempt of qqLoginAttempts.values()) {
+    if (attempt.cleanupTimer) clearTimeout(attempt.cleanupTimer);
+    if (attempt.child) {
+      try { attempt.child.kill('SIGTERM'); } catch {}
+    }
+  }
+  const forceExit = setTimeout(() => process.exit(1), 10_000);
+  forceExit.unref();
+  try {
+    await new Promise(resolve => {
+      server.close(resolve);
+      server.closeIdleConnections?.();
+    });
+    await pool.end();
+    clearTimeout(forceExit);
+    process.exit(0);
+  } catch (error) {
+    console.error('social publisher shutdown error', error?.constructor?.name || 'Error');
+    clearTimeout(forceExit);
+    process.exit(1);
+  }
+}
+
+process.once('SIGTERM', () => { void shutdown('SIGTERM'); });
+process.once('SIGINT', () => { void shutdown('SIGINT'); });

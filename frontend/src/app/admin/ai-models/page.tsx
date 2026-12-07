@@ -36,6 +36,7 @@ export default function AiModelsPage() {
     const busy = useRef(false);
     const [form] = Form.useForm();
     const version = settings?.version;
+    const agentSynchronized = settings?.agentSynchronized ?? false;
     const request = useCallback(async (options?: RequestInit): Promise<Settings> => {
         const response = await api('/api/admin/ai-models', { ...options, cache: 'no-store', headers: { Authorization: `Bearer ${token}` } });
         if (!response.ok) throw new Error(response.status === 409 ? '配置已被更新，请刷新后重新编辑。' : '模型配置请求失败，请检查管理员权限和配置格式。');
@@ -51,16 +52,26 @@ export default function AiModelsPage() {
         if (version !== undefined) form.resetFields();
     }, [role, version, form]);
     useEffect(() => {
-        if (version === undefined || version === 0 || stale) return;
+        if (version === undefined || version === 0 || stale || agentSynchronized) return;
         const controller = new AbortController();
-        const timer = setInterval(() => {
+        const poll = () => {
+            if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
             void request({ signal: controller.signal }).then(current => {
                 if (current.version !== version) { setStale(true); return; }
                 setSettings(previous => previous ? { ...previous, agentAppliedVersion: current.agentAppliedVersion, agentAppliedAt: current.agentAppliedAt, agentSynchronized: current.agentSynchronized } : previous);
             }).catch(() => {});
-        }, 5000);
-        return () => { clearInterval(timer); controller.abort(); };
-    }, [version, stale, request]);
+        };
+        const timer = setInterval(poll, 5000);
+        const onVisibilityChange = () => {
+            if (document.visibilityState === 'visible') poll();
+        };
+        document.addEventListener('visibilitychange', onVisibilityChange);
+        return () => {
+            clearInterval(timer);
+            document.removeEventListener('visibilitychange', onVisibilityChange);
+            controller.abort();
+        };
+    }, [version, stale, agentSynchronized, request]);
 
     const save = async (values: Profile & { externalConsent?: boolean }) => {
         if (!settings || busy.current || stale) return;

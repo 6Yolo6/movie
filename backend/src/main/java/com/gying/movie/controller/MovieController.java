@@ -6,9 +6,12 @@ import com.gying.movie.entity.MovieMetadata;
 import com.gying.movie.entity.ResourceLink;
 import com.gying.movie.service.IMovieMetadataService;
 import com.gying.movie.service.IResourceLinkService;
+import com.gying.movie.service.impl.CatalogSearchIndexService;
+import com.gying.movie.utils.BoundedTtlCache;
 import com.gying.movie.utils.PosterUrlUtils;
 import com.gying.movie.service.impl.MonitoringService;
 import jakarta.servlet.http.HttpServletRequest;
+import java.time.Duration;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
@@ -31,8 +34,13 @@ public class MovieController {
     @Autowired
     private MonitoringService monitoringService;
 
+    @Autowired(required = false)
+    private CatalogSearchIndexService catalogSearchIndexService;
+
     @org.springframework.beans.factory.annotation.Value("${minio.url-prefix}")
     private String minioUrlPrefix;
+
+    private final BoundedTtlCache<String, Page<MovieMetadata>> listCache = new BoundedTtlCache<>(Duration.ofSeconds(30), 512);
 
     private void processMovieUrl(MovieMetadata movie) {
         if (movie != null && movie.getPosterUrl() != null) {
@@ -61,26 +69,61 @@ public class MovieController {
             HttpServletRequest request) {
         int currentPage = Math.max(page, 1);
         int pageSize = Math.min(Math.max(size, 1), 60);
+        String cacheKey = catalogSearchIndexService == null ? null : String.join("|",
+                Integer.toString(currentPage),
+                Integer.toString(pageSize),
+                category == null ? "" : category,
+                keyword == null ? "" : keyword,
+                genre == null ? "" : genre,
+                region == null ? "" : region,
+                language == null ? "" : language,
+                year == null ? "" : year.toString(),
+                sort == null ? "" : sort);
+        if (cacheKey != null) {
+            Page<MovieMetadata> cached = listCache.get(cacheKey);
+            if (cached != null) {
+                if (keyword != null && !keyword.isBlank()) {
+                    monitoringService.search(keyword, cached.getTotal(), request);
+                }
+                return cached;
+            }
+        }
         Page<MovieMetadata> pageParam = new Page<>(currentPage, pageSize);
         var query = movieService.lambdaQuery()
                 .eq(MovieMetadata::getStatus, "ACTIVE")
                 .eq(category != null && !category.isEmpty(), MovieMetadata::getCategory, category);
 
         if (keyword != null && !keyword.isEmpty()) {
-            query.and(w -> w
-                    .like(MovieMetadata::getTitleCn, keyword)
-                    .or()
-                    .like(MovieMetadata::getTitleEn, keyword)
-                    .or()
-                    .like(MovieMetadata::getDirectors, keyword)
-                    .or()
-                    .like(MovieMetadata::getActors, keyword)
-                    .or()
-                    .like(MovieMetadata::getGenres, keyword)
-                    .or()
-                    .like(MovieMetadata::getRegions, keyword)
-                    .or()
-                    .like(MovieMetadata::getAliases, keyword));
+            List<String> matchedIds = catalogSearchIndexService != null
+                    ? catalogSearchIndexService.findMatchingIds(keyword)
+                    : null;
+            if (matchedIds != null && matchedIds.isEmpty()) {
+                pageParam.setTotal(0);
+                pageParam.setRecords(List.of());
+                if (cacheKey != null) listCache.put(cacheKey, pageParam);
+                if (!keyword.isBlank()) {
+                    monitoringService.search(keyword, 0, request);
+                }
+                return pageParam;
+            }
+            if (matchedIds != null && matchedIds.size() <= 500) {
+                query.in(MovieMetadata::getId, matchedIds);
+            } else {
+                query.and(w -> w
+                        .like(MovieMetadata::getTitleCn, keyword)
+                        .or()
+                        .like(MovieMetadata::getTitleEn, keyword)
+                        .or()
+                        .like(MovieMetadata::getDirectors, keyword)
+                        .or()
+                        .like(MovieMetadata::getActors, keyword)
+                        .or()
+                        .like(MovieMetadata::getGenres, keyword)
+                        .or()
+                        .like(MovieMetadata::getRegions, keyword)
+                        .or()
+                        .like(MovieMetadata::getAliases, keyword));
+            }
         }
 
         query.like(genre != null && !genre.isEmpty(), MovieMetadata::getGenres, genre)
@@ -111,6 +154,9 @@ public class MovieController {
 
         Page<MovieMetadata> result = query.page(pageParam);
         result.getRecords().forEach(this::processMovieUrl);
+        if (cacheKey != null) {
+            listCache.put(cacheKey, result);
+        }
         if (keyword != null && !keyword.isBlank()) {
             monitoringService.search(keyword, result.getTotal(), request);
         }
@@ -152,6 +198,10 @@ public class MovieController {
 
     @GetMapping("/filters")
     public Map<String, List<String>> getFilterOptions(@RequestParam(required = false) String category) {
+        if (catalogSearchIndexService != null) {
+            Map<String, List<String>> cached = catalogSearchIndexService.filterOptions(category);
+            if (cached != null) return cached;
+        }
         Map<String, List<String>> result = new HashMap<>();
         result.put("genres", movieService.getDistinctStrings("genres", category));
         result.put("regions", movieService.getDistinctStrings("regions", category));

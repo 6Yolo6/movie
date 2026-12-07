@@ -127,7 +127,7 @@ const RecentHotCarousel = () => {
         pauseOnHover
         className="max-w-full overflow-hidden rounded-3xl shadow-xl"
       >
-        {movies.map((movie) => {
+        {movies.map((movie, index) => {
           const heat = Math.max(movie.popularity || 0, Number(movie.tmdbPopularity || 0));
           const score = Math.max(movie.doubanScore || 0, movie.imdbScore || 0, movie.tmdbVoteAverage || 0);
           return (
@@ -136,15 +136,18 @@ const RecentHotCarousel = () => {
                 <article className="relative h-[400px] w-full max-w-full overflow-hidden rounded-3xl bg-white transition-colors sm:h-[360px] dark:bg-zinc-950">
                   <div
                     className="absolute inset-0 scale-105 bg-cover bg-center opacity-25 blur-xl transition-transform duration-700 group-hover:scale-110 dark:opacity-45"
-                    style={{ backgroundImage: `url(${movie.posterUrl || 'https://via.placeholder.com/300x450'})` }}
+                    style={{ backgroundImage: `url(${movie.posterUrl || '/poster-placeholder.svg'})` }}
                   />
                   <div className="absolute inset-0 bg-gradient-to-r from-white via-white/85 to-white/30 dark:from-black dark:via-black/85 dark:to-black/30" />
                   <div className="absolute inset-0 bg-gradient-to-t from-white/80 via-transparent to-transparent dark:from-black/80" />
 
                   <div className="relative z-10 flex h-full min-w-0 items-center gap-5 px-5 py-6 sm:gap-10 sm:px-10 sm:py-7 lg:px-14">
                     <img
-                      src={movie.posterUrl || 'https://via.placeholder.com/300x450'}
+                      src={movie.posterUrl || '/poster-placeholder.svg'}
                       alt={movie.titleCn}
+                      loading={index === 0 ? 'eager' : 'lazy'}
+                      decoding="async"
+                      fetchPriority={index === 0 ? 'high' : undefined}
                       className="!hidden h-[280px] w-[187px] shrink-0 rounded-xl object-cover shadow-2xl ring-1 ring-zinc-900/10 transition-transform duration-500 group-hover:scale-[1.03] sm:!block dark:ring-white/20"
                     />
                     <div className="min-w-0 max-w-3xl text-zinc-900 dark:text-white">
@@ -323,8 +326,13 @@ const HomePageContent = () => {
   const currentFilterResult = filterResult?.category === category && filterResult.attempt === filterAttempt
     ? filterResult : null;
   const filterOptions = currentFilterResult?.options;
+  const hasFilterResult = currentFilterResult !== null;
+
+  const showFilters = !!category || !!keyword || !!genre || !!region || !!language || !!year;
+  const isLandingPage = !showFilters && !category && !keyword;
 
   useEffect(() => {
+    if (isLandingPage || !filtersOpen || hasFilterResult) return;
     const controller = new AbortController();
     const query = category ? `?category=${encodeURIComponent(category)}` : '';
     api(`/api/movies/filters${query}`, { signal: controller.signal })
@@ -342,7 +350,7 @@ const HomePageContent = () => {
         }
       });
     return () => controller.abort();
-  }, [category, filterAttempt]);
+  }, [category, filterAttempt, filtersOpen, hasFilterResult, isLandingPage]);
 
   const updateParam = (key: string, val: string | null) => {
     const sp = new URLSearchParams(searchParams.toString());
@@ -357,9 +365,6 @@ const HomePageContent = () => {
     { key: 'language', label: language },
     { key: 'year', label: year },
   ].filter((item): item is { key: string; label: string } => Boolean(item.label));
-
-  const showFilters = !!category || !!keyword || !!genre || !!region || !!language || !!year;
-  const isLandingPage = !showFilters && !category && !keyword;
 
   const buildOptions = (key: keyof FilterOptions) => [
     { label: t('all'), value: null },

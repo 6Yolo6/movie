@@ -51,9 +51,16 @@ function Conversation() {
     const tail = useRef<HTMLDivElement>(null);
     useEffect(() => {
         let active = true; mounted.current = true;
-        const probe = async () => { try { const response = await api('/api/ai/status'); if (response.ok && active) { const status = await response.json(); setAvailable(status.available || status.catalogAvailable); } } catch { if (active) setAvailable(false); } };
-        void probe(); const timer = setInterval(() => void probe(), 15000);
-        return () => { active = false; mounted.current = false; clearInterval(timer); controller.current?.abort(); };
+        const probe = async () => {
+            if (document.visibilityState !== 'visible') return;
+            try { const response = await api('/api/ai/status'); if (response.ok && active) { const status = await response.json(); setAvailable(status.available || status.catalogAvailable); } }
+            catch { if (active) setAvailable(false); }
+        };
+        const onVisibilityChange = () => { if (document.visibilityState === 'visible') void probe(); };
+        void probe();
+        const timer = setInterval(() => void probe(), 15000);
+        document.addEventListener('visibilitychange', onVisibilityChange);
+        return () => { active = false; mounted.current = false; clearInterval(timer); document.removeEventListener('visibilitychange', onVisibilityChange); controller.current?.abort(); };
     }, []);
     useEffect(() => { tail.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }); }, [turns, progress]);
     async function pageResults(index: number, page: number) {
