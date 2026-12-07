@@ -32,6 +32,8 @@ import org.springframework.stereotype.Component;
 /** Bounded Baidu web-session adapter. No redirects are delegated to the HTTP library. */
 @Component
 public class BaiduWebClient {
+    @Autowired
+    private MovieDirectorySelector movieDirectories;
     private static final String ORIGIN = "https://pan.baidu.com";
     private static final int MAX_RESPONSE = 4 * 1024 * 1024;
     private static final int PAGE_SIZE = 100;
@@ -136,11 +138,74 @@ public class BaiduWebClient {
         return new TransferPlan(normalized, actualCode, target, share.shareId(), share.fromUid(), List.copyOf(ids), sorted(expected));
     }
 
+    public TransferPlan planMovieTransfer(String sourceUrl, String code, String destination, boolean torrentEnabled,
+            com.gying.movie.entity.MovieMetadata movie, String sourceTitle) {
+        String normalized = normalizedShareUrl(sourceUrl, code);
+        String actualCode = extractShareCode(normalized);
+        Auth auth = currentAuth();
+        ShareContext share = openShare(normalized, actualCode, auth);
+        Map<String, RemoteFile> inventory = sharedInventory(share, auth);
+        List<MovieDirectorySelector.Directory> candidates = new ArrayList<>();
+        for (var entry : inventory.entrySet()) {
+            RemoteFile directory = entry.getValue();
+            if (!directory.directory()) continue;
+            String prefix = entry.getKey() + "/";
+            List<String> videos = inventory.entrySet().stream().filter(file -> !file.getValue().directory()
+                    && file.getKey().startsWith(prefix) && isVideoName(file.getValue().name()))
+                    .map(file -> file.getKey().substring(prefix.length())).toList();
+            if (!videos.isEmpty() && videos.stream().noneMatch(name -> name.contains("/")))
+                candidates.add(new MovieDirectorySelector.Directory(directory.fsid(), entry.getKey(), videos));
+        }
+        List<String> rootVideos = inventory.entrySet().stream().filter(entry -> !entry.getKey().contains("/")
+                && !entry.getValue().directory() && isVideoName(entry.getValue().name())).map(entry -> entry.getValue().name()).toList();
+        if (!rootVideos.isEmpty()) candidates.add(new MovieDirectorySelector.Directory("root", "", rootVideos));
+        MovieDirectorySelector selector = movieDirectories == null ? new MovieDirectorySelector(null) : movieDirectories;
+        String selected = selector.select(movie, sourceTitle, candidates);
+        List<String> ids;
+        if ("root".equals(selected)) {
+            ids = inventory.entrySet().stream().filter(entry -> !entry.getKey().contains("/") && !entry.getValue().directory())
+                    .map(entry -> entry.getValue().fsid()).toList();
+        } else ids = List.of(selected);
+        TransferPlan plan = scopedPlan(normalized, actualCode, safeDirectory(destination), share, inventory, ids);
+        if (!matchesFilePolicy(plan, true, torrentEnabled)) throw action("SOURCE_NO_ALLOWED_FILES", false, true, false);
+        return plan;
+    }
+
+    private static boolean isVideoName(String name) {
+        int dot = name.lastIndexOf('.');
+        return dot >= 0 && VIDEOS.contains(name.substring(dot + 1).toLowerCase(Locale.ROOT));
+    }
+    private Map<String, RemoteFile> sharedInventory(ShareContext share, Auth auth) {
+        Map<String, RemoteFile> inventory = new LinkedHashMap<>();
+        List<ExpectedFile> files = new ArrayList<>();
+        for (RemoteFile root : listShared(share, null, auth))
+            walkShared(share, auth, root, root.name(), files, new LinkedHashSet<>(), 0, inventory);
+        if (inventory.values().stream().map(RemoteFile::fsid).distinct().count() != inventory.size())
+            throw action("SOURCE_INVALID", false, true, false);
+        return inventory;
+    }
+    private TransferPlan scopedPlan(String url, String code, String destination, ShareContext share,
+            Map<String, RemoteFile> inventory, List<String> ids) {
+        List<ExpectedFile> files = new ArrayList<>();
+        for (String id : ids) {
+            var root = inventory.entrySet().stream().filter(entry -> entry.getValue().fsid().equals(id)).findFirst()
+                    .orElseThrow(() -> action("SOURCE_CHANGED", false, true, false));
+            String prefix = root.getKey() + "/";
+            for (var entry : inventory.entrySet()) if (entry.getKey().equals(root.getKey()) || entry.getKey().startsWith(prefix)) {
+                String relative = root.getValue().name() + entry.getKey().substring(root.getKey().length());
+                files.add(new ExpectedFile(relative, entry.getValue().size(), entry.getValue().directory()));
+            }
+        }
+        return new TransferPlan(url, code, destination, share.shareId(), share.fromUid(), List.copyOf(ids), sorted(files));
+    }
+
     /** Never repeat after an ambiguous response: verifyDestination() is the recovery path. */
     public Submission transfer(TransferPlan plan) {
         validatePlan(plan);
         Auth auth = currentAuth();
-        TransferPlan fresh = planTransfer(plan.sourceUrl(), plan.code(), plan.destination(), hasVideoFiles(plan), hasTorrentFiles(plan));
+        ShareContext source = openShare(plan.sourceUrl(), plan.code(), auth);
+        TransferPlan fresh = scopedPlan(plan.sourceUrl(), plan.code(), plan.destination(), source,
+                sharedInventory(source, auth), plan.sourceRootFsids());
         if (!sameSource(plan, fresh)) throw action("SOURCE_CHANGED", false, true, false);
         if (verifyDestination(plan)) return new Submission(null, "REUSED");
         try { ensureDirectory(plan.destination(), auth); }
@@ -151,6 +216,8 @@ public class BaiduWebClient {
         List<RemoteFile> existing = listOwned(plan.destination(), auth, true);
         if (!existing.isEmpty()) throw action("DESTINATION_CONFLICT", false, true, false);
         ShareContext context = openShare(plan.sourceUrl(), plan.code(), auth);
+        if (!plan.shareId().equals(context.shareId()) || !plan.fromUid().equals(context.fromUid()))
+            throw action("SOURCE_CHANGED", false, true, false);
         Map<String, String> query = new LinkedHashMap<>(Map.of("shareid", plan.shareId(), "from", plan.fromUid(), "bdstoken", auth.bdstoken(), "ondup", "fail", "async", "1"));
         Map<String, String> form = new LinkedHashMap<>();
         form.put("fsidlist", encodeJson(plan.sourceRootFsids().stream().map(BigInteger::new).toList()));
@@ -808,10 +875,15 @@ public class BaiduWebClient {
         throw action("PAGINATION_INCOMPLETE", true, false, false);
     }
     private void walkShared(ShareContext share, Auth auth, RemoteFile file, String relative, List<ExpectedFile> files, Set<String> ancestry, int depth) {
+        walkShared(share, auth, file, relative, files, ancestry, depth, null);
+    }
+    private void walkShared(ShareContext share, Auth auth, RemoteFile file, String relative, List<ExpectedFile> files, Set<String> ancestry, int depth,
+            Map<String, RemoteFile> inventory) {
         addExpected(file, relative, files, ancestry, depth);
+        if (inventory != null && inventory.putIfAbsent(relative, file) != null) throw action("TREE_AMBIGUOUS", false, true, false);
         if (file.directory()) for (RemoteFile child : listShared(share, file.path(), auth)) {
             if (!child.path().equals(file.path().replaceAll("/$", "") + "/" + child.name())) throw action("SOURCE_INVALID", false, true, false);
-            walkShared(share, auth, child, relative + "/" + child.name(), files, new LinkedHashSet<>(ancestry), depth + 1);
+            walkShared(share, auth, child, relative + "/" + child.name(), files, new LinkedHashSet<>(ancestry), depth + 1, inventory);
         }
     }
     private void walkOwned(Auth auth, RemoteFile file, String relative, List<ExpectedFile> files, Set<String> ancestry, int depth) {

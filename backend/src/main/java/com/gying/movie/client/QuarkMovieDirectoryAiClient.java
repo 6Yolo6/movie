@@ -30,7 +30,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /** Local, read-only model proposal. The caller must separately validate the transfer scope. */
-@Component
 public class QuarkMovieDirectoryAiClient {
     private static final int MAX_RESPONSE_BYTES = 16 * 1024;
     private static final Set<String> LOCAL_HOSTS = Set.of("localhost", "127.0.0.1", "::1", "[::1]", "host.docker.internal");
@@ -66,7 +65,7 @@ public class QuarkMovieDirectoryAiClient {
 
     public String select(String titleCn, String titleEn, String aliases, Integer year, int installment,
             List<Candidate> candidates) {
-        var settings = properties.getQuark().getDirectoryAi();
+        var settings = settings();
         if (!settings.isEnabled() || !inference.tryAcquire()) return null;
         try {
             String provider = settings.getProvider().toUpperCase(Locale.ROOT);
@@ -177,6 +176,8 @@ public class QuarkMovieDirectoryAiClient {
             inference.release();
         }
     }
+
+    protected ResourceHubProperties.DirectoryAi settings() { return properties.getQuark().getDirectoryAi(); }
 
     private boolean fitsContext(String text) {
         int ascii = 0;

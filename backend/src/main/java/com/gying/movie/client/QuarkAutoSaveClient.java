@@ -409,7 +409,7 @@ public class QuarkAutoSaveClient {
 
     private MovieShareSelection selectMovieDirectoryWithAi(MovieDirectoryScan scan, String titleCn,
             String titleEn, String aliases, Integer year, String sourceTitle, Set<String> titles) {
-        if (year == null || !properties.getQuark().getDirectoryAi().isEnabled()) return null;
+        if (year == null) return null;
         int installment = movieInstallment(titleCn, titleEn);
         Integer sourceYear = extractDirectoryYear(sourceTitle, titles);
         if (sourceYear != null && !year.equals(sourceYear)) return null;

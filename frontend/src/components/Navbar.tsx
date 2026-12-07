@@ -277,6 +277,11 @@ export default function Navbar() {
                 icon: <CloudSyncOutlined />,
             },
             {
+                key: 'aiModels',
+                label: <Link href="/admin/ai-models" onClick={closeDrawer}>AI 模型配置</Link>,
+                icon: <DatabaseOutlined />,
+            },
+            {
                 key: 'gyingSource',
                 label: <Link href="/admin/gying-source" onClick={closeDrawer}>{t('gyingSourceTitle')}</Link>,
                 icon: <CloudDownloadOutlined />,

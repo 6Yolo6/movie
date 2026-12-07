@@ -153,7 +153,10 @@ public class XunleiTransferRunnerServiceImpl implements IXunleiTransferRunnerSer
                     task.setOriginalUrlHash(ResourceHubHashUtils.sha256(sourceUrl));
                 }
             }
+            MovieMetadata targetMovie = task.getMovieId() == null || movieService == null ? null : movieService.getById(task.getMovieId());
             XunleiClient.RestoreResult restore = pendingRestore != null ? pendingRestore
+                    : targetMovie != null && ("mv".equals(targetMovie.getCategory()) || "movie".equals(targetMovie.getCategory()))
+                    ? client.restoreMovie(sourceUrl, transferPath(task, discovery), targetMovie, discovery == null ? null : discovery.getTitle())
                     : client.restore(sourceUrl, transferPath(task, discovery));
             List<XunleiClient.RestoreRecovery> recoveries = pendingRestore == null ? new ArrayList<>()
                     : readRecoveries(task.getResponsePayload());

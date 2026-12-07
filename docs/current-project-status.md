@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新时间：2026-12-07（Asia/Shanghai；本次复核夸克目录识别及AI模型配置，其余内容保留各自观测日期）。
+更新时间：2026-12-07（Asia/Shanghai；本次复核三盘目录识别及网页模型配置，其余内容保留各自观测日期）。
 
 [文档导航](README.md) · [部署与回退](deployment.md) · [发布台账](history/releases.md) · [问题台账](history/issues.md) · [模型配置](ai-model-providers.md)
 
@@ -72,27 +72,27 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 ## 当前部署与恢复基线
 
-12月7日仅升级backend及本机Agent：修复《银翼杀手2049》数字片名被当发行年份，增加本地/外部API模型配置；原本地模型、索引、账号、每日视频计划与其他服务保持。百度扫码助手程序仍为11月28日版本，仅同步其后端镜像指向。
+12月7日本轮升级backend/frontend：电影目录识别扩展到夸克、迅雷和百度，新增管理员网页模型配置、加密保存和版本/同步状态。目录模型已保存原本地4B配置（版本1）；本机Agent同步升级因UAC授权取消而未执行，聊天/研究/向量的网页覆盖仍待同步。原本地模型、索引、账号与每日视频计划保持；百度扫码助手仅同步后端镜像指向。
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:804acecd1d395f8d9b7780733b81db2beaedee8627c3b6ddbaaacff6f35e24a5 | 2026-12-07 13:08:09；数字片名目录修复与可配置AI |
-| frontend | sha256:02340c668be9160714933306314413d4319f967232076a04e8675ca6bc357848 | 2026-12-05 00:00:15；每日默认及双来源说明 |
+| backend | sha256:1f39c3b0e607d0fa652c0dc08a88000683847dc938c6e853cd83ef1bef8aea57 | 2026-12-07 14:13:13；三盘识别与网页模型配置 |
+| frontend | sha256:7007e3db5fd88e0b7902fa3b3c816170c8bceccecae33f4bdf3de25f8b811f80 | 2026-12-07 14:13:48；管理员AI模型编辑器 |
 | gying-source | sha256:f24203be8b93f2d64b0bfeec6069e13a1b072cd03ae667edc98f45f60bb083ed | 2026-11-18 13:05:58 |
-| 本机Agent | JAR 088f3da19c6998bc57ac852bd09247d712ab2ec18c6a700e404cc63be32cb2ae | 2026-12-07 13:14:54；聊天/研究/向量独立provider |
+| 本机Agent | JAR 088f3da19c6998bc57ac852bd09247d712ab2ec18c6a700e404cc63be32cb2ae | 2026-12-07 13:14:54；仍为旧运行包，网页同步升级待管理员授权 |
 | social-publisher | sha256:8b6dd6e77fa93f012add7fb7cc6f17082d13fa937a9d5b21bfb62697185381cb；代码7152edb | 2026-11-01登录/身份预检修复 |
 | 模型/索引 | 影视qwen3指令4B、工作区1.7B；BGE-M3索引11,272条 | 索引SHA f74cb9c6afd7c5b029305a3c0a141a3d1348eb5116285fb7de43bcdbc9b43eb4 |
 
 | 回退对象 | 保留材料 |
 | --- | --- |
-| backend | sha256:f1b1c3b40eddc0e7be56ee337e6bd3f35d0337302caaeb01397e9197c938f5b9；本次回退用 `E:/gying-tools/releases/quark-title-year-20261207/deploy.py rollback`，保留当前配置/账号/审计；旧版本不含数字片名修复 |
-| frontend | sha256:958e2e174073fb78a91062bb6e5713ef5086db8ea74b9bfbd3d043aeb42c0998 |
+| backend | sha256:804acecd1d395f8d9b7780733b81db2beaedee8627c3b6ddbaaacff6f35e24a5；本轮两应用回退用 `E:/gying-tools/releases/shared-ai-models-20261207/deploy.py rollback`，先排空并保留当前模型配置/state/审计，不重放UNKNOWN |
+| frontend | sha256:02340c668be9160714933306314413d4319f967232076a04e8675ca6bc357848 |
 | 11月28日两应用覆盖 | 历史回退脚本 `E:/gying-tools/releases/drive-backup-accounts-20261128/release.py` 仍探测旧端口 `8880`，不可直接执行；如需进一步回退，须先核对现役端口 `18880` 和备用扫码票据兼容性 |
 | gying-source | 旧镜像76fe318b24b1…；覆盖及三age认证检查点见[百度恢复](evaluation/baidu-torrent-recovery-20261118/README.md) |
 | Agent | 原JAR 1d1ad180…及上一候选fe3cefac…均保留在`.local/runtime/backend`；按当前受管身份正常排空，恢复匹配不可变JAR再独立启动，不恢复旧state或索引；沿用既有加密备份 |
 | 日常/灾备 | 沿用[加密备份计划](security/backup-plan.md)；已记录的dry-run不等于完整自然备份或异机恢复 |
 
-12月7日最终验收：Movie 53项定向回归及compile/package、Agent 217项verify、Vue测试/构建与脚本回归通过；原五个分享只读识别为4个正确电影目录、1个2099剧集拒绝，本机/公网及启动日志通过。本地真实readFile对话、多轮追问和Vue配置/代理通过；外部协议仅本机模拟验证，未配置外部站点/密钥、未重建索引或重放真实发布。
+12月7日最终验收：Movie 230项定向回归（复用未变检查）及compile/package、网页表单测试/生产构建通过；原五分享4个电影目录匹配、1个2099剧集拒绝，模型配置认证/读写/不回显/600存储、实际入口与启动日志通过，公网管理入口保留Cloudflare Access登录保护。Agent 221项verify与Vue测试/构建通过，但UAC取消后未升级；网页诚实显示助手待同步。未配置外部站点/密钥、未重建索引、未执行真实转存或发布。
 
 当前SQL、来源身份、别名、任务审计、上传文件及state/key在应用回退时保留；有新身份历史、百度未决意图或不兼容进度时禁止直接启动旧消费者。早期检查点和旧版本从[发布台账](history/releases.md)及[Git原文](history/README.md#git-history)追溯。
 

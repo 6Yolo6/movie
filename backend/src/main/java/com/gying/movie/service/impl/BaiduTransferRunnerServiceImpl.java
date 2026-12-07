@@ -192,8 +192,12 @@ public class BaiduTransferRunnerServiceImpl implements IBaiduTransferRunnerServi
         if ("NEW".equals(phase)) {
             var discovery = task.getDiscoveryResultId() == null ? null : discoveries.getById(task.getDiscoveryResultId());
             String code = discovery == null ? null : discovery.getCode();
-            plan = client.planTransfer(task.getOriginalUrl(), code, transferPath(task, discovery),
-                    videoEnabled(task), properties.isDriveTorrentEnabled("BAIDU"));
+            MovieMetadata movie = task.getMovieId() == null ? null : movies.getById(task.getMovieId());
+            plan = videoEnabled(task) && movie != null && ("mv".equals(movie.getCategory()) || "movie".equals(movie.getCategory()))
+                    ? client.planMovieTransfer(task.getOriginalUrl(), code, transferPath(task, discovery),
+                            properties.isDriveTorrentEnabled("BAIDU"), movie, discovery == null ? null : discovery.getTitle())
+                    : client.planTransfer(task.getOriginalUrl(), code, transferPath(task, discovery),
+                            videoEnabled(task), properties.isDriveTorrentEnabled("BAIDU"));
             task.setResponsePayload(mapper.writeValueAsString(plan)); task.setSavedPath(plan.destination());
             task.setPhase("PREPARED"); task.setStatus("RUNNING"); persist(task, owner);
         } else {

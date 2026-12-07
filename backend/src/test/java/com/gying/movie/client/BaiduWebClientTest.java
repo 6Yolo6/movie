@@ -138,6 +138,37 @@ class BaiduWebClientTest {
         assertEquals("SOURCE_CHANGED",assertThrows(BaiduActionException.class,()->client.transfer(plan())).code());
         assertEquals(0,transport.count("POST","/share/transfer")); assertEquals(0,transport.count("POST","/api/create"));
     }
+    @Test void moviePlanSelectsOnlyTheNestedFilmAndTransferRevalidatesThatScope() {
+        movieCollection();
+        var movie = new com.gying.movie.entity.MovieMetadata(); movie.setCategory("mv"); movie.setTitleCn("银翼杀手2049"); movie.setYear(2017);
+        var plan = client.planMovieTransfer("https://pan.baidu.com/s/1source", null, "/target", false, movie, "银翼杀手系列合集");
+        assertEquals(List.of("12"), plan.sourceRootFsids());
+        assertEquals(List.of(new BaiduWebClient.ExpectedFile("银翼杀手2049.2017", 0, true),
+                new BaiduWebClient.ExpectedFile("银翼杀手2049.2017/银翼杀手2049.2017.mkv", 100, false)), plan.expectedFiles());
+        assertTrue(transport.requests.stream().allMatch(request -> request.method().equals("GET")));
+        client.transfer(plan);
+        assertEquals(1, transport.count("POST", "/share/transfer"));
+        var post = transport.requests.stream().filter(request -> request.uri().getPath().equals("/share/transfer")).findFirst().orElseThrow();
+        assertFalse(post.uri().toString().contains("11"));
+    }
+    @Test void moviePlanChangedInventoryAndWrongMovieNeverSubmit() {
+        movieCollection();
+        var movie = new com.gying.movie.entity.MovieMetadata(); movie.setCategory("mv"); movie.setTitleCn("银翼杀手2049"); movie.setYear(2017);
+        var plan = client.planMovieTransfer("https://pan.baidu.com/s/1source", null, "/target", false, movie, null);
+        transport.shared.put("/合集/银翼杀手2049.2017", "[" + file("14", "银翼杀手2049.2017.mkv", "/合集/银翼杀手2049.2017/银翼杀手2049.2017.mkv", 101, false, null) + "]");
+        assertEquals("SOURCE_CHANGED", assertThrows(BaiduActionException.class, () -> client.transfer(plan)).code());
+        movie.setTitleCn("不存在的影片");
+        assertThrows(IllegalStateException.class, () -> client.planMovieTransfer("https://pan.baidu.com/s/1source", null, "/target", false, movie, null));
+        assertEquals(0, transport.count("POST", "/share/transfer"));
+        assertEquals(0, transport.count("POST", "/api/create"));
+    }
+    private void movieCollection() {
+        transport.shared.put("root", "[" + file("11", "合集", "/合集", 0, true, null) + "]");
+        transport.shared.put("/合集", "[" + file("12", "银翼杀手2049.2017", "/合集/银翼杀手2049.2017", 0, true, null) + ","
+                + file("13", "银翼杀手2099.2025", "/合集/银翼杀手2099.2025", 0, true, null) + "]");
+        transport.shared.put("/合集/银翼杀手2049.2017", "[" + file("14", "银翼杀手2049.2017.mkv", "/合集/银翼杀手2049.2017/银翼杀手2049.2017.mkv", 100, false, null) + "]");
+        transport.shared.put("/合集/银翼杀手2099.2025", "[" + file("15", "S01E01.mkv", "/合集/银翼杀手2099.2025/S01E01.mkv", 100, false, null) + "]");
+    }
     @Test void ambiguousTransferIsMarkedUncertainAndDefiniteRejectionIsNot() {
         transport.failurePath="/share/transfer";
         var error=assertThrows(BaiduActionException.class,()->client.transfer(plan())); assertTrue(error.uncertain()); assertEquals("NETWORK_UNAVAILABLE",error.code());

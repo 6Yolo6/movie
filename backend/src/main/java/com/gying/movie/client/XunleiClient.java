@@ -38,6 +38,8 @@ import org.springframework.web.util.UriUtils;
 
 @Component
 public class XunleiClient {
+    @org.springframework.beans.factory.annotation.Autowired
+    private MovieDirectorySelector movieDirectories;
     private static final String TRANSFER_IMAGE_NAME = "救星小窝基地.jpg";
     private static final String TRANSFER_IMAGE_SOURCE_FOLDER = "影视剧资源分享(先转存后再查看)";
     private static final Pattern SHARE_PATTERN = Pattern.compile("https?://[^/]+/s/([^/?#]+)(?:[/?#].*)?", Pattern.CASE_INSENSITIVE);
@@ -152,6 +154,32 @@ public class XunleiClient {
     public RestoreResult restore(String shareUrl, String savePath) {
         requireConfigured();
         ShareInfo share = inspectShare(shareUrl);
+        return restoreSelected(share, savePath);
+    }
+
+    public RestoreResult restoreMovie(String shareUrl, String savePath, com.gying.movie.entity.MovieMetadata movie, String sourceTitle) {
+        requireConfigured();
+        return restoreSelected(selectMovieShare(shareUrl, movie, sourceTitle), savePath);
+    }
+    ShareInfo selectMovieShare(String shareUrl, com.gying.movie.entity.MovieMetadata movie, String sourceTitle) {
+        ShareInfo share = inspectShare(shareUrl, true);
+        List<MovieDirectorySelector.Directory> candidates = new ArrayList<>();
+        for (int index = 0; index < share.groups().size(); index++) {
+            RestoreGroup group = share.groups().get(index);
+            candidates.add(new MovieDirectorySelector.Directory("d" + index, String.join("/", group.pathSegments()), group.fileNames()));
+        }
+        MovieDirectorySelector selector = movieDirectories == null ? new MovieDirectorySelector(null) : movieDirectories;
+        String selected = selector.select(movie, sourceTitle, candidates);
+        RestoreGroup group = share.groups().get(Integer.parseInt(selected.substring(1)));
+        ShareInfo fresh = inspectShare(shareUrl, true);
+        if (!share.shareId().equals(fresh.shareId()) || !share.groups().equals(fresh.groups()))
+            throw new IllegalStateException("Xunlei source changed before movie restore");
+        ShareInfo scoped = new ShareInfo(fresh.shareId(), fresh.passCode(), fresh.passCodeToken(),
+                group.fileIds(), group.fileNames(), List.of(group));
+        return scoped;
+    }
+
+    private RestoreResult restoreSelected(ShareInfo share, String savePath) {
         DirectoryInfo directory = ensureDirectory(savePath);
         long startedAt = System.currentTimeMillis();
         List<RestorePlacement> placements = new ArrayList<>();
@@ -483,17 +511,20 @@ public class XunleiClient {
     }
 
     private ShareInfo inspectShare(String shareUrl) {
+        return inspectShare(shareUrl, false);
+    }
+    private ShareInfo inspectShare(String shareUrl, boolean completeRequired) {
         Matcher matcher = SHARE_PATTERN.matcher(shareUrl == null ? "" : shareUrl.trim());
         if (!matcher.matches()) throw new IllegalArgumentException("Invalid Xunlei share URL");
         String shareId = matcher.group(1);
         String passCode = UriComponentsBuilder.fromUriString(shareUrl).build().getQueryParams().getFirst("pwd");
-        ShareSelection selection = inspectShareFiles(shareId, passCode);
+        ShareSelection selection = inspectShareFiles(shareId, passCode, completeRequired);
         List<String> fileIds = selection.fileIds();
         if (fileIds.isEmpty()) throw new IllegalStateException("Xunlei share contains no video files");
         return new ShareInfo(shareId, passCode, selection.passCodeToken(), fileIds, selection.fileNames(), selection.groups());
     }
 
-    private ShareSelection inspectShareFiles(String shareId, String passCode) {
+    private ShareSelection inspectShareFiles(String shareId, String passCode, boolean completeRequired) {
         ArrayDeque<FolderEntry> folders = new ArrayDeque<>();
         Set<String> visitedFolders = new HashSet<>();
         Set<String> seenFolders = new HashSet<>();
@@ -507,7 +538,10 @@ public class XunleiClient {
         passCodeToken = sharePassCodeToken(root, passCodeToken);
         collectSharePage(root, List.of(), folders, groups, seenFiles, seenNames, seenFolders);
         String rootPageToken = shareNextPageToken(root);
+        Set<String> rootTokens = new HashSet<>();
         while (hasText(rootPageToken)) {
+            if (completeRequired && (!rootTokens.add(rootPageToken) || rootTokens.size() > 20))
+                throw new IllegalStateException("Xunlei source scan incomplete");
             JsonNode page;
             try {
                 page = requestSharePage(shareId, passCode, passCodeToken, null, rootPageToken);
@@ -519,7 +553,10 @@ public class XunleiClient {
             passCodeToken = sharePassCodeToken(page, passCodeToken);
             collectSharePage(page, List.of(), folders, groups, seenFiles, seenNames, seenFolders);
             String next = shareNextPageToken(page);
-            if (rootPageToken.equals(next)) break;
+            if (rootPageToken.equals(next)) {
+                if (completeRequired) throw new IllegalStateException("Xunlei source scan incomplete");
+                break;
+            }
             rootPageToken = next;
         }
 
@@ -528,7 +565,10 @@ public class XunleiClient {
             String parentId = folder.id();
             if (!hasText(parentId) || !visitedFolders.add(parentId)) continue;
             String pageToken = null;
+            Set<String> pageTokens = new HashSet<>();
             do {
+                if (completeRequired && hasText(pageToken) && (!pageTokens.add(pageToken) || pageTokens.size() > 20))
+                    throw new IllegalStateException("Xunlei source scan incomplete");
                 JsonNode page;
                 try {
                     page = requestSharePage(shareId, passCode, passCodeToken, parentId, pageToken);
@@ -540,10 +580,15 @@ public class XunleiClient {
                 passCodeToken = sharePassCodeToken(page, passCodeToken);
                 collectSharePage(page, folder.pathSegments(), folders, groups, seenFiles, seenNames, seenFolders);
                 String next = shareNextPageToken(page);
-                if (hasText(pageToken) && pageToken.equals(next)) break;
+                if (hasText(pageToken) && pageToken.equals(next)) {
+                    if (completeRequired) throw new IllegalStateException("Xunlei source scan incomplete");
+                    break;
+                }
                 pageToken = next;
             } while (hasText(pageToken));
         }
+        if (completeRequired && (traversalError != null || !folders.isEmpty() || seenFiles.size() > 2000))
+            throw new IllegalStateException("Xunlei source scan incomplete");
         List<RestoreGroup> resultGroups = groups.values().stream()
                 .map(GroupBuilder::build)
                 .filter(group -> !group.fileIds().isEmpty())

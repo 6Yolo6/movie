@@ -111,12 +111,14 @@ class BaiduTransferRunnerServiceImplTest {
         task.setPhase("NEW"); task.setSavedPath(null); task.setResponsePayload(null); props.getBaidu().setShareEnabled(false);
         props.getBaidu().setSavePath("/GYing Resource Hub/");
         String destination = "/GYing Resource Hub/" + expected + "/分类作品（movie1）";
-        when(client.planTransfer(anyString(), any(), eq(destination), eq(true), eq(false))).thenReturn(
-                new BaiduWebClient.TransferPlan(task.getOriginalUrl(), null, destination, "1", "200", List.of("11"), List.of(new BaiduWebClient.ExpectedFile("Movie.mkv", 100, false))));
+        var prepared = new BaiduWebClient.TransferPlan(task.getOriginalUrl(), null, destination, "1", "200", List.of("11"), List.of(new BaiduWebClient.ExpectedFile("Movie.mkv", 100, false)));
+        if ("mv".equals(category) || "movie".equals(category)) when(client.planMovieTransfer(anyString(), any(), eq(destination), eq(false), eq(movie), any())).thenReturn(prepared);
+        else when(client.planTransfer(anyString(), any(), eq(destination), eq(true), eq(false))).thenReturn(prepared);
         when(client.verifyDestination(any())).thenReturn(true);
         runner.submitOne(1L); assertEquals(destination, task.getSavedPath()); assertEquals("TRANSFERRED", task.getPhase());
         assertTrue(task.getResponsePayload().contains(destination));
-        verify(client).planTransfer(anyString(), any(), eq(destination), eq(true), eq(false));
+        if ("mv".equals(category) || "movie".equals(category)) verify(client).planMovieTransfer(anyString(), any(), eq(destination), eq(false), eq(movie), any());
+        else verify(client).planTransfer(anyString(), any(), eq(destination), eq(true), eq(false));
         verify(client, never()).transfer(any()); verify(client, never()).createOwnShare(any());
     }
 
@@ -155,7 +157,7 @@ class BaiduTransferRunnerServiceImplTest {
         assertEquals(target, task.getSavedPath()); assertEquals("TRANSFERRED", task.getPhase());
         verify(client).planTransfer(anyString(), any(), eq(target), eq(true), eq(torrentEnabled));
         assertFalse(props.getBaidu().isVideoEnabled());
-        verifyNoInteractions(movies);
+        verify(movies).getById(task.getMovieId());
     }
 
     @Test void temporaryVideoCompletesAndCanBeReusedUnderThePermanentTorrentOnlyPolicy() throws Exception {
