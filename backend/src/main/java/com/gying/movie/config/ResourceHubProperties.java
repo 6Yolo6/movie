@@ -204,8 +204,14 @@ public class ResourceHubProperties {
     @Data
     public static class DirectoryAi {
         private boolean enabled = true;
+        private String provider = "OLLAMA";
         private String baseUrl = "http://host.docker.internal:21434";
         private String model = "qwen3:4b-instruct-2507-q4_K_M";
+        @lombok.ToString.Exclude
+        private String apiKey = "";
+        @lombok.ToString.Exclude
+        private String apiKeyFile = "";
+        private String structuredMode = "JSON_SCHEMA";
         private int timeoutSeconds = 20;
     }
 

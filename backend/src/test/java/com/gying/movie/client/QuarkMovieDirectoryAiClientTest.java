@@ -20,6 +20,53 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 class QuarkMovieDirectoryAiClientTest {
+    @Test
+    void supportsConfiguredHttpsApiWithBoundedSchemaAndPrivateKey() throws Exception {
+        HttpClient http = mock(HttpClient.class);
+        var properties = new ResourceHubProperties();
+        var settings = properties.getQuark().getDirectoryAi();
+        settings.setProvider("OPENAI"); settings.setBaseUrl("https://model-api.example/proxy/v1");
+        settings.setModel("vendor/model"); settings.setApiKey("test-api-key");
+        var envelope = mapper.createObjectNode();
+        envelope.putArray("choices").addObject().put("finish_reason", "stop")
+                .putObject("message").put("role", "assistant").put("content", output("MATCH", "d0", TITLE, 2026, 2));
+        HttpResponse<byte[]> response = mock(HttpResponse.class);
+        when(response.statusCode()).thenReturn(200);
+        when(response.body()).thenReturn(envelope.toString().getBytes(StandardCharsets.UTF_8));
+        when(http.sendAsync(any(), any(HttpResponse.BodyHandler.class))).thenReturn(java.util.concurrent.CompletableFuture.completedFuture(response));
+        var client = new QuarkMovieDirectoryAiClient(mapper, properties, http);
+        assertEquals("d0", select(client));
+        var capture = ArgumentCaptor.forClass(HttpRequest.class);
+        verify(http).sendAsync(capture.capture(), any());
+        var request = capture.getValue();
+        assertEquals("https://model-api.example/proxy/v1/chat/completions", request.uri().toString());
+        assertEquals("Bearer test-api-key", request.headers().firstValue("Authorization").orElseThrow());
+        var payload = mapper.readTree(body(request));
+        assertEquals("vendor/model", payload.path("model").asText());
+        assertEquals("json_schema", payload.path("response_format").path("type").asText());
+        assertTrue(payload.path("response_format").path("json_schema").path("strict").asBoolean());
+        assertFalse(payload.has("options"));
+        assertFalse(payload.toString().contains("test-api-key"));
+    }
+
+    @Test
+    void refusesInsecureRemoteApiAndInvalidProviderBeforeSendingEvidence() {
+        for (String base : List.of("http://model-api.example/v1", "https://user@model-api.example/v1",
+                "https://model-api.example/v1?api_key=secret", "https://model-api.example/v1#fragment")) {
+            HttpClient http = mock(HttpClient.class);
+            var properties = new ResourceHubProperties();
+            properties.getQuark().getDirectoryAi().setProvider("OPENAI");
+            properties.getQuark().getDirectoryAi().setBaseUrl(base);
+            assertNull(select(new QuarkMovieDirectoryAiClient(mapper, properties, http)));
+            verifyNoInteractions(http);
+        }
+        HttpClient http = mock(HttpClient.class);
+        var properties = new ResourceHubProperties();
+        properties.getQuark().getDirectoryAi().setProvider("unknown");
+        assertNull(select(new QuarkMovieDirectoryAiClient(mapper, properties, http)));
+        verifyNoInteractions(http);
+    }
+
     private final ObjectMapper mapper = new ObjectMapper();
     private static final String TITLE = "穿普拉达的女王2";
     private static final String ENGLISH = "The Devil Wears Prada 2";

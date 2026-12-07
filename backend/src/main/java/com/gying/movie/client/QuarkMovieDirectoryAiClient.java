@@ -69,7 +69,10 @@ public class QuarkMovieDirectoryAiClient {
         var settings = properties.getQuark().getDirectoryAi();
         if (!settings.isEnabled() || !inference.tryAcquire()) return null;
         try {
-            URI endpoint = endpoint(settings.getBaseUrl());
+            String provider = settings.getProvider().toUpperCase(Locale.ROOT);
+            boolean compatibleApi = "OPENAI".equals(provider);
+            if (!compatibleApi && !"OLLAMA".equals(provider)) return null;
+            URI endpoint = endpoint(settings.getBaseUrl(), compatibleApi);
             String model = settings.getModel();
             if (endpoint == null || model == null || !model.matches("[A-Za-z0-9_.:/-]{1,100}")) return null;
             Set<String> titles = new LinkedHashSet<>();
@@ -108,10 +111,30 @@ public class QuarkMovieDirectoryAiClient {
             messages.addObject().put("role", "system").put("content", SYSTEM);
             messages.addObject().put("role", "user").put("content", evidence);
             payload.set("format", schema(ids, titles));
+            if (compatibleApi) {
+                payload.remove(List.of("think", "keep_alive", "options", "format"));
+                payload.put("max_tokens", 256).put("temperature", 0);
+                ObjectNode format = payload.putObject("response_format");
+                if ("JSON_OBJECT".equalsIgnoreCase(settings.getStructuredMode())) format.put("type", "json_object");
+                else if ("JSON_SCHEMA".equalsIgnoreCase(settings.getStructuredMode())) {
+                    format.put("type", "json_schema");
+                    format.putObject("json_schema").put("name", "movie_directory").put("strict", true).set("schema", schema(ids, titles));
+                } else return null;
+            }
             int timeout = Math.max(1, Math.min(20, settings.getTimeoutSeconds()));
-            HttpRequest request = HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(timeout))
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(payload.toString(), StandardCharsets.UTF_8)).build();
+            HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(timeout))
+                    .header("Content-Type", "application/json");
+            if (compatibleApi) {
+                String key = settings.getApiKey();
+                if (!settings.getApiKeyFile().isBlank()) {
+                    var file = java.nio.file.Path.of(settings.getApiKeyFile());
+                    if (!java.nio.file.Files.isRegularFile(file) || java.nio.file.Files.size(file) > 8192) return null;
+                    key = java.nio.file.Files.readString(file, StandardCharsets.UTF_8).strip();
+                }
+                if (key.length() > 4096 || key.chars().anyMatch(character -> character < 33 || character > 126)) return null;
+                if (!key.isBlank()) requestBuilder.header("Authorization", "Bearer " + key);
+            }
+            HttpRequest request = requestBuilder.POST(HttpRequest.BodyPublishers.ofString(payload.toString(), StandardCharsets.UTF_8)).build();
             CompletableFuture<HttpResponse<byte[]>> pending = http.sendAsync(request, info -> new LimitedBodySubscriber(MAX_RESPONSE_BYTES));
             HttpResponse<byte[]> response;
             try {
@@ -121,6 +144,14 @@ public class QuarkMovieDirectoryAiClient {
             }
             if (response.statusCode() != 200 || response.body() == null || response.body().length > MAX_RESPONSE_BYTES) return null;
             JsonNode body = readOne(response.body());
+            if (compatibleApi) {
+                if (body == null || !body.path("choices").isArray() || body.path("choices").size() != 1) return null;
+                JsonNode choice = body.path("choices").get(0);
+                if (!"stop".equals(choice.path("finish_reason").asText())) return null;
+                ObjectNode normalized = mapper.createObjectNode().put("done", true);
+                normalized.set("message", choice.path("message"));
+                body = normalized;
+            }
             if (body == null || !body.path("done").isBoolean() || !body.path("done").booleanValue()
                     || "length".equals(body.path("done_reason").asText())
                     || !"assistant".equals(body.path("message").path("role").asText())
@@ -160,16 +191,19 @@ public class QuarkMovieDirectoryAiClient {
         return true;
     }
 
-    private URI endpoint(String baseUrl) {
+    private URI endpoint(String baseUrl, boolean compatibleApi) {
         if (baseUrl == null || baseUrl.length() > 200) return null;
         try {
             URI base = URI.create(baseUrl);
-            if (!"http".equalsIgnoreCase(base.getScheme()) || base.getHost() == null
-                    || !LOCAL_HOSTS.contains(base.getHost().toLowerCase(Locale.ROOT))
+            if (base.getHost() == null
+                    || !("http".equalsIgnoreCase(base.getScheme()) && LOCAL_HOSTS.contains(base.getHost().toLowerCase(Locale.ROOT))
+                            || compatibleApi && "https".equalsIgnoreCase(base.getScheme()))
                     || base.getRawUserInfo() != null || base.getRawQuery() != null || base.getRawFragment() != null
                     || base.getPort() == 0 || base.getPort() > 65535
-                    || !(base.getRawPath() == null || base.getRawPath().isEmpty() || "/".equals(base.getRawPath()))) return null;
-            return new URI("http", null, base.getHost(), base.getPort(), "/api/chat", null, null);
+                    || !compatibleApi && !(base.getRawPath() == null || base.getRawPath().isEmpty() || "/".equals(base.getRawPath()))) return null;
+            String prefix = base.getPath() == null ? "" : base.getPath().replaceAll("/+$", "");
+            String path = compatibleApi ? (prefix.isEmpty() ? "/v1" : prefix) + "/chat/completions" : "/api/chat";
+            return new URI(base.getScheme(), null, base.getHost(), base.getPort(), path, null, null);
         } catch (Exception invalid) {
             return null;
         }

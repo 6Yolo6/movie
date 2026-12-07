@@ -343,7 +343,7 @@ public class QuarkAutoSaveClient {
                 path, list.deepCopy(), collectionParent));
         boolean collection = MOVIE_COLLECTION_PATTERN.matcher(directoryName).find();
         boolean anchoredCollection = collectionParent || matchesMovieCollection(directoryName, expectedTitles);
-        Integer directoryYear = extractDirectoryYear(directoryName);
+        Integer directoryYear = extractDirectoryYear(directoryName, expectedTitles);
         boolean wrongDirectory = year != null && directoryYear != null && !year.equals(directoryYear)
                 || hasConflictingMovieSequence(directoryName, expectedTitles)
                 || !collection && hasConflictingMoviePart(directoryName, expectedTitles);
@@ -359,7 +359,7 @@ public class QuarkAutoSaveClient {
                 if (!item.path("fid").asText("").isBlank()) directories.add(item);
             } else if (isVideoFile(name)) {
                 videos++;
-                Integer fileYear = extractDirectoryYear(name);
+                Integer fileYear = extractDirectoryYear(name, expectedTitles);
                 boolean conflict = year != null && fileYear != null && !year.equals(fileYear)
                         || hasConflictingMovieSequence(name, expectedTitles);
                 conflictingVideo |= conflict;
@@ -384,7 +384,7 @@ public class QuarkAutoSaveClient {
         directories.sort(Comparator.comparingInt((JsonNode item) -> {
             String name = item.path("file_name").asText("");
             int score = scoreMovieDirectory(name, expectedTitles, year);
-            return year != null && year.equals(extractDirectoryYear(name)) ? score + 100 : score;
+            return year != null && year.equals(extractDirectoryYear(name, expectedTitles)) ? score + 100 : score;
         }).reversed());
         for (JsonNode directory : directories) {
             String fid = directory.path("fid").asText();
@@ -411,7 +411,7 @@ public class QuarkAutoSaveClient {
             String titleEn, String aliases, Integer year, String sourceTitle, Set<String> titles) {
         if (year == null || !properties.getQuark().getDirectoryAi().isEnabled()) return null;
         int installment = movieInstallment(titleCn, titleEn);
-        Integer sourceYear = extractDirectoryYear(sourceTitle);
+        Integer sourceYear = extractDirectoryYear(sourceTitle, titles);
         if (sourceYear != null && !year.equals(sourceYear)) return null;
         Set<String> primaryTitles = movieDirectoryTitles(titleCn, titleEn, null);
         boolean verifiedSource = sourceTitle != null && primaryTitles.stream().anyMatch(t -> matchesMovieTitle(sourceTitle, t));
@@ -460,7 +460,7 @@ public class QuarkAutoSaveClient {
     }
 
     private boolean conflictsWithMovie(String name, Set<String> titles, Integer year) {
-        Integer observedYear = extractDirectoryYear(name);
+        Integer observedYear = extractDirectoryYear(name, titles);
         return observedYear != null && !year.equals(observedYear)
                 || hasConflictingMovieSequence(name, titles)
                 || !MOVIE_COLLECTION_PATTERN.matcher(name).find() && hasConflictingMoviePart(name, titles);
@@ -477,9 +477,10 @@ public class QuarkAutoSaveClient {
 
     private boolean isSafeAbbreviatedMovieDirectory(MovieDirectorySnapshot snapshot, String titleCn,
             String titleEn, int year, int installment) {
+        Set<String> titles = movieDirectoryTitles(titleCn, titleEn, null);
         if (snapshot.parentShareUrl() == null || snapshot.name().length() > 220
                 || MOVIE_COLLECTION_PATTERN.matcher(snapshot.name()).find()
-                || !Integer.valueOf(year).equals(extractDirectoryYear(snapshot.name()))) return false;
+                || !Integer.valueOf(year).equals(extractDirectoryYear(snapshot.name(), titles))) return false;
         String heading = snapshot.name().replaceFirst("^[\\s\\[【（(]+", "");
         Matcher boundary = Pattern.compile("(?:[（(]?\\s*(?:18|19|20)\\d{2}|[\\]】])").matcher(heading);
         if (!boundary.find()) return false;
@@ -488,14 +489,13 @@ public class QuarkAutoSaveClient {
         if (!suffix.find() || Integer.parseInt(suffix.group(1)) != installment) return false;
         String core = abbreviation.substring(0, suffix.start());
         if (!matchesConsecutiveChineseCore(core, titleCn)) return false;
-        Set<String> titles = movieDirectoryTitles(titleCn, titleEn, null);
         int videos = 0;
         for (JsonNode item : snapshot.list()) {
             if (item.path("dir").asBoolean(false)) return false;
             String name = item.path("file_name").asText("");
             if (!isVideoFile(name)) continue;
             videos++;
-            if (!Integer.valueOf(year).equals(extractDirectoryYear(name)) || hasConflictingMovieSequence(name, titles)
+            if (!Integer.valueOf(year).equals(extractDirectoryYear(name, titles)) || hasConflictingMovieSequence(name, titles)
                     || !(scoreMovieDirectory(name, titles, year) >= MOVIE_DIRECTORY_MIN_SCORE || isEncodingOnlyVideo(name, year, snapshot.name()))) return false;
         }
         return videos > 0 && videos <= 8;
@@ -631,7 +631,7 @@ public class QuarkAutoSaveClient {
         if (normalizedName.isBlank()) {
             return -1;
         }
-        Integer directoryYear = extractDirectoryYear(directoryName);
+        Integer directoryYear = extractDirectoryYear(directoryName, expectedTitles);
         if (expectedYear != null && directoryYear != null && !expectedYear.equals(directoryYear)) {
             return -1;
         }
@@ -666,11 +666,23 @@ public class QuarkAutoSaveClient {
                 .replaceAll("[\\s\\p{Punct}，。！？、：；（）《》【】「」『』]+", "");
     }
 
-    private Integer extractDirectoryYear(String value) {
+    private Integer extractDirectoryYear(String value, Set<String> titles) {
         if (value == null || value.isBlank()) {
             return null;
         }
-        Matcher matcher = DIRECTORY_YEAR_PATTERN.matcher(value);
+        String remaining = value;
+        for (String title : titles.stream().sorted(Comparator.comparingInt(String::length).reversed()).toList()) {
+            StringBuilder expression = new StringBuilder();
+            if (Character.isDigit(title.charAt(0))) expression.append("(?<!\\d)");
+            for (int index = 0; index < title.length(); index++) {
+                if (index > 0) expression.append("[\\s\\p{Punct}，。！？、：；（）《》【】「」『』]*");
+                expression.append(Pattern.quote(title.substring(index, index + 1)));
+            }
+            if (Character.isDigit(title.charAt(title.length() - 1))) expression.append("(?!\\d)");
+            remaining = Pattern.compile(expression.toString(), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE)
+                    .matcher(remaining).replaceAll(" ");
+        }
+        Matcher matcher = DIRECTORY_YEAR_PATTERN.matcher(remaining);
         return matcher.find() ? Integer.valueOf(matcher.group()) : null;
     }
 

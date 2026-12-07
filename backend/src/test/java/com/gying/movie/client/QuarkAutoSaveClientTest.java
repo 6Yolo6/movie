@@ -29,6 +29,48 @@ import org.springframework.web.client.RestTemplate;
 
 class QuarkAutoSaveClientTest {
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "银翼杀手2049,Blade Runner 2049,2017,银翼杀手2049 (2017),Blade.Runner.2049.2017.2160p.mkv",
+            "银翼杀手2049,Blade Runner 2049,2017,银翼杀手2049 4K高码,银翼杀手2049.Blade.Runner.2049.2017.mp4",
+            "1917,1917,2019,1917 (2019),1917.2019.1080p.mkv",
+            "2012,2012,2009,2012 (2009),2012.2009.1080p.mkv",
+            "一九八四,1984,1984,1984 (1984),1984.1984.mkv"
+    })
+    void distinguishesTitleNumbersFromReleaseYear(String titleCn, String titleEn, int year,
+            String directory, String video) {
+        ResourceHubProperties properties = new ResourceHubProperties();
+        properties.getQuark().setToken("test-token");
+        RestTemplate restTemplate = mock(RestTemplate.class);
+        RestTemplateBuilder builder = mock(RestTemplateBuilder.class);
+        when(builder.build()).thenReturn(restTemplate);
+        when(restTemplate.postForEntity(contains("/get_share_detail"), any(HttpEntity.class), eq(String.class)))
+                .thenReturn(ResponseEntity.ok("{\"success\":true,\"data\":{\"list\":[{\"fid\":\"target\",\"file_name\":\""
+                        + directory + "\",\"dir\":true}]}}"),
+                        ResponseEntity.ok("{\"success\":true,\"data\":{\"list\":[{\"file_name\":\"" + video + "\",\"dir\":false}]}}"));
+        var client = new QuarkAutoSaveClient(builder, new ObjectMapper(), properties);
+        var selected = client.resolveMovieShareUrl("https://pan.quark.cn/s/source", titleCn, titleEn, null, year);
+        assertEquals("https://pan.quark.cn/s/source#/list/share/target", selected.shareUrl());
+        assertTrue(selected.recursive());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "Blade.Runner.2049.2018.mkv", "Blade.Runner.2099.2026.S01E01.mkv", "Blade.Runner.1982.mkv"
+    })
+    void numericTitleFixStillRejectsWrongYearOrDifferentFilm(String video) {
+        ResourceHubProperties properties = new ResourceHubProperties();
+        properties.getQuark().setToken("test-token");
+        RestTemplate restTemplate = mock(RestTemplate.class);
+        RestTemplateBuilder builder = mock(RestTemplateBuilder.class);
+        when(builder.build()).thenReturn(restTemplate);
+        when(restTemplate.postForEntity(contains("/get_share_detail"), any(HttpEntity.class), eq(String.class)))
+                .thenReturn(ResponseEntity.ok("{\"success\":true,\"data\":{\"list\":[{\"file_name\":\"" + video + "\",\"dir\":false}]}}"));
+        var client = new QuarkAutoSaveClient(builder, new ObjectMapper(), properties);
+        assertThrows(IllegalStateException.class, () -> client.resolveMovieShareUrl("https://pan.quark.cn/s/source",
+                "银翼杀手2049", "Blade Runner 2049", null, 2017));
+    }
+
     @Test
     void readsUtf8ConfigWithoutWritingTheWholeConfigBack() {
         ResourceHubProperties properties = new ResourceHubProperties();

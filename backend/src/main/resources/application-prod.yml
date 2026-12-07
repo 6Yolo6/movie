@@ -119,8 +119,12 @@ resource-hub:
     base-url: ${QUARK_AUTO_SAVE_BASE_URL:http://host.docker.internal:5005}
     directory-ai:
       enabled: ${QUARK_DIRECTORY_AI_ENABLED:true}
+      provider: ${QUARK_DIRECTORY_AI_PROVIDER:OLLAMA}
       base-url: ${QUARK_DIRECTORY_AI_BASE_URL:http://host.docker.internal:21434}
       model: ${QUARK_DIRECTORY_AI_MODEL:qwen3:4b-instruct-2507-q4_K_M}
+      api-key: ${QUARK_DIRECTORY_AI_API_KEY:}
+      api-key-file: ${QUARK_DIRECTORY_AI_API_KEY_FILE:}
+      structured-mode: ${QUARK_DIRECTORY_AI_STRUCTURED_MODE:JSON_SCHEMA}
       timeout-seconds: ${QUARK_DIRECTORY_AI_TIMEOUT_SECONDS:20}
     token: ${QUARK_AUTO_SAVE_TOKEN:}
     save-path: ${QUARK_AUTO_SAVE_PATH:/GYing Resource Hub}
