@@ -222,6 +222,7 @@ public class ResourceHubProperties {
         private String id = "";
         private String label = "";
         private String baseUrl = "";
+        private String model = "";
         private boolean enabled = true;
         private String apiFormat = "AUTO";
         @lombok.ToString.Exclude

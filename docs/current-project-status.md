@@ -72,27 +72,27 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 ## 当前部署与恢复基线
 
-12月7日本轮升级backend/frontend及本机Agent：三盘目录、聊天和研究支持独立主站及最多三个备用站点、密钥隔离、30秒冷却及有界切换，兼容Chat Completions/Responses。保留用户已保存的GPT6.1-sol三用途配置、本地BGE-M3和版本10，Agent已确认同步；尚未配置备用站点，向量不跨站切换。账号与每日视频计划保持，未重建索引。
+12月7日本轮升级backend/frontend及本机Agent：三盘目录、聊天和研究支持独立主站及最多三个备用站点，每个备用站点可配置独立模型名，留空沿用主站；新增明确项目客户端标识，密钥隔离、30秒冷却、有界切换和Chat Completions/Responses保持。保留用户已保存的GPT6.1-sol三用途配置、本地BGE-M3和版本15，Agent已确认同步；三用途各有一个备用站点，备用模型名暂为空，向量不跨站切换。账号与每日视频计划保持，未重建索引。
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:0a3fe3742b7075059057ae60276b22b456c5eb6a437ce410bb244ca37c5b5c6f | 2026-12-07 18:19:28；多源及Responses目录识别 |
-| frontend | sha256:60f29fd52a7cb9c92eaa1ec615e82289db34a7ea8055904e2a7ec6c641a2bc34 | 2026-12-07 18:19:56；备用站点及请求格式编辑器 |
+| backend | sha256:65f024823903c13868cc6a9d086b1d5bc2ec6dec376cabd0001c7251b0a155ed | 2026-12-07 19:12:05；独立备用模型名及客户端标识 |
+| frontend | sha256:70d8629bfdf913a6005d648abc8f3ab0ba8e8d566b54dd9f355a2d900fdaf0a0 | 2026-12-07 18:55:37；备用模型名称编辑器 |
 | gying-source | sha256:f24203be8b93f2d64b0bfeec6069e13a1b072cd03ae667edc98f45f60bb083ed | 2026-11-18 13:05:58 |
-| 本机Agent | JAR 7632bf8a44d849982025432965d91822c95bc1c923db8ce15f5672db08e08675 | 2026-12-07 18:16:34；多源及Responses工具调用 |
+| 本机Agent | JAR 66a5a2f707decace97675bb888031e7045a23b5d5b3254c23b130de23b9608a3 | 2026-12-07 19:10:23；独立备用模型名及客户端标识 |
 | social-publisher | sha256:8b6dd6e77fa93f012add7fb7cc6f17082d13fa937a9d5b21bfb62697185381cb；代码7152edb | 2026-11-01登录/身份预检修复 |
-| 模型/索引 | 目录/影视/聊天均配置gpt-6.1-sol（站点模型标识，尚无有效对比答复）；本地BGE-M3索引11,272条 | 索引SHA f74cb9c6afd7c5b029305a3c0a141a3d1348eb5116285fb7de43bcdbc9b43eb4 |
+| 模型/索引 | 目录/影视/聊天主站均配置gpt-6.1-sol，各有一个备用；chatflow同标识模型已完成小样本对比，本地BGE-M3索引11,272条 | 索引SHA f74cb9c6afd7c5b029305a3c0a141a3d1348eb5116285fb7de43bcdbc9b43eb4 |
 
 | 回退对象 | 保留材料 |
 | --- | --- |
-| backend | sha256:1f39c3b0e607d0fa652c0dc08a88000683847dc938c6e853cd83ef1bef8aea57；本轮两应用回退用 `E:/gying-tools/releases/model-multi-source-20261207/deploy.py rollback`，先排空并保留当前模型配置/state/审计，不重放UNKNOWN |
-| frontend | sha256:7007e3db5fd88e0b7902fa3b3c816170c8bceccecae33f4bdf3de25f8b811f80 |
+| backend | sha256:cd63a10afde950f13fa2322ca777c052c85e16fea5d0a5d9768ad7975714b116；客户端补丁回退用 `E:/gying-tools/releases/model-route-names-20261207/client/deploy.py rollback`（仅后端）；先排空并保留当前配置/state/审计，不重放UNKNOWN。恢复cd63后，才可用父目录deploy.py rollback继续回退独立模型名阶段 |
+| frontend | sha256:60f29fd52a7cb9c92eaa1ec615e82289db34a7ea8055904e2a7ec6c641a2bc34；客户端补丁未更改前端，整项功能回退按后端所述顺序执行；历史版备用请求沿用主站模型名，异名站点须先核适用性 |
 | 11月28日两应用覆盖 | 历史回退脚本 `E:/gying-tools/releases/drive-backup-accounts-20261128/release.py` 仍探测旧端口 `8880`，不可直接执行；如需进一步回退，须先核对现役端口 `18880` 和备用扫码票据兼容性 |
 | gying-source | 旧镜像76fe318b24b1…；覆盖及三age认证检查点见[百度恢复](evaluation/baidu-torrent-recovery-20261118/README.md) |
-| Agent | 上一JAR a7847f54…及历史包保留在`.local/runtime/backend`；按当前受管身份正常排空，恢复匹配不可变JAR再独立启动，不恢复旧state或索引；回退后只有原主站点，备用及Responses能力不生效；沿用既有加密备份 |
+| Agent | 上一JAR 2bfef7f3…及历史包保留在`.local/runtime/backend`；按当前受管身份正常排空，恢复匹配不可变JAR再独立启动，不恢复旧state或索引；上一版支持独立备用模型名但缺项目客户端标识，部分上游可能拒绝默认标识；沿用既有加密备份 |
 | 日常/灾备 | 沿用[加密备份计划](security/backup-plan.md)；已记录的dry-run不等于完整自然备份或异机恢复 |
 
-12月7日最终验收：本轮Movie 33项定向及compile/package、网页表单/ESLint/TS/生产构建通过；Agent累计235项（复用未变检查，最终36项重验）通过。多源密钥隔离、冷却、认证拒绝、Responses工具ID/结构化协议和范围夹具通过；实际管理入口、匿名拒绝、600存储、版本10确认及启动日志通过，Access保护保持。按用户要求外部能力重试仍HTTP403，无结构化格式的最简Responses请求也被拒绝，真实助手报MODEL_HTTP_ERROR；本地8题5项严格输出匹配，外部无有效答复，不能计算能力提升，与用户成功测试入口的差异待核。原配置/索引和其他服务保持，未真实转存发布。
+12月7日最终验收：Movie25项定向及compile/package、网页表单/ESLint/TS/生产构建通过；Agent238项verify及最终39项协议/同步回归通过。独立模型名发送、留空继承、密钥/排序隔离、客户端标识和旧路由兼容通过；管理入口、部署包编辑器、匿名拒绝、600存储、版本15确认和启动日志通过，配置原字节、索引及其他服务保持。主站按当前配置的流式探针仍403；chatflow备用项目标识请求200，17×19正确且约2.95秒，默认Python标识403。同一8个合成夹具备用GPT8项严格匹配、复用旧本地4B基线5项，中位耗时4.69秒/2.89秒，备用两题约26–30秒；仅小样本，非完整生产或真人能力评估，原目录20秒预算保持。未改主备配置或真实转存发布。
 
 当前SQL、来源身份、别名、任务审计、上传文件及state/key在应用回退时保留；有新身份历史、百度未决意图或不兼容进度时禁止直接启动旧消费者。早期检查点和旧版本从[发布台账](history/releases.md)及[Git原文](history/README.md#git-history)追溯。
 

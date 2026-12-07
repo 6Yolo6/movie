@@ -79,7 +79,11 @@ public class AiModelSettingsService implements AutoCloseable {
 
     private ArrayNode routes(String role) {
         JsonNode routes = saved.path("routes").path(role);
-        return routes.isArray() ? (ArrayNode) routes.deepCopy() : mapper.createArrayNode();
+        ArrayNode result = routes.isArray() ? (ArrayNode) routes.deepCopy() : mapper.createArrayNode();
+        for (JsonNode entry : result) {
+            ((ObjectNode) entry).put("model", saved.path("routeModels").path(role).path(entry.path("id").asText()).asText(""));
+        }
+        return result;
     }
 
     public synchronized ObjectNode view() {
@@ -149,6 +153,12 @@ public class AiModelSettingsService implements AutoCloseable {
             updated.with("apiFormats").set(role, input.path("apiFormat"));
         }
         ((ObjectNode) updated.path("profiles")).set(role, next);
+        ObjectNode routeModels = mapper.createObjectNode();
+        for (JsonNode entry : fallbacks) {
+            routeModels.put(entry.path("id").asText(), entry.path("model").asText(""));
+            ((ObjectNode) entry).remove("model");
+        }
+        updated.with("routeModels").set(role, routeModels);
         updated.with("routes").set(role, fallbacks);
         updated.put("version", saved.path("version").asLong() + 1);
         vault.write(updated);
@@ -177,8 +187,15 @@ public class AiModelSettingsService implements AutoCloseable {
             site.put("apiFormat", apiFormat);
             for (JsonNode previous : routes(role)) {
                 if (previous.path("id").asText().equals(site.path("id").asText())
-                        && previous.path("baseUrl").asText().equals(address)) site.set("apiKey", previous.path("apiKey"));
+                        && previous.path("baseUrl").asText().equals(address)) {
+                    site.set("apiKey", previous.path("apiKey"));
+                    site.set("model", previous.path("model"));
+                }
             }
+            if (entry.has("model") && !entry.path("model").isTextual()) throw invalid();
+            String model = entry.has("model") ? entry.path("model").asText().trim() : site.path("model").asText("");
+            if (!model.isEmpty() && !model.matches("[A-Za-z0-9][A-Za-z0-9_.:/-]{0,99}")) throw invalid();
+            site.put("model", model);
             if (entry.path("clearApiKey").asBoolean()) site.put("apiKey", "");
             if (entry.has("apiKey")) {
                 if (!entry.path("apiKey").isTextual()) throw invalid();
@@ -188,6 +205,7 @@ public class AiModelSettingsService implements AutoCloseable {
             }
             ObjectNode endpoint = primary.deepCopy();
             endpoint.put("provider", "OPENAI").put("baseUrl", address);
+            if (!model.isEmpty()) endpoint.put("model", model);
             validate(endpoint, role, consent);
             result.add(site);
         }

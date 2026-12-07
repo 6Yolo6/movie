@@ -182,13 +182,16 @@ public class QuarkMovieDirectoryAiClient {
         }
         for (var site : sites) {
             if (endpoint(site.getBaseUrl(), compatibleApi) == null || site.getApiKey().length() > 4096
+                    || !site.getModel().isBlank() && !site.getModel().trim().matches("[A-Za-z0-9][A-Za-z0-9_.:/-]{0,99}")
                     || !Set.of("AUTO", "CHAT_COMPLETIONS", "RESPONSES").contains(site.getApiFormat())
                     || site.getApiKey().chars().anyMatch(character -> character < 33 || character > 126)) return null;
         }
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(Math.max(1, Math.min(20, settings.getTimeoutSeconds())));
         for (int index = 0; index < sites.size(); index++) {
             var site = sites.get(index);
-            String identity = site.getBaseUrl() + "\n" + settings.getModel() + "\n" + site.getApiKey().hashCode();
+            ObjectNode sitePayload = payload.deepCopy();
+            if (!site.getModel().isBlank()) sitePayload.put("model", site.getModel().trim());
+            String identity = site.getBaseUrl() + "\n" + sitePayload.path("model").asText() + "\n" + site.getApiKey().hashCode();
             if (sites.size() > 1 && unavailableUntil.getOrDefault(identity, 0L) > System.nanoTime()) continue;
             long remaining = deadline - System.nanoTime();
             if (remaining <= 0) return null;
@@ -196,7 +199,7 @@ public class QuarkMovieDirectoryAiClient {
             try {
                 boolean responses = compatibleApi && ("RESPONSES".equals(site.getApiFormat())
                         || "AUTO".equals(site.getApiFormat()) && responsesSites.contains(identity));
-                var response = perform(site, payload, compatibleApi, responses, budget,
+                var response = perform(site, sitePayload, compatibleApi, responses, budget,
                         sites.size() == 1 ? Duration.ofSeconds(Math.max(1, Math.min(20, settings.getTimeoutSeconds()))) : Duration.ofNanos(Math.max(1, budget)));
                 if (compatibleApi && !responses && "AUTO".equals(site.getApiFormat()) && response.statusCode() == 400
                         && response.body() != null && response.body().length <= MAX_RESPONSE_BYTES) {
@@ -206,7 +209,7 @@ public class QuarkMovieDirectoryAiClient {
                         responsesSites.add(identity);
                         long nextBudget = Math.min(budget, deadline - System.nanoTime());
                         if (nextBudget <= 0) return null;
-                        response = perform(site, payload, true, true, nextBudget, Duration.ofNanos(nextBudget));
+                        response = perform(site, sitePayload, true, true, nextBudget, Duration.ofNanos(nextBudget));
                     }
                 }
                 int status = response.statusCode();
@@ -228,7 +231,8 @@ public class QuarkMovieDirectoryAiClient {
             boolean responses, long budget, Duration timeout) throws InterruptedException, ExecutionException, TimeoutException {
         URI endpoint = endpoint(site.getBaseUrl(), compatibleApi);
         if (responses) endpoint = URI.create(endpoint.toString().replaceAll("/chat/completions$", "/responses"));
-        HttpRequest.Builder builder = HttpRequest.newBuilder(endpoint).timeout(timeout).header("Content-Type", "application/json");
+        HttpRequest.Builder builder = HttpRequest.newBuilder(endpoint).timeout(timeout).header("Content-Type", "application/json")
+                .header("User-Agent", "GYing-Movie/1.0");
         if (!site.getApiKey().isBlank()) builder.header("Authorization", "Bearer " + site.getApiKey());
         var request = builder.POST(HttpRequest.BodyPublishers.ofString((responses ? DirectoryResponsesProtocol.request(payload) : payload).toString(), StandardCharsets.UTF_8)).build();
         CompletableFuture<HttpResponse<byte[]>> pending = http.sendAsync(request, info -> new LimitedBodySubscriber(MAX_RESPONSE_BYTES));

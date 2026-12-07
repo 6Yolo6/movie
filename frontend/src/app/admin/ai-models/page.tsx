@@ -8,7 +8,7 @@ import { useAuthStore } from '@/store/authStore';
 
 type Role = 'directory' | 'chat' | 'research' | 'embedding';
 type ApiFormat = 'AUTO' | 'CHAT_COMPLETIONS' | 'RESPONSES';
-type Fallback = { id: string; label: string; baseUrl: string; enabled: boolean; apiFormat?: ApiFormat; apiKeyConfigured?: boolean; apiKey?: string; clearApiKey?: boolean };
+type Fallback = { id: string; label: string; baseUrl: string; model?: string; enabled: boolean; apiFormat?: ApiFormat; apiKeyConfigured?: boolean; apiKey?: string; clearApiKey?: boolean };
 type Profile = {
     enabled: boolean; provider: 'OLLAMA' | 'OPENAI'; baseUrl: string; model: string;
     structuredMode: 'JSON_SCHEMA' | 'JSON_OBJECT'; revision?: string;
@@ -111,7 +111,7 @@ export default function AiModelsPage() {
                 <Form.Item name="clearApiKey" valuePropName="checked"><Checkbox>明确清除已保存的密钥</Checkbox></Form.Item>
                 {role !== 'embedding' ? <>
                     <Alert type="info" showIcon title="多站点故障切换（仅 OpenAI 兼容协议生效）"
-                        description="上方为主站点，下方最多三个备用站点，按顺序尝试。所有站点使用同一个模型与结构化模式，密钥各自独立。网络故障、超时、HTTP 408/429/5xx 时切换，失败站点冷却30秒；认证错误、重定向及无效回答不切换。请求仍受总时限限制，超时重试可能重复计费。更改备用地址后需重新填写密钥，不会将旧站点密钥带到新地址。" />
+                        description="上方为主站点，下方最多三个备用站点，按顺序尝试。备用站点可指定不同模型，模型名留空沿用主站；结构化输出模式相同，密钥各自独立。备用模型须支持本用途的工具调用或结构化输出，回答质量可能不同，原权限和结果校验不放宽。网络故障、超时、HTTP 408/429/5xx 时切换，失败站点冷却30秒；认证错误、重定向及无效回答不切换。请求仍受总时限限制，超时重试可能重复计费。更改备用地址后需重新填写密钥，不会将旧站点密钥带到新地址。" />
                     <Form.List name="fallbacks">{(fields, { add, remove, move }) => <Space orientation="vertical" style={{ width: '100%', margin: '16px 0' }}>
                         {fields.map((field, index) => <Card key={field.key} size="small" title={`备用站点 ${index + 1}`} extra={<Space>
                             <Button disabled={index === 0 || saving} onClick={() => move(index, index - 1)}>上移</Button>
@@ -122,11 +122,12 @@ export default function AiModelsPage() {
                             <Form.Item name={[field.name, 'label']} label="站点名称" rules={[{ required: true }, { max: 60 }]}><Input autoComplete="off" /></Form.Item>
                             <Form.Item name={[field.name, 'enabled']} label="启用此备用站点" valuePropName="checked"><Switch /></Form.Item>
                             <Form.Item name={[field.name, 'baseUrl']} label="备用 API 基础地址" rules={[{ required: true }, { max: 200 }]}><Input autoComplete="off" /></Form.Item>
+                            <Form.Item name={[field.name, 'model']} label="备用模型名称" extra="留空沿用主站模型，也可填写此站点支持的其他模型标识。" rules={[{ pattern: /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,99}$/, message: '请输入 API 支持的模型标识' }]}><Input autoComplete="off" maxLength={100} placeholder="留空沿用主站模型" /></Form.Item>
                             <Form.Item name={[field.name, 'apiFormat']} label="备用站点请求格式"><Select options={apiFormats} /></Form.Item>
                             <Form.Item name={[field.name, 'apiKey']} label={`独立密钥（${settings.profiles[role].fallbacks?.find(site => site.id === form.getFieldValue(['fallbacks', field.name, 'id']))?.apiKeyConfigured ? '已配置' : '未配置'}）`}><Input.Password autoComplete="new-password" maxLength={4096} placeholder="留空保留同一站点的密钥" /></Form.Item>
                             <Form.Item name={[field.name, 'clearApiKey']} valuePropName="checked"><Checkbox>明确清除此备用站点密钥</Checkbox></Form.Item>
                         </Card>)}
-                        <Button disabled={fields.length >= 3 || saving} onClick={() => add({ id: `site-${crypto.randomUUID()}`, label: '', baseUrl: '', enabled: true, apiFormat: 'AUTO', apiKey: '', clearApiKey: false })}>添加备用站点</Button>
+                        <Button disabled={fields.length >= 3 || saving} onClick={() => add({ id: `site-${crypto.randomUUID()}`, label: '', baseUrl: '', model: '', enabled: true, apiFormat: 'AUTO', apiKey: '', clearApiKey: false })}>添加备用站点</Button>
                     </Space>}</Form.List>
                 </> : <Alert type="warning" title="建议保留本地 BGE-M3 向量模型"
                     description="向量模型与已建索引绑定，生成模型换成 GPT 不要求同时更换向量模型。暂不提供向量跨站点故障切换，避免同名模型实际向量空间不同导致检索错误。" />}

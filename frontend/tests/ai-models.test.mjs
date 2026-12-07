@@ -33,12 +33,16 @@ async function suite({ React, createRoot, loadPage }) {
     if (calls.length !== 1 || calls[0].options.headers.Authorization !== 'Bearer fixture-admin') throw new Error('Authenticated read missing');
     if (props('Password').value) throw new Error('Existing API key echoed');
     if (!container.textContent.includes('添加备用站点')) throw new Error('Fallback editor missing');
+    const modelItem = [...container.querySelectorAll('[data-fixture="Item"]')].map(node => node.fixtureProps)
+        .find(item => Array.isArray(item.name) && item.name[1] === 'model');
+    if (!modelItem || modelItem.rules.some(rule => rule.required)) throw new Error('Optional backup model editor missing');
     await act(() => props('Form').onFinish({ ...profile, apiKey: 'fixture-private-key', externalConsent: true,
-        fallbacks: [{ id: 'backup-one', label: '备用', baseUrl: 'https://backup.example/v1', enabled: true, apiKey: 'backup-secret' }] }));
+        fallbacks: [{ id: 'backup-one', label: '备用', baseUrl: 'https://backup.example/v1', model: 'vendor/backup-model', enabled: true, apiKey: 'backup-secret' }] }));
     const saved = JSON.parse(calls.find(call => call.options.method === 'PUT').options.body);
     if (saved.role !== 'directory' || saved.version !== 0 || !saved.externalConsent) throw new Error('Role/version/consent missing');
     if (!clears.some(value => value.apiKey === '' && value.clearApiKey === false)) throw new Error('Secret input not cleared');
     if (saved.profile.fallbacks[0].id !== 'backup-one' || !clears.some(value => value.fallbacks?.[0]?.apiKey === '')) throw new Error('Fallback identity/secret handling missing');
+    if (saved.profile.fallbacks[0].model !== 'vendor/backup-model' || !clears.some(value => value.fallbacks?.[0]?.model === 'vendor/backup-model')) throw new Error('Backup model not preserved');
     await act(() => props('Tabs').onChange('embedding'));
     if (container.querySelector('[data-fixture="List"]')) throw new Error('Embedding must not offer cross-site switching');
     if (!container.textContent.includes('固定向量模型版本')) {

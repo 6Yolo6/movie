@@ -41,6 +41,7 @@ class QuarkMovieDirectoryAiClientTest {
         var request = capture.getValue();
         assertEquals("https://model-api.example/proxy/v1/chat/completions", request.uri().toString());
         assertEquals("Bearer test-api-key", request.headers().firstValue("Authorization").orElseThrow());
+        assertEquals("GYing-Movie/1.0", request.headers().firstValue("User-Agent").orElseThrow());
         var payload = mapper.readTree(body(request));
         assertEquals("vendor/model", payload.path("model").asText());
         assertEquals("json_schema", payload.path("response_format").path("type").asText());
@@ -97,7 +98,40 @@ class QuarkMovieDirectoryAiClientTest {
             assertEquals("backup.example", request.uri().getHost());
             assertEquals("Bearer backup-key", request.headers().firstValue("Authorization").orElseThrow());
             assertTrue(body(request).contains("directoryId"));
+            assertEquals(settings.getModel(), mapper.readTree(body(request)).path("model").asText());
             assertFalse(body(request).contains("primary-key"));
+        }
+    }
+
+    @Test void backupUsesIndependentModelForBothApiFormatsAndKeepsPrimaryUnchanged() throws Exception {
+        for (String format : List.of("CHAT_COMPLETIONS", "RESPONSES")) {
+            HttpClient http = mock(HttpClient.class);
+            var properties = new ResourceHubProperties();
+            var settings = properties.getQuark().getDirectoryAi();
+            settings.setProvider("OPENAI"); settings.setBaseUrl("https://primary.example/v1"); settings.setModel("primary-model");
+            var fallback = new ResourceHubProperties.ApiFallback();
+            fallback.setBaseUrl("https://backup.example/v1"); fallback.setModel("vendor/backup-model"); fallback.setApiFormat(format);
+            settings.setFallbacks(List.of(fallback));
+            HttpResponse<byte[]> unavailable = mock(HttpResponse.class);
+            when(unavailable.statusCode()).thenReturn(503);
+            HttpResponse<byte[]> success = mock(HttpResponse.class);
+            when(success.statusCode()).thenReturn(200);
+            var envelope = mapper.createObjectNode();
+            if ("RESPONSES".equals(format)) {
+                envelope.put("status", "completed").putArray("output").addObject().put("type", "message")
+                        .put("role", "assistant").putArray("content").addObject().put("type", "output_text")
+                        .put("text", output("MATCH", "d0", TITLE, 2026, 2));
+            } else envelope.putArray("choices").addObject().put("finish_reason", "stop").putObject("message")
+                    .put("role", "assistant").put("content", output("MATCH", "d0", TITLE, 2026, 2));
+            when(success.body()).thenReturn(envelope.toString().getBytes(StandardCharsets.UTF_8));
+            when(http.sendAsync(any(), any(HttpResponse.BodyHandler.class))).thenReturn(
+                    java.util.concurrent.CompletableFuture.completedFuture(unavailable), java.util.concurrent.CompletableFuture.completedFuture(success));
+            assertEquals("d0", select(new QuarkMovieDirectoryAiClient(mapper, properties, http)));
+            var requests = ArgumentCaptor.forClass(HttpRequest.class);
+            verify(http, times(2)).sendAsync(requests.capture(), any());
+            assertEquals("primary-model", mapper.readTree(body(requests.getAllValues().get(0))).path("model").asText());
+            assertEquals("vendor/backup-model", mapper.readTree(body(requests.getAllValues().get(1))).path("model").asText());
+            assertEquals("primary-model", settings.getModel());
         }
     }
 

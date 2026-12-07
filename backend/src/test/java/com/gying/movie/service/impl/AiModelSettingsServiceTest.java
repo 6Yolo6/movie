@@ -146,4 +146,58 @@ class AiModelSettingsServiceTest {
             assertEquals("", service.directory().getApiKey());
         }
     }
+
+    @Test void independentFallbackModelsPersistWithoutChangingLegacyRouteStructure() throws Exception {
+        try (var service = service()) {
+            var input = request("directory", 0, "OPENAI", "https://primary.example/v1").put("externalConsent", true);
+            var sites = ((com.fasterxml.jackson.databind.node.ObjectNode) input.path("profile")).putArray("fallbacks");
+            sites.addObject().put("id", "backup-one").put("label", "备用一").put("enabled", true)
+                    .put("baseUrl", "https://backup.example/v1").put("model", "vendor/backup-model").put("apiKey", "backup-secret");
+            sites.addObject().put("id", "backup-two").put("label", "备用二").put("enabled", true)
+                    .put("baseUrl", "https://other.example/v1");
+            assertEquals("vendor/backup-model", service.save(input).path("profiles").path("directory").path("fallbacks").get(0).path("model").asText());
+            assertEquals("", service.directory().getFallbacks().get(1).getModel());
+            ((com.fasterxml.jackson.databind.node.ObjectNode) sites.get(0)).remove("model");
+            input.put("version", 1);
+            service.save(input);
+            assertEquals("vendor/backup-model", service.directory().getFallbacks().get(0).getModel());
+            var first = sites.remove(0);
+            sites.add(first);
+            input.put("version", 2);
+            service.save(input);
+            assertEquals("vendor/backup-model", service.directory().getFallbacks().get(1).getModel());
+            assertEquals("backup-secret", service.directory().getFallbacks().get(1).getApiKey());
+        }
+        try (var vault = new com.gying.movie.utils.EncryptedAiState(mapper, temp.resolve("state.models").toString(), temp.resolve("key").toString())) {
+            var saved = vault.read();
+            assertFalse(saved.path("routes").path("directory").get(1).has("model"));
+            assertEquals("vendor/backup-model", saved.path("routeModels").path("directory").path("backup-one").asText());
+        }
+        try (var restored = service()) {
+            assertEquals("vendor/backup-model", restored.directory().getFallbacks().get(1).getModel());
+            var input = request("directory", 3, "OPENAI", "https://primary.example/v1").put("externalConsent", true);
+            ((com.fasterxml.jackson.databind.node.ObjectNode) input.path("profile")).putArray("fallbacks").addObject()
+                    .put("id", "backup-one").put("label", "备用一").put("enabled", true)
+                    .put("baseUrl", "https://backup.example/v1").put("model", "");
+            restored.save(input);
+            assertEquals("", restored.directory().getFallbacks().get(0).getModel());
+        }
+    }
+
+    @Test void bridgeIncludesIndependentModelAndInvalidModelCannotChangeVersion() throws Exception {
+        try (var service = service()) {
+            var input = request("chat", 0, "OPENAI", "https://primary.example/v1").put("externalConsent", true);
+            var site = ((com.fasterxml.jackson.databind.node.ObjectNode) input.path("profile")).putArray("fallbacks").addObject()
+                    .put("id", "backup").put("label", "备用").put("enabled", true)
+                    .put("baseUrl", "https://backup.example/v1").put("model", "backup-model");
+            service.save(input);
+            assertEquals("backup-model", service.bridge(mapper.createObjectNode()).path("profiles").path("chat").path("fallbacks").get(0).path("model").asText());
+            input.put("version", 1);
+            for (var model : java.util.List.of(mapper.getNodeFactory().textNode("invalid model"), mapper.getNodeFactory().numberNode(12))) {
+                site.set("model", model);
+                assertThrows(ResponseStatusException.class, () -> service.save(input));
+                assertEquals(1, service.view().path("version").asInt());
+            }
+        }
+    }
 }
