@@ -38,15 +38,19 @@ def main():
     copy = arguments.copy.resolve(strict=True)
     receipt_path = copy / 'result.json'
     receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
-    if not receipt.get('complete') or receipt.get('productionChanged') or not receipt.get('sourceReadOnly') or not re.fullmatch('[0-9a-f]{12}', receipt.get('runId', '')):
+    if receipt.get('complete') is not True or receipt.get('productionChanged') is not False or receipt.get('sourceReadOnly') is not True or not re.fullmatch('[0-9a-f]{12}', receipt.get('runId', '')):
         raise RuntimeError('A completed owned verification copy is required')
     volume = receipt['verificationVolume']
+    volume_kind = receipt.get('volumeKind', 'poster-verification-copy')
+    copy_run_id = receipt.get('copyRunId', receipt['runId'])
+    if volume_kind not in ('poster-verification-copy', 'poster-verification-recovery') or not re.fullmatch('[0-9a-f]{12}', copy_run_id):
+        raise RuntimeError('Unsupported owned verification volume role')
     facts = json.loads(run(['docker', 'volume', 'inspect', volume]))[0]
-    if facts['Name'] != volume or facts['Labels'].get('com.gying.fixture') != 'poster-verification-copy' or facts['Labels'].get('com.gying.fixture.run') != receipt['runId']:
+    if facts['Name'] != volume or facts['Labels'].get('com.gying.fixture') != volume_kind or facts['Labels'].get('com.gying.fixture.run') != receipt['runId']:
         raise RuntimeError('Retained verification volume ownership mismatch')
     output = arguments.output.resolve()
-    if output.exists():
-        raise FileExistsError('Choose a new Java audit output directory')
+    if output == repo or output.is_relative_to(repo) or output.exists():
+        raise ValueError('Choose a new Java audit output directory outside the workspace')
     output.mkdir(parents=True)
     java = arguments.java.resolve(strict=True)
     libraries = arguments.libraries.resolve(strict=True)
@@ -58,13 +62,15 @@ def main():
     implementation = backend_classes / 'com/gying/movie/service/impl/FilePosterStore.class'
     implementation_hash = hashlib.sha256(implementation.read_bytes()).hexdigest()
     manifest_hash = hashlib.sha256((copy / 'object-manifest.json').read_bytes()).hexdigest()
+    if receipt.get('objectManifestSha256', manifest_hash) != manifest_hash:
+        raise RuntimeError('Original image manifest differs from the recorded recovery digest')
     classpath = os.pathsep.join([str(backend_classes), str(libraries / '*')])
     javac = java.with_name('javac.exe' if os.name == 'nt' else 'javac')
     run([str(javac), '-encoding', 'UTF-8', '-cp', classpath, '-d', str(output / 'classes'), str(source)])
     image = run(['docker', 'image', 'inspect', 'maven:3.9-eclipse-temurin-17', '--format', '{{.Id}}'])
     run_id = uuid.uuid4().hex[:12]
     identifier = None
-    result = {'copyRunId': receipt['runId'], 'sourceAccess': False, 'productionChanged': False, 'cutoverApproved': False,
+    result = {'copyRunId': copy_run_id, 'volumeRunId': receipt['runId'], 'sourceAccess': False, 'productionChanged': False, 'cutoverApproved': False,
               'image': image, 'auditSourceSha256': source_hash, 'filePosterClassSha256': implementation_hash,
               'objectManifestSha256': manifest_hash, 'volumeRetained': volume}
     try:
@@ -79,7 +85,7 @@ def main():
                           '--mount', 'type=bind,source=' + str(libraries) + ',target=/libraries,readonly',
                           image, 'java', '-Xms32m', '-Xmx128m', '-XX:ActiveProcessorCount=1', '-Dfile.encoding=UTF-8',
                           '-cp', '/audit/classes:/backend-classes:/libraries/*', 'com.gying.movie.service.impl.PosterCopyAudit',
-                          receipt['runId'], '/manifest.json', '/audit/java-result.json'])
+                          copy_run_id, '/manifest.json', '/audit/java-result.json'])
         audited = container_owned(identifier, run_id)
         if audited['HostConfig']['NetworkMode'] != 'none' or audited['HostConfig']['PortBindings']:
             raise RuntimeError('Audit container must have no network or ports')
