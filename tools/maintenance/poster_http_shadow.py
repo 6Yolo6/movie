@@ -47,10 +47,11 @@ from crawler.poster_files import FilePosterStore
 
 if Path('/poster-copy/.copy-run-id').read_text() != os.environ['POSTER_COPY_RUN_ID']:
     raise RuntimeError('Verification volume ownership mismatch')
-client = Minio('minio:9000', secure=False, access_key=os.environ['SHADOW_ACCESS'], secret_key=os.environ['SHADOW_SECRET'])
+endpoint = os.environ['SHADOW_MINIO_ENDPOINT']
+client = Minio(endpoint, secure=False, access_key=os.environ['SHADOW_ACCESS'], secret_key=os.environ['SHADOW_SECRET'])
 for attempt in range(60):
     try:
-        if urllib.request.urlopen('http://minio:9000/minio/health/ready', timeout=1).status == 200:
+        if urllib.request.urlopen('http://' + endpoint + '/minio/health/ready', timeout=1).status == 200:
             break
     except Exception:
         time.sleep(0.2)
@@ -122,6 +123,7 @@ proxy_cache_use_stale error timeout updating http_500 http_502 http_503 http_504
 add_header Cache-Control "public, max-age=86400, stale-while-revalidate=604800" always;
 add_header X-Content-Type-Options nosniff always;
 add_header X-Cache $upstream_cache_status always;
+add_header X-Fixture-Upstream $upstream_addr always;
 '''
 
 
@@ -165,12 +167,13 @@ def implementation_hash(directory):
 
 def request(connection, route, row=None, method='GET', headers=None):
     key = '' if row is None else urllib.parse.quote(row['key'], safe='/-_.~')
+    epoch_millis = time.time_ns() // 1_000_000
     started = time.perf_counter()
     connection.request(method, '/' + route + ('/' + key if key else ''), headers=headers or {})
     response = connection.getresponse()
     body = response.read()
     return {'status': response.status, 'headers': {name.lower(): value for name, value in response.getheaders()},
-            'body': body, 'millis': (time.perf_counter() - started) * 1000}
+            'body': body, 'millis': (time.perf_counter() - started) * 1000, 'epochMillis': epoch_millis}
 
 
 def assert_image(response, row, method='GET'):
@@ -205,9 +208,55 @@ def assert_source_mtime(response, row):
         raise RuntimeError('Shadow source modification time differs from verified manifest')
 
 
+def fixture_aliases(run_id):
+    if not re.fullmatch('[0-9a-f]{12}', run_id):
+        raise ValueError('Fixture aliases require a unique run ID')
+    return {role: 'fixture-' + role + '-' + run_id for role in ('minio', 'files', 'proxy')}
+
+
+def assert_upstream(response, endpoint):
+    if response['headers'].get('x-fixture-upstream') != endpoint:
+        raise RuntimeError('Shadow response did not come from its verified origin endpoint')
+
+
 def stats(identifier):
     observed = json.loads(command(['docker', 'stats', '--no-stream', '--format', 'json', identifier]))
     return {name: observed[name] for name in ('MemUsage', 'CPUPerc', 'PIDs')}
+
+
+def validate_workload(count, repetitions, warmup_rounds, include_source):
+    if not 25 <= count <= 80 or not 1 <= repetitions <= 16 or not 0 <= warmup_rounds <= 3:
+        raise ValueError('Keep 25–80 objects, 1–16 repetitions and 0–3 warmup rounds')
+    if include_source and (repetitions != 1 or warmup_rounds != 0):
+        raise ValueError('Expanded workloads must not read the live production source')
+
+
+def parse_cgroup(text):
+    sections = {}
+    section = None
+    for line in text.splitlines():
+        if line.startswith('[') and line.endswith(']'):
+            section = line[1:-1]
+            sections[section] = {}
+        elif line.strip():
+            if section is None:
+                raise ValueError('Cgroup metrics must have explicit sections')
+            parts = line.split()
+            if len(parts) == 1:
+                sections[section] = int(parts[0])
+            elif len(parts) == 2:
+                sections[section][parts[0]] = int(parts[1])
+            else:
+                raise ValueError('Unexpected cgroup metric format')
+    if set(sections) != {'cpu.stat', 'memory.current', 'memory.peak', 'memory.events'}:
+        raise ValueError('Required cgroup metric is missing')
+    return sections
+
+
+def cgroup_metrics(identifier, run_id):
+    owned(identifier, run_id)
+    script = 'for metric in cpu.stat memory.current memory.peak memory.events; do printf "\\n[%s]\\n" "$metric"; cat "/sys/fs/cgroup/$metric" || exit 1; done'
+    return parse_cgroup(command(['docker', 'exec', identifier, '/bin/sh', '-c', script]))
 
 
 def main():
@@ -217,11 +266,16 @@ def main():
     parser.add_argument('--java', type=Path, required=True)
     parser.add_argument('--libraries', type=Path, required=True)
     parser.add_argument('--samples', type=int, default=40)
+    parser.add_argument('--repetitions', type=int, default=1, help='Repeat the fixed sample set 1–16 times in each of three measured batches; expanded loads are fixture-only')
+    parser.add_argument('--warmup-rounds', type=int, default=0, help='Run 0–3 untimed sample rounds per fixture origin before measurement')
+    parser.add_argument('--diagnostics', action='store_true', help='Record bounded fixture-only Java GC/safepoint logs and a 16 MiB JFR; diagnostic timings are not the uninstrumented baseline')
     parser.add_argument('--include-source', action='store_true', help='Also GET the existing source image namespace; no production configuration changes')
     parser.add_argument('--minio-native-volume', action='store_true', help='Use a newly labelled native fixture volume rather than tmpfs for the capped MinIO origin')
     arguments = parser.parse_args()
-    if not 25 <= arguments.samples <= 80:
-        parser.error('Use 25–80 representative original image samples')
+    try:
+        validate_workload(arguments.samples, arguments.repetitions, arguments.warmup_rounds, arguments.include_source)
+    except ValueError as failure:
+        parser.error(str(failure))
     repo = Path(command(['git', 'rev-parse', '--show-toplevel'])).resolve()
     copy = arguments.copy.resolve(strict=True)
     receipt = json.loads((copy / 'result.json').read_text(encoding='utf-8'))
@@ -250,7 +304,9 @@ def main():
     javac = java.with_name('javac.exe' if os.name == 'nt' else 'javac')
     command([str(javac), '-encoding', 'UTF-8', '-cp', os.pathsep.join([str(repo / 'backend/target/classes'), str(libraries / '*')]),
              '-d', str(output / 'classes'), str(repo / 'tools/benchmarks/PosterHttpShadow.java')])
-    nginx_config = NGINX
+    run_id = uuid.uuid4().hex[:12]
+    aliases = fixture_aliases(run_id)
+    nginx_config = NGINX.replace('server minio:9000;', 'server ' + aliases['minio'] + ':9000;').replace('server files:8880;', 'server ' + aliases['files'] + ':8880;')
     source_before = None
     source_network = None
     if arguments.include_source:
@@ -280,7 +336,6 @@ def main():
     (output / 'samples.json').write_text(json.dumps(samples, ensure_ascii=False), encoding='utf-8')
     images = {name: inspect(container)['Image'] for name, container in [('source', 'gying-movie-gying-source-1'), ('minio', 'minio-server'), ('nginx', 'gying-movie-nginx-1')]}
     images['java'] = command(['docker', 'image', 'inspect', 'maven:3.9-eclipse-temurin-17', '--format', '{{.Id}}'])
-    run_id = uuid.uuid4().hex[:12]
     network = KIND + '-' + run_id
     network_created = False
     created = []
@@ -288,11 +343,16 @@ def main():
     report = {'runId': run_id, 'startedAt': dt.datetime.now(dt.timezone.utc).isoformat(), 'productionChanged': False,
               'cutoverApproved': False, 'samples': len(samples), 'sampleBytes': sum(row['bytes'] for row in samples), 'images': images,
               'limits': {'originCpu': 1, 'originMemoryBytes': 256 * 1024 * 1024, 'javaHeapMax': 128 * 1024 * 1024, 'nginxMemoryBytes': 64 * 1024 * 1024},
+              'workload': {'batches': 3, 'sampleRepetitionsPerBatch': arguments.repetitions, 'imagesPerMeasuredBatchAndMode': len(samples) * arguments.repetitions,
+                           'untimedWarmupRounds': arguments.warmup_rounds, 'diagnosticsEnabled': arguments.diagnostics},
               'sourceCommit': command(['git', 'rev-parse', 'HEAD']), 'implementationSha256': before_hashes,
+              'fixtureAliases': aliases,
               'limitations': ['Isolated image origins only; excludes full backend, user/API tasks, production RAM and actual traffic mix',
                               'MinIO fixture uses tmpfs while file origin reads native verification data; not a controlled storage-medium comparison',
                               'No OS page cache drop, external network or production service configuration changes',
-                              'Small serialized samples do not establish capacity or a production P95']}
+                              'Serialized representative image samples do not establish concurrent capacity or a production traffic P95']}
+    if arguments.diagnostics:
+        report['limitations'].append('GC/safepoint logging and JFR add diagnostic overhead; compare with a separate uninstrumented run')
     if source_before is not None:
         report['existingSourceReadOnly'] = True
         report['existingSourceImage'] = source_before['Image']
@@ -326,7 +386,7 @@ def main():
             command(['docker', 'start', initialize])
             if command(['docker', 'wait', initialize]) != '0':
                 raise RuntimeError('Native MinIO fixture volume initialization failed')
-        origin = command(['docker', 'create', *common, '--network-alias', 'minio', *data_mount,
+        origin = command(['docker', 'create', *common, '--network-alias', aliases['minio'], *data_mount,
                           '--tmpfs', '/tmp:rw,nosuid,size=16m,mode=1777', '--env', 'MINIO_ROOT_USER=' + access, '--env', 'MINIO_ROOT_PASSWORD=' + secret,
                           '--env', 'MINIO_BROWSER=off', images['minio'], 'server', '/data', '--address', ':9000'])
         created.append(origin)
@@ -336,6 +396,7 @@ def main():
                            '--mount', 'type=bind,source=' + str(repo / 'crawler') + ',target=/workspace/crawler,readonly',
                            '--mount', 'type=bind,source=' + str(output) + ',target=/work', '--workdir', '/workspace',
                            '--env', 'PYTHONPATH=/workspace', '--env', 'POSTER_COPY_RUN_ID=' + receipt['runId'],
+                           '--env', 'SHADOW_MINIO_ENDPOINT=' + aliases['minio'] + ':9000',
                            '--env', 'SHADOW_ACCESS=' + access, '--env', 'SHADOW_SECRET=' + secret,
                            images['source'], 'python', '/work/prepare.py'])
         created.append(prepare)
@@ -343,17 +404,19 @@ def main():
         command(['docker', 'start', prepare])
         if command(['docker', 'wait', prepare], timeout=120) != '0':
             raise RuntimeError('Shadow MinIO population failed')
-        files = command(['docker', 'create', *common, '--network-alias', 'files', '--tmpfs', '/tmp:rw,nosuid,size=32m,mode=1777',
+        diagnostic_arguments = ['-Xlog:gc*,safepoint:file=/work/java-gc.log:time,uptimemillis,level,tags:filecount=1,filesize=4m',
+                                '-XX:StartFlightRecording=filename=/work/file-reader.jfr,settings=profile,dumponexit=true,maxsize=16m'] if arguments.diagnostics else []
+        files = command(['docker', 'create', *common, '--network-alias', aliases['files'], '--tmpfs', '/tmp:rw,nosuid,size=32m,mode=1777',
                          '--mount', 'type=volume,source=' + volume + ',target=/poster-copy',
                          '--mount', 'type=bind,source=' + str(output) + ',target=/work',
                          '--mount', 'type=bind,source=' + str(repo / 'backend/target/classes') + ',target=/backend-classes,readonly',
                          '--mount', 'type=bind,source=' + str(libraries) + ',target=/libraries,readonly', images['java'],
-                         'java', '-Xms32m', '-Xmx128m', '-XX:ActiveProcessorCount=1', '-Dfile.encoding=UTF-8',
+                         'java', '-Xms32m', '-Xmx128m', '-XX:ActiveProcessorCount=1', '-Dfile.encoding=UTF-8', *diagnostic_arguments,
                          '-cp', '/work/classes:/backend-classes:/libraries/*', 'com.gying.movie.service.impl.PosterHttpShadow', receipt['runId']])
         created.append(files)
         owned(files, run_id)
         command(['docker', 'start', files])
-        nginx = command(['docker', 'create', *common, '--network-alias', 'proxy', '--memory', '64m', '--user', '101:101',
+        nginx = command(['docker', 'create', *common, '--network-alias', aliases['proxy'], '--memory', '64m', '--user', '101:101',
                          '--tmpfs', '/tmp:rw,nosuid,size=48m,mode=1777', '-p', '127.0.0.1::8080',
                          '--mount', 'type=bind,source=' + str(output / 'nginx.conf') + ',target=/etc/nginx/nginx.conf,readonly',
                          '--mount', 'type=bind,source=' + str(output / 'media-common.conf') + ',target=/etc/nginx/media-common.conf,readonly',
@@ -377,11 +440,17 @@ def main():
         else:
             raise RuntimeError('Shadow Java HTTP origin did not become ready')
         report['javaBeforeImages'] = json.loads(request(connection, 'fixture/metrics')['body'])
+        upstreams = {'minio': owned(origin, run_id)['NetworkSettings']['Networks'][network]['IPAddress'] + ':9000',
+                     'files': owned(files, run_id)['NetworkSettings']['Networks'][network]['IPAddress'] + ':8880'}
+        if source_before is not None:
+            upstreams['source'] = source_before['NetworkSettings']['Networks'][source_network]['IPAddress'] + ':9000'
+        report['verifiedUpstreams'] = upstreams
         parity = []
         all_routes = ('minio', 'files', 'source') if arguments.include_source else ('minio', 'files')
         for route in all_routes:
             for row in samples:
                 response = request(connection, route, row, headers={'X-Fixture-Bypass': '1'})
+                assert_upstream(response, upstreams[route])
                 assert_image(response, row)
                 if route != 'minio':
                     assert_source_mtime(response, row)
@@ -400,25 +469,42 @@ def main():
             parity.append({'route': route, 'originalBytes': True, 'originalMimeAndEtag': True, 'head': True,
                            'conditional': True, 'rangeBodyAndHeaders': True, 'ifRangeFallback': True, 'sourceMtime': route != 'minio'})
         report['parity'] = parity
+        for iteration in range(arguments.warmup_rounds):
+            for route in all_routes:
+                for row in samples:
+                    assert_image(request(connection, route, row, headers={'X-Fixture-Bypass': '1'}), row)
+        measured_samples = samples * arguments.repetitions
+        report['originsBeforeMeasurement'] = {'minio': cgroup_metrics(origin, run_id), 'files': cgroup_metrics(files, run_id)}
+        report['javaBeforeMeasurement'] = json.loads(request(connection, 'fixture/metrics')['body'])
         timings = []
         for iteration in range(3):
             routes = all_routes if iteration % 2 == 0 else tuple(reversed(all_routes))
             for route in routes:
                 misses = []
-                for row in samples:
+                miss_epochs = []
+                identifier = files if route == 'files' else origin if route == 'minio' else None
+                before_metrics = cgroup_metrics(identifier, run_id) if identifier is not None else None
+                java_before = json.loads(request(connection, 'fixture/metrics')['body']) if route == 'files' else None
+                for row in measured_samples:
                     response = request(connection, route, row, headers={'X-Fixture-Bypass': '1'})
+                    assert_upstream(response, upstreams[route])
                     assert_image(response, row)
                     misses.append(response['millis'])
+                    miss_epochs.append(response['epochMillis'])
+                after_misses = cgroup_metrics(identifier, run_id) if identifier is not None else None
+                java_after_misses = json.loads(request(connection, 'fixture/metrics')['body']) if route == 'files' else None
                 for row in samples:
                     assert_image(request(connection, route, row), row)
                 hits = []
-                for row in samples:
+                for row in measured_samples:
                     response = request(connection, route, row)
                     assert_image(response, row)
                     if response['headers'].get('x-cache') != 'HIT':
                         raise RuntimeError('Warm image request missed the nginx cache')
                     hits.append(response['millis'])
-                timings.append({'route': route, 'round': iteration + 1, 'bypassMillis': misses, 'hitMillis': hits})
+                timings.append({'route': route, 'round': iteration + 1, 'bypassMillis': misses, 'hitMillis': hits, 'bypassEpochMillis': miss_epochs,
+                                'originBefore': before_metrics, 'originAfterBypass': after_misses,
+                                'javaBefore': java_before, 'javaAfterBypass': java_after_misses})
                 print(json.dumps({'route': route, 'round': iteration + 1, 'bypassMedianMs': statistics.median(misses), 'hitMedianMs': statistics.median(hits)}), flush=True)
         report['timings'] = timings
         report['metrics'] = {}
@@ -429,6 +515,7 @@ def main():
                 report['metrics'][route][name] = {'samples': len(values), 'medianMs': statistics.median(values),
                                                  'sample95thMs': values[math.ceil(len(values) * 0.95) - 1], 'maxMs': max(values)}
         report['cgroupAfter'] = {'minio': stats(origin), 'java': stats(files), 'nginx': stats(nginx)}
+        report['originsAfterMeasurement'] = {'minio': cgroup_metrics(origin, run_id), 'files': cgroup_metrics(files, run_id)}
         report['javaMetrics'] = json.loads(request(connection, 'fixture/metrics')['body'])
         if implementation_hash(compiled_store) != before_hashes['store'] or implementation_hash(compiled_controller) != before_hashes['controller']:
             raise RuntimeError('Compiled poster implementation changed during the comparison')

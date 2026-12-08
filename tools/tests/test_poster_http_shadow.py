@@ -76,6 +76,36 @@ class PosterShadowBoundaryTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             SHADOW.assert_source_mtime(dict(response, headers=dict(response['headers'], **{'last-modified': 'Wed, 09 Dec 2026 00:00:01 GMT'})), row)
 
+    def test_expanded_batch_budget_is_fixture_only(self):
+        SHADOW.validate_workload(80, 13, 2, False)
+        for arguments in ((80, 17, 0, False), (80, 0, 0, False), (80, 13, 4, False), (80, 13, 0, True), (80, 1, 1, True)):
+            with self.assertRaises(ValueError):
+                SHADOW.validate_workload(*arguments)
+
+    def test_cgroup_requires_all_sections_and_preserves_cpu_and_memory_counters(self):
+        text = '[cpu.stat]\nusage_usec 1234\nnr_throttled 2\nthrottled_usec 50\n[memory.current]\n100\n[memory.peak]\n200\n[memory.events]\noom_kill 0\n'
+        metrics = SHADOW.parse_cgroup(text)
+        self.assertEqual(1234, metrics['cpu.stat']['usage_usec'])
+        self.assertEqual(2, metrics['cpu.stat']['nr_throttled'])
+        self.assertEqual(200, metrics['memory.peak'])
+        with self.assertRaises(ValueError):
+            SHADOW.parse_cgroup(text.replace('[memory.peak]\n200\n', ''))
+
+    def test_fixture_aliases_never_reuse_live_service_names(self):
+        aliases = SHADOW.fixture_aliases('123456789abc')
+        self.assertEqual(3, len(set(aliases.values())))
+        self.assertTrue(all(value.endswith('-123456789abc') for value in aliases.values()))
+        self.assertFalse(set(aliases.values()) & {'minio', 'files', 'proxy'})
+        with self.assertRaises(ValueError):
+            SHADOW.fixture_aliases('invalid')
+
+    def test_origin_endpoint_is_verified_even_when_bytes_and_etag_match(self):
+        response = {'headers': {'x-fixture-upstream': '192.0.2.10:9000'}}
+        SHADOW.assert_upstream(response, '192.0.2.10:9000')
+        for value in ('192.0.2.11:9000', '', '192.0.2.10:9000, 192.0.2.11:9000'):
+            with self.assertRaises(RuntimeError):
+                SHADOW.assert_upstream({'headers': {'x-fixture-upstream': value}}, '192.0.2.10:9000')
+
 
 if __name__ == '__main__':
     unittest.main()

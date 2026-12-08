@@ -64,7 +64,11 @@ public final class PosterHttpShadow {
         @GetMapping("/fixture/metrics")
         Map<String, Object> metrics() {
             return Map.of("heapBytes", ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed(),
-                    "maxHeapBytes", Runtime.getRuntime().maxMemory(), "processors", Runtime.getRuntime().availableProcessors());
+                    "maxHeapBytes", Runtime.getRuntime().maxMemory(), "processors", Runtime.getRuntime().availableProcessors(),
+                    "gcCount", ManagementFactory.getGarbageCollectorMXBeans().stream().mapToLong(bean -> Math.max(0, bean.getCollectionCount())).sum(),
+                    "gcMillis", ManagementFactory.getGarbageCollectorMXBeans().stream().mapToLong(bean -> Math.max(0, bean.getCollectionTime())).sum(),
+                    "compilationMillis", ManagementFactory.getCompilationMXBean().getTotalCompilationTime(),
+                    "epochMillis", System.currentTimeMillis());
         }
     }
 }
