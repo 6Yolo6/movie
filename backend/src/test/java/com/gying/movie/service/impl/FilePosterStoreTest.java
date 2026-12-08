@@ -173,4 +173,41 @@ class FilePosterStoreTest {
             try (var image = store.open("mv/concurrent/poster.jpg")) { image.verify(); assertTrue(body(image).startsWith("image-")); }
         } finally { executor.shutdownNow(); }
     }
+
+    @Test
+    void failedOriginWriteKeepsThePreviousFileWhileSuccessfulMirrorKeepsSourceMetadata() throws Exception {
+        var store = store();
+        String key = "mv/mirror/poster.jpg";
+        store.put(key, "old".getBytes(StandardCharsets.UTF_8), "image/jpeg");
+        assertThrows(IOException.class, () -> store.putMirrored(key, new ByteArrayInputStream(new byte[]{1, 2, 3}), 3, "image/png",
+                (path, metadata) -> { throw new IOException("fixture mirror outage"); }));
+        assertThrows(IOException.class, () -> store.open(key));
+        assertThrows(IOException.class, () -> store.put(key, new byte[]{1}, "image/jpeg"));
+        store.importFrom(key, () -> new FilePosterStore.Source(new ByteArrayInputStream("old".getBytes(StandardCharsets.UTF_8)), 3,
+                new FilePosterStore.Representation("image/jpeg", "old-origin-etag", 1700000000000L, Map.of())));
+        try (var image = store.open(key)) { image.verify(); assertEquals("old", body(image)); }
+        store.putMirrored(key, new ByteArrayInputStream("new".getBytes(StandardCharsets.UTF_8)), 3, "image/png", (path, metadata) -> {
+            assertEquals("new", Files.readString(path));
+            return new FilePosterStore.Representation("image/custom", "origin-etag", 1700000000123L, Map.of("Content-Language", "zh"));
+        });
+        try (var image = store.open(key)) {
+            image.verify();
+            assertEquals("origin-etag", image.metadata().etag());
+            assertEquals("image/custom", image.metadata().contentType());
+            assertEquals(1700000000123L, image.metadata().modifiedMillis());
+        }
+    }
+
+    @Test
+    void importReadsUnderTheKeyLockAndClosesTheSource() throws Exception {
+        var store = store();
+        var closed = new AtomicBoolean(false);
+        var source = new ByteArrayInputStream("source".getBytes(StandardCharsets.UTF_8)) {
+            @Override public void close() { closed.set(true); }
+        };
+        store.importFrom("mv/import/poster.jpg", () -> new FilePosterStore.Source(source, 6,
+                new FilePosterStore.Representation("image/jpeg", "import-etag", 1700000000000L, Map.of())));
+        assertTrue(closed.get());
+        try (var image = store.open("mv/import/poster.jpg")) { image.verify(); assertEquals("source", body(image)); }
+    }
 }

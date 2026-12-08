@@ -30,7 +30,7 @@ import org.springframework.web.servlet.resource.ResourceHttpRequestHandler;
 import org.springframework.web.util.UrlPathHelper;
 
 @Controller
-@ConditionalOnProperty(name = "app.poster-files.enabled", havingValue = "true")
+@ConditionalOnProperty(prefix = "app.poster-files", name = {"enabled", "read-enabled"}, havingValue = "true")
 public class FilePosterController {
     private static final Logger log = LoggerFactory.getLogger(FilePosterController.class);
     private static final Pattern PUBLIC_KEY = Pattern.compile("(?:mv|tv|ac|tmdb|manual)/(?:[a-z0-9_.-]+/)*[a-z0-9_.-]+\\.(?:avif|webp|jpg|jpeg|png|gif)", Pattern.CASE_INSENSITIVE);

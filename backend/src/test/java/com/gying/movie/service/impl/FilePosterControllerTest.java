@@ -125,8 +125,20 @@ class FilePosterControllerTest {
     }
 
     @Test
+    void missingStoreDirectoryIsAnOutageRatherThanAMissingImage() throws Exception {
+        Path manifests = directory.resolve("poster-files/metadata");
+        Files.move(manifests, manifests.resolveSibling("saved-metadata"));
+        mvc.perform(get(URL)).andExpect(status().isServiceUnavailable());
+    }
+
+    @Test
     void routeIsAbsentUntilFileStorageIsExplicitlyEnabled() {
-        new ApplicationContextRunner().withUserConfiguration(FilePosterController.class)
-                .run(context -> assertTrue(context.getBeansOfType(FilePosterController.class).isEmpty()));
+        var context = new ApplicationContextRunner().withUserConfiguration(FilePosterController.class);
+        context.run(application -> assertTrue(application.getBeansOfType(FilePosterController.class).isEmpty()));
+        context.withPropertyValues("app.poster-files.enabled=true")
+                .run(application -> assertTrue(application.getBeansOfType(FilePosterController.class).isEmpty()));
+        context.withBean(FilePosterStore.class, () -> store)
+                .withPropertyValues("app.poster-files.enabled=true", "app.poster-files.read-enabled=true")
+                .run(application -> assertEquals(1, application.getBeansOfType(FilePosterController.class).size()));
     }
 }

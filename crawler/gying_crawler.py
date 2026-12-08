@@ -19,6 +19,7 @@ from io import BytesIO
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse, urljoin, unquote
+from email.utils import parsedate_to_datetime
 
 # ================= Configuration =================
 # MySQL Configuration
@@ -33,6 +34,10 @@ MINIO_ENDPOINT = os.getenv("GYING_MINIO_ENDPOINT", "localhost:9000")
 MINIO_ACCESS_KEY = os.getenv("GYING_MINIO_ACCESS_KEY", "")
 MINIO_SECRET_KEY = os.getenv("GYING_MINIO_SECRET_KEY", "")
 MINIO_BUCKET = os.getenv("GYING_MINIO_BUCKET", "gying")
+POSTER_WRITE_MODE = os.getenv("GYING_POSTER_WRITE_MODE", "minio").strip().lower()
+POSTER_FILES_DIRECTORY = os.getenv("GYING_POSTER_FILES_DIRECTORY", "")
+_POSTER_FILE_STORE = None
+_POSTER_FILE_LOCK = threading.Lock()
 
 # Crawler Configuration
 TARGET_USER = os.getenv("GYING_TARGET_USER", "救星小窝")
@@ -225,6 +230,82 @@ def ensure_minio_bucket(client):
             _BUCKET_READY = True
 
 
+def poster_write_mode():
+    if POSTER_WRITE_MODE not in ("minio", "mirror", "files"):
+        raise ValueError("Unknown poster write mode")
+    return POSTER_WRITE_MODE
+
+
+def get_poster_file_store():
+    global _POSTER_FILE_STORE
+    if _POSTER_FILE_STORE is None:
+        with _POSTER_FILE_LOCK:
+            if _POSTER_FILE_STORE is None:
+                if __package__:
+                    from .poster_files import FilePosterStore
+                else:
+                    from poster_files import FilePosterStore
+                _POSTER_FILE_STORE = FilePosterStore(POSTER_FILES_DIRECTORY)
+    return _POSTER_FILE_STORE
+
+
+def poster_representation(headers, etag, modified, content_type):
+    if __package__:
+        from .poster_files import representation
+    else:
+        from poster_files import representation
+    selected = {}
+    for name, value in headers.items():
+        lower = name.lower()
+        if lower in ("cache-control", "content-disposition", "content-encoding", "content-language", "expires") or lower.startswith("x-amz-meta-"):
+            selected[name] = value
+    if not etag:
+        raise OSError("Poster origin omitted its ETag")
+    return representation(content_type, etag, int(modified.timestamp() * 1000), selected)
+
+
+def mirror_existing_poster(client, key):
+    if __package__:
+        from .poster_files import Source
+    else:
+        from poster_files import Source
+
+    def reader():
+        response = client.get_object(MINIO_BUCKET, key)
+        try:
+            headers = response.headers
+            etag = headers.get("etag", "").removeprefix('"').removesuffix('"')
+            selected = poster_representation(headers, etag, parsedate_to_datetime(headers["last-modified"]), headers["content-type"])
+            return Source(response, int(headers["content-length"]), selected)
+        except Exception:
+            response.close()
+            response.release_conn()
+            raise
+
+    get_poster_file_store().import_from(key, reader)
+
+
+def store_poster_object(client, key, body, content_type):
+    mode = poster_write_mode()
+    if mode == "minio":
+        client.put_object(MINIO_BUCKET, key, BytesIO(body), len(body), content_type=content_type)
+        return
+    store = get_poster_file_store()
+    if mode == "files":
+        store.put(key, body, content_type)
+        return
+
+    def origin_writer(blob, proposed):
+        with blob.open("rb") as source:
+            written = client.put_object(MINIO_BUCKET, key, source, proposed["bytes"], content_type=content_type)
+        observed = client.stat_object(MINIO_BUCKET, key)
+        if written.etag != observed.etag or observed.size != proposed["bytes"]:
+            raise OSError("Poster origin changed while mirroring")
+        return poster_representation(observed.metadata, observed.etag, observed.last_modified, observed.content_type)
+
+    store.put(key, body, content_type, origin_writer=origin_writer)
+
+
 def get_image_session():
     global _IMAGE_SESSION
     if _IMAGE_SESSION is None:
@@ -254,9 +335,13 @@ def detect_image_content_type(body, content_type=""):
 
 
 def upload_image_by_pattern(type_code, movie_id):
-    client = get_minio_client()
     try:
-        ensure_minio_bucket(client)
+        mode = poster_write_mode()
+        client = get_minio_client() if mode != "files" else None
+        if client is not None:
+            ensure_minio_bucket(client)
+        if mode != "minio":
+            get_poster_file_store()
     except Exception as error:
         print(f"   ⚠️ Image storage warning: {error}")
         return None
@@ -264,19 +349,27 @@ def upload_image_by_pattern(type_code, movie_id):
     sizes = IMAGE_SIZES or ("384",)
     prefix = f"{type_code}/{movie_id}/"
     existing_objects = set()
-    try:
-        for obj in client.list_objects(MINIO_BUCKET, prefix=prefix):
-            name = getattr(obj, "object_name", None)
-            if name:
-                existing_objects.add(name)
-    except Exception:
-        pass
+    if client is not None:
+        try:
+            for obj in client.list_objects(MINIO_BUCKET, prefix=prefix):
+                name = getattr(obj, "object_name", None)
+                if name:
+                    existing_objects.add(name)
+        except Exception:
+            pass
 
     for size in sizes:
         for extension in IMAGE_EXTENSIONS:
             object_name = f"{prefix}{size}.{extension}"
-            if object_name in existing_objects:
-                print(f"   图片已存在 (MinIO): {object_name}")
+            if mode == "files" and get_poster_file_store().exists(object_name) or object_name in existing_objects:
+                if mode == "mirror":
+                    try:
+                        mirror_existing_poster(client, object_name)
+                    except Exception as error:
+                        print(f"   ⚠️ Image mirror warning: {type(error).__name__}")
+                        return None
+                storage_name = "files" if mode == "files" else "MinIO"
+                print(f"   图片已存在 ({storage_name}): {object_name}")
                 return object_name
 
     image_session = get_image_session()
@@ -307,8 +400,7 @@ def upload_image_by_pattern(type_code, movie_id):
                         "image/webp": "webp", "image/avif": "avif",
                     }[content_type]
                     object_name = f"{type_code}/{movie_id}/{size}.{extension}"
-                    client.put_object(MINIO_BUCKET, object_name, BytesIO(resp.content),
-                                      len(resp.content), content_type=content_type)
+                    store_poster_object(client, object_name, resp.content, content_type)
                     return object_name
                 except (requests.Timeout, requests.ConnectionError) as error:
                     failures.append(f"{size}.{requested_extension}/{attempt}: {error}")

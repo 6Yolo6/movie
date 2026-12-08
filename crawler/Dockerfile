@@ -10,6 +10,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY gying_crawler.py .
+COPY poster_files.py .
 RUN useradd --uid 10001 --create-home gying && chown -R gying:gying /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 USER gying

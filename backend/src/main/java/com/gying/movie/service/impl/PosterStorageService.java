@@ -4,13 +4,22 @@ import io.minio.BucketExistsArgs;
 import io.minio.MakeBucketArgs;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
+import io.minio.StatObjectArgs;
+import io.minio.StatObjectResponse;
+import jakarta.annotation.PostConstruct;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.UUID;
+import java.util.Map;
+import java.util.HashMap;
+import java.util.Locale;
+import java.nio.file.Files;
+import java.io.IOException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.web.client.RestTemplateBuilder;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
@@ -31,6 +40,10 @@ public class PosterStorageService {
     private final boolean secure;
 
     private MinioClient minioClient;
+    @Autowired(required = false)
+    private FilePosterStore fileStore;
+    @Value("${app.poster-files.write-mode:minio}")
+    private String writeMode = "minio";
 
     public PosterStorageService(
             RestTemplateBuilder restTemplateBuilder,
@@ -45,6 +58,18 @@ public class PosterStorageService {
         this.secretKey = secretKey;
         this.bucket = bucket;
         this.secure = secure;
+    }
+
+    @PostConstruct
+    void validateStorageMode() {
+        String mode = storageMode();
+        if (!mode.equals("minio") && fileStore == null) throw new IllegalStateException("File poster storage must be enabled before selecting its write mode");
+    }
+
+    private String storageMode() {
+        String mode = writeMode == null ? "minio" : writeMode.toLowerCase(Locale.ROOT).trim();
+        if (!java.util.Set.of("minio", "mirror", "files").contains(mode)) throw new IllegalArgumentException("Unknown poster write mode");
+        return mode;
     }
 
     public String storeTmdbPoster(String mediaType, Long tmdbId, String posterPath) {
@@ -69,15 +94,7 @@ public class PosterStorageService {
             if (!response.getStatusCode().is2xxSuccessful() || body == null || body.length == 0) {
                 return null;
             }
-            ensureBucket();
-            try (ByteArrayInputStream input = new ByteArrayInputStream(body)) {
-                client().putObject(PutObjectArgs.builder()
-                        .bucket(bucket)
-                        .object(objectName)
-                        .stream(input, body.length, -1)
-                        .contentType(contentType(extension))
-                        .build());
-            }
+            storeObject(objectName, body, contentType(extension));
             return objectName;
         } catch (Exception e) {
             log.warn("Failed to store TMDB poster {}", objectName, e);
@@ -101,11 +118,7 @@ public class PosterStorageService {
                 throw new IllegalArgumentException("Only valid JPEG, PNG, WebP or AVIF images are supported");
             }
             String objectName = "manual/" + safeMovieId + "/poster-" + UUID.randomUUID() + format.extension();
-            ensureBucket();
-            try (ByteArrayInputStream input = new ByteArrayInputStream(body)) {
-                client().putObject(PutObjectArgs.builder().bucket(bucket).object(objectName)
-                        .stream(input, body.length, -1).contentType(format.contentType()).build());
-            }
+            storeObject(objectName, body, format.contentType());
             return objectName;
         } catch (IllegalArgumentException e) {
             throw e;
@@ -144,6 +157,48 @@ public class PosterStorageService {
     private record ImageFormat(String extension, String contentType) {
     }
 
+    private void storeObject(String key, byte[] bytes, String contentType) throws Exception {
+        String mode = storageMode();
+        if (mode.equals("files")) {
+            fileStore.put(key, bytes, contentType);
+            return;
+        }
+        if (mode.equals("mirror")) {
+            try (var input = new ByteArrayInputStream(bytes)) {
+                fileStore.putMirrored(key, input, bytes.length, contentType, (blob, proposed) -> {
+                    try {
+                        ensureBucket();
+                        io.minio.ObjectWriteResponse written;
+                        try (var staged = Files.newInputStream(blob)) {
+                            written = client().putObject(PutObjectArgs.builder().bucket(bucket).object(key)
+                                    .stream(staged, proposed.bytes(), -1).contentType(contentType).build());
+                        }
+                        StatObjectResponse observed = client().statObject(StatObjectArgs.builder().bucket(bucket).object(key).build());
+                        if (!java.util.Objects.equals(written.etag(), observed.etag()) || observed.size() != proposed.bytes())
+                            throw new IOException("Poster origin changed while mirroring");
+                        return representation(observed);
+                    } catch (Exception failure) { throw new IOException("Poster mirror write was not completed", failure); }
+                });
+            }
+            return;
+        }
+        ensureBucket();
+        try (var input = new ByteArrayInputStream(bytes)) {
+            client().putObject(PutObjectArgs.builder().bucket(bucket).object(key)
+                    .stream(input, bytes.length, -1).contentType(contentType).build());
+        }
+    }
+
+    static FilePosterStore.Representation representation(StatObjectResponse response) {
+        Map<String, String> headers = new HashMap<>();
+        for (String name : response.headers().names()) {
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (java.util.Set.of("cache-control", "content-disposition", "content-encoding", "content-language", "expires").contains(lower)
+                    || lower.startsWith("x-amz-meta-")) headers.put(name, response.headers().get(name));
+        }
+        return new FilePosterStore.Representation(response.contentType(), response.etag(), response.lastModified().toInstant().toEpochMilli(), headers);
+    }
+
     private void ensureBucket() throws Exception {
         boolean exists = client().bucketExists(BucketExistsArgs.builder().bucket(bucket).build());
         if (!exists) {
@@ -166,6 +221,7 @@ public class PosterStorageService {
     }
 
     private boolean isConfigured() {
+        if (storageMode().equals("files")) return fileStore != null;
         return hasText(endpoint) && hasText(accessKey) && hasText(secretKey) && hasText(bucket);
     }
 

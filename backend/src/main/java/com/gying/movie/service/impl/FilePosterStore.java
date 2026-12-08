@@ -57,6 +57,24 @@ public class FilePosterStore {
     @FunctionalInterface
     interface PublishHook { void reached(Phase phase) throws IOException; }
 
+    public record Representation(String contentType, String etag, long modifiedMillis, Map<String, String> headers) {
+        public Representation { headers = headers == null ? Map.of() : Map.copyOf(headers); }
+    }
+
+    public record Source(InputStream input, long bytes, Representation representation) implements AutoCloseable {
+        @Override
+        public void close() throws IOException { input.close(); }
+    }
+
+    @FunctionalInterface
+    public interface OriginWriter { Representation write(Path blob, Metadata proposed) throws IOException; }
+
+    @FunctionalInterface
+    public interface OriginReader { Source open() throws IOException; }
+
+    @FunctionalInterface
+    private interface LockedOperation<Result> { Result run(String hash) throws IOException; }
+
     public static final class Image implements AutoCloseable {
         private final Metadata metadata;
         private final FileChannel channel;
@@ -103,6 +121,7 @@ public class FilePosterStore {
         this.hook = hook;
         initializeRoot(this.root);
         createDirectory(this.root.resolve("metadata"), false);
+        createDirectory(this.root.resolve("pending"), false);
         createDirectory(this.root.resolve("locks"), false);
         createDirectory(this.root.resolve("blobs"), true);
         for (int stripe = 0; stripe < STRIPES; stripe++) {
@@ -111,6 +130,7 @@ public class FilePosterStore {
             try (FileChannel ignored = privateChannel(path, false)) { }
         }
         directorySync.sync(this.root.resolve("metadata"));
+        directorySync.sync(this.root.resolve("pending"));
         directorySync.sync(this.root.resolve("locks"));
         directorySync.sync(this.root.resolve("blobs"));
         directorySync.sync(this.root);
@@ -133,97 +153,141 @@ public class FilePosterStore {
 
     public Metadata put(String key, InputStream input, long expectedBytes, String contentType,
                         String etag, long modifiedMillis, Map<String, String> headers) throws IOException {
+        Map<String, String> selectedHeaders = Map.copyOf(headers);
+        return locked(key, hash -> putLocked(key, hash, input, expectedBytes, contentType, etag, modifiedMillis, selectedHeaders, null));
+    }
+
+    public Metadata putMirrored(String key, InputStream input, long expectedBytes, String contentType, OriginWriter origin) throws IOException {
+        Objects.requireNonNull(origin, "Mirror origin is required");
+        return locked(key, hash -> putLocked(key, hash, input, expectedBytes, contentType, null, clock.millis(), Map.of(), origin));
+    }
+
+    public Metadata importFrom(String key, OriginReader reader) throws IOException {
+        return locked(key, hash -> {
+            try (Source source = reader.open()) {
+                Representation representation = source.representation();
+                if (representation.etag() == null || representation.etag().isBlank()) throw new IOException("Poster origin omitted its ETag");
+                return putLocked(key, hash, source.input(), source.bytes(), representation.contentType(), representation.etag(),
+                        representation.modifiedMillis(), representation.headers(), null, true);
+            }
+        });
+    }
+
+    private <Result> Result locked(String key, LockedOperation<Result> operation) throws IOException {
         String hash = keyHash(key);
-        validateHeaders(contentType, etag);
-        validateObjectHeaders(headers);
-        headers = Map.copyOf(headers);
-        if (expectedBytes < 0 || modifiedMillis < 0) throw new IllegalArgumentException("Invalid poster metadata");
         int stripe = stripe(hash);
         locks[stripe].lock();
         try (FileChannel lockChannel = checkedLockChannel(stripe);
              FileLock ignored = lockChannel.lock()) {
-            Path directory = root.resolve("blobs").resolve(hash);
-            boolean created = !Files.exists(directory, LinkOption.NOFOLLOW_LINKS);
-            createDirectory(directory, true);
-            if (created) directorySync.sync(root.resolve("blobs"));
-            Path metadataPath = metadataPath(hash);
-            Metadata previous = readMetadataIfPresent(metadataPath, key);
-            String blob = UUID.randomUUID().toString().replace("-", "") + ".blob";
-            Path destination = directory.resolve(blob);
-            Path temporary = directory.resolve("." + blob + ".tmp");
-            boolean metadataAttempted = false;
-            try {
-                MessageDigest sha256 = digest("SHA-256");
-                MessageDigest md5 = digest("MD5");
-                long count = 0;
-                byte[] buffer = new byte[65536];
-                try (FileChannel output = privateChannel(temporary, true)) {
-                    int read;
-                    while ((read = input.read(buffer)) != -1) {
-                        if (read == 0) continue;
-                        count = Math.addExact(count, read);
-                        if (count > expectedBytes) throw new IOException("Poster length exceeds declared size");
-                        sha256.update(buffer, 0, read);
-                        md5.update(buffer, 0, read);
-                        ByteBuffer chunk = ByteBuffer.wrap(buffer, 0, read);
-                        while (chunk.hasRemaining()) output.write(chunk);
-                    }
-                    if (count != expectedBytes) throw new IOException("Poster length differs from declared size");
-                    output.force(true);
-                }
-                Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE);
-                publicFile(destination);
-                Files.setLastModifiedTime(destination, FileTime.fromMillis(modifiedMillis));
-                try (FileChannel data = FileChannel.open(destination, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
-                    data.force(true);
-                }
-                directorySync.sync(directory);
-                hook.reached(Phase.BLOB_DURABLE);
-                String selectedEtag = etag == null ? HexFormat.of().formatHex(md5.digest()) : etag;
-                Metadata metadata = new Metadata(key, blob, count, HexFormat.of().formatHex(sha256.digest()),
-                        contentType, selectedEtag, modifiedMillis, headers);
-                metadataAttempted = true;
-                publishMetadata(metadataPath, metadata);
-                hook.reached(Phase.METADATA_DURABLE);
-                if (previous != null && !previous.blob().equals(blob)) {
-                    try { Files.deleteIfExists(directory.resolve(previous.blob())); }
-                    catch (IOException deferredCleanup) {
-                        log.warn("Poster previous blob cleanup deferred: type={}", deferredCleanup.getClass().getSimpleName());
-                    }
-                }
-                return metadata;
-            } finally {
-                Files.deleteIfExists(temporary);
-                if (!metadataAttempted) Files.deleteIfExists(destination);
-            }
+            return operation.run(hash);
         } finally {
             locks[stripe].unlock();
         }
     }
 
-    public Image open(String key) throws IOException {
-        String hash = keyHash(key);
+    private Metadata putLocked(String key, String hash, InputStream input, long expectedBytes, String contentType,
+                               String etag, long modifiedMillis, Map<String, String> headers, OriginWriter origin) throws IOException {
+        return putLocked(key, hash, input, expectedBytes, contentType, etag, modifiedMillis, headers, origin, false);
+    }
+
+    private Metadata putLocked(String key, String hash, InputStream input, long expectedBytes, String contentType,
+                               String etag, long modifiedMillis, Map<String, String> headers, OriginWriter origin, boolean reconciliation) throws IOException {
+        validateHeaders(contentType, etag);
+        validateObjectHeaders(headers);
+        if (expectedBytes < 0 || modifiedMillis < 0) throw new IllegalArgumentException("Invalid poster metadata");
+        Path pending = pendingPath(hash);
+        if (origin == null && !reconciliation && Files.exists(pending, LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("Poster mirror requires reconciliation before file writes");
+        Path directory = root.resolve("blobs").resolve(hash);
+        boolean created = !Files.exists(directory, LinkOption.NOFOLLOW_LINKS);
+        createDirectory(directory, true);
+        if (created) directorySync.sync(root.resolve("blobs"));
         Path metadataPath = metadataPath(hash);
-        if (!Files.exists(metadataPath, LinkOption.NOFOLLOW_LINKS)) throw new NoSuchFileException("Poster not found");
-        int stripe = stripe(hash);
-        locks[stripe].lock();
-        try (FileChannel lockChannel = checkedLockChannel(stripe);
-             FileLock ignored = lockChannel.lock()) {
-            Metadata metadata = readMetadata(metadataPath, key);
-            Path directory = root.resolve("blobs").resolve(hash);
-            requireDirectory(directory);
-            Path blob = directory.resolve(metadata.blob());
-            FileChannel channel = FileChannel.open(blob, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
-            if (channel.size() != metadata.bytes()) {
-                channel.close();
-                throw new IOException("Poster content length is invalid");
+        Metadata previous = readMetadataIfPresent(metadataPath, key);
+        String blob = UUID.randomUUID().toString().replace("-", "") + ".blob";
+        Path destination = directory.resolve(blob);
+        Path temporary = directory.resolve("." + blob + ".tmp");
+        boolean metadataAttempted = false;
+        try {
+            MessageDigest sha256 = digest("SHA-256");
+            MessageDigest md5 = digest("MD5");
+            long count = 0;
+            byte[] buffer = new byte[65536];
+            try (FileChannel output = privateChannel(temporary, true)) {
+                int read;
+                while ((read = input.read(buffer)) != -1) {
+                    if (read == 0) continue;
+                    count = Math.addExact(count, read);
+                    if (count > expectedBytes) throw new IOException("Poster length exceeds declared size");
+                    sha256.update(buffer, 0, read);
+                    md5.update(buffer, 0, read);
+                    ByteBuffer chunk = ByteBuffer.wrap(buffer, 0, read);
+                    while (chunk.hasRemaining()) output.write(chunk);
+                }
+                if (count != expectedBytes) throw new IOException("Poster length differs from declared size");
+                output.force(true);
             }
-            return new Image(metadata, channel);
-        } catch (NoSuchFileException corruptedStore) {
-            throw new IOException("Poster store files are unavailable", corruptedStore);
+            Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE);
+            publicFile(destination);
+            Files.setLastModifiedTime(destination, FileTime.fromMillis(modifiedMillis));
+            try (FileChannel data = FileChannel.open(destination, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+                data.force(true);
+            }
+            directorySync.sync(directory);
+            hook.reached(Phase.BLOB_DURABLE);
+            String selectedEtag = etag == null ? HexFormat.of().formatHex(md5.digest()) : etag;
+            Metadata metadata = new Metadata(key, blob, count, HexFormat.of().formatHex(sha256.digest()),
+                    contentType, selectedEtag, modifiedMillis, headers);
+            if (origin != null) {
+                publishMetadata(pending, metadata);
+                Representation representation = origin.write(destination, metadata);
+                metadata = new Metadata(key, blob, count, metadata.sha256(), representation.contentType(), representation.etag(),
+                        representation.modifiedMillis(), representation.headers());
+                validateMetadata(metadata, key);
+                Files.setLastModifiedTime(destination, FileTime.fromMillis(metadata.modifiedMillis()));
+                try (FileChannel data = FileChannel.open(destination, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) { data.force(true); }
+                directorySync.sync(directory);
+            }
+            metadataAttempted = true;
+            publishMetadata(metadataPath, metadata);
+            hook.reached(Phase.METADATA_DURABLE);
+            if (origin != null || reconciliation) {
+                Files.deleteIfExists(pending);
+                directorySync.sync(pending.getParent());
+            }
+            if (previous != null && !previous.blob().equals(blob)) {
+                try { Files.deleteIfExists(directory.resolve(previous.blob())); }
+                catch (IOException deferredCleanup) {
+                    log.warn("Poster previous blob cleanup deferred: type={}", deferredCleanup.getClass().getSimpleName());
+                }
+            }
+            return metadata;
         } finally {
-            locks[stripe].unlock();
+            Files.deleteIfExists(temporary);
+            if (!metadataAttempted) Files.deleteIfExists(destination);
         }
+    }
+
+    public Image open(String key) throws IOException {
+        return locked(key, hash -> {
+            if (Files.exists(pendingPath(hash), LinkOption.NOFOLLOW_LINKS)) throw new IOException("Poster mirror requires reconciliation before file reads");
+            Path metadataPath = metadataPath(hash);
+            if (!Files.exists(metadataPath, LinkOption.NOFOLLOW_LINKS)) throw new NoSuchFileException("Poster not found");
+            try {
+                Metadata metadata = readMetadata(metadataPath, key);
+                Path directory = root.resolve("blobs").resolve(hash);
+                requireDirectory(directory);
+                Path blob = directory.resolve(metadata.blob());
+                FileChannel channel = FileChannel.open(blob, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+                if (channel.size() != metadata.bytes()) {
+                    channel.close();
+                    throw new IOException("Poster content length is invalid");
+                }
+                return new Image(metadata, channel);
+            } catch (NoSuchFileException corruptedStore) {
+                throw new IOException("Poster store files are unavailable", corruptedStore);
+            }
+        });
     }
 
     public boolean exists(String key) throws IOException {
@@ -301,6 +365,7 @@ public class FilePosterStore {
     }
 
     private Path metadataPath(String hash) { return root.resolve("metadata").resolve(hash + ".json"); }
+    private Path pendingPath(String hash) { return root.resolve("pending").resolve(hash + ".json"); }
     private Path lockPath(int stripe) { return root.resolve("locks").resolve(Integer.toString(stripe) + ".lock"); }
     private static int stripe(String hash) { return Integer.parseInt(hash.substring(62), 16) & (STRIPES - 1); }
 
@@ -328,9 +393,11 @@ public class FilePosterStore {
     private FileChannel checkedLockChannel(int stripe) throws IOException {
         requireDirectory(root);
         requireDirectory(root.resolve("metadata"));
+        requireDirectory(root.resolve("pending"));
         requireDirectory(root.resolve("blobs"));
         requireDirectory(root.resolve("locks"));
-        return FileChannel.open(lockPath(stripe), StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+        try { return FileChannel.open(lockPath(stripe), StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS); }
+        catch (NoSuchFileException missingLock) { throw new IOException("Poster lock file is unavailable", missingLock); }
     }
 
     private static void requireDirectory(Path directory) throws IOException {
