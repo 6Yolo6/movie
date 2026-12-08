@@ -186,34 +186,16 @@ sequenceDiagram
 
 另一仓库对应顺序为 `GyingBridge → AssistantService.runForJob → MovieQueryPlanner → GyingResearchService → SemanticMovieIndex/GyingCatalogClient/MovieSearchTools → 加密回执`。本机检出为 `D:/ai/local-ai-agent`，路径是这台主机的事实，不是仓库通用安装要求。
 
-## 11. 2026-11-03 未部署的正文与卡片候选
+## 11. 查询约束、可信历史与媒介身份契约
 
-现役版本见当前状态，本段只描述候选。Agent新增catalogRows，将筛选后的真实候选按原顺序列入正文，指定评分来源从对应字段读；缺分写暂无，原始对白与剧集时长口径仍注明未核验。网页已有evidence卡片，本轮只补0/null/undefined和缺genres时独立展示评分/时长/资源，未改Movie后端或桥接契约。
+下列规则已在双后端生效，历次冻结评测与验收数据见[评测手册](ai-evaluation.md#11-2026-10-28质量复核v2与新开发题)及[质量讲解](ai-answer-quality-guide.md)：
 
-143项Java、隔离前端构建/固定镜像和8组页面fixture通过；最终四问模型满足3/部分有用1。另完成现役旧版本网站USER15/15 API开发题，机械15通过/0失败；模型诊断满足3/部分1/澄清2/未满足5/缺证4，三维完整13、真人0。短期test设备会话已撤销并恢复禁用，这轮不覆盖密码登录/浏览器，也不能验证候选已生效。当时门禁仍失败，Agent4396…/frontend7ad6…未部署；后续用户限定授权查询修复双后端，Agent055f…已上线，前端7ad6…候选保持未部署。机制取舍与原文证据见[质量讲解](ai-answer-quality-guide.md)及[本轮验证](evaluation/answer-quality-20261103/README.md)。
-
-## 12. 2026-11-03 主题、角色与可信历史修复
-
-本段描述后续已上线的查询修复，验证单独保存在[查询质量修复](evaluation/query-quality-20261103/README.md)。Planner按原句区分作者、演员、导演，恢复正向主题并处理明确撤回的偏好；用户说类型不变时保留上一轮类型。Movie恢复片库人物时也检查作者语境和数字边界，避免另一层重新把作者姓氏或“150分钟”里的“50分”变成演员过滤。原作关联字段仍缺失，不能由姓名匹配推导改编关系。
-
-服务端Job保存已校验的previousJobId，沿同用户、成功且未过期任务回溯。context的queryPlan/candidateIds/candidates仍指最新轮，candidateHistory保存最多三轮旧候选，合计四轮；每轮最多30项，仅公开ID、片名、年份。有效期从各轮完成时间起900秒计算，总context上限10000个Java字符。最新候选超预算时从尾部裁剪，必要时移除queryPlan；更早轮次无法整轮加入时停止回溯并保持historyComplete=false。旧检查点缺少链路来源时保留最新候选，但不冒称知道对话起点。
-
-“最开始列表第一部”只从完整可信链中取第一轮身份，再核对本轮序号、片名、ID和版本年份；不一致或缺失则澄清。客户端history只用于对话理解，不能提供可信ID。claim与runningContext重新回溯，历史详情在实际查询前再核有效期；复制历史不会延长它的TTL。提交幂等指纹绑定稳定的已校验原输入和previousJobId，执行context单独刷新，旧祖先过期不会把同一次重试误判为新问题；旧hash版本保留兼容核对。
-
-语义候选复核由服务端锁定完整非偏好核心主题，明确偏好独立；偏好子句后的其他核心要求继续保留。模型逐项返回supported/unknown/contradicted及独立引文。必需项须为supported，且引文长4–60个Java字符、逐字来自本次展示的简介前300个Java字符；未知或冲突不进入主题清单。软偏好的supported/contradicted同样需要自己的有效引文，否则按未知提示；unknown可以没有引文，未知或不符不作硬性排除。最多复核8个候选、每批最多4个，保留原顺序和原deadline；使用同一模型阶段。格式、要求完整性和引文来源可以确定性检查，语义蕴含仍依赖模型判断，真实引文不等于主题已证实。
-
-模型观测所用候选的离线构建为Movie899项中869通过、30项环境跳过，Agent173项全部通过，两侧verify/compile均exit0。一次隔离真实模型观测为10场景15轮、15次completed，各轮只提交一次；使用2026-10-31分页采集的12822条公开快照，非数据库原子快照。dev-v3-01与dev-v3-10第二轮仍出现核心主题误判，说明真实引文和合法合同仍不足以证明主题正确；最终逐条质量诊断单独记录于[查询质量证据](evaluation/query-quality-20261103/README.md)。这次隔离观测不代替生产队列、同用户历史归属、租约、浏览器及真人验收。随后21:12 Agent055f…、21:47 Movief2b7361b…/1b8a09d5…上线，[网站4轮](evaluation/query-quality-20261103/website-contract-validation.json)沿新USER任务链验证年份替换、首轮身份和矛盾澄清，机械4通过；900秒TTL逻辑、跨owner和伪造身份隔离由既有回归覆盖；生产自然过期待观察。网站模型满足2/未满足1/缺证1、真人0，电影身份仍不足，第一阶段未完成；[部署/回退边界](evaluation/query-quality-20261103/deployment.md)另记。
-
-15轮模型报告仍绑定原观测候选Movie4f73846f…/Agent055f1bdc…。审查后Movie另补同一无标点句中作者与同人主演/执导的逐次姓名匹配边界，新增构建与回归单独记录于[审查后构建](evaluation/query-quality-20261103/movie-reviewed-build.json)。这次边界修复未重跑模型，原15轮不能当作最终Movie源码已经执行的观测。
-
-## 2026-11-04 电影身份与主题证据（双后端已上线）
-
-11月4日电影身份与主题候选代码已完成：Movie973项942通过/31环境跳过、Agent202/202、verify/compile与真实SQL12/12通过。最终定向7/7 completed，模型复核满足3/部分有用1/证据不足2/未满足1、事实null4、真人0；音乐三轮保留条件与较早列表指代，版本身份和影院核心主题仍缺证，影院第二轮另有文学摘录偏题。本轮获用户“可上线”限定授权，Movie backend于2026-11-04 22:39:17、Agent backend于2026-11-04 22:42:34（Asia/Shanghai）按先Movie后Agent顺序上线；实际image/JAR、受管身份、真实入口与独立只读复核通过。安全58 PASS/11 FAIL/1 UNKNOWN及G01–G11仍未关闭，第一阶段未完成。 [电影身份与主题候选](evaluation/identity-theme-20261104/README.md)。Movie从现有tmdb_type与summary公开投影生成mediaIdentity，filmIdentityRequired独立于mv/ac分类，随服务端queryPlan继承；不迁移真实数据库。Agent保守筛身份后用不含片名/评分/首轮判断的实际简介反证复核完整主题。片名回填保持全部条件、额外召回20与复核8的预算和用户limit；只有真实本地核对后因缺证为空的可用结论，才在补充联网失败时保留partial completed及错误trace。未知并不等于不存在。
-
-旧快照无tmdbType但8244条有season；裸季号不得单独证剧集。详情保留受限公共来源/季字段并重新生成身份，保留未知。新字段进入任务历史后旧Movie不能直接解析；本次已先Movie再Agent上线，新的停止窗口检查点认证通过。应用回退保持当前SQL/state/key；回退旧Movie前先比较持久化filmIdentityRequired历史，并在候选写入者正常停止后再次核对。新增或竞态历史阻断旧版启动，必要时恢复当前候选保持运行。这些保护由已审查助手与回归验证，不称生产竞态注入；不恢复旧dump或数据。旧Agent055f…直接拷贝queryPlan，传输能保留新字段，恢复旧Agent应用通常无需回退Movie，但会失去本轮电影身份与第二主题审查机制。
-
-原七轮仍为部署前隔离开发观测，7/7 completed不等于7条满足；模型诊断满足3/部分有用1/证据不足2/未满足1、事实null4、真人0保持。本次上线后只读GET与入口检查没有模型推理或新USER任务，网站USER、跨owner、自然TTL、真实浏览器、主题回答和真人质量仍未验。 [部署验收](evaluation/identity-theme-20261104/deployment.md)。
+- **角色与数字边界**：Planner 与 Movie 两侧均按原句区分作者、演员、导演与明确撤回的偏好，并校验数字边界（避免把“150分钟”误拆成演员过滤）；库内缺少原作关联字段时不得由姓名推导改编关系。
+- **服务端可信历史链**：Job 保存已校验的 `previousJobId`，仅沿同用户、成功且 900 秒内未过期任务回溯；`context` 最多保留当前轮 + 3 轮旧候选（共 4 轮，每轮至多 30 条公开 ID/片名/年份，总长上限 10,000 Java 字符，超限截断并置 `historyComplete=false`）。客户端 `history` 仅作语义理解，不得提供可信 ID；幂等指纹绑定稳定输入与 `previousJobId`，避免祖先过期误判重试。
+- **主题引文与证据核验**：服务端锁定完整非偏好核心主题、分离软偏好；模型逐项返回 `supported/unknown/contradicted` 及 4–60 Java 字符逐字引文（出自简介前 300 字符），最多复核 8 候选（每批 4 条）。确定性检查只保证格式与出处，语义蕴含仍依赖模型判断；正文按 `catalogRows` 顺序输出且不跨源填补缺分。
+- **媒介身份（`mediaIdentity` / `filmIdentityRequired`）**：由 `tmdb_type` 与公开简介投影生成，独立于 `mv/ac` 分类且不凭裸 `season` 断言剧集；反证复核时不暴露片名/评分/首轮判断，片名回填保留全部硬条件与预算。因 `filmIdentityRequired` 写入任务历史，旧版 Movie 无法反序列化，应用回退前须先核查持久化历史并在写入者停止后复检（保留当前 SQL/state/key）。
+- **冻结证据索引**：[正文/卡片候选](evaluation/answer-quality-20261103/README.md) · [查询质量修复](evaluation/query-quality-20261103/README.md) · [电影身份与主题](evaluation/identity-theme-20261104/README.md)。
 
 ## 当前能力边界
 
-已有片库流程使用检索增强回答的思想。通用文档RAG的导入、切分、片段引用、版本/删除与权限闭环仍未完成，不能仅凭已有embedding或来源链接视为完整文档RAG已交付。
+已有片库流程使用检索增强回答的思想（Movie 侧同步维护倒排文本索引 `CatalogSearchIndexService`、有界 TTL 缓存 `BoundedTtlCache` 与 `IcuPool`）。通用文档 RAG 的导入、切分、片段引用、版本/删除与权限闭环仍未完成，不能仅凭已有 embedding 或来源链接视为完整文档 RAG 已交付。

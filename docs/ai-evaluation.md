@@ -125,13 +125,7 @@ python -X utf8 -m unittest discover -s tools/tests -p test_evaluation_artifacts.
 
 第一阶段新增独立[quality_review.py](../tools/ai/quality_review.py)、[页面生成器](../tools/ai/build_quality_review_page.py)与[开发题v3](evaluation/development-v3/README.md)。旧comparable/website评测器、旧题集和历史报告不改写，原v1评分协议继续适用；v2用单独命令和输出目录，不能把两种评分文件混用。
 
-v2绑定同一report/case/repetition/turn/answer哈希，保留所有计划轮次。三维分数分别统计已评/待评/均值，三项齐全才算完整评分；程序失败但有可观察回答仍能人工评分。无回答的失败或未执行轮次只允许填写失败分类及备注，不生成质量分。六类诊断允许重叠，不能把分类计数相加当作失败总数。诊断完成表示有依据备注并填写原因，或同时填写结论和硬条件核对；它与三维评分完成度分别报告。
-
-复核文件须明确human/model来源和称呼；来源由填写者声明，工具不验证真实身份。模型复核不计入人工完成数。硬条件有违规时拒绝“有用近似”或usefulness=2；“满足需求”需要硬条件已核对或确无适用条件。诊断要写依据，未知保持待评或证据不足，不能通过猜分完成进度。
-
-新版本地页面支持导出、导入续填、待评/程序失败/已评筛选、多轮前文和候选证据。页面无网络请求、不自动保存，离开前导出；现有输出拒绝覆盖。原观测经过链接/凭据省略，answerSha256是与原回答的绑定声明，不能对脱敏文字重算该hash来证明内容完整；来源缺失时仍须另行核查或保留待评。
-
-本轮[汇总与验收](evaluation/quality-review-v2/README.md)仍为0人工已评/84待评、4次程序失败，88条诊断待填。截至10月28日，新开发题10场景/15轮仅完成口径和分组冻结，未执行、未评分；它不能直接交给旧网站runner，也不能声称独立质量提升。
+v2 绑定同一 report/case/repetition/turn/answer 哈希（保留所有计划轮次），三维分数分别统计已评/待评/均值，无回答失败只记失败分类且不生成质量分；复核须声明 `human/model` 来源（模型不计入人工完成数），硬条件违规拒绝 `usefulness=2`。本地页面无网络、不自动保存且拒绝覆盖已有输出；[evaluate_development.py](../tools/ai/evaluate_development.py) 对应开发题 v3 的网站采集（默认 0 网络、仅现成 USER 会话、绝不重发推理）。
 
 ```powershell
 # 生成全空v2模板；所有输出路径必须是新文件。
@@ -142,55 +136,20 @@ python -X utf8 tools/ai/quality_review.py --report docs/evaluation/human-holdout
 python -X utf8 tools/ai/build_quality_review_page.py --dataset docs/evaluation/human-holdout-v1/cases.json --report docs/evaluation/human-holdout-v1/website-report.json --observations E:/gying-tools/releases/ai-evaluation-20261023/private/website-observations.json --output E:/private/quality-v2-review.html
 ```
 
-`E:/private`仅为需替换的受限外部输出路径。复核和生成页面均不登录网站、不启动模型、不重发任何历史请求；完成评分后再以共性失败类别决定下一轮开发验证。
+`E:/private` 仅为受限外部输出占位路径；复核与页面生成不登录网站、不启动模型、不重发历史请求。
 
-## 12. 2026-10-29 辅助诊断与当前网站采集器
+### 历次冻结阶段观测索引（2026-10-28 至 2026-11-04）
 
-用户反馈大量未命中后，Codex直接完成[历史逐轮辅助复核](evaluation/assisted-review-20261029/README.md)：84条有回答需求维度已评，48条三维完整；未知事实/来源保持null。来源为model，用户整体反馈与模型逐条判断分开；原报告与全空人工模板不覆盖，不再把用户逐条点选作为继续开发前提。
+所有阶段均不报告独立质量提升率或生产 SLA，真人新增评分均为 0，第一阶段尚未闭环；各轮完整原报告、hash、构建绑定与部署/回退边界保留在对应冻结目录：
 
-新增[evaluate_development.py](../tools/ai/evaluate_development.py)对齐当前网站requestKey、previousJobId和结构化trace，完整契约及命令见[开发题v3](evaluation/development-v3/README.md#2026-10-29-runner已适配真实采集待执行)。默认0网络；仅现成USER会话，继续禁用旧test账号；同场景继承成功答案，明确失败跳余轮，传输/身份/契约不确定时停止全run，绝不重发推理。输出要求新文件、观测位于已保护的仓库外目录。
-
-程序检查包含回答、证据/trace工具白名单、查询时间和结构，不判断reviewRubric。queryPlan/检索/联网/未知条件/实际提交历史在脱敏观测与复核页可见；来源评分的null值原样保留。新runner本身和三个复用模块的hash进入报告；旧评测器、题集、freeze和历史结果不修改。截至10月29日，网站USER的15轮尚未执行；Agent专项条件探针与网站USER评测分别记录，不能据单测或少量探针报告盲测质量收益。
-
-## 13. 2026-10-31 原因审计与改进后隔离观测
-
-已完成[82条历史未满足回答原因审计](evaluation/quality-improvement-20261031/cause-audit.json)，覆盖82条唯一记录、42个case-turns；原报告/回答hash绑定、重复运行和未知因果单独保留。主因互斥统计为字面片名分流36、条件契约22、多轮主体或操作10、明确参照退回泛推荐4、工具依据不透明且无有效澄清4、空语义检索无有效澄清2、数量/时长单位2、同实体剧情矛盾及替换失败2。四条工具不透明记录不能归因于某个检索器。历史失败不代表现役失败率，新增真人评分为0。
-
-最终候选已冻结，改进覆盖数量和严格数字边界、同源评分排序、范围替换与继承、缺分保持未知、空列表及无实体澄清、书名内部指令隔离，以及版本资料、公告只读联网、语言并集、纪录题材别名和无法核验的限制说明。Movie782项中752通过、30项环境依赖跳过；Agent135/135及compile通过。代码能力、程序执行和需求满足分别记录，不能按字段存在或单测通过计需求满足。
-
-首轮完整观测见[原始报告](evaluation/quality-improvement-20261031/development-candidate-report.json)、[模型辅助复核](evaluation/quality-improvement-20261031/development-candidate-review.json)及[实际回答](evaluation/quality-improvement-20261031/development-candidate-answers.md)。Movie001c…真实候选类与Agent2156…完成10场景/15轮，15次均completed；满足0、有用但不完全1、未满足8、证据不足4、有效澄清2。有效澄清、部分有用与证据不足都不计完全满足；本轮不是独立留出集或生产质量分。
-
-第二候选Movie d0149…真实类/Agent dc8…再次执行同一开发题15轮，14次completed、1次API500；[第二轮模型辅助复核](evaluation/quality-improvement-20261031/development-followup-review.json)对14条答案判定满足4、未满足4、证据不足4、有效澄清2，另1次无回答执行失败三维评分保持null。其中满足包含允许诚实空结果1条、版本资料2条、音乐推荐1条；不能把诚实空结果理解为找到了对应影片，也不把失败混作未知事实分数。
-
-有限补丁收口后，最终冻结候选第三次执行完整15轮，13次completed、2次API500，分别为dev-v3-01的WEB_UNAVAILABLE与dev-v3-07的WEB_TIMEOUT；Agent和harness均正常exit0。实际回答与错误保存在[最终原始报告](evaluation/quality-improvement-20261031/development-final-report.json)及[最终回答记录](evaluation/quality-improvement-20261031/development-final-answers.md)；[最终模型辅助复核](evaluation/quality-improvement-20261031/development-final-review.json)对13条正常答案判定满足3、有效澄清2、未满足4、证据不足4，另2次无回答执行失败质量三维保持null。满足包含版本资料2条与音乐推荐首轮1条；证据不足4条均为已完成答案的证据限制，不能与2次执行失败混算。三轮原始观测分别绑定候选包和回答hash，完整过程以[本轮交付](evaluation/quality-improvement-20261031/README.md)为准，不覆盖此前答案或复核。
-
-三轮均为实施者的隔离Agent观测：使用真实模型、现役索引和固定12822条公开元数据快照，真实Movie候选类执行查询及继承；公开快照经分页采集，不能宣称数据库原子一致性。未领取生产队列、启用生产state、登录网站USER或发布/转存/外发；片名和条件等API证据不等于网页已经正确展示。网站USER10场景/15轮始终未执行，当前网站身份、加密队列和页面多轮桥接待验。
-
-本候选有限部署例外和管理员预检已明确获批，Movie于10月31日22:58上线；Agent于11月1日17:12最终上线1f9d…/代码e19b6b16，管理员受管身份/argv、自然空闲、新三份age认证、旧9516正常停止、新7700独立runtime/ready/hostInJob=false及root绑定复核通过。上午尝试失败/确认回退和16:59提权取消仍按原日期保留。部署证据见[最终部署验收](evaluation/quality-improvement-20261031/deployment-final-20261101.md)，不冒充网站USER或生产多轮验收。G01–G11未关闭；三轮重复开发观测不提供独立质量提升率，也不能推算82条全部已修复，关系/主题、较早列表指代和柔性偏好仍保留不足。
-
-11月1日17:12上线后，四问串行真实Agent观测均HTTP/API200 completed、程序0失败，总耗时39.0秒。第1与第4正文未列片名，第4原始对白仍未核验，模型复核为满足2/未满足1/有用但不完全1，有效澄清0、真人新增0，质量不等于四条全部满足。新[原始报告](evaluation/quality-improvement-20261031/post-deployment-report.json)、[实际正文](evaluation/quality-improvement-20261031/post-deployment-answers.md)和[模型复核](evaluation/quality-improvement-20261031/post-deployment-review.json)单独保存；网站USER10场景/15轮仍未执行，不覆盖旧三轮回答或评分。
-
-## 14. 2026-11-03 正文与展示候选验证
-
-本轮只补第一阶段的证据呈现缺口，[最终四问](evaluation/answer-quality-20261103/final-report.json)绑定Agent439618ae…/真实Movie类/10月31日公开快照，4次completed；[模型复核](evaluation/answer-quality-20261103/final-review.json)为满足3/部分有用1，真人0。原始对白未知，执行与质量分开；没有命中缺分/0/剧集口径的真实探针，这些由Java回归与页面fixture另验。
-
-新[浏览器回归](../tools/tests/ai-card-metadata.browser.cjs)读取隔离生产构建，API全部fixture，不使用真实token或登录/推理；中英×390/1280×明暗8组/40卡片覆盖0/null/undefined/缺类型/来源不替换。前端固定镜像network=none页面和静态资源另验，不能写成线上UI或真机完成。
-
-初候选f42d…/142测试/四问49.01秒与最终4396…/143测试/四问26.66秒各自保存报告、原文和模型复核。它们是观察过的四问重复开发诊断，冷热与语料适用范围单列，不提供质量或时延提升率。生产服务未替换，安全58/11/1停止上线。用户明确授权后临时启用旧test并受控签发短期USER设备会话，真实nginx入口15/15执行、机械全通过/0失败，各轮只提交一次。结束恢复disabled/有效设备0/本轮token401，密码与USER角色不变；第一次缺显式端口的准备失败提交推理0，原记录保留。本轮网站使用旧Agent1f9d…/frontendf16c…/backendd701…，非新候选、非密码登录、非浏览器UI；活片库/原偏好未冻结。模型诊断15轮满足3/部分1/澄清2/未满足5/缺证4，三维完整13，电影院两条factuality=null；依据与需求15条已评、真人0。p50 15.296秒/p95 68.594秒只是15条串行观测，不做提升对照或生产SLA。v2 reportSha256使用规范JSON hash，原回答与脱敏回答hash分开；完整观测留在受限外部目录。详情、hash和回退边界见[本轮证据](evaluation/answer-quality-20261103/README.md)与[网站逐条复核](evaluation/answer-quality-20261103/website-review.md)。
-
-## 15. 2026-11-03 条件、主题与可信历史候选
-
-本轮[原始15轮候选报告](evaluation/query-quality-20261103/candidate-report.json)是独立自定义v1，使用Agent055f1bdc…与Movie4f73846f…，20:24–20:35上海执行15/15 completed、执行失败0，无mechanical passed字段；不能套用旧网站15机械通过。Movie899总/869通过/30跳过、Agent173全过和compile分别保留。后续同句作者兼主演/执导审查补丁的[新Movie构建](evaluation/query-quality-20261103/movie-reviewed-build.json)独立绑定，未重新运行15轮，不把后来的源码标成原观测版本。
-
-[自定义v1模型复核](evaluation/query-quality-20261103/candidate-review.json)绑定原report字节hash与每轮answer的UTF8字节hash，避免冒称v2的规范JSON digest。15条均有答案，需求与依据已评，三维完整12、事实null3；[汇总](evaluation/query-quality-20261103/review.md)为满足5/部分有用2/有效澄清2/未满足4/证据不足2，真人0。01胶片里程不证明修复主题、10-t2小镇人物引文不证明电影院核心场景；06-t2片库电影分类与电视特辑简介冲突，事实未知。真实引文身份可验证，语义支持仍须单独审查，不能靠模型supported状态计事实成立。
-
-开发题已经观察过，固定10月31日12822公开快照不是原子数据库或现役实时语料；模型与索引沿用现役。历史fixture来自实际前轮候选，但非生产owner/TTL加密队列验收。15轮各提交一次，无失败推理重试；没有网站USER、生产队列/state、DB连接/写入、页面或外发。临时进程exit0与监听清理已确认，原线上身份保持；完整边界、脚本/语料hash、安全门禁与未知见[本轮证据](evaluation/query-quality-20261103/README.md)。第一阶段未完成，不报告独立质量提升率或生产SLA。
-
-## 2026-11-04 身份与主题候选验收
-
-11月4日电影身份与主题候选代码已完成：Movie973项942通过/31环境跳过、Agent202/202、verify/compile与真实SQL12/12通过。最终定向7/7 completed，模型复核满足3/部分有用1/证据不足2/未满足1、事实null4、真人0；音乐三轮保留条件与较早列表指代，版本身份和影院核心主题仍缺证，影院第二轮另有文学摘录偏题。本轮获用户“可上线”限定授权，Movie backend于2026-11-04 22:39:17、Agent backend于2026-11-04 22:42:34（Asia/Shanghai）按先Movie后Agent顺序上线；实际image/JAR、受管身份、真实入口与独立只读复核通过。安全58 PASS/11 FAIL/1 UNKNOWN及G01–G11仍未关闭，第一阶段未完成。 [电影身份与主题候选](evaluation/identity-theme-20261104/README.md)。初轮6开发场景10计划/9执行/8completed，Movie1d06…/Agented32…；自定义v1原文件字节hash/answer UTF8协议保持，影院WEB_TIMEOUT失败和后一轮未执行不填质量分。修后最终Movie2c13…/Agent1d1a…固定构建，新目录三场景7轮均completed；正常停止与零推理重试通过，不覆盖初轮或11月3日材料。最终复核三维完整3/7、事实null4，影院第二轮文学摘录相关性不足记未满足，不能把诚实空结果计完全满足。真实模型和索引/公开快照范围声明不变，模型复核不当真人，completed不当全满足，不计算独立提升率。完整原报告、版本来源和正常退出证据见专项目录。
-
-两后端已按本轮限定授权于2026-11-04 22:39:17及2026-11-04 22:42:34（Asia/Shanghai）依次上线，独立入口与身份只读复核通过；第一阶段未完成。 原七轮仍为部署前隔离开发观测，7/7 completed不等于7条满足；模型诊断满足3/部分有用1/证据不足2/未满足1、事实null4、真人0保持。本次上线后只读GET与入口检查没有模型推理或新USER任务，网站USER、跨owner、自然TTL、真实浏览器、主题回答和真人质量仍未验。 原[validation-summary](evaluation/identity-theme-20261104/validation-summary.json)继续描述部署前冻结观测，本次[部署汇总](evaluation/identity-theme-20261104/deployment/deployment-summary.json)与[只读证据](evaluation/identity-theme-20261104/deployment/evidence/post-deployment-readonly.json)另存。
+| 日期与主题 | 协议/范围与结果摘要 | 冻结证据目录 |
+| --- | --- | --- |
+| 10-28 质量复核 v2 与开发题 v3 | 复核汇总 0 人工/84 待评/4 程序失败/88 诊断待填；开发题 v3（10 场景/15 轮）冻结口径 | [quality-review-v2](evaluation/quality-review-v2/README.md) · [development-v3](evaluation/development-v3/README.md) |
+| 10-29 历史逐轮辅助复核 | 模型复核 84 条需求维度已评、48 条三维完整，未知事实保持 null；不覆盖全空人工模板 | [assisted-review-20261029](evaluation/assisted-review-20261029/README.md) |
+| 10-31 原因审计与三轮隔离观测 | 82 条未满足主因审计（字面片名分流 36、条件契约 22 等）；最终隔离 15 轮（12,822 公开快照）13 completed/2 500，模型复核满足 3/澄清 2/未满足 4/缺证 4；上线后 4 问 4 completed，满足 2/部分 1/未满足 1 | [quality-improvement-20261031](evaluation/quality-improvement-20261031/README.md) · [部署验收](evaluation/quality-improvement-20261031/deployment-final-20261101.md) |
+| 11-03 正文与卡片展示候选 | 隔离 4 问满足 3/部分 1；8 组/40 卡片浏览器 fixture 通过；另测旧现役网站 USER 15/15 机械通过，模型诊断满足 3/部分 1/澄清 2/未满足 5/缺证 4（前端候选 7ad6 未部署） | [answer-quality-20261103](evaluation/answer-quality-20261103/README.md) · [网站复核](evaluation/answer-quality-20261103/website-review.md) |
+| 11-03 主题、角色与可信历史 | 自定义 v1 字节 hash 隔离 15/15 completed，模型满足 5/部分 2/澄清 2/未满足 4/缺证 2；双后端上线后网站 4 轮机械通过，模型满足 2/未满足 1/缺证 1 | [query-quality-20261103](evaluation/query-quality-20261103/README.md) · [部署边界](evaluation/query-quality-20261103/deployment.md) |
+| 11-04 电影身份与主题证据 | 自定义 v1 最终定向 7/7 completed，模型满足 3/部分 1/缺证 2/未满足 1、事实 null 4；双后端按先 Movie 后 Agent 上线，上线后仅只读入口复核，未执行网站 USER/浏览器/真人复核 | [identity-theme-20261104](evaluation/identity-theme-20261104/README.md) · [部署验收](evaluation/identity-theme-20261104/deployment.md) |
 
 <a id="learning-evaluation"></a>
 ## 质量诊断与下一轮检索实验设计

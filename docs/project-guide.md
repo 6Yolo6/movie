@@ -75,7 +75,7 @@ SQL的AND/OR括号、NULL语义、参数绑定和LIKE转义都影响结果与越
 
 [RedisRateLimiter](../backend/src/main/java/com/gying/movie/security/RedisRateLimiter.java)用Redis TIME与Lua，在一个原子脚本内清理滑动窗口、计数、写入事件和过期；identity经过hash生成key。若把这些操作拆成客户端多次读写，会出现并发竞争；用一个进程的本地计数也不能代表全部请求。
 
-片库进程快照TTL60秒、最多50,000条，按需文本索引。TTL过期后仍可能冷加载；较小的热查询耗时不代表所有请求。核查：[CatalogAiService](../backend/src/main/java/com/gying/movie/service/impl/CatalogAiService.java)、[缓存与限流代码](../backend/src/main/java/com/gying/movie/security/RedisRateLimiter.java)。
+片库进程快照TTL60秒、最多50,000条，配倒排检索索引（[CatalogSearchIndexService](../backend/src/main/java/com/gying/movie/service/impl/CatalogSearchIndexService.java)）、有界TTL缓存（[BoundedTtlCache](../backend/src/main/java/com/gying/movie/utils/BoundedTtlCache.java)）与 [IcuPool](../backend/src/main/java/com/gying/movie/utils/IcuPool.java)，结合 Nginx upstream keepalive、gzip 与 `/media/` 代理缓存降低热点延迟与重复开销。TTL过期后仍可能冷加载；热查询耗时不代表所有请求。核查：[CatalogAiService](../backend/src/main/java/com/gying/movie/service/impl/CatalogAiService.java)、[缓存与限流代码](../backend/src/main/java/com/gying/movie/security/RedisRateLimiter.java)。
 
 ## 8. 搜索、推荐和AI回答有什么区别
 
@@ -84,8 +84,7 @@ SQL的AND/OR括号、NULL语义、参数绑定和LIKE转义都影响结果与越
 BM25强调查询词在文档中的重要性；embedding把文本转换为向量，归一后的内积用于语义相似；RRF融合排名；相关性核对再看实际简介。每层可能失败，所以需要看到分流、queryPlan、候选与trace，而不是只换更大模型。
 
 核查：[AI架构](ai-architecture.md)、[CatalogTextIndex](../backend/src/main/java/com/gying/movie/service/impl/CatalogTextIndex.java)、[推荐引擎](../backend/src/main/java/com/gying/movie/service/impl/CatalogRecommendationEngine.java)。现有向量索引不是专用向量数据库，影片检索也不代表已交付通用文档RAG。
-
-2026-11-03候选补充见[回答质量讲解](ai-answer-quality-guide.md)：沿原问题、queryPlan、真实候选、确定性正文、evidence卡片和复核定位最早偏差。已知0、未知null和未提供字段不同；来源缺分不允许用其他来源填补。该候选尚未上线，[本轮证据](evaluation/answer-quality-20261103/README.md)单列行为测试、隔离模型与页面fixture，另有现役旧版本网站USER15/15机械通过/0失败，模型诊断满足3/部分1/澄清2/未满足5/缺证4，三维完整13、真人0；test会话已撤销并恢复禁用，非密码登录或浏览器验收。
+回答质量排查（零值/未知区分、跨源不填补、角色与主题核验）见[回答质量讲解](ai-answer-quality-guide.md)。
 
 ## 9. Resource Hub如何避免重复采集和错绑
 
@@ -143,6 +142,6 @@ AI的完整回执落盘后可只重传，不再次推理；只保存领取检查
 
 先沿网页→Controller→Service→Mapper/SQL读一条标题查询，再读权限和Redis限流；接着沿Resource Hub读一次元数据任务与provider保存；之后读发布的条件认领/UNKNOWN。最后按[AI源码顺序](ai-architecture.md#10-源码阅读顺序)读queryPlan、混合召回和回执。
 
-AI质量练习可再按[角色、主题与可信历史](ai-answer-quality-guide.md)核对：作者为何不能恢复成演员，“150分钟”为何不能匹配演员“50分”；真实引文为何未必支持完整核心场景；为什么旧列表ID必须来自同用户且未过期的服务端任务链；为什么幂等输入与实时上下文要分别处理。本轮[查询候选验收](evaluation/query-quality-20261103/README.md)将行为测试、原15轮模型观测与仍存在的语义错误分别记录。21:12 Agent/21:47 Movie已上线，新增网站4轮机械通过、模型满足2/未满足1/缺证1、真人0；[上线验收](evaluation/query-quality-20261103/deployment.md)保留来源绑定、检查点/回退、账号清理与未知，第一阶段未完成。
+AI质量练习可按[回答质量讲解](ai-answer-quality-guide.md)核对角色/数字边界、引文与核心主题区别、服务端可信历史链以及幂等与实时上下文分离；冻结观测与验收边界见[评测手册](ai-evaluation.md)。
 
 每个模块记录“输入、可信来源、状态、正常结果、失败结果、并发边界、可以验证什么”。使用正常例和失败例说明设计边界，具体实现与验收按[AI架构](ai-architecture.md)及[评测手册](ai-evaluation.md)核查。
