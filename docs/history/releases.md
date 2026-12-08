@@ -6,6 +6,7 @@
 
 | 日期 | 范围与最终结果 | 验证/恢复入口 |
 | --- | --- | --- |
+| 12月8日 M0首页与查询 | featured/recent_hot资源更新时间单次聚合；完整列表兼容，新增card与home投影，首页四块4→1请求；配置轮询可见单飞退避，后端增加兼容长轮询；无SQL/schema迁移，共享快照默认关闭 | 后端1,583执行通过/138环境跳过、14真实MySQL、12首页浏览器及2模型页通过；20:54两服务上线，首页159,285→34,471B、卡片36,635→8,019B，旧新排序/分页/详情、旧Agent版本21同步、公网/移动端/日志及host PIN通过。Agent246项verify通过但受管身份预检阻止升级；回退 `E:/gying-tools/releases/performance-m0-20261208/delivery.py rollback`，不恢复旧数据/state/模型。[后续门禁](../performance-execution.md#8-阶段交付与下一执行单元) |
 | 12月8日网页模型测试 | 新增主站/各备用站已保存配置的独立测试、HTTP/耗时/安全错误显示及合成向量维度校验；修复测试30秒与网关30秒相撞，仅测试路由改45秒；不改版本18、Agent或索引 | 40项后端、2项网页、compile/package/ESLint/TS/构建及17项nginx回归通过；真实页面主站200/4.86秒、备用星驰403/0.98秒、BGE-M3 200/1024维，桌面/手机、公网入口和启动日志通过。星驰授权拒绝及主站延迟波动未解决；回退 `E:/gying-tools/releases/model-request-test-20261208/delivery.py rollback`，详见[现役状态](../current-project-status.md#当前部署与恢复基线) |
 | 12月7日 全栈性能与内存优化 | 后端引入倒排搜索索引/有界TTL缓存/ICU对象池/解包镜像与G1回收调优，前端移除冗余依赖并重构共享布局与组件，爬虫/社交发布服务瘦身并限制堆/复用连接，nginx开启2 worker、upstream keepalive、gzip与`/media/`缓存；无SQL/schema迁移 | 后端1,557/1,557全量测试、爬虫测试及前端构建通过；四服务+nginx上线后启动日志0 ERROR、匿名管理401、Baidu host PIN原子同步。总内存990.2→557.4MiB，`/api/movies/filters` 782–869→9–14ms，搜索热查询351–429→12ms；保留`:rollback-20261207`与`E:/gying-tools/releases/perf-opt-20261207/deploy.py rollback`。[现役与回退](../current-project-status.md#当前部署与恢复基线) |
 | 12月7日 文档版本控制范围 | 个人求职、面试与学习记录改为本地保留；补充忽略规则、取消旧路线跟踪，公共文档仅保留项目技术导航 | 检查忽略规则、提交树与文档链接；不改业务、部署或历史评测数据 |

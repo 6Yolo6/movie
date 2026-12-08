@@ -1,20 +1,17 @@
 {
-  "generatedDate": "2026-11-10",
-  "sourceCommit": "6d6ef1269b54b4eeaf8f3fd0a90b615ea63c2839",
-  "sourceBranch": "codex/cloud-drive-workflows",
+  "generatedDate": "2026-12-08",
+  "sourceCommit": "ac2f03306d9828a91d3ca05b4abe842d3f10bf07",
+  "sourceBranch": "codex/new",
   "sourceState": "working-tree",
   "sourceWorkingTreeChanges": [
-    "M backend/src/main/java/com/gying/movie/controller/AdminMovieController.java",
-    " M backend/src/main/java/com/gying/movie/controller/BaiduBackfillController.java",
-    " M backend/src/main/java/com/gying/movie/controller/FavoriteController.java",
-    " M backend/src/main/java/com/gying/movie/controller/MovieController.java",
-    " M backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java"
+    "M backend/src/main/java/com/gying/movie/controller/AiAssistantController.java",
+    " M backend/src/main/java/com/gying/movie/controller/MovieController.java"
   ],
   "scope": "backend Spring controller literal mapping annotations from the current working tree; sourceCommit is the Git baseline, controller SHA-256 identifies the actual source; not dynamic authorization validation or deployment evidence",
   "generator": "tools/security/generate_api_inventory.py",
-  "controllerCount": 27,
-  "mappingAnnotationCount": 191,
-  "routeCount": 191,
+  "controllerCount": 32,
+  "mappingAnnotationCount": 205,
+  "routeCount": 205,
   "controllers": [
     {
       "name": "AdminCommentController",
@@ -25,7 +22,7 @@
     {
       "name": "AdminMovieController",
       "source": "backend/src/main/java/com/gying/movie/controller/AdminMovieController.java",
-      "sha256": "6351cca69e3be3693d801dcd18f14d383454622dd7ad61a549277d35438b0625",
+      "sha256": "ef3ed443b00d76b42737985e625cd6288df2f650e9038c388a43c03ceb2631d5",
       "mappingAnnotations": 6
     },
     {
@@ -37,8 +34,20 @@
     {
       "name": "AiAssistantController",
       "source": "backend/src/main/java/com/gying/movie/controller/AiAssistantController.java",
-      "sha256": "96ac6259cb955268d61f132bc39b57643f4f95a2afe8bec1041d6655288265ac",
-      "mappingAnnotations": 8
+      "sha256": "357b8bea1fe14c865992a95b46f77f321ed7c4e8582859aad51a6c12e0e719b9",
+      "mappingAnnotations": 9
+    },
+    {
+      "name": "AiModelSettingsController",
+      "source": "backend/src/main/java/com/gying/movie/controller/AiModelSettingsController.java",
+      "sha256": "06f6f68d2a6571993ef63ab322d2956a3c462ff9b56b16f3aac98a31497b07d6",
+      "mappingAnnotations": 3
+    },
+    {
+      "name": "AiModelTestController",
+      "source": "backend/src/main/java/com/gying/movie/controller/AiModelTestController.java",
+      "sha256": "ba4d1aaa1520c7ddb5d94a8c126307423cec39014676d231102a80ec4db8afb9",
+      "mappingAnnotations": 1
     },
     {
       "name": "AuthController",
@@ -83,9 +92,15 @@
       "mappingAnnotations": 4
     },
     {
+      "name": "DriveBackupAccountController",
+      "source": "backend/src/main/java/com/gying/movie/controller/DriveBackupAccountController.java",
+      "sha256": "dfcec60a613a5f99e68ebc116922f66c0e1377cfbd5ff7f9a040237b8570b08d",
+      "mappingAnnotations": 4
+    },
+    {
       "name": "FavoriteController",
       "source": "backend/src/main/java/com/gying/movie/controller/FavoriteController.java",
-      "sha256": "b6d5a39c587581972eb462bebdb0779a20357dbb1694a296886a74a52cd6a62c",
+      "sha256": "b9a15c9f6c2854b709be3c88dd02d796cb639b0fea3cfea6e523047c07699f25",
       "mappingAnnotations": 6
     },
     {
@@ -93,6 +108,12 @@
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
       "sha256": "afe26f7e36c4478e60f11d5c093650ef5a319b74f959003b4745891b9e592a96",
       "mappingAnnotations": 22
+    },
+    {
+      "name": "GyingVideoScheduleInternalController",
+      "source": "backend/src/main/java/com/gying/movie/controller/GyingVideoScheduleInternalController.java",
+      "sha256": "95eface7c9b39609a9d77926c7b1842663e5a2ca3f41cdeb533d40254006a860",
+      "mappingAnnotations": 2
     },
     {
       "name": "InvitationController",
@@ -109,8 +130,8 @@
     {
       "name": "MovieController",
       "source": "backend/src/main/java/com/gying/movie/controller/MovieController.java",
-      "sha256": "50b6f2187ef2b9e66658874fe3df429c5c582b721b3d1cf7bf4425e5b9aa6591",
-      "mappingAnnotations": 5
+      "sha256": "a71d5e258659c4f3092021836c6a459bfb85193ba6ebf2dea4e22762ac254223",
+      "mappingAnnotations": 6
     },
     {
       "name": "MovieRecommendationController",
@@ -127,7 +148,7 @@
     {
       "name": "QqAutomationAdminController",
       "source": "backend/src/main/java/com/gying/movie/controller/QqAutomationAdminController.java",
-      "sha256": "150823ff221382aa7842b86f11cb473927ca08a47191809b58ed121ec14a78c9",
+      "sha256": "7f00c13cb8454f010ea0936163d3410c6d290326ca11c3e7cc534ed39758f7a3",
       "mappingAnnotations": 6
     },
     {
@@ -139,7 +160,7 @@
     {
       "name": "ResourceHubAdminController",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "sha256": "f487c80fbe963b51dd21fe29591b371dadda8efd6628d1cfe3dc928b5ffc00e1",
+      "sha256": "716b746910b051ce4146eaee1d4b9ba22372319337bbf5fd630dd6845fd4bbde",
       "mappingAnnotations": 35
     },
     {
@@ -167,6 +188,12 @@
       "mappingAnnotations": 3
     },
     {
+      "name": "TvmazeMetadataAdminController",
+      "source": "backend/src/main/java/com/gying/movie/controller/TvmazeMetadataAdminController.java",
+      "sha256": "30d04f109ebd58177fbd9c87ed213e32ca13236c31f89867d585fa533c416ae9",
+      "mappingAnnotations": 2
+    },
+    {
       "name": "UserManagementController",
       "source": "backend/src/main/java/com/gying/movie/controller/UserManagementController.java",
       "sha256": "4b9558a28b19054add1dca61b3efabd4e6b37d400a156eae9ae6b828a7371d68",
@@ -180,6 +207,75 @@
     }
   ],
   "routes": [
+    {
+      "method": "GET",
+      "path": "/api/admin/ai-models",
+      "controller": "AiModelSettingsController",
+      "methodName": "view",
+      "source": "backend/src/main/java/com/gying/movie/controller/AiModelSettingsController.java",
+      "line": 17,
+      "methodLine": 18,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "auth",
+          "method": "requireAdmin",
+          "line": 19
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/admin/ai-models",
+      "controller": "AiModelSettingsController",
+      "methodName": "save",
+      "source": "backend/src/main/java/com/gying/movie/controller/AiModelSettingsController.java",
+      "line": 21,
+      "methodLine": 22,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "auth",
+          "method": "requireAdmin",
+          "line": 23
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/ai-models/test",
+      "controller": "AiModelTestController",
+      "methodName": "test",
+      "source": "backend/src/main/java/com/gying/movie/controller/AiModelTestController.java",
+      "line": 23,
+      "methodLine": 24,
+      "directGuardCalls": [
+        "require",
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "auth",
+          "method": "requireAdmin",
+          "line": 26
+        },
+        {
+          "receiver": "limits",
+          "method": "require",
+          "line": 28
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
     {
       "method": "GET",
       "path": "/api/admin/comments",
@@ -1064,6 +1160,90 @@
     },
     {
       "method": "GET",
+      "path": "/api/admin/resource-hub/backup-accounts/baidu/{slot}",
+      "controller": "DriveBackupAccountController",
+      "methodName": "baiduStatus",
+      "source": "backend/src/main/java/com/gying/movie/controller/DriveBackupAccountController.java",
+      "line": 59,
+      "methodLine": 60,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "auth",
+          "method": "requireAdmin",
+          "line": 62
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/resource-hub/backup-accounts/baidu/{slot}/login",
+      "controller": "DriveBackupAccountController",
+      "methodName": "startBaidu",
+      "source": "backend/src/main/java/com/gying/movie/controller/DriveBackupAccountController.java",
+      "line": 66,
+      "methodLine": 67,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "auth",
+          "method": "requireAdmin",
+          "line": 70
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/resource-hub/backup-accounts/xunlei/{slot}",
+      "controller": "DriveBackupAccountController",
+      "methodName": "xunleiStatus",
+      "source": "backend/src/main/java/com/gying/movie/controller/DriveBackupAccountController.java",
+      "line": 37,
+      "methodLine": 38,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "auth",
+          "method": "requireAdmin",
+          "line": 40
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/admin/resource-hub/backup-accounts/xunlei/{slot}",
+      "controller": "DriveBackupAccountController",
+      "methodName": "saveXunlei",
+      "source": "backend/src/main/java/com/gying/movie/controller/DriveBackupAccountController.java",
+      "line": 44,
+      "methodLine": 45,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "auth",
+          "method": "requireAdmin",
+          "line": 47
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "GET",
       "path": "/api/admin/resource-hub/baidu/backfill",
       "controller": "BaiduBackfillController",
       "methodName": "status",
@@ -1883,6 +2063,48 @@
     },
     {
       "method": "POST",
+      "path": "/api/admin/resource-hub/tvmaze/metadata-sync",
+      "controller": "TvmazeMetadataAdminController",
+      "methodName": "checkUpdates",
+      "source": "backend/src/main/java/com/gying/movie/controller/TvmazeMetadataAdminController.java",
+      "line": 20,
+      "methodLine": 21,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "auth",
+          "method": "requireAdmin",
+          "line": 22
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/resource-hub/tvmaze/metadata-sync/{taskId}/run",
+      "controller": "TvmazeMetadataAdminController",
+      "methodName": "run",
+      "source": "backend/src/main/java/com/gying/movie/controller/TvmazeMetadataAdminController.java",
+      "line": 25,
+      "methodLine": 26,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "auth",
+          "method": "requireAdmin",
+          "line": 28
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "POST",
       "path": "/api/admin/resource-hub/worker/run-once",
       "controller": "ResourceHubAdminController",
       "methodName": "runWorkerOnce",
@@ -2412,8 +2634,8 @@
       "controller": "AiAssistantController",
       "methodName": "cancel",
       "source": "backend/src/main/java/com/gying/movie/controller/AiAssistantController.java",
-      "line": 38,
-      "methodLine": 39,
+      "line": 40,
+      "methodLine": 41,
       "directGuardCalls": [
         "requireUser"
       ],
@@ -2421,7 +2643,7 @@
         {
           "receiver": "auth",
           "method": "requireUser",
-          "line": 40
+          "line": 42
         }
       ],
       "authorizationReviewRequired": true
@@ -2432,8 +2654,8 @@
       "controller": "AiAssistantController",
       "methodName": "job",
       "source": "backend/src/main/java/com/gying/movie/controller/AiAssistantController.java",
-      "line": 34,
-      "methodLine": 35,
+      "line": 36,
+      "methodLine": 37,
       "directGuardCalls": [
         "requireUser"
       ],
@@ -2441,7 +2663,7 @@
         {
           "receiver": "auth",
           "method": "requireUser",
-          "line": 36
+          "line": 38
         }
       ],
       "authorizationReviewRequired": true
@@ -2478,8 +2700,8 @@
       "controller": "AiAssistantController",
       "methodName": "query",
       "source": "backend/src/main/java/com/gying/movie/controller/AiAssistantController.java",
-      "line": 25,
-      "methodLine": 26,
+      "line": 27,
+      "methodLine": 28,
       "directGuardCalls": [
         "require",
         "requireUser"
@@ -2488,12 +2710,12 @@
         {
           "receiver": "auth",
           "method": "requireUser",
-          "line": 27
+          "line": 29
         },
         {
           "receiver": "limits",
           "method": "require",
-          "line": 28
+          "line": 30
         }
       ],
       "authorizationReviewRequired": true
@@ -2556,8 +2778,8 @@
       "controller": "AiAssistantController",
       "methodName": "status",
       "source": "backend/src/main/java/com/gying/movie/controller/AiAssistantController.java",
-      "line": 20,
-      "methodLine": 21,
+      "line": 22,
+      "methodLine": 23,
       "directGuardCalls": [
         "requireUser"
       ],
@@ -2565,7 +2787,7 @@
         {
           "receiver": "auth",
           "method": "requireUser",
-          "line": 22
+          "line": 24
         }
       ],
       "authorizationReviewRequired": true
@@ -2910,8 +3132,8 @@
       "controller": "FavoriteController",
       "methodName": "check",
       "source": "backend/src/main/java/com/gying/movie/controller/FavoriteController.java",
-      "line": 110,
-      "methodLine": 111,
+      "line": 120,
+      "methodLine": 121,
       "directGuardCalls": [
         "requireUser"
       ],
@@ -2919,7 +3141,7 @@
         {
           "receiver": "authHelper",
           "method": "requireUser",
-          "line": 114
+          "line": 124
         }
       ],
       "authorizationReviewRequired": true
@@ -2930,8 +3152,8 @@
       "controller": "FavoriteController",
       "methodName": "getCount",
       "source": "backend/src/main/java/com/gying/movie/controller/FavoriteController.java",
-      "line": 136,
-      "methodLine": 137,
+      "line": 150,
+      "methodLine": 151,
       "directGuardCalls": [],
       "directGuards": [],
       "authorizationReviewRequired": true
@@ -2942,8 +3164,8 @@
       "controller": "FavoriteController",
       "methodName": "hot",
       "source": "backend/src/main/java/com/gying/movie/controller/FavoriteController.java",
-      "line": 149,
-      "methodLine": 150,
+      "line": 167,
+      "methodLine": 168,
       "directGuardCalls": [],
       "directGuards": [],
       "authorizationReviewRequired": true
@@ -2954,8 +3176,8 @@
       "controller": "FavoriteController",
       "methodName": "mine",
       "source": "backend/src/main/java/com/gying/movie/controller/FavoriteController.java",
-      "line": 240,
-      "methodLine": 241,
+      "line": 265,
+      "methodLine": 266,
       "directGuardCalls": [
         "requireUser"
       ],
@@ -2963,7 +3185,7 @@
         {
           "receiver": "authHelper",
           "method": "requireUser",
-          "line": 245
+          "line": 270
         }
       ],
       "authorizationReviewRequired": true
@@ -2974,8 +3196,8 @@
       "controller": "FavoriteController",
       "methodName": "tmdbHot",
       "source": "backend/src/main/java/com/gying/movie/controller/FavoriteController.java",
-      "line": 211,
-      "methodLine": 212,
+      "line": 233,
+      "methodLine": 234,
       "directGuardCalls": [],
       "directGuards": [],
       "authorizationReviewRequired": true
@@ -2986,8 +3208,8 @@
       "controller": "FavoriteController",
       "methodName": "toggle",
       "source": "backend/src/main/java/com/gying/movie/controller/FavoriteController.java",
-      "line": 50,
-      "methodLine": 51,
+      "line": 59,
+      "methodLine": 60,
       "directGuardCalls": [
         "requireUser"
       ],
@@ -2995,7 +3217,7 @@
         {
           "receiver": "authHelper",
           "method": "requireUser",
-          "line": 54
+          "line": 63
         }
       ],
       "authorizationReviewRequired": true
@@ -3046,8 +3268,8 @@
       "controller": "AiAssistantController",
       "methodName": "claim",
       "source": "backend/src/main/java/com/gying/movie/controller/AiAssistantController.java",
-      "line": 51,
-      "methodLine": 52,
+      "line": 53,
+      "methodLine": 54,
       "directGuardCalls": [
         "require"
       ],
@@ -3055,7 +3277,7 @@
         {
           "receiver": "internal",
           "method": "require",
-          "line": 54
+          "line": 56
         }
       ],
       "authorizationReviewRequired": true
@@ -3066,8 +3288,8 @@
       "controller": "AiAssistantController",
       "methodName": "heartbeat",
       "source": "backend/src/main/java/com/gying/movie/controller/AiAssistantController.java",
-      "line": 47,
-      "methodLine": 48,
+      "line": 49,
+      "methodLine": 50,
       "directGuardCalls": [
         "require"
       ],
@@ -3075,7 +3297,7 @@
         {
           "receiver": "internal",
           "method": "require",
-          "line": 49
+          "line": 51
         }
       ],
       "authorizationReviewRequired": true
@@ -3086,8 +3308,8 @@
       "controller": "AiAssistantController",
       "methodName": "complete",
       "source": "backend/src/main/java/com/gying/movie/controller/AiAssistantController.java",
-      "line": 57,
-      "methodLine": 58,
+      "line": 65,
+      "methodLine": 66,
       "directGuardCalls": [
         "require"
       ],
@@ -3095,7 +3317,7 @@
         {
           "receiver": "internal",
           "method": "require",
-          "line": 59
+          "line": 67
         }
       ],
       "authorizationReviewRequired": true
@@ -3106,8 +3328,8 @@
       "controller": "AiAssistantController",
       "methodName": "renew",
       "source": "backend/src/main/java/com/gying/movie/controller/AiAssistantController.java",
-      "line": 42,
-      "methodLine": 43,
+      "line": 44,
+      "methodLine": 45,
       "directGuardCalls": [
         "require"
       ],
@@ -3115,7 +3337,47 @@
         {
           "receiver": "internal",
           "method": "require",
-          "line": 45
+          "line": 47
+        }
+      ],
+      "authorizationReviewRequired": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/internal/ai/model-settings",
+      "controller": "AiModelSettingsController",
+      "methodName": "synchronize",
+      "source": "backend/src/main/java/com/gying/movie/controller/AiModelSettingsController.java",
+      "line": 25,
+      "methodLine": 26,
+      "directGuardCalls": [
+        "require"
+      ],
+      "directGuards": [
+        {
+          "receiver": "bridge",
+          "method": "require",
+          "line": 27
+        }
+      ],
+      "authorizationReviewRequired": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/internal/ai/poll",
+      "controller": "AiAssistantController",
+      "methodName": "poll",
+      "source": "backend/src/main/java/com/gying/movie/controller/AiAssistantController.java",
+      "line": 59,
+      "methodLine": 60,
+      "directGuardCalls": [
+        "require"
+      ],
+      "directGuards": [
+        {
+          "receiver": "internal",
+          "method": "require",
+          "line": 62
         }
       ],
       "authorizationReviewRequired": true
@@ -3160,6 +3422,46 @@
           "receiver": "internalAuthHelper",
           "method": "requireInternal",
           "line": 83
+        }
+      ],
+      "authorizationReviewRequired": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/internal/resource-hub/gying-video-schedules",
+      "controller": "GyingVideoScheduleInternalController",
+      "methodName": "get",
+      "source": "backend/src/main/java/com/gying/movie/controller/GyingVideoScheduleInternalController.java",
+      "line": 26,
+      "methodLine": 27,
+      "directGuardCalls": [
+        "requireInternal"
+      ],
+      "directGuards": [
+        {
+          "receiver": "auth",
+          "method": "requireInternal",
+          "line": 29
+        }
+      ],
+      "authorizationReviewRequired": true
+    },
+    {
+      "method": "PUT",
+      "path": "/api/internal/resource-hub/gying-video-schedules",
+      "controller": "GyingVideoScheduleInternalController",
+      "methodName": "update",
+      "source": "backend/src/main/java/com/gying/movie/controller/GyingVideoScheduleInternalController.java",
+      "line": 33,
+      "methodLine": 34,
+      "directGuardCalls": [
+        "requireInternal"
+      ],
+      "directGuards": [
+        {
+          "receiver": "auth",
+          "method": "requireInternal",
+          "line": 37
         }
       ],
       "authorizationReviewRequired": true
@@ -3354,8 +3656,20 @@
       "controller": "MovieController",
       "methodName": "getFilterOptions",
       "source": "backend/src/main/java/com/gying/movie/controller/MovieController.java",
-      "line": 153,
-      "methodLine": 154,
+      "line": 233,
+      "methodLine": 234,
+      "directGuardCalls": [],
+      "directGuards": [],
+      "authorizationReviewRequired": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/movies/home",
+      "controller": "MovieController",
+      "methodName": "home",
+      "source": "backend/src/main/java/com/gying/movie/controller/MovieController.java",
+      "line": 86,
+      "methodLine": 87,
       "directGuardCalls": [],
       "directGuards": [],
       "authorizationReviewRequired": true
@@ -3366,8 +3680,8 @@
       "controller": "MovieController",
       "methodName": "getHotSearches",
       "source": "backend/src/main/java/com/gying/movie/controller/MovieController.java",
-      "line": 43,
-      "methodLine": 44,
+      "line": 58,
+      "methodLine": 59,
       "directGuardCalls": [],
       "directGuards": [],
       "authorizationReviewRequired": true
@@ -3376,10 +3690,10 @@
       "method": "GET",
       "path": "/api/movies/list",
       "controller": "MovieController",
-      "methodName": "getMovieList",
+      "methodName": "movieList",
       "source": "backend/src/main/java/com/gying/movie/controller/MovieController.java",
-      "line": 50,
-      "methodLine": 51,
+      "line": 65,
+      "methodLine": 66,
       "directGuardCalls": [],
       "directGuards": [],
       "authorizationReviewRequired": true
@@ -3390,8 +3704,8 @@
       "controller": "MovieController",
       "methodName": "getSeriesList",
       "source": "backend/src/main/java/com/gying/movie/controller/MovieController.java",
-      "line": 120,
-      "methodLine": 121,
+      "line": 200,
+      "methodLine": 201,
       "directGuardCalls": [],
       "directGuards": [],
       "authorizationReviewRequired": true
@@ -3402,8 +3716,8 @@
       "controller": "MovieController",
       "methodName": "getMovieDetail",
       "source": "backend/src/main/java/com/gying/movie/controller/MovieController.java",
-      "line": 135,
-      "methodLine": 136,
+      "line": 215,
+      "methodLine": 216,
       "directGuardCalls": [],
       "directGuards": [],
       "authorizationReviewRequired": true

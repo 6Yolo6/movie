@@ -11,6 +11,7 @@
 | 网盘/P2P | [网盘工作流](cloud-drive-workflows.md) · [来源采集](gying-p2p-collection.md) · [归档](p2p-cloud-archive.md) · [重复合并](duplicate-movie-merge.md) |
 | QQ/发布 | [发布状态机](social-publishing.md) · [频道多盘正文](qq-channel-multi-drive.md) |
 | 主机/安全 | [迅雷会话](xunlei-token-sync.md) · [优雅重启](weekly-graceful-restart.md) · [安全](security/README.md) · [排障](../.agents/skills/gying-project-ops/references/troubleshooting.md) |
+| 性能改进 | [执行方案、收益评估与验收门禁](performance-execution.md) |
 | AI机制 | [架构/Harness](ai-architecture.md) · [评测](ai-evaluation.md) · [回答质量](ai-answer-quality-guide.md) |
 | 历史 | [发布台账](history/releases.md) · [问题台账](history/issues.md) · [Git原文](history/README.md#git-history) · [评测/验收索引](evaluation/README.md) |
 

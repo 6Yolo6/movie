@@ -32,6 +32,11 @@ export interface MovieMetadata {
     deletedAt?: string;
 }
 
+export type MovieCardData = Pick<MovieMetadata, 'id' | 'titleCn' | 'titleEn' | 'category' | 'posterUrl' | 'year'
+    | 'regions' | 'genres' | 'popularity' | 'tmdbPopularity' | 'doubanScore' | 'imdbScore' | 'tmdbVoteAverage'>;
+
+export type MovieHeroData = MovieCardData & Partial<Pick<MovieMetadata, 'summary'>>;
+
 export interface ResourceLink {
     id: number;
     movieId: string;

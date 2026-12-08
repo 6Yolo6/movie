@@ -31,6 +31,13 @@ public class MovieMetadataServiceImpl extends ServiceImpl<MovieMetadataMapper, M
     }
 
     @Override
+    public com.baomidou.mybatisplus.extension.plugins.pagination.Page<MovieMetadata> getFeaturedPage(
+            com.baomidou.mybatisplus.extension.plugins.pagination.Page<MovieMetadata> page,
+            com.baomidou.mybatisplus.core.conditions.Wrapper<MovieMetadata> query) {
+        return movieMetadataMapper.selectFeaturedPage(page, query);
+    }
+
+    @Override
     public List<String> getDistinctStrings(String column) {
         return getDistinctStrings(column, null);
     }

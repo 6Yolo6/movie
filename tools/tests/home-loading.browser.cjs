@@ -15,7 +15,9 @@ const translations = Object.fromEntries(['en', 'zh'].map(lang => [lang,
 const image = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="450"><rect width="300" height="450" fill="#2563eb"/></svg>');
 const movie = id => ({ id, titleCn: id, titleEn: id, category: 'mv', year: 2026, posterUrl: image,
     doubanScore: 8, imdbScore: 8, genres: ['fixture genre'], regions: ['fixture region'], languages: ['fixture language'] });
-const pageData = (id, current = 1, total = 1) => ({ records: id ? [movie(id)] : [], total, current, size: 30, pages: Math.ceil(total / 30) });
+const pageData = (id, current = 1, total = 1, size = 30) => ({ records: id ? [movie(id)] : [], total, current, size, pages: Math.ceil(total / size) });
+const homeData = () => ({ recentHot: pageData('featured-fixture', 1, 1, 8),
+    mv: pageData('fixture-mv'), tv: pageData('fixture-tv'), ac: pageData('fixture-ac') });
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 async function within(promise) {
     let timer;
@@ -55,7 +57,11 @@ async function fixture(browser, options = {}) {
             return route.continue();
         }
         requests.push(url);
+        if (url.pathname === '/api/movies/home') {
+            return options.home ? options.home(route, url) : json(route, homeData());
+        }
         if (url.pathname === '/api/movies/list') {
+            assert.equal(url.searchParams.get('view'), 'card');
             return options.movies ? options.movies(route, url) : json(route, pageData('fixture-first'));
         }
         if (url.pathname === '/api/movies/filters') {
@@ -78,22 +84,40 @@ async function main() {
         console.log(`PASS ${name}`);
     }
     try {
-        await run('movie requests and carousel do not wait for filters', async () => {
-            const release = deferred(), started = deferred();
-            const f = await fixture(browser, { filters: async route => {
-                started.resolve(); await release.promise; await json(route, filters);
-            }, movies: (route, url) => json(route, pageData(url.searchParams.get('sort') === 'recent_hot'
-                ? 'featured-fixture' : `fixture-${url.searchParams.get('category')}`)) });
+        await run('one home request renders all grids and the carousel without filter requests', async () => {
+            const f = await fixture(browser);
             try {
                 await f.page.goto(baseURL, { waitUntil: 'domcontentloaded' });
-                await within(started.promise);
                 await movieLink(f.page, 'fixture-mv').waitFor();
                 await movieLink(f.page, 'fixture-tv').waitFor();
                 await movieLink(f.page, 'fixture-ac').waitFor();
                 await movieLink(f.page, 'featured-fixture').first().waitFor();
-                assert.equal(f.requests.filter(url => url.pathname === '/api/movies/list').length, 4);
-            } finally { release.resolve(); await f.close(); }
+                assert.equal(f.requests.filter(url => url.pathname === '/api/movies/home').length, 1);
+                assert.equal(f.requests.filter(url => url.pathname === '/api/movies/list').length, 0);
+                assert.equal(f.requests.filter(url => url.pathname === '/api/movies/filters').length, 0);
+            } finally { await f.close(); }
         });
+
+        for (const invalidPayload of [false, true]) {
+            await run(invalidPayload ? 'invalid home pagination is retryable' : 'home HTTP failures are retryable', async () => {
+                let attempts = 0;
+                const f = await fixture(browser, { home: route => {
+                    if (++attempts > 1) return json(route, homeData());
+                    if (!invalidPayload) return json(route, {}, 503);
+                    const invalid = homeData(); invalid.recentHot.size = 30;
+                    return json(route, invalid);
+                } });
+                try {
+                    await f.page.goto(baseURL, { waitUntil: 'domcontentloaded' });
+                    await f.page.getByRole('alert').filter({ hasText: f.t.moviesLoadFailed }).waitFor();
+                    await f.page.getByRole('button', { name: f.t.retry, exact: true }).click();
+                    await movieLink(f.page, 'fixture-mv').waitFor();
+                    await movieLink(f.page, 'fixture-tv').waitFor();
+                    await movieLink(f.page, 'fixture-ac').waitFor();
+                    assert.equal(attempts, 2);
+                } finally { await f.close(); }
+            });
+        }
 
         for (const ignoreAbort of [false, true]) {
             await run(ignoreAbort ? 'late responses cannot overwrite newer movies or filters' : 'query changes cancel obsolete requests', async () => {
@@ -113,10 +137,10 @@ async function main() {
                     } });
                 try {
                     await f.page.goto(`${baseURL}/?category=mv`, { waitUntil: 'domcontentloaded' });
+                    await f.page.getByTestId('movie-filters-toggle').click();
                     await within(Promise.all([oldMoviesStarted.promise, oldFiltersStarted.promise]));
                     await navigate(f.page, 'category=tv');
                     await movieLink(f.page, 'current-movie').waitFor();
-                    await f.page.getByTestId('movie-filters-toggle').click();
                     await f.page.getByText('current genre', { exact: true }).waitFor();
                     release.resolve();
                     await within(oldDone.promise);

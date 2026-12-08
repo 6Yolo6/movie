@@ -64,20 +64,38 @@ export default function AiModelsPage() {
     useEffect(() => {
         if (version === undefined || version === 0 || stale || agentSynchronized) return;
         const controller = new AbortController();
-        const poll = () => {
-            if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-            void request({ signal: controller.signal }).then(current => {
-                if (current.version !== version) { setStale(true); return; }
+        let delay = 5000;
+        let inFlight = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const poll = async () => {
+            if (controller.signal.aborted || inFlight || document.visibilityState !== 'visible') return;
+            if (timer !== undefined) clearTimeout(timer);
+            inFlight = true;
+            let keepPolling = true;
+            try {
+                const current = await request({ signal: controller.signal });
+                if (controller.signal.aborted) return;
+                if (current.version !== version) { keepPolling = false; setStale(true); return; }
                 setSettings(previous => previous ? { ...previous, agentAppliedVersion: current.agentAppliedVersion, agentAppliedAt: current.agentAppliedAt, agentSynchronized: current.agentSynchronized } : previous);
-            }).catch(() => {});
+                keepPolling = !current.agentSynchronized;
+            } catch {
+                keepPolling = true;
+            } finally {
+                inFlight = false;
+                if (!controller.signal.aborted && keepPolling && document.visibilityState === 'visible') {
+                    delay = Math.min(delay * 2, 30000);
+                    timer = setTimeout(() => { void poll(); }, delay);
+                }
+            }
         };
-        const timer = setInterval(poll, 5000);
+        timer = setTimeout(() => { void poll(); }, delay);
         const onVisibilityChange = () => {
-            if (document.visibilityState === 'visible') poll();
+            if (timer !== undefined) clearTimeout(timer);
+            if (document.visibilityState === 'visible') { delay = 5000; void poll(); }
         };
         document.addEventListener('visibilitychange', onVisibilityChange);
         return () => {
-            clearInterval(timer);
+            if (timer !== undefined) clearTimeout(timer);
             document.removeEventListener('visibilitychange', onVisibilityChange);
             controller.abort();
         };

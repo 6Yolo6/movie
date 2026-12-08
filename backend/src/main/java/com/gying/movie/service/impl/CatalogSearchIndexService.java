@@ -47,6 +47,8 @@ public class CatalogSearchIndexService {
     private final BoundedTtlCache<String, List<String>> keywordCache = new BoundedTtlCache<>(Duration.ofSeconds(60), 512);
     private volatile Snapshot snapshot;
     private volatile long lastWatermarkCheckNanos;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private CatalogSnapshotService sharedCatalog;
 
     public CatalogSearchIndexService(JdbcTemplate jdbc, ObjectMapper mapper) {
         this.jdbc = jdbc;
@@ -55,6 +57,7 @@ public class CatalogSearchIndexService {
 
     public List<String> findMatchingIds(String keyword) {
         if (keyword == null || keyword.isBlank()) return List.of();
+        if (sharedCatalog != null) return sharedCatalog.findMatchingIds(keyword);
         String lowered = keyword.toLowerCase(Locale.ROOT);
         Snapshot current = currentSnapshot();
         if (current == null) return null;
@@ -73,6 +76,7 @@ public class CatalogSearchIndexService {
     }
 
     public Map<String, List<String>> filterOptions(String category) {
+        if (sharedCatalog != null) return sharedCatalog.filterOptions(category);
         Snapshot current = currentSnapshot();
         if (current == null) return null;
         String key = (category == null || category.isBlank()) ? "" : category.trim();
@@ -82,6 +86,7 @@ public class CatalogSearchIndexService {
     }
 
     public void invalidate() {
+        if (sharedCatalog != null) sharedCatalog.invalidate();
         lastWatermarkCheckNanos = 0L;
         keywordCache.invalidateAll();
     }

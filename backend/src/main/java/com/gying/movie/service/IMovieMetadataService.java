@@ -7,6 +7,9 @@ import java.util.List;
 
 public interface IMovieMetadataService extends IService<MovieMetadata> {
     MovieMetadata getMovieWithResources(String id);
+    com.baomidou.mybatisplus.extension.plugins.pagination.Page<MovieMetadata> getFeaturedPage(
+            com.baomidou.mybatisplus.extension.plugins.pagination.Page<MovieMetadata> page,
+            com.baomidou.mybatisplus.core.conditions.Wrapper<MovieMetadata> query);
     List<String> getDistinctStrings(String column);
     List<String> getDistinctStrings(String column, String category);
     List<String> getDistinctYears();

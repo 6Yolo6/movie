@@ -16,6 +16,8 @@ import static com.gying.movie.service.impl.CatalogRecommendationEngine.*;
 public class CatalogResearchService {
     private final JdbcTemplate jdbc;private final ObjectMapper mapper;
     private volatile Dataset cached;private volatile long refreshed;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private CatalogSnapshotService sharedCatalog;
     /** A snapshot owns its lazy indexes; replacing it also invalidates every derived cache. */
     private static final class Dataset {
         final List<ObjectNode> docs;
@@ -23,12 +25,18 @@ public class CatalogResearchService {
         final Map<String,ObjectNode> byId;
         final Map<String,Film> filmById;
         final String watermark;
+        final CatalogSnapshotService.Snapshot shared;
         private volatile CatalogTextIndex lexical;
         private volatile PeopleDictionary actors,directors;
         Dataset(List<ObjectNode> docs,List<Film> films,Map<String,ObjectNode> byId,Map<String,Film> filmById,String watermark){
-            this.docs=docs;this.films=films;this.byId=byId;this.filmById=filmById;this.watermark=watermark;
+            this.docs=docs;this.films=films;this.byId=byId;this.filmById=filmById;this.watermark=watermark;this.shared=null;
+        }
+        Dataset(CatalogSnapshotService.Snapshot shared){
+            this.shared=shared;this.docs=shared.documents();this.films=shared.films();this.filmById=shared.filmById();this.watermark=null;
+            Map<String,ObjectNode> ids=new HashMap<>();for(ObjectNode document:docs)ids.put(document.path("id").asText(),document);this.byId=Map.copyOf(ids);
         }
         synchronized CatalogTextIndex lexical(){
+            if(shared!=null)return shared.text();
             if(lexical==null)lexical=new CatalogTextIndex(films);
             return lexical;
         }
@@ -91,6 +99,11 @@ public class CatalogResearchService {
     private static String canonicalGenre(String text){return switch(key(text)){case "纪录","纪录片","纪录电影","纪录影片","documentary"->"纪录";default->text;};}
     private static Set<String> canonicalGenres(Collection<String> values){Set<String> out=new HashSet<>();for(String value:values)out.add(canonicalGenre(value));return out;}
     private synchronized Dataset dataset(){
+        if(sharedCatalog!=null){
+            CatalogSnapshotService.Snapshot source=sharedCatalog.current();
+            if(cached==null||cached.shared!=source)cached=new Dataset(source);
+            return cached;
+        }
         if(cached!=null&&System.currentTimeMillis()-refreshed<60000)return cached;
         String watermark = catalogWatermark();
         if (cached != null && watermark != null && watermark.equals(cached.watermark)) {

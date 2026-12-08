@@ -25,6 +25,8 @@ public class AiAssistantService {
     private EncryptedAiState state;
     private JsonNode committed;
     private boolean closed;
+    @Autowired(required = false)
+    private org.springframework.context.ApplicationEventPublisher events;
     private static final int LEASE_SECONDS = 45;
     private static final int CONTEXT_ROUNDS = 4;
     private static final int CONTEXT_CHAR_BUDGET = 10000;
@@ -35,7 +37,7 @@ public class AiAssistantService {
             if (!(boolean) availability().get("available")) return Map.of();
             if (message == null || message.isBlank() || message.length()>180 || jobs.size()>=200 || jobs.values().stream().filter(j -> !j.done()).count()>=8) return Map.of();
             ObjectNode request=mapper.createObjectNode().put("message",message).put("purpose","search");
-            Job job=new Job(0L,request,clock.instant()); jobs.put(job.id,job); persist(); id=job.id;
+            Job job=new Job(0L,request,clock.instant()); jobs.put(job.id,job); persist(); wakeBridge(); id=job.id;
         }
         long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(35);
         while(System.nanoTime()<deadline) {
@@ -93,6 +95,7 @@ public class AiAssistantService {
         job.previousJobId = input.has("previousJobId") ? input.path("previousJobId").asText() : null;
         jobs.put(job.id, job);
         persist();
+        wakeBridge();
         return view(job);
     }
     public synchronized Map<String, Object> get(Long userId, String id) {
@@ -132,7 +135,7 @@ public class AiAssistantService {
             if(keyword.isBlank() || keyword.length()>60 || !raw.contains(extracted) || !keyword.matches("[\\p{L}\\p{N} ·:：()（）_-]+")) {
                 job.status="FAILED";
             } else { job.status="SUCCEEDED"; job.result=mapper.createObjectNode().put("keyword",keyword); }
-            job.request=null; job.finished=clock.instant(); job.receiptHash=receipt; persist(); return;
+            job.request=null; job.finished=clock.instant(); job.receiptHash=receipt; persist(); wakeBridge(); return;
         }
         if (result == null || !result.isObject() || result.toString().length() > 200000
                 || !"gying".equals(result.path("scope").asText())) fail(400, "无效的片库回答");
@@ -173,6 +176,7 @@ public class AiAssistantService {
         job.request = null;
         job.receiptHash = receipt;
         persist();
+        wakeBridge();
     }
     public synchronized Map<String, Object> renew(String id, String lease) {
         expire(); Job job=jobs.get(id);
@@ -187,7 +191,7 @@ public class AiAssistantService {
     public synchronized Map<String,Object> cancel(Long userId, String id) {
         expire(); Job job=jobs.get(id);
         if (job==null || !job.user.equals(userId)) fail(404,"该问答已失效，请重新提问");
-        if (!job.done()) { finishFailure(job,"问答已取消"); persist(); }
+        if (!job.done()) { finishFailure(job,"问答已取消"); persist(); wakeBridge(); }
         return view(job);
     }
     private JsonNode validate(JsonNode input) {
@@ -303,7 +307,10 @@ public class AiAssistantService {
                 changed=true;
             }
         }
-        if (changed) persist();
+        if (changed) { persist(); wakeBridge(); }
+    }
+    private void wakeBridge() {
+        if (events != null) events.publishEvent(new AiBridgeWorkAvailable());
     }
     private void finishFailure(Job job,String message) {
         job.status="FAILED"; job.message=message; job.finished=clock.instant(); job.request=null;

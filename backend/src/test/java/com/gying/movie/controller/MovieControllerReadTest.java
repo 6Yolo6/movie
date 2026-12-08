@@ -137,6 +137,20 @@ class MovieControllerReadTest {
         verify(resources,never()).getResourcesByMovieId("old-movie-id");
     }
 
+    @Test
+    void explicitCardViewKeepsTheLegacyFullResponseAndSelectsOnlyCardColumns() {
+        movie.setSummary("complete summary");
+        var compact = controller.movieList(1, 30, null, null, null, null, null, null, null, "card", request);
+        var card = (com.gying.movie.dto.MovieCardDTO) compact.getRecords().get(0);
+        assertEquals("fixture", card.id());
+        assertNull(card.summary());
+        assertFalse(query.getWrapper().getSqlSelect().contains("summary"));
+        assertFalse(query.getWrapper().getSqlSelect().contains("actors"));
+        var full = controller.movieList(1, 30, null, null, null, null, null, null, null, "full", request);
+        assertEquals("complete summary", ((MovieMetadata) full.getRecords().get(0)).getSummary());
+        assertEquals(400, assertThrows(ResponseStatusException.class, () -> controller.movieList(1, 30, null, null, null, null, null, null, null, "unknown", request)).getStatusCode().value());
+    }
+
     private Page<MovieMetadata> list(int page, int size, String keyword) {
         return controller.getMovieList(page, size, null, keyword, null, null, null, null, null, request);
     }

@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新时间：2026-12-08（Asia/Shanghai；本次复核网页模型测试，各项运行事实保留各自观测日期，详见[发布台账](history/releases.md)）。
+更新时间：2026-12-08（Asia/Shanghai；本次复核 M0 前后端交付，各项运行事实保留各自观测日期，详见[发布台账](history/releases.md)）。
 
 [文档导航](README.md) · [部署与回退](deployment.md) · [发布台账](history/releases.md) · [问题台账](history/issues.md) · [模型配置](ai-model-providers.md)
 
@@ -62,21 +62,24 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 ## 当前部署与恢复基线
 
+12月8日20:54 M0 前后端已上线：featured 资源时间单次聚合、显式卡片投影和首页聚合接口；21:13 最终契约、分页、旧 Agent 同步、桌面/手机与公网入口通过。首页 JSON 159,285→34,471B（-78.36%），卡片列表36,635→8,019B（-78.11%）；共享快照默认关闭，Agent 升级待受管身份预检通过，不能计为已取得内存/轮询收益。[执行方案](performance-execution.md)。
+
 12月8日网页模型测试已上线：`/admin/ai-models` 按用途、主站/备用站独立测试已保存配置，显示HTTP、耗时和安全结果；模型测试总预算30秒，专用网关45秒，其他API限时保持。配置版本18同步及加密原字节保持，本次不更新Agent、不重建索引或转存发布。
 
-模型路由配置当前为版本 18（目录/聊天/研究主站均为 chatflow / gpt-6.1-sol / Responses，星驰保留备用并显式配置原模型名，独立密钥隔离、30 秒冷却、有界切换，向量不跨站切换）；每日视频计划、主备账号与本地索引保持未重建。
+21:14 只读回读模型配置为版本 21，Agent 已应用：目录/聊天/研究均为 chatflow / gpt-6.1-sol / Responses，当前三个用途均无备用站点，向量仍本地 BGE-M3。本轮发布没有修改模型配置；版本18和星驰备用属于此前观测。每日视频计划、主备账号与本地索引未由本轮重建。
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:a6d378d219994e64cb467b2d662d48dd22fe8fe1ea14ccac7d1a1f40b2a5d60d | 2026-12-08 13:28:13；只读合成模型测试接口 |
-| frontend | sha256:9d1ad258ad812511ea382406ca7b957700aefa464c9365cd794e8c6819b4dcbe | 2026-12-08 13:28:35；逐站测试与安全结果显示 |
+| backend | sha256:73eef19053bc97ef948b04e2d74d828cda1676841d436f7b0fbc157632848ef8 | 2026-12-08 20:54:23；聚合排序/卡片与首页接口、兼容长轮询 |
+| frontend | sha256:411e895a9850adf78569edbab9b3ce348e87c9402fc0343303ffc7409fb8f43f | 2026-12-08 20:54:40；首页单请求与卡片投影、管理同步退避 |
 | gying-source | sha256:3d799f289cabf478960ae376ba79d1ff4246b9c68265121edee78d8bad3d98f8 | 2026-12-07 23:25:38；依赖与连接复用/内存优化 |
 | 本机Agent | JAR 0ecca4de61ed89ded83274a3d0749991b6229030b1368ac963c60b14e089d07b | 2026-12-07 19:36:02；成功响应error:null兼容修复 |
 | social-publisher | sha256:355833bd5dc9546dc21ad2b4da8852988e756b512d7e7284dbc4c1af50a623ee | 2026-12-07 23:25:40；V8堆约束与HTTP连接复用 |
-| 模型/索引 | 目录/影视/聊天主站均为chatflow、gpt-6.1-sol、Responses；星驰保留为备用并显式配置原模型名，本地BGE-M3索引11,272条 | 索引SHA f74cb9c6afd7c5b029305a3c0a141a3d1348eb5116285fb7de43bcdbc9b43eb4 |
+| 模型/索引 | 目录/影视/聊天主站均为chatflow、gpt-6.1-sol、Responses，版本21已应用、无备用；本地BGE-M3索引11,272条为此前索引基线，本轮未重建 | 历史索引SHA f74cb9c6afd7c5b029305a3c0a141a3d1348eb5116285fb7de43bcdbc9b43eb4，本轮未重新逐字节核验 |
 
 | 回退对象 | 保留材料 |
 | --- | --- |
+| 12月8日 M0 前后端 | 旧镜像 a6d378d2… / 9d1ad258…保留 `:rollback-performance-m0-20261208`；`python E:/gying-tools/releases/performance-m0-20261208/delivery.py rollback` 沿用原Compose并同步Baidu host PIN，保留当前SQL/state/模型配置和索引 |
 | 12月8日网页模型测试 | 前后端旧镜像 `7befce7e…` / `a2f49e56…` 保留 `:rollback-model-test-20261208` 标签；`python E:/gying-tools/releases/model-request-test-20261208/delivery.py rollback` 同步恢复原nginx测试路由及Baidu host PIN，不恢复模型配置、SQL或索引 |
 | 12月7日性能优化四服务 | 原四镜像均保留 `:rollback-20261207` 标签（backend `65f02482…`、frontend `70d8629b…`、gying-source `f24203be…`、social-publisher `8b6dd6e7…`）；须先回退12月8日版本，再执行 `python E:/gying-tools/releases/perf-opt-20261207/deploy.py rollback`（含同步恢复宿主机 Baidu `expectedBackendImage` PIN 与重载 nginx），不改配置/state/审计 |
 | backend（历史模型路由阶段） | sha256:cd63a10afde950f13fa2322ca777c052c85e16fea5d0a5d9768ad7975714b116；需先退回 `65f02482…` 后再用 `E:/gying-tools/releases/model-route-names-20261207/client/deploy.py rollback` |
@@ -97,6 +100,7 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 | 重复影片 | 11月11日66组、11月17日新增6组已成功；7组运行态/清理/身份阻塞及排除理由保留，候选不等于已确认重复 |
 | 主机/依赖 | 11月13日入口已恢复；内存压力、Quark2262远端结果及APP_TRUSTED_PROXIES精确地址失配未解决，MinIO/backend本进程完整业务链仍有验收边界 |
 | AI | 电影身份/核心主题与联网相关性仍缺证；11月4日7轮为部署前开发观测，模型满足3/部分1/缺证2/未满足1、真人0，第一阶段未完成；下一步见[质量诊断与实验设计](ai-evaluation.md#learning-evaluation) |
+| 性能后续 | M0-B已交付；Agent候选246项verify通过但受管预检无法读取现役进程路径，未停止/升级。共享快照默认关闭，M1只读盘点与长期内存/刷新周期观测继续，具体门禁见[执行台账](performance-execution.md#8-阶段交付与下一执行单元) |
 | 安全/维护 | G01–G11、完整自然备份/重启/登录恢复、异机与离线私钥验证未闭环 |
 | QQ/发布/UI | 真实群内端到端、主动消息权限、周榜、临时删除/配额、外部发布、真机/部分真实事务、Gmail免费域拒收仍待处理 |
 
@@ -113,6 +117,7 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 | 日期 | 已验结果 | 仍有的边界 |
 | --- | --- | --- |
+| 12月8日 M0 | 后端1,583项执行通过/138环境跳过，另14项真实MySQL全部通过；前端构建/TS、2项模型页与12项首页浏览器回归通过。首页/卡片字节减少78.36%/78.11%；三轮旧新ID/总数对照、无重叠分页、完整详情、no-store/匿名401/内部公网404、旧Agent版本21同步、桌面390px无溢出、公网首页/API200和启动日志通过；Baidu PIN同步 | 三次回环样本非P95/容量；后端新首页642/11.8/8.0ms，旧并行四请求815/38/21ms，不承诺尾延迟倍数。共享快照未启用、Agent未升级；完整长稳/自然周期与模型质量另验。全仓lint有既存测试display-name错误，改动页面lint无错误 |
 | 12月8日网页模型测试 | 40项后端定向、compile/package、2项网页回归、ESLint/TS/构建及17项隔离nginx检查通过；桌面/手机真实按钮：主站Responses结构化200/4.86秒，星驰403/0.98秒，本地BGE-M3 200/1024维/7.96秒；公网首页/API200、管理Access302及启动日志通过，版本18及配置原字节保持 | 星驰仍拒绝请求，不能充当有效备用；本次真实影视查询成功约36.47秒，但主站延迟波动，简单测试不证明复杂查询稳定；状态页模型列表探测曾offline后online，无真实转存/发布 |
 | 12月7日 全栈性能优化 | 后端1,557/1,557全量单测、爬虫单测及前端构建通过；四服务+nginx启动0 ERROR、匿名401、Baidu PIN同步。5服务总内存990.2→557.4MiB（-43.7%，backend镜像1.18GB→408MB），`/api/movies/filters` 782–869→9–14ms，搜索热查询351–429→12ms（新词28–80ms），`/media/`缓存25.7→4.8ms，gzip减重62%–77% | 高负载长稳内存曲线及后续自动任务周期待自然观测 |
 | 12月7日 模型路由与error:null修复 | Agent 243项verify、Movie 25项及前端构建通过；独立备用模型名/客户端标识/error:null兼容通过，版本18同步、600存储、Vue入口算术/只读工具/简短追问200、匿名401与启动日志通过（[脱敏验收](E:/gying-tools/releases/responses-null-20261207/acceptance.json)） | 较长追问仍现上游403（31–34秒），30秒单站/20秒目录预算未改；8夹具仅小样本，非生产或真人评估；无真实转存/发布 |

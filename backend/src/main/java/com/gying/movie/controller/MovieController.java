@@ -2,6 +2,8 @@ package com.gying.movie.controller;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.gying.movie.dto.MovieDetailDTO;
+import com.gying.movie.dto.MovieCardDTO;
+import com.gying.movie.dto.MovieHomeDTO;
 import com.gying.movie.entity.MovieMetadata;
 import com.gying.movie.entity.ResourceLink;
 import com.gying.movie.service.IMovieMetadataService;
@@ -36,11 +38,16 @@ public class MovieController {
 
     @Autowired(required = false)
     private CatalogSearchIndexService catalogSearchIndexService;
+    @Autowired
+    private com.gying.movie.service.impl.MovieHomeService movieHomeService;
 
     @org.springframework.beans.factory.annotation.Value("${minio.url-prefix}")
     private String minioUrlPrefix;
 
-    private final BoundedTtlCache<String, Page<MovieMetadata>> listCache = new BoundedTtlCache<>(Duration.ofSeconds(30), 512);
+    private enum ListView { FULL, CARD }
+    private record ListKey(int page, int size, String category, String keyword, String genre,
+                           String region, String language, Integer year, String sort, ListView view) { }
+    private final BoundedTtlCache<ListKey, Page<MovieMetadata>> listCache = new BoundedTtlCache<>(Duration.ofSeconds(30), 512);
 
     private void processMovieUrl(MovieMetadata movie) {
         if (movie != null && movie.getPosterUrl() != null) {
@@ -56,6 +63,37 @@ public class MovieController {
     }
 
     @GetMapping("/list")
+    public Page<?> movieList(
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "30") int size,
+            @RequestParam(required = false) String category,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) String genre,
+            @RequestParam(required = false) String region,
+            @RequestParam(required = false) String language,
+            @RequestParam(required = false) Integer year,
+            @RequestParam(required = false) String sort,
+            @RequestParam(defaultValue = "full") String view,
+            HttpServletRequest request) {
+        if (!List.of("full", "card").contains(view)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown movie list view");
+        }
+        Page<MovieMetadata> result = movieList(page, size, category, keyword, genre, region, language, year, sort,
+                "card".equals(view) ? ListView.CARD : ListView.FULL, request);
+        return "card".equals(view) ? cards(result, false) : result;
+    }
+
+    @GetMapping("/home")
+    public MovieHomeDTO home(HttpServletRequest request) {
+        return movieHomeService.home();
+    }
+
+    private Page<MovieCardDTO> cards(Page<MovieMetadata> source, boolean includeSummary) {
+        Page<MovieCardDTO> result = new Page<>(source.getCurrent(), source.getSize(), source.getTotal());
+        result.setRecords(source.getRecords().stream().map(movie -> MovieCardDTO.from(movie, includeSummary)).toList());
+        return result;
+    }
+
     public Page<MovieMetadata> getMovieList(
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "30") int size,
@@ -67,18 +105,16 @@ public class MovieController {
             @RequestParam(required = false) Integer year,
             @RequestParam(required = false) String sort,
             HttpServletRequest request) {
+        return movieList(page, size, category, keyword, genre, region, language, year, sort, ListView.FULL, request);
+    }
+
+    private Page<MovieMetadata> movieList(int page, int size, String category, String keyword, String genre,
+                                          String region, String language, Integer year, String sort, ListView view,
+                                          HttpServletRequest request) {
         int currentPage = Math.max(page, 1);
         int pageSize = Math.min(Math.max(size, 1), 60);
-        String cacheKey = catalogSearchIndexService == null ? null : String.join("|",
-                Integer.toString(currentPage),
-                Integer.toString(pageSize),
-                category == null ? "" : category,
-                keyword == null ? "" : keyword,
-                genre == null ? "" : genre,
-                region == null ? "" : region,
-                language == null ? "" : language,
-                year == null ? "" : year.toString(),
-                sort == null ? "" : sort);
+        ListKey cacheKey = catalogSearchIndexService == null ? null : new ListKey(currentPage, pageSize,
+                category, keyword, genre, region, language, year, sort, view);
         if (cacheKey != null) {
             Page<MovieMetadata> cached = listCache.get(cacheKey);
             if (cached != null) {
@@ -92,6 +128,13 @@ public class MovieController {
         var query = movieService.lambdaQuery()
                 .eq(MovieMetadata::getStatus, "ACTIVE")
                 .eq(category != null && !category.isEmpty(), MovieMetadata::getCategory, category);
+        if (view != ListView.FULL) {
+            query.select(MovieMetadata::getId, MovieMetadata::getTitleCn, MovieMetadata::getTitleEn,
+                    MovieMetadata::getCategory, MovieMetadata::getPosterUrl, MovieMetadata::getYear,
+                    MovieMetadata::getRegions, MovieMetadata::getGenres, MovieMetadata::getPopularity,
+                    MovieMetadata::getTmdbPopularity, MovieMetadata::getDoubanScore, MovieMetadata::getImdbScore,
+                    MovieMetadata::getTmdbVoteAverage);
+        }
 
         if (keyword != null && !keyword.isEmpty()) {
             List<String> matchedIds = catalogSearchIndexService != null
@@ -131,18 +174,9 @@ public class MovieController {
                 .like(language != null && !language.isEmpty(), MovieMetadata::getLanguages, language)
                 .eq(year != null, MovieMetadata::getYear, year);
 
-        if ("featured".equalsIgnoreCase(sort) || "recent_hot".equalsIgnoreCase(sort)) {
-            // Keep recently refreshed titles ahead of the archive, then rank by
-            // site/TMDB heat and finally by the best available score.
-            query.last("ORDER BY CASE WHEN COALESCE((SELECT MAX(rl.updated_at) FROM resource_link rl "
-                    + "WHERE rl.movie_id = movie_metadata.id AND rl.status = 'ACTIVE' AND rl.deleted_at IS NULL "
-                    + "AND COALESCE(rl.link_status, 'NORMAL') <> 'INVALID'), updated_at, created_at) "
-                    + ">= DATE_SUB(NOW(), INTERVAL 30 DAY) THEN 0 ELSE 1 END, "
-                    + "COALESCE(popularity, 0) DESC, COALESCE(tmdb_popularity, 0) DESC, "
-                    + "GREATEST(COALESCE(douban_score, 0), COALESCE(imdb_score, 0), COALESCE(tmdb_vote_average, 0)) DESC, "
-                    + "COALESCE((SELECT MAX(rl.updated_at) FROM resource_link rl WHERE rl.movie_id = movie_metadata.id "
-                    + "AND rl.status = 'ACTIVE' AND rl.deleted_at IS NULL AND COALESCE(rl.link_status, 'NORMAL') <> 'INVALID'), "
-                    + "updated_at, created_at) DESC, created_at DESC");
+        boolean featured = "featured".equalsIgnoreCase(sort) || "recent_hot".equalsIgnoreCase(sort);
+        if (featured) {
+            query.last("ORDER BY " + com.gying.movie.mapper.MovieMetadataMapper.FEATURED_ORDER);
         } else if ("rating".equals(sort)) {
             query.orderByDesc(MovieMetadata::getDoubanScore)
                     .orderByDesc(MovieMetadata::getTmdbVoteAverage);
@@ -152,7 +186,7 @@ public class MovieController {
             query.orderByDesc(MovieMetadata::getCreatedAt);
         }
 
-        Page<MovieMetadata> result = query.page(pageParam);
+        Page<MovieMetadata> result = featured ? movieService.getFeaturedPage(pageParam, query.getWrapper()) : query.page(pageParam);
         result.getRecords().forEach(this::processMovieUrl);
         if (cacheKey != null) {
             listCache.put(cacheKey, result);

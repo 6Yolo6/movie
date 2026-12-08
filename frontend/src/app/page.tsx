@@ -5,19 +5,12 @@ import { Typography, Spin, Row, Col, Empty, Button, Carousel, Tag, Alert } from 
 import { DownOutlined, FilterOutlined, FireFilled, RightOutlined, StarFilled, UpOutlined } from '@ant-design/icons';
 import { useSearchParams, useRouter } from 'next/navigation';
 import MovieCard from '@/components/MovieCard';
-import { MovieMetadata } from '@/types';
+import { MovieCardData, MovieHeroData } from '@/types';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import { useTranslation } from 'react-i18next';
 
 const { Title } = Typography;
-
-const categories = [
-  { key: 'all', labelKey: 'home', value: null },
-  { key: 'mv', labelKey: 'movies', value: 'mv' },
-  { key: 'tv', labelKey: 'tvShows', value: 'tv' },
-  { key: 'ac', labelKey: 'anime', value: 'ac' },
-];
 
 const sorts = [
   { labelKey: 'latest', value: 'time' },
@@ -75,29 +68,8 @@ const compactNumber = (value: number) => {
   return String(Math.round(value * 10) / 10);
 };
 
-const RecentHotCarousel = () => {
+const RecentHotCarousel = ({ movies, loading }: { movies: MovieHeroData[]; loading: boolean }) => {
   const { t } = useTranslation();
-  const [movies, setMovies] = useState<MovieMetadata[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    api('/api/movies/list?page=1&size=8&sort=recent_hot', { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`Recent hot request failed: ${response.status}`);
-        return response.json() as Promise<PaginatedResult<MovieMetadata>>;
-      })
-      .then((data) => {
-        if (!controller.signal.aborted) setMovies(data.records || []);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setMovies([]);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
-    return () => controller.abort();
-  }, []);
 
   if (loading) {
     return <div className="mb-10 h-[300px] sm:h-[360px] animate-pulse rounded-3xl bg-gray-200 dark:bg-zinc-900" />;
@@ -198,13 +170,15 @@ const RecentHotCarousel = () => {
   );
 };
 
-const MovieGrid = ({ params, highlightKeyword }: { params: URLSearchParams; highlightKeyword?: string }) => {
+const MovieGrid = ({ params, highlightKeyword, initialPage }: {
+  params: URLSearchParams; highlightKeyword?: string; initialPage?: PaginatedResult<MovieCardData>;
+}) => {
   const { t } = useTranslation();
-  const [movies, setMovies] = useState<MovieMetadata[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [hasMore, setHasMore] = useState(true);
-  const [page, setPage] = useState(0);
-  const [total, setTotal] = useState(0);
+  const [movies, setMovies] = useState<MovieCardData[]>(initialPage?.records || []);
+  const [loading, setLoading] = useState(!initialPage);
+  const [hasMore, setHasMore] = useState(initialPage ? initialPage.current * initialPage.size < initialPage.total : true);
+  const [page, setPage] = useState(initialPage?.current || 0);
+  const [total, setTotal] = useState(initialPage?.total || 0);
   const [failed, setFailed] = useState(false);
   const activeRequest = useRef<AbortController | null>(null);
   const pageSize = 30;
@@ -222,9 +196,10 @@ const MovieGrid = ({ params, highlightKeyword }: { params: URLSearchParams; high
       const query = new URLSearchParams(paramString);
       query.set('page', String(p));
       query.set('size', String(pageSize));
+      query.set('view', 'card');
       const res = await api(`/api/movies/list?${query.toString()}`, { signal: controller.signal });
       if (!res.ok) throw new Error(`Movie list request failed: ${res.status}`);
-      const data: PaginatedResult<MovieMetadata> = await res.json();
+      const data: PaginatedResult<MovieCardData> = await res.json();
       if (controller.signal.aborted) return;
       const records = data.records || [];
       setMovies(prev => p === 1 ? records : [...prev, ...records]);
@@ -245,12 +220,12 @@ const MovieGrid = ({ params, highlightKeyword }: { params: URLSearchParams; high
   }, [paramString]);
 
   useEffect(() => {
-    void loadMovies(1);
+    if (!initialPage) void loadMovies(1);
     return () => {
       activeRequest.current?.abort();
       activeRequest.current = null;
     };
-  }, [loadMovies]);
+  }, [initialPage, loadMovies]);
 
   const retryNotice = failed ? (
     <Alert
@@ -298,6 +273,75 @@ const MovieGrid = ({ params, highlightKeyword }: { params: URLSearchParams; high
         </div>
       )}
     </div>
+  );
+};
+
+interface HomeCatalog {
+  recentHot: PaginatedResult<MovieHeroData>;
+  mv: PaginatedResult<MovieCardData>;
+  tv: PaginatedResult<MovieCardData>;
+  ac: PaginatedResult<MovieCardData>;
+}
+
+const validHomePage = (page: PaginatedResult<MovieCardData> | null, size: number) =>
+  page && Array.isArray(page.records) && page.records.length <= size && page.current === 1 && page.size === size
+  && Number.isSafeInteger(page.total) && page.total >= 0 && page.pages === Math.ceil(page.total / size)
+  && page.records.every(movie => movie && typeof movie.id === 'string');
+
+const HomeLanding = () => {
+  const { t } = useTranslation();
+  const [catalog, setCatalog] = useState<HomeCatalog | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const activeRequest = useRef<AbortController | null>(null);
+  const load = useCallback(async () => {
+    if (activeRequest.current) return;
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    setLoading(true);
+    setFailed(false);
+    try {
+      const response = await api('/api/movies/home', { signal: controller.signal });
+      if (!response.ok) throw new Error(`Home catalog request failed: ${response.status}`);
+      const result: HomeCatalog = await response.json();
+      if (!result || !validHomePage(result.recentHot, 8) || !validHomePage(result.mv, 30)
+        || !validHomePage(result.tv, 30) || !validHomePage(result.ac, 30)) throw new Error('Invalid home catalog response');
+      if (!controller.signal.aborted) setCatalog(result);
+    } catch {
+      if (!controller.signal.aborted) setFailed(true);
+    } finally {
+      if (activeRequest.current === controller) {
+        activeRequest.current = null;
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    return () => { activeRequest.current?.abort(); activeRequest.current = null; };
+  }, [load]);
+
+  return (
+    <>
+      <RecentHotCarousel movies={catalog?.recentHot.records || []} loading={loading} />
+      {failed && <Alert className="mb-6" type="error" showIcon title={t('moviesLoadFailed')}
+        action={<Button onClick={() => { void load(); }}>{t('retry')}</Button>} />}
+      <div className="flex flex-col gap-12">
+        {(['mv', 'tv', 'ac'] as const).map(category => (
+          <section key={category}>
+            <div className="flex items-center justify-between mb-6">
+              <Title level={3} className="m-0 border-l-4 border-blue-500 pl-3">
+                {t(category === 'mv' ? 'movies' : category === 'tv' ? 'tvShows' : 'anime')}
+              </Title>
+              <Link href={`/?category=${category}`} className="text-gray-400 hover:text-blue-400 text-sm">{t('viewAll')} &gt;</Link>
+            </div>
+            {catalog ? <MovieGrid params={new URLSearchParams({ category, sort: 'featured' })} initialPage={catalog[category]} />
+              : loading ? <div className="flex justify-center p-20"><Spin size="large" /></div> : null}
+          </section>
+        ))}
+      </div>
+    </>
   );
 };
 
@@ -373,8 +417,6 @@ const HomePageContent = () => {
 
   return (
     <div className="container mx-auto px-3 sm:px-4 py-4 sm:py-8">
-      {isLandingPage && <RecentHotCarousel />}
-
       {keyword && (
         <div className="mb-6 text-center">
           <Title level={3}>{t('searchTitle')}: &quot;{keyword}&quot;</Title>
@@ -457,17 +499,7 @@ const HomePageContent = () => {
       )}
 
       {isLandingPage ? (
-        <div className="flex flex-col gap-12">
-          {categories.slice(1).map(cat => (
-            <section key={cat.key}>
-              <div className="flex items-center justify-between mb-6">
-                <Title level={3} className="m-0 border-l-4 border-blue-500 pl-3">{t(cat.labelKey)}</Title>
-                <Link href={`/?category=${cat.value}`} className="text-gray-400 hover:text-blue-400 text-sm">{t('viewAll')} &gt;</Link>
-              </div>
-              <MovieGrid params={new URLSearchParams({ category: cat.value || '', sort: 'featured' })} />
-            </section>
-          ))}
-        </div>
+        <HomeLanding />
       ) : (
         <div className="min-h-[60vh]">
           {/* A query owns its own page cursor, data and pending requests. */}

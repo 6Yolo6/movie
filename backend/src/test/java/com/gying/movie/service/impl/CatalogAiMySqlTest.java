@@ -29,14 +29,14 @@ class CatalogAiMySqlTest {
         assertEquals("gying-query-fixture",jdbc.queryForObject("SELECT @@hostname",String.class));
         assertEquals(List.of("fixture_marker"),jdbc.queryForList("SHOW TABLES",String.class));
         assertEquals(id,jdbc.queryForObject("SELECT run_id FROM fixture_marker",String.class));
-        jdbc.execute("CREATE TABLE movie_metadata(id VARCHAR(64) PRIMARY KEY,title_cn VARCHAR(255),title_en VARCHAR(255),aliases JSON,series_name VARCHAR(255),year INT,season INT,category VARCHAR(8),tmdb_type VARCHAR(20),poster_url VARCHAR(255),genres JSON,directors JSON,actors JSON,summary TEXT,regions JSON,languages JSON,runtime VARCHAR(100),douban_score DOUBLE,imdb_score DOUBLE,tmdb_vote_average DOUBLE,tmdb_popularity DOUBLE,popularity INT,status VARCHAR(20),deleted_at DATETIME) CHARACTER SET utf8mb4");
-        jdbc.execute("CREATE TABLE resource_link(id BIGINT PRIMARY KEY,movie_id VARCHAR(64),status VARCHAR(20),audit_status INT,deleted_at DATETIME,link_status VARCHAR(20))");
+        jdbc.execute("CREATE TABLE movie_metadata(id VARCHAR(64) PRIMARY KEY,title_cn VARCHAR(255),title_en VARCHAR(255),aliases JSON,series_name VARCHAR(255),year INT,season INT,category VARCHAR(8),tmdb_type VARCHAR(20),poster_url VARCHAR(255),genres JSON,directors JSON,actors JSON,summary TEXT,regions JSON,languages JSON,runtime VARCHAR(100),douban_score DOUBLE,imdb_score DOUBLE,tmdb_vote_average DOUBLE,tmdb_popularity DOUBLE,popularity INT,status VARCHAR(20),deleted_at DATETIME,created_at DATETIME DEFAULT CURRENT_TIMESTAMP,updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) CHARACTER SET utf8mb4");
+        jdbc.execute("CREATE TABLE resource_link(id BIGINT PRIMARY KEY,movie_id VARCHAR(64),status VARCHAR(20),audit_status INT,deleted_at DATETIME,link_status VARCHAR(20),updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)");
         jdbc.execute("CREATE TABLE user_favorite(user_id BIGINT,movie_id VARCHAR(64),created_at DATETIME DEFAULT CURRENT_TIMESTAMP)");
         jdbc.execute("CREATE TABLE resource_operation_log(id BIGINT AUTO_INCREMENT PRIMARY KEY,user_id BIGINT,movie_id VARCHAR(64),operation_type VARCHAR(20),status VARCHAR(20) DEFAULT 'SUCCESS',created_at DATETIME DEFAULT CURRENT_TIMESTAMP)");
         for(int n=1;n<=45;n++)jdbc.update("INSERT INTO movie_metadata(id,title_cn,title_en,year,category,genres,directors,actors,douban_score,tmdb_popularity,status) VALUES(?,?,?,2020,'mv','[\"科幻\"]','[]','[]',8,20,'ACTIVE')","spider_"+n,"蜘蛛侠"+n,"Spider-Man "+n);
         jdbc.update("INSERT INTO movie_metadata(id,title_cn,category,genres,douban_score,status) VALUES('romance','爱情片','mv','[\"爱情\"]',9,'ACTIVE'),('gone','蜘蛛侠删除','mv','[]',9,'ACTIVE'),('inactive','蜘蛛侠停用','mv','[]',9,'INACTIVE'),('alias','小蜘蛛','tv','[\"科幻\"]',8,'ACTIVE'),('wild','片名%_','mv','[]',8,'ACTIVE')");
         jdbc.update("UPDATE movie_metadata SET deleted_at=NOW() WHERE id='gone'");jdbc.update("UPDATE movie_metadata SET aliases='[\"蜘蛛侠\"]' WHERE id='alias'");
-        jdbc.update("INSERT INTO resource_link VALUES(1,'spider_1','ACTIVE',1,NULL,'NORMAL'),(2,'spider_1','ACTIVE',0,NULL,'NORMAL'),(3,'spider_1','ACTIVE',1,NULL,'INVALID')");
+        jdbc.update("INSERT INTO resource_link(id,movie_id,status,audit_status,deleted_at,link_status) VALUES(1,'spider_1','ACTIVE',1,NULL,'NORMAL'),(2,'spider_1','ACTIVE',0,NULL,'NORMAL'),(3,'spider_1','ACTIVE',1,NULL,'INVALID')");
         jdbc.update("INSERT INTO user_favorite(user_id,movie_id) VALUES(1,'spider_1'),(2,'romance')");
         jdbc.update("UPDATE movie_metadata SET summary='宇航员穿越时空寻找人类新的家园',runtime='118分钟',regions='[\"美国\"]',languages='[\"英语\"]' WHERE id='spider_1'");
         jdbc.update("UPDATE movie_metadata SET summary='时间循环中的机器人',runtime='100分钟',year=2024 WHERE id='spider_2'");
@@ -155,5 +155,87 @@ class CatalogAiMySqlTest {
         var body=mapper.createObjectNode();body.putObject("plan").put("intent","search").put("category","mv").put("yearFrom",2026).put("limit",20);
         var found=new HashSet<String>();research.query(body,mapper.createObjectNode()).path("movies").forEach(d->found.add(d.path("id").asText()));
         assertTrue(found.contains("identity_movie"));assertTrue(found.contains("identity_unknown"));assertFalse(found.contains("identity_conflict"));
+    }
+
+    @Test void sharedSnapshotPreservesRealSqlDocumentsAndNaturalRetrieval() {
+        var shared = new CatalogSnapshotService(jdbc, mapper);
+        var research = new CatalogResearchService(jdbc, mapper);
+        var ai = new CatalogAiService(jdbc, mapper);
+        var search = new CatalogSearchIndexService(jdbc, mapper);
+        for (Object service : List.of(research, ai, search)) org.springframework.test.util.ReflectionTestUtils.setField(service, "sharedCatalog", shared);
+        var legacy = new CatalogResearchService(jdbc, mapper).documents(1, 100).path("documents");
+        assertEquals(legacy, research.documents(1, 100).path("documents"));
+        var oldNatural = new CatalogAiService(jdbc, mapper).naturalSearch("找关于时间循环的科幻电影", 1, 20);
+        var newNatural = ai.naturalSearch("找关于时间循环的科幻电影", 1, 20);
+        assertEquals(oldNatural.path("evidence").get(0).path("movies"), newNatural.path("evidence").get(0).path("movies"));
+        assertEquals(new CatalogSearchIndexService(jdbc, mapper).findMatchingIds("蜘蛛侠"), search.findMatchingIds("蜘蛛侠"));
+        assertEquals(new CatalogSearchIndexService(jdbc, mapper).filterOptions("mv"), search.filterOptions("mv"));
+    }
+
+    @Test void featuredAndHomeSqlPreserveLegacyRanksCountsAndNullableResourceRules() {
+        List<Map<String,Object>> dates = jdbc.queryForList("SELECT id,created_at,updated_at FROM movie_metadata ORDER BY id");
+        int sequence = 0;
+        for (var row : dates) jdbc.update("UPDATE movie_metadata SET created_at=DATE_ADD('2020-01-01',INTERVAL ? SECOND) WHERE id=?", ++sequence, row.get("id"));
+        try {
+            jdbc.update("INSERT INTO movie_metadata(id,title_cn,category,genres,popularity,status,updated_at,created_at) VALUES"
+                    + "('feature_fixture_old','旧高热','mv','[]',1000,'ACTIVE','2020-01-01','2020-01-01'),"
+                    + "('feature_fixture_pending','待审核更新','mv','[]',2,'ACTIVE','2020-01-01','2020-01-02'),"
+                    + "('feature_fixture_null','未知更新','mv','[]',3,'ACTIVE','2020-01-01','2020-01-03'),"
+                    + "('feature_fixture_deleted','已删资源','mv','[]',4,'ACTIVE','2020-01-01','2020-01-04')");
+            jdbc.update("INSERT INTO resource_link(id,movie_id,status,audit_status,link_status,deleted_at) VALUES"
+                    + "(99001,'feature_fixture_old','ACTIVE',1,'INVALID',NULL),"
+                    + "(99002,'feature_fixture_pending','ACTIVE',0,'NORMAL',NULL),"
+                    + "(99003,'feature_fixture_null','ACTIVE',1,NULL,NULL),"
+                    + "(99004,'feature_fixture_deleted','ACTIVE',1,'NORMAL',NOW())");
+            jdbc.update("INSERT INTO movie_metadata(id,title_cn,category,popularity,status,updated_at,created_at) VALUES"
+                    + "('feature_tie_a','并列排序甲','mv',2000000000,'ACTIVE',DATE_SUB(NOW(),INTERVAL 1 DAY),DATE_SUB(NOW(),INTERVAL 2 DAY)),"
+                    + "('feature_tie_b','并列排序乙','mv',2000000000,'ACTIVE',DATE_SUB(NOW(),INTERVAL 1 DAY),DATE_SUB(NOW(),INTERVAL 2 DAY))");
+            var configuration = new com.baomidou.mybatisplus.core.MybatisConfiguration();
+            com.baomidou.mybatisplus.core.toolkit.GlobalConfigUtils.getGlobalConfig(configuration)
+                    .setIdentifierGenerator(new com.baomidou.mybatisplus.core.incrementer.DefaultIdentifierGenerator(1L, 1L));
+            configuration.setEnvironment(new org.apache.ibatis.mapping.Environment("fixture", new org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory(), jdbc.getDataSource()));
+            configuration.setMapUnderscoreToCamelCase(true);
+            var pagination = new com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor();
+            pagination.addInnerInterceptor(new com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor(com.baomidou.mybatisplus.annotation.DbType.MYSQL));
+            configuration.addInterceptor(pagination);
+            configuration.addMapper(com.gying.movie.mapper.MovieMetadataMapper.class);
+            var factory = new com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder().build(configuration);
+            try (var session = factory.openSession()) {
+                var movies = session.getMapper(com.gying.movie.mapper.MovieMetadataMapper.class);
+                var query = com.baomidou.mybatisplus.core.toolkit.Wrappers.lambdaQuery(com.gying.movie.entity.MovieMetadata.class)
+                        .eq(com.gying.movie.entity.MovieMetadata::getStatus, "ACTIVE").like(com.gying.movie.entity.MovieMetadata::getId, "feature_fixture_")
+                        .last("ORDER BY " + com.gying.movie.mapper.MovieMetadataMapper.FEATURED_ORDER);
+                var first = movies.selectFeaturedPage(new com.baomidou.mybatisplus.extension.plugins.pagination.Page<>(1, 2), query);
+                var second = movies.selectFeaturedPage(new com.baomidou.mybatisplus.extension.plugins.pagination.Page<>(2, 2), query);
+                List<String> actual = new ArrayList<>(); first.getRecords().forEach(movie -> actual.add(movie.getId())); second.getRecords().forEach(movie -> actual.add(movie.getId()));
+                assertEquals(legacyRanks("AND id LIKE 'feature_fixture_%'", 4), actual);
+                assertEquals(4, first.getTotal());
+                var home = new MovieHomeService(movies, mapper, "/media/").home();
+                assertEquals(legacyRanks("AND category='mv'", 30), home.mv().getRecords().stream().map(card -> card.id()).toList());
+                assertEquals(legacyRanks("AND category='tv'", 30), home.tv().getRecords().stream().map(card -> card.id()).toList());
+                assertEquals(legacyRanks("AND category='ac'", 30), home.ac().getRecords().stream().map(card -> card.id()).toList());
+                assertEquals(legacyRanks("", 8), home.recentHot().getRecords().stream().map(card -> card.id()).toList());
+                assertEquals(jdbc.queryForObject("SELECT COUNT(*) FROM movie_metadata WHERE status='ACTIVE' AND category='mv'", Long.class), home.mv().getTotal());
+                assertEquals(List.of("feature_tie_a", "feature_tie_b"), home.recentHot().getRecords().stream()
+                        .map(card -> card.id()).filter(id -> id.startsWith("feature_tie_")).toList());
+                for (var card : home.recentHot().getRecords()) assertEquals(jdbc.queryForObject("SELECT summary FROM movie_metadata WHERE id=?", String.class, card.id()), card.summary());
+                for (var card : home.mv().getRecords()) assertNull(card.summary());
+            }
+        } finally {
+            jdbc.update("DELETE FROM resource_link WHERE id IN (99001,99002,99003,99004)");
+            jdbc.update("DELETE FROM movie_metadata WHERE id LIKE 'feature_fixture_%'");
+            jdbc.update("DELETE FROM movie_metadata WHERE id IN ('feature_tie_a','feature_tie_b')");
+            for (var row : dates) jdbc.update("UPDATE movie_metadata SET created_at=?,updated_at=? WHERE id=?", row.get("created_at"), row.get("updated_at"), row.get("id"));
+        }
+    }
+
+    private List<String> legacyRanks(String predicate, int limit) {
+        String latest = "COALESCE((SELECT MAX(rl.updated_at) FROM resource_link rl WHERE rl.movie_id=movie_metadata.id "
+                + "AND rl.status='ACTIVE' AND rl.deleted_at IS NULL AND COALESCE(rl.link_status,'NORMAL')<>'INVALID'),updated_at,created_at)";
+        return jdbc.queryForList("SELECT id FROM movie_metadata WHERE status='ACTIVE' " + predicate
+                + " ORDER BY CASE WHEN " + latest + ">=DATE_SUB(NOW(),INTERVAL 30 DAY) THEN 0 ELSE 1 END,"
+                + "COALESCE(popularity,0) DESC,COALESCE(tmdb_popularity,0) DESC,"
+                + "GREATEST(COALESCE(douban_score,0),COALESCE(imdb_score,0),COALESCE(tmdb_vote_average,0)) DESC,"
+                + latest + " DESC,created_at DESC,id ASC LIMIT ?", String.class, limit);
     }
 }

@@ -25,6 +25,8 @@ public class AiModelSettingsService implements AutoCloseable {
     private ObjectNode saved;
     private long appliedVersion;
     private Instant appliedAt;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.context.ApplicationEventPublisher events;
 
     public AiModelSettingsService(ObjectMapper mapper, ResourceHubProperties properties,
             @Value("${APP_AI_STATE_FILE:}") String filename, @Value("${APP_AI_STATE_KEY_FILE:}") String keyFile) {
@@ -193,6 +195,7 @@ public class AiModelSettingsService implements AutoCloseable {
         updated.put("version", saved.path("version").asLong() + 1);
         vault.write(updated);
         saved = updated;
+        if (events != null) events.publishEvent(new AiBridgeWorkAvailable());
         return view();
     }
 
@@ -260,6 +263,14 @@ public class AiModelSettingsService implements AutoCloseable {
             if ("embedding".equals(role) && "OPENAI".equals(provider)
                     && !profile.path("revision").asText().matches("[A-Za-z0-9_.:/-]{1,160}")) throw invalid();
         } catch (IllegalArgumentException invalid) { throw invalid(); }
+    }
+
+    public synchronized ObjectNode synchronizeIfChanged(JsonNode acknowledgement) {
+        long version = saved.path("version").asLong();
+        if (acknowledgement.path("appliedVersion").asLong(-1) != version) return bridge(acknowledgement);
+        appliedVersion = version;
+        appliedAt = Instant.now();
+        return mapper.createObjectNode().put("version", version);
     }
 
     public synchronized ObjectNode bridge(JsonNode acknowledgement) {

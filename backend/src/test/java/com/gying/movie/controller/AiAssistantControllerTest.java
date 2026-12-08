@@ -10,6 +10,16 @@ import org.springframework.web.server.ResponseStatusException;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 class AiAssistantControllerTest {
+ @Test void longPollingRequiresTheDedicatedBridgeCredential() {
+  var service=mock(AiAssistantService.class);var auth=mock(AuthHelper.class);
+  var controller=new AiAssistantController(auth,new AiBridgeAuth("fixture-only-dedicated-ai-credential-0001"),mock(RedisRateLimiter.class),service,mock(com.gying.movie.service.impl.CatalogAiService.class));
+  var polling=mock(com.gying.movie.service.impl.AiBridgePollingService.class);
+  org.springframework.test.util.ReflectionTestUtils.setField(controller,"polling",polling);
+  var body=new ObjectMapper().createObjectNode().put("appliedVersion",18);
+  assertEquals(401,assertThrows(ResponseStatusException.class,()->controller.poll(body,"wrong")).getStatusCode().value());
+  verifyNoInteractions(polling,service);
+  controller.poll(body,"fixture-only-dedicated-ai-credential-0001");verify(polling).poll(body);
+ }
  @Test void renewalProtocolAndCancelRequireTheirRespectiveIdentities() {
   var mapper=new ObjectMapper();var service=mock(AiAssistantService.class);var auth=mock(AuthHelper.class);
   var internal=new AiBridgeAuth("fixture-only-dedicated-ai-credential-0001");

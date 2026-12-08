@@ -1,11 +1,11 @@
 # API 安全清单
 
-2026-11-10 按 `codex/cloud-drive-workflows` 当前工作树完整提取；Git 基线为 `6d6ef1269b54b4eeaf8f3fd0a90b615ea63c2839`，实际源码以 JSON 中逐 Controller 的 SHA-256 为准。基线提交尚未包含本轮百度 UNKNOWN 恢复与人工去重合并修改，清单不代表生产已部署。静态映射不是动态鉴权或渗透验收。完整方法名、HTTP 方法、路径、控制器、1 基行号、源码 hash 与直接 guard 调用保存在 [JSON 清单](api-inventory.json)。
+2026-12-08 按 `codex/new` 当前工作树重新提取；Git基线为 `ac2f03306d9828a91d3ca05b4abe842d3f10bf07`，实际源码以JSON中逐Controller的SHA-256为准。本清单覆盖M0新增home/poll映射，不代表所有历史接口已重新做动态鉴权或渗透验收。完整方法名、HTTP方法、路径、控制器、行号、源码hash与直接guard调用保存在 [JSON清单](api-inventory.json)。
 
 | 项目 | 数量 |
 | --- | ---: |
-| Controller | 27 |
-| 方法级映射注解 / 展开路由 | 191 / 191 |
+| Controller | 32 |
+| 方法级映射注解 / 展开路由 | 205 / 205 |
 
 ## 使用边界
 
@@ -27,7 +27,9 @@
 | AdminCommentController | 2 | [源文件](../../backend/src/main/java/com/gying/movie/controller/AdminCommentController.java) |
 | AdminMovieController | 6 | [源文件](../../backend/src/main/java/com/gying/movie/controller/AdminMovieController.java) |
 | AdminResourceReportController | 2 | [源文件](../../backend/src/main/java/com/gying/movie/controller/AdminResourceReportController.java) |
-| AiAssistantController | 8 | [源文件](../../backend/src/main/java/com/gying/movie/controller/AiAssistantController.java) |
+| AiAssistantController | 9 | [源文件](../../backend/src/main/java/com/gying/movie/controller/AiAssistantController.java) |
+| AiModelSettingsController | 3 | [源文件](../../backend/src/main/java/com/gying/movie/controller/AiModelSettingsController.java) |
+| AiModelTestController | 1 | [源文件](../../backend/src/main/java/com/gying/movie/controller/AiModelTestController.java) |
 | AuthController | 12 | [源文件](../../backend/src/main/java/com/gying/movie/controller/AuthController.java) |
 | BaiduBackfillController | 4 | [源文件](../../backend/src/main/java/com/gying/movie/controller/BaiduBackfillController.java) |
 | BaiduLoginController | 4 | [源文件](../../backend/src/main/java/com/gying/movie/controller/BaiduLoginController.java) |
@@ -35,11 +37,13 @@
 | CatalogAiController | 4 | [源文件](../../backend/src/main/java/com/gying/movie/controller/CatalogAiController.java) |
 | CatalogResearchController | 2 | [源文件](../../backend/src/main/java/com/gying/movie/controller/CatalogResearchController.java) |
 | CommentController | 4 | [源文件](../../backend/src/main/java/com/gying/movie/controller/CommentController.java) |
+| DriveBackupAccountController | 4 | [源文件](../../backend/src/main/java/com/gying/movie/controller/DriveBackupAccountController.java) |
 | FavoriteController | 6 | [源文件](../../backend/src/main/java/com/gying/movie/controller/FavoriteController.java) |
 | GyingSourceAdminController | 22 | [源文件](../../backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java) |
+| GyingVideoScheduleInternalController | 2 | [源文件](../../backend/src/main/java/com/gying/movie/controller/GyingVideoScheduleInternalController.java) |
 | InvitationController | 3 | [源文件](../../backend/src/main/java/com/gying/movie/controller/InvitationController.java) |
 | MonitoringController | 5 | [源文件](../../backend/src/main/java/com/gying/movie/controller/MonitoringController.java) |
-| MovieController | 5 | [源文件](../../backend/src/main/java/com/gying/movie/controller/MovieController.java) |
+| MovieController | 6 | [源文件](../../backend/src/main/java/com/gying/movie/controller/MovieController.java) |
 | MovieRecommendationController | 1 | [源文件](../../backend/src/main/java/com/gying/movie/controller/MovieRecommendationController.java) |
 | NotificationController | 4 | [源文件](../../backend/src/main/java/com/gying/movie/controller/NotificationController.java) |
 | QqAutomationAdminController | 6 | [源文件](../../backend/src/main/java/com/gying/movie/controller/QqAutomationAdminController.java) |
@@ -49,5 +53,6 @@
 | ResourceLinkController | 20 | [源文件](../../backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java) |
 | SocialPublishingAdminController | 14 | [源文件](../../backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java) |
 | SysConfigController | 3 | [源文件](../../backend/src/main/java/com/gying/movie/controller/SysConfigController.java) |
+| TvmazeMetadataAdminController | 2 | [源文件](../../backend/src/main/java/com/gying/movie/controller/TvmazeMetadataAdminController.java) |
 | UserManagementController | 7 | [源文件](../../backend/src/main/java/com/gying/movie/controller/UserManagementController.java) |
 | WebResourceSearchController | 2 | [源文件](../../backend/src/main/java/com/gying/movie/controller/WebResourceSearchController.java) |

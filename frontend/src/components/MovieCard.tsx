@@ -1,10 +1,10 @@
 import React from 'react';
 import { PlayCircleOutlined, FireFilled } from '@ant-design/icons';
 import Link from 'next/link';
-import { MovieMetadata } from '@/types';
+import { MovieCardData } from '@/types';
 
 interface MovieCardProps {
-    movie: MovieMetadata;
+    movie: MovieCardData;
     highlightKeyword?: string;
     offsetPopularityBadge?: boolean;
     priority?: boolean;

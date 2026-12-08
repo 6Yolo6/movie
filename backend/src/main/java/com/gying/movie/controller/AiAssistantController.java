@@ -14,6 +14,8 @@ public class AiAssistantController {
     private final AuthHelper auth; private final AiBridgeAuth internal;
     private final RedisRateLimiter limits; private final AiAssistantService assistant;
     private final com.gying.movie.service.impl.CatalogAiService catalog;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.gying.movie.service.impl.AiBridgePollingService polling;
     public AiAssistantController(AuthHelper auth, AiBridgeAuth internal, RedisRateLimiter limits, AiAssistantService assistant, com.gying.movie.service.impl.CatalogAiService catalog) {
         this.auth=auth; this.internal=internal; this.limits=limits; this.assistant=assistant; this.catalog=catalog;
     }
@@ -54,6 +56,12 @@ public class AiAssistantController {
         internal.require(token); return assistant.claim(body!=null && body.path("leaseProtocol").asInt()==1);
     }
     public Map<String,Object> claim(String token) { return claim(null,token); }
+    @PostMapping("/api/internal/ai/poll")
+    public org.springframework.web.context.request.async.DeferredResult<Map<String, Object>> poll(
+            @RequestBody JsonNode body, @RequestHeader(value="X-AI-Bridge-Token", required=false) String token) {
+        internal.require(token);
+        return polling.poll(body);
+    }
     @PostMapping("/api/internal/ai/jobs/{id}")
     public Map<String, Object> complete(@PathVariable String id, @RequestBody JsonNode body, @RequestHeader(value="X-AI-Bridge-Token", required=false) String token) {
         internal.require(token);

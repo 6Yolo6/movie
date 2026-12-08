@@ -17,16 +17,25 @@ public class CatalogAiService {
     private static final TypeReference<List<String>> STRING_LIST_TYPE = new TypeReference<>() {};
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private CatalogSnapshotService sharedCatalog;
     private static final class Snapshot {
         private final List<Film> films;
-        private final FeatureIndex features;
+        private volatile FeatureIndex features;
+        private final CatalogSnapshotService.Snapshot shared;
         private volatile CatalogTextIndex text;
         private final long generation;
         private final String watermark;
-        private Snapshot(List<Film> films, String watermark) {this.films=films;this.features=new FeatureIndex(films);this.generation=System.currentTimeMillis();this.watermark=watermark;}
+        private Snapshot(List<Film> films, String watermark) {this.films=films;this.shared=null;this.generation=System.currentTimeMillis();this.watermark=watermark;}
+        private Snapshot(CatalogSnapshotService.Snapshot shared) {this.shared=shared;this.films=shared.films();this.generation=shared.generation();this.watermark=null;}
         private List<Film> films() {return films;}
-        private FeatureIndex features() {return features;}
+        private synchronized FeatureIndex features() {
+            if(shared!=null)return shared.features();
+            if(features==null)features=new FeatureIndex(films);
+            return features;
+        }
         private synchronized CatalogTextIndex text() {
+            if(shared!=null)return shared.text();
             if(text==null)text=new CatalogTextIndex(films);
             return text;
         }
@@ -138,6 +147,11 @@ public class CatalogAiService {
     }
     private List<Film> catalog() { return snapshot().films(); }
     private synchronized Snapshot snapshot() {
+        if(sharedCatalog!=null) {
+            CatalogSnapshotService.Snapshot source=sharedCatalog.current();
+            if(cached==null||cached.shared!=source)cached=new Snapshot(source);
+            return cached;
+        }
         if(System.currentTimeMillis()-refreshed<60000&&cached!=null)return cached;
         String watermark = catalogWatermark();
         if (cached != null && watermark != null && watermark.equals(cached.watermark)) {

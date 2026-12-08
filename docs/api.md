@@ -9,6 +9,8 @@
 | 接口 | 契约 |
 | --- | --- |
 | `GET /api/movies/list`、`/filters?category=`、`/series?name=`、`/{id}` | 公开分页、动态筛选、系列及详情；详情仅展示可见资源 |
+| `GET /api/movies/list?view=full\|card` | 默认 full 保持完整列表契约；card 仅返回卡片字段，不含简介/演员；未知 view 返回 400。featured/recent_hot 保留原业务排序，并在全部排序键并列时按数据库 ID 升序稳定分页 |
+| `GET /api/movies/home` | 公开返回 recentHot/mv/tv/ac 四个独立分页对象：轮播 8 条，三类各 30 条及完整总数；仅轮播保留完整简介。首页一次请求，筛选/加载更多继续走 card 列表；仍为 no-store |
 | `GET /api/movies/hot-searches` | 默认 days=7、limit=10；范围 1–30/1–20；返回 `[{keyword,count}]`，Redis 空/故障回退 SQL，与影片搜索共用限流 |
 | `GET /api/movies/{id}/recommendations` | 默认 8、范围 1–12；排除自身/停用/软删除；无候选空数组，非法 ID 400、不存在 404 |
 | `POST /api/favorites/toggle?movieId=`、`GET /api/favorites/hot?period=` | 收藏切换；热门 period=day/week/month/all；其他读接口见路由清单 |
@@ -182,3 +184,5 @@ ADMIN、no-store；直接 JSON。overview 今日/14 天、date/timeZone；请求
 query 可选 `requestKey` 为本人直接结果/模型队列提供保留窗口内幂等，8–64 位字母数字下划线连字符；同键换内容 409。`previousJobId` 只引用本人尚未过期的成功任务，由服务端建立候选和计划上下文，失效/跨用户 404。仅明确片名与简单泛推荐直接返回，复杂条件/联网/追问进入结构化研究。内部固定 `/api/internal/ai/catalog/query` 受桥接认证；网站任务另核 job/lease，受控本机直连可空任务上下文。接口及模型均不能执行任意 SQL/URL。
 
 生产已启用加密队列/回执、续期租约和有界 attempt；不配置状态文件的环境仍只有内存状态。取消、幂等/恢复及保留期限见[执行可靠性](ai-architecture.md#7-租约回执与恢复)，分流与研究见[AI架构](ai-architecture.md)。
+
+内部 `POST /api/internal/ai/poll` 只接受 `{appliedVersion:非负整数}` 与既有桥接令牌，最多一个等待请求、最长 12 秒；任务/配置变化提前唤醒。配置变化先返回配置，确认版本后才领取任务；超时刷新在线确认，旧 claim/model-settings 保留兼容。公网 nginx 拒绝该路由。新 Agent 候选采用此协议，现役 Agent 仍使用旧接口，不能据后端上线计算空闲请求降幅。
