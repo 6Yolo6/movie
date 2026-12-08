@@ -185,4 +185,4 @@ query 可选 `requestKey` 为本人直接结果/模型队列提供保留窗口�
 
 生产已启用加密队列/回执、续期租约和有界 attempt；不配置状态文件的环境仍只有内存状态。取消、幂等/恢复及保留期限见[执行可靠性](ai-architecture.md#7-租约回执与恢复)，分流与研究见[AI架构](ai-architecture.md)。
 
-内部 `POST /api/internal/ai/poll` 只接受 `{appliedVersion:非负整数}` 与既有桥接令牌，最多一个等待请求、最长 12 秒；任务/配置变化提前唤醒。配置变化先返回配置，确认版本后才领取任务；超时刷新在线确认，旧 claim/model-settings 保留兼容。公网 nginx 拒绝该路由。新 Agent 候选采用此协议，现役 Agent 仍使用旧接口，不能据后端上线计算空闲请求降幅。
+内部 `POST /api/internal/ai/poll` 只接受 `{appliedVersion:非负整数}` 与既有桥接令牌，最多一个等待请求、最长12秒；任务/配置变化提前唤醒。配置变化先返回配置，确认版本后才领取任务；超时刷新在线确认，旧claim/model-settings保留兼容。公网nginx拒绝该路由。现役Agent已使用此协议及Keep-Alive，空闲不再单独heartbeat/settings；任务期间仍独立续租。

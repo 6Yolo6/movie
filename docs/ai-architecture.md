@@ -121,7 +121,7 @@ flowchart TD
 
 ## 7. 租约、回执与恢复
 
-后端另提供有界长轮询 `/api/internal/ai/poll`，合并无任务等待与模型配置同步，专用令牌和公网拒绝保持。配置变化时先同步再领取，45 秒租约/独立续期/加密回执语义不变；截至12月8日 M0 交付，现役 Agent 尚未切换新协议，仍按下图的 claim 路径运行。
+后端提供有界长轮询 `/api/internal/ai/poll`，合并无任务等待与模型配置同步，专用令牌和公网拒绝保持。配置变化时先同步再领取，45秒租约/独立续期/加密回执语义不变；12月8日M0已切换Agent，空闲约13秒确认一次。下图claim表示领取语义，旧端点仍为兼容回退保留。
 
 ```mermaid
 sequenceDiagram
@@ -131,7 +131,7 @@ sequenceDiagram
     participant M as 模型与资料
     U->>G: 提交问题/requestKey/previousJobId
     G-->>U: 202 PENDING/jobId
-    B->>G: claim(leaseProtocol=1)
+    B->>G: poll(appliedVersion)，等待任务并领取
     G-->>B: RUNNING/attempt/lease/deadline
     B->>B: 保存领取检查点
     B->>M: 结构化查询
