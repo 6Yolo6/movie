@@ -2,6 +2,6 @@
 """Offline catalog SQL regression. Reuses the existing isolated MySQL fixture runner."""
 from query_boundaries_mysql import main, REQUIRED_TESTS
 REQUIRED_TESTS.clear()
-REQUIRED_TESTS.update(CatalogAiMySqlTest=14)
+REQUIRED_TESTS.update(CatalogAiMySqlTest=17)
 if __name__ == '__main__':
     raise SystemExit(main())

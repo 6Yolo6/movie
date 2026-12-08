@@ -19,7 +19,7 @@ public class CatalogAiService {
     private final ObjectMapper mapper;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private CatalogSnapshotService sharedCatalog;
-    private static final class Snapshot {
+    static final class Snapshot {
         private final List<Film> films;
         private volatile FeatureIndex features;
         private final CatalogSnapshotService.Snapshot shared;
@@ -27,7 +27,7 @@ public class CatalogAiService {
         private final long generation;
         private final String watermark;
         private Snapshot(List<Film> films, String watermark) {this.films=films;this.shared=null;this.generation=System.currentTimeMillis();this.watermark=watermark;}
-        private Snapshot(CatalogSnapshotService.Snapshot shared) {this.shared=shared;this.films=shared.films();this.generation=shared.generation();this.watermark=null;}
+        Snapshot(CatalogSnapshotService.Snapshot shared) {this.shared=shared;this.films=shared.films();this.generation=shared.generation();this.watermark=null;}
         private List<Film> films() {return films;}
         private synchronized FeatureIndex features() {
             if(shared!=null)return shared.features();
@@ -148,9 +148,7 @@ public class CatalogAiService {
     private List<Film> catalog() { return snapshot().films(); }
     private synchronized Snapshot snapshot() {
         if(sharedCatalog!=null) {
-            CatalogSnapshotService.Snapshot source=sharedCatalog.current();
-            if(cached==null||cached.shared!=source)cached=new Snapshot(source);
-            return cached;
+            return sharedCatalog.current().aiView();
         }
         if(System.currentTimeMillis()-refreshed<60000&&cached!=null)return cached;
         String watermark = catalogWatermark();

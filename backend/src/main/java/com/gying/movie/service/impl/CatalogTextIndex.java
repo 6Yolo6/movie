@@ -74,6 +74,27 @@ public final class CatalogTextIndex {
         postings=Collections.unmodifiableMap(compact);
         averageLength=films.isEmpty()?1:Math.max(1,total/films.size());
     }
+    private CatalogTextIndex(CatalogTextIndex source,List<Film> catalog) {
+        films=List.copyOf(catalog);postings=source.postings;lengths=source.lengths;averageLength=source.averageLength;
+    }
+    public CatalogTextIndex forCatalogView(List<Film> catalog) {
+        if(films.equals(catalog))return this;
+        if(films.size()!=catalog.size())return new CatalogTextIndex(catalog);
+        for(int index=0;index<films.size();index++) {
+            Film original=films.get(index),view=catalog.get(index);
+            if(!Objects.equals(original.id(),view.id())
+                    ||!sameText(original.titleCn(),view.titleCn())||!sameText(original.titleEn(),view.titleEn())
+                    ||!sameText(original.aliases(),view.aliases())||!sameText(original.seriesName(),view.seriesName())
+                    ||!sameText(original.summary(),view.summary())
+                    ||!String.join(" ",original.genres()).equals(String.join(" ",view.genres()))
+                    ||!String.join(" ",original.directors()).equals(String.join(" ",view.directors()))
+                    ||!String.join(" ",original.actors()).equals(String.join(" ",view.actors())))return new CatalogTextIndex(catalog);
+        }
+        return new CatalogTextIndex(this,catalog);
+    }
+    private static boolean sameText(String original,String view) {
+        return Objects.toString(original,"").equals(Objects.toString(view,""));
+    }
     private static void add(Map<String,Double> target,String text,double weight) { tokens(text).forEach(term->target.merge(term,weight,Double::sum)); }
     public static List<String> tokens(String input) {
         String text=Normalizer.normalize(Objects.toString(input,""),Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);

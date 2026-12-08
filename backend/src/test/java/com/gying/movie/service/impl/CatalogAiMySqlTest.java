@@ -168,8 +168,112 @@ class CatalogAiMySqlTest {
         var oldNatural = new CatalogAiService(jdbc, mapper).naturalSearch("找关于时间循环的科幻电影", 1, 20);
         var newNatural = ai.naturalSearch("找关于时间循环的科幻电影", 1, 20);
         assertEquals(oldNatural.path("evidence").get(0).path("movies"), newNatural.path("evidence").get(0).path("movies"));
+        for (Long user : List.of(1L, 2L, 999L)) {
+            assertEquals(new CatalogAiService(jdbc, mapper).recommendations(user, CatalogRecommendationEngine.Constraints.none(), 12)
+                    .path("evidence").get(0).path("movies"),
+                    ai.recommendations(user, CatalogRecommendationEngine.Constraints.none(), 12).path("evidence").get(0).path("movies"));
+        }
         assertEquals(new CatalogSearchIndexService(jdbc, mapper).findMatchingIds("蜘蛛侠"), search.findMatchingIds("蜘蛛侠"));
         assertEquals(new CatalogSearchIndexService(jdbc, mapper).filterOptions("mv"), search.filterOptions("mv"));
+    }
+
+    @Test void sharedViewsPreserveMissingScoresAndMixedJsonArraySemantics() {
+        jdbc.update("INSERT INTO movie_metadata(id,title_cn,title_en,category,genres,directors,actors,regions,languages,summary,status) VALUES"
+                + "('snapshot_nullable','空评分科幻',NULL,'mv','[\"科幻\",42]','[]','[17,\"演员甲\"]','null','[\"中文\"]','太空航行中的一家人。','ACTIVE')");
+        try {
+            var shared = new CatalogSnapshotService(jdbc, mapper);
+            var research = new CatalogResearchService(jdbc, mapper);
+            var ai = new CatalogAiService(jdbc, mapper);
+            var search = new CatalogSearchIndexService(jdbc, mapper);
+            for (Object service : List.of(research, ai, search)) org.springframework.test.util.ReflectionTestUtils.setField(service, "sharedCatalog", shared);
+            var legacyResearch = new CatalogResearchService(jdbc, mapper);
+            assertEquals(legacyResearch.documents(1, 100).path("documents"), research.documents(1, 100).path("documents"));
+            var body = mapper.createObjectNode();
+            body.putObject("plan").put("intent", "search").put("semanticText", "太空").put("limit", 20);
+            var oldResearch = legacyResearch.query(body, mapper.createObjectNode());
+            var newResearch = research.query(body, mapper.createObjectNode());
+            oldResearch.remove("queriedAt"); newResearch.remove("queriedAt");
+            assertEquals(oldResearch, newResearch);
+            var sharedNatural = ai.naturalSearch("太空", 1, 20);
+            assertFalse(sharedNatural.path("evidence").get(0).path("movies").isMissingNode());
+            assertEquals(new CatalogSearchIndexService(jdbc, mapper).filterOptions("mv"), search.filterOptions("mv"));
+            assertTrue(search.filterOptions("mv").get("genres").contains("42"));
+            var source = shared.current();
+            var aiMovie = source.filmById().get("snapshot_nullable");
+            var researchMovie = source.researchFilmById().get("snapshot_nullable");
+            assertEquals(0, aiMovie.rating());
+            assertEquals(-1, researchMovie.rating());
+            assertNull(aiMovie.titleEn());
+            assertEquals("", researchMovie.titleEn());
+            assertEquals(List.of("科幻", "42"), aiMovie.genres());
+            assertEquals(List.of("科幻"), researchMovie.genres());
+        } finally {
+            jdbc.update("DELETE FROM movie_metadata WHERE id='snapshot_nullable'");
+        }
+    }
+
+    @Test void sharedRefreshSeesExternalWritesWithoutTimestampOrCountChanges() {
+        jdbc.update("INSERT INTO movie_metadata(id,title_cn,category,genres,summary,status,updated_at) VALUES"
+                + "('snapshot_refresh','刷新样本','mv','[\"科幻\"]','原始简介','ACTIVE','2000-01-01')");
+        jdbc.update("INSERT INTO resource_link(id,movie_id,status,audit_status,link_status,updated_at) VALUES"
+                + "(99010,'snapshot_refresh','ACTIVE',1,'NORMAL','2000-01-01')");
+        try {
+            var ticker = new java.util.concurrent.atomic.AtomicLong(1L);
+            var shared = new CatalogSnapshotService(jdbc, mapper, ticker::get);
+            var initial = shared.current();
+            assertEquals(1, initial.filmById().get("snapshot_refresh").resources());
+            jdbc.update("UPDATE movie_metadata SET summary='外部同秒修改',aliases='[\"旧标题别名\"]',updated_at='2000-01-01' WHERE id='snapshot_refresh'");
+            ticker.addAndGet(java.util.concurrent.TimeUnit.SECONDS.toNanos(30));
+            var changed = shared.current();
+            assertNotSame(initial, changed);
+            assertEquals("原始简介", initial.filmById().get("snapshot_refresh").summary());
+            assertEquals("外部同秒修改", changed.filmById().get("snapshot_refresh").summary());
+            assertEquals(List.of("snapshot_refresh"), shared.findMatchingIds("旧标题别名"));
+            jdbc.update("UPDATE resource_link SET audit_status=0,updated_at='2000-01-01' WHERE id=99010");
+            ticker.addAndGet(java.util.concurrent.TimeUnit.SECONDS.toNanos(30));
+            assertEquals(0, shared.current().filmById().get("snapshot_refresh").resources());
+            jdbc.update("UPDATE resource_link SET audit_status=1,link_status='INVALID',updated_at='2000-01-01' WHERE id=99010");
+            ticker.addAndGet(java.util.concurrent.TimeUnit.SECONDS.toNanos(30));
+            assertEquals(0, shared.current().filmById().get("snapshot_refresh").resources());
+            jdbc.update("UPDATE movie_metadata SET status='INACTIVE',updated_at='2000-01-01' WHERE id='snapshot_refresh'");
+            ticker.addAndGet(java.util.concurrent.TimeUnit.SECONDS.toNanos(30));
+            assertFalse(shared.current().filmById().containsKey("snapshot_refresh"));
+            jdbc.update("UPDATE movie_metadata SET status='ACTIVE',deleted_at=NOW(),updated_at='2000-01-01' WHERE id='snapshot_refresh'");
+            ticker.addAndGet(java.util.concurrent.TimeUnit.SECONDS.toNanos(30));
+            assertFalse(shared.current().filmById().containsKey("snapshot_refresh"));
+        } finally {
+            jdbc.update("DELETE FROM resource_link WHERE id=99010");
+            jdbc.update("DELETE FROM movie_metadata WHERE id='snapshot_refresh'");
+        }
+    }
+
+    @Test void sharedViewsPreserveNonArrayAndNullItemsWithoutBreakingResearch() {
+        jdbc.update("INSERT INTO movie_metadata(id,title_cn,category,genres,directors,actors,summary,status) VALUES"
+                + "('snapshot_bad_json','JSON边界样本','mv','null','{}','[\"演员乙\",null]','太空航行。','ACTIVE')");
+        try {
+            var shared = new CatalogSnapshotService(jdbc, mapper);
+            var research = new CatalogResearchService(jdbc, mapper);
+            var ai = new CatalogAiService(jdbc, mapper);
+            var search = new CatalogSearchIndexService(jdbc, mapper);
+            for (Object service : List.of(research, ai, search)) org.springframework.test.util.ReflectionTestUtils.setField(service, "sharedCatalog", shared);
+            var legacy = new CatalogResearchService(jdbc, mapper);
+            assertEquals(legacy.documents(1, 100).path("documents"), research.documents(1, 100).path("documents"));
+            var body = mapper.createObjectNode();
+            body.putObject("plan").put("intent", "search").put("semanticText", "太空").put("limit", 20);
+            var oldResult = legacy.query(body, mapper.createObjectNode());
+            var newResult = research.query(body, mapper.createObjectNode());
+            oldResult.remove("queriedAt"); newResult.remove("queriedAt");
+            assertEquals(oldResult, newResult);
+            assertEquals(new CatalogSearchIndexService(jdbc, mapper).filterOptions("mv"), search.filterOptions("mv"));
+            assertEquals(List.of(), shared.current().filmById().get("snapshot_bad_json").genres());
+            assertEquals(List.of("演员乙"), shared.current().researchFilmById().get("snapshot_bad_json").actors());
+            var sharedNatural = ai.naturalSearch("太空", 1, 20);
+            Set<String> resultIds = new HashSet<>();
+            sharedNatural.path("evidence").get(0).path("movies").forEach(movie -> resultIds.add(movie.path("id").asText()));
+            assertTrue(resultIds.contains("snapshot_bad_json"));
+        } finally {
+            jdbc.update("DELETE FROM movie_metadata WHERE id='snapshot_bad_json'");
+        }
     }
 
     @Test void featuredAndHomeSqlPreserveLegacyRanksCountsAndNullableResourceRules() {

@@ -103,6 +103,8 @@ flowchart TD
 
 2026-10-25生效索引为11,272条；原10,432留出快照与11,220开发对照快照分别冻结。构建器复用digest隔离缓存、核对模型、保留旧文件并原子发布。常规定期增量调度尚未登记/验收；不要把一次增量构建说成持续自动更新。
 
+服务端共享片库仍是默认关闭的实验路径，不改变现役三份缓存。候选让视图和派生索引归属同一generation，只在分词输入完全等价时共享倒排数组，保留AI与Research各自的评分/空值/JSON语义及原文档指纹。是否启用取决于[性能执行门禁](performance-execution.md#m0-c统一数据所有权不能放宽新鲜度)，不能因初始化内存减少就替换现役链路或重建向量索引。
+
 ## 5. 推荐如何利用用户行为
 
 [CatalogRecommendationEngine](../backend/src/main/java/com/gying/movie/service/impl/CatalogRecommendationEngine.java)预计算不可变稀疏影片特征：类型权重0.50、导演0.15、演员0.10、分类0.10，年代/地区/语言各0.05，另有字段归一与类型IDF。这是可解释规则特征，不是训练出来的embedding。

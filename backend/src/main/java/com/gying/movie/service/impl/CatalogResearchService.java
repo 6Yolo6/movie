@@ -19,7 +19,7 @@ public class CatalogResearchService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private CatalogSnapshotService sharedCatalog;
     /** A snapshot owns its lazy indexes; replacing it also invalidates every derived cache. */
-    private static final class Dataset {
+    static final class Dataset {
         final List<ObjectNode> docs;
         final List<Film> films;
         final Map<String,ObjectNode> byId;
@@ -32,11 +32,11 @@ public class CatalogResearchService {
             this.docs=docs;this.films=films;this.byId=byId;this.filmById=filmById;this.watermark=watermark;this.shared=null;
         }
         Dataset(CatalogSnapshotService.Snapshot shared){
-            this.shared=shared;this.docs=shared.documents();this.films=shared.films();this.filmById=shared.filmById();this.watermark=null;
+            this.shared=shared;this.docs=shared.documents();this.films=shared.researchFilms();this.filmById=shared.researchFilmById();this.watermark=null;
             Map<String,ObjectNode> ids=new HashMap<>();for(ObjectNode document:docs)ids.put(document.path("id").asText(),document);this.byId=Map.copyOf(ids);
         }
         synchronized CatalogTextIndex lexical(){
-            if(shared!=null)return shared.text();
+            if(shared!=null)return shared.researchText();
             if(lexical==null)lexical=new CatalogTextIndex(films);
             return lexical;
         }
@@ -100,9 +100,7 @@ public class CatalogResearchService {
     private static Set<String> canonicalGenres(Collection<String> values){Set<String> out=new HashSet<>();for(String value:values)out.add(canonicalGenre(value));return out;}
     private synchronized Dataset dataset(){
         if(sharedCatalog!=null){
-            CatalogSnapshotService.Snapshot source=sharedCatalog.current();
-            if(cached==null||cached.shared!=source)cached=new Dataset(source);
-            return cached;
+            return sharedCatalog.current().researchView();
         }
         if(cached!=null&&System.currentTimeMillis()-refreshed<60000)return cached;
         String watermark = catalogWatermark();
