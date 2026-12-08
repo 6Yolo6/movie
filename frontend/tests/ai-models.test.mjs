@@ -17,7 +17,7 @@ async function suite({ React, createRoot, loadPage }) {
         'next/link': capture('Link'),
         antd: { Alert: capture('Alert'), App: { useApp: () => ({ message: notification }) }, Button: capture('Button'), Card: capture('Card'),
             Checkbox: capture('Checkbox'), Form, Input, Select: capture('Select'), Space: capture('Space'), Spin: capture('Spin'), Switch: capture('Switch'), Tabs: capture('Tabs'), Tag: capture('Tag'),
-            Typography: { Title: capture('Title'), Paragraph: capture('Paragraph') } },
+            Typography: { Title: capture('Title'), Paragraph: capture('Paragraph'), Text: capture('Text') } },
         '@/store/authStore': { useAuthStore: () => ({ user: { role }, token: 'fixture-admin' }) },
         '@/lib/api': { api: async (path, options) => {
             calls.push({ path, options });

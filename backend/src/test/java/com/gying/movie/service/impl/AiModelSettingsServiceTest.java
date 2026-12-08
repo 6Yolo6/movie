@@ -200,4 +200,47 @@ class AiModelSettingsServiceTest {
             }
         }
     }
+
+    @Test void testSelectsOnlySavedSitesWithTheirOwnKeysModelsAndFormatWithoutPersisting() throws Exception {
+        try (var service = service()) {
+            var input = request("research", 0, "OPENAI", "https://primary.example/v1").put("externalConsent", true);
+            var profile = (com.fasterxml.jackson.databind.node.ObjectNode) input.path("profile");
+            profile.put("apiKey", "primary-secret").put("apiFormat", "CHAT_COMPLETIONS");
+            var sites = profile.putArray("fallbacks");
+            sites.addObject().put("id", "backup-one").put("label", "备用一").put("enabled", false)
+                    .put("baseUrl", "https://backup.example/v1").put("model", "backup/model")
+                    .put("apiFormat", "RESPONSES").put("apiKey", "backup-secret");
+            sites.addObject().put("id", "backup-two").put("label", "备用二").put("enabled", true)
+                    .put("baseUrl", "https://other.example/v1");
+            var view = service.save(input); byte[] before = Files.readAllBytes(temp.resolve("state.models"));
+            var test = mapper.createObjectNode().put("role", "research").put("version", 1).put("externalConsent", true);
+            var primary = service.testConfiguration(test);
+            assertEquals("primary-secret", primary.path("apiKey").asText());
+            assertEquals("CHAT_COMPLETIONS", primary.path("apiFormat").asText());
+            var backup = service.testConfiguration(test.put("siteId", "backup-one"));
+            assertEquals("backup-secret", backup.path("apiKey").asText()); assertEquals("backup/model", backup.path("model").asText());
+            assertEquals("RESPONSES", backup.path("apiFormat").asText()); assertEquals("", backup.path("apiKeyFile").asText());
+            assertEquals("fixture-model", service.testConfiguration(test.put("siteId", "backup-two")).path("model").asText());
+            assertEquals(view, service.view()); assertArrayEquals(before, Files.readAllBytes(temp.resolve("state.models")));
+            assertEquals(409, assertThrows(ResponseStatusException.class, () -> service.testConfiguration(test.put("version", 0))).getStatusCode().value());
+            test.put("version", 1).put("siteId", "unknown"); assertThrows(ResponseStatusException.class, () -> service.testConfiguration(test));
+            test.put("siteId", "backup-one").put("externalConsent", false); assertThrows(ResponseStatusException.class, () -> service.testConfiguration(test));
+            test.put("externalConsent", true).put("baseUrl", "https://injected.example"); assertThrows(ResponseStatusException.class, () -> service.testConfiguration(test));
+            assertArrayEquals(before, Files.readAllBytes(temp.resolve("state.models")));
+        }
+    }
+
+    @Test void testsRejectUnknownFieldsWrongTypesAndEmbeddingFallbacks() throws Exception {
+        try (var service = service()) {
+            var input = mapper.createObjectNode().put("role", "embedding").put("version", 0).put("siteId", "backup");
+            assertThrows(ResponseStatusException.class, () -> service.testConfiguration(input));
+            input.remove("siteId"); input.put("prompt", "arbitrary external content");
+            assertThrows(ResponseStatusException.class, () -> service.testConfiguration(input));
+            input.remove("prompt"); input.put("version", "0"); assertThrows(ResponseStatusException.class, () -> service.testConfiguration(input));
+            input.set("version", mapper.getNodeFactory().numberNode(new java.math.BigInteger("18446744073709551616")));
+            assertThrows(ResponseStatusException.class, () -> service.testConfiguration(input));
+            input.put("version", 0).put("externalConsent", "true"); assertThrows(ResponseStatusException.class, () -> service.testConfiguration(input));
+            assertThrows(ResponseStatusException.class, () -> service.testConfiguration(null));
+        }
+    }
 }

@@ -112,6 +112,36 @@ public class AiModelSettingsService implements AutoCloseable {
         return result;
     }
 
+    public synchronized ObjectNode testConfiguration(JsonNode request) {
+        if (request == null || !request.isObject() || request.size() > 4 || !request.path("role").isTextual()
+                || !ROLES.contains(request.path("role").asText()) || !request.path("version").isIntegralNumber()
+                || !request.path("version").canConvertToLong()
+                || request.has("siteId") && !request.path("siteId").isTextual()
+                || request.has("externalConsent") && !request.path("externalConsent").isBoolean()) throw invalid();
+        request.fieldNames().forEachRemaining(field -> {
+            if (!Set.of("role", "version", "siteId", "externalConsent").contains(field)) throw invalid();
+        });
+        if (request.path("version").asLong() != saved.path("version").asLong())
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "配置已更新，请刷新后测试");
+        String role = request.path("role").asText();
+        ObjectNode selected = profile(role);
+        String id = request.path("siteId").asText("");
+        selected.put("apiFormat", saved.path("apiFormats").path(role).asText("AUTO"));
+        selected.put("label", "主站");
+        if (!id.isEmpty()) {
+            if ("embedding".equals(role)) throw invalid();
+            JsonNode site = null;
+            for (JsonNode candidate : routes(role)) if (candidate.path("id").asText().equals(id)) site = candidate;
+            if (site == null) throw invalid();
+            selected.put("provider", "OPENAI").put("baseUrl", site.path("baseUrl").asText())
+                    .put("apiKey", site.path("apiKey").asText()).put("apiKeyFile", "")
+                    .put("apiFormat", site.path("apiFormat").asText("AUTO")).put("label", site.path("label").asText());
+            if (!site.path("model").asText().isBlank()) selected.put("model", site.path("model").asText());
+        }
+        validate(selected, role, request.path("externalConsent").asBoolean());
+        return selected.put("role", role).put("siteId", id).put("version", saved.path("version").asLong());
+    }
+
     public synchronized ObjectNode save(JsonNode request) {
         if (vault == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "私有加密配置存储未配置");
         if (!request.isObject() || request.toString().length() > 28000) throw invalid();

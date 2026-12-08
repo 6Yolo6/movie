@@ -15,7 +15,8 @@ final class DirectoryResponsesProtocol {
         if ("json_schema".equals(original.path("type").asText())) {
             var format = (ObjectNode) original.path("json_schema").deepCopy();
             format.put("type", "json_schema"); result.putObject("text").set("format", format);
-        } else result.putObject("text").putObject("format").put("type", "json_object");
+        } else if ("json_object".equals(original.path("type").asText()))
+            result.putObject("text").putObject("format").put("type", "json_object");
         return result;
     }
 

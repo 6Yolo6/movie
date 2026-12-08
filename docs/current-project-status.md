@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新时间：2026-12-07（Asia/Shanghai；本次复核三盘目录识别及网页模型配置，其余内容保留各自观测日期）。
+更新时间：2026-12-08（Asia/Shanghai；本次复核网页模型测试，各项运行事实保留各自观测日期，详见[发布台账](history/releases.md)）。
 
 [文档导航](README.md) · [部署与回退](deployment.md) · [发布台账](history/releases.md) · [问题台账](history/issues.md) · [模型配置](ai-model-providers.md)
 
@@ -78,12 +78,14 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 ## 当前部署与恢复基线
 
+12月8日网页模型测试已上线：`/admin/ai-models` 按用途、主站/备用站独立测试已保存配置，显示HTTP、耗时和安全结果；模型测试总预算30秒，专用网关45秒，其他API限时保持。配置版本18同步及加密原字节保持，本次不更新Agent、不重建索引或转存发布。
+
 12月7日本轮升级backend/frontend及本机Agent：三盘目录、聊天和研究支持独立主站及最多三个备用站点，每个备用站点可配置独立模型名，留空沿用主站；新增明确项目客户端标识，密钥隔离、30秒冷却、有界切换和Chat Completions/Responses保持。随后按用户授权交换三用途主备，当前配置版本18已由Agent确认同步；保持各站独立密钥及原参数，向量不跨站切换。账号与每日视频计划保持，未重建索引。
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:7befce7e29476ddd20e2afd70d5af2ecf73280e0ba34e3d3cf1098db81a936ee | 2026-12-07 23:25:55；全栈性能/内存/镜像精简优化 |
-| frontend | sha256:a2f49e560b61f8c56700130d69ea731bf1bc72675ab06bb1f06dedaab6692ed6 | 2026-12-07 23:25:45；路由懒加载与公共组件瘦身 |
+| backend | sha256:a6d378d219994e64cb467b2d662d48dd22fe8fe1ea14ccac7d1a1f40b2a5d60d | 2026-12-08 13:28:13；只读合成模型测试接口 |
+| frontend | sha256:9d1ad258ad812511ea382406ca7b957700aefa464c9365cd794e8c6819b4dcbe | 2026-12-08 13:28:35；逐站测试与安全结果显示 |
 | gying-source | sha256:3d799f289cabf478960ae376ba79d1ff4246b9c68265121edee78d8bad3d98f8 | 2026-12-07 23:25:38；依赖与连接复用/内存优化 |
 | 本机Agent | JAR 0ecca4de61ed89ded83274a3d0749991b6229030b1368ac963c60b14e089d07b | 2026-12-07 19:36:02；成功响应error:null兼容修复 |
 | social-publisher | sha256:355833bd5dc9546dc21ad2b4da8852988e756b512d7e7284dbc4c1af50a623ee | 2026-12-07 23:25:40；V8堆约束与HTTP连接复用 |
@@ -91,7 +93,8 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 | 回退对象 | 保留材料 |
 | --- | --- |
-| 12月7日性能优化四服务 | 原四镜像均保留 `:rollback-20261207` 标签（backend `65f02482…`、frontend `70d8629b…`、gying-source `f24203be…`、social-publisher `8b6dd6e7…`）；一键回退用 `python E:/gying-tools/releases/perf-opt-20261207/deploy.py rollback`（含同步恢复宿主机 Baidu `expectedBackendImage` PIN 与重载 nginx），不改配置/state/审计 |
+| 12月8日网页模型测试 | 前后端旧镜像 `7befce7e…` / `a2f49e56…` 保留 `:rollback-model-test-20261208` 标签；`python E:/gying-tools/releases/model-request-test-20261208/delivery.py rollback` 同步恢复原nginx测试路由及Baidu host PIN，不恢复模型配置、SQL或索引 |
+| 12月7日性能优化四服务 | 原四镜像均保留 `:rollback-20261207` 标签（backend `65f02482…`、frontend `70d8629b…`、gying-source `f24203be…`、social-publisher `8b6dd6e7…`）；须先回退12月8日版本，再执行 `python E:/gying-tools/releases/perf-opt-20261207/deploy.py rollback`（含同步恢复宿主机 Baidu `expectedBackendImage` PIN 与重载 nginx），不改配置/state/审计 |
 | backend（历史模型路由阶段） | sha256:cd63a10afde950f13fa2322ca777c052c85e16fea5d0a5d9768ad7975714b116；需先退回 `65f02482…` 后再用 `E:/gying-tools/releases/model-route-names-20261207/client/deploy.py rollback` |
 | frontend（历史模型路由阶段） | sha256:60f29fd52a7cb9c92eaa1ec615e82289db34a7ea8055904e2a7ec6c641a2bc34；退回 `70d8629b…` 后按父目录顺序回退 |
 | 11月28日两应用覆盖 | 历史回退脚本 `E:/gying-tools/releases/drive-backup-accounts-20261128/release.py` 仍探测旧端口 `8880`，不可直接执行；如需进一步回退，须先核对现役端口 `18880` 和备用扫码票据兼容性 |
@@ -132,6 +135,7 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 | 日期 | 已验结果 | 仍有的边界 |
 | --- | --- | --- |
+| 12月8日网页模型测试 | 40项后端定向、compile/package、2项网页回归、ESLint/TS/构建及17项隔离nginx检查通过；桌面/手机真实按钮：主站Responses结构化200/4.86秒，星驰403/0.98秒，本地BGE-M3 200/1024维/7.96秒；公网首页/API200、管理Access302及启动日志通过，版本18及配置原字节保持 | 星驰仍拒绝请求，不能充当有效备用；本次真实影视查询成功约36.47秒，但主站延迟波动，简单测试不证明复杂查询稳定；状态页模型列表探测曾offline后online，无真实转存/发布 |
 | 11月23日隧道 | 官方SHA-256/签名及唯一进程通过；09:53–09:58共303秒，56次HA均4，主页/API/图片及匿名拒绝通过，新增请求/连接错误0 | context canceled表示请求取消，不能单独判掉线；有效备用线路待补 |
 | 11月19日TVmaze | 接入156项/频率调整108项后端定向，前端11项、构建/隔离Linux/视口/本机公网入口通过；首18190为10尝试、9关联、1候选、0失败 | 90待后续预算；6小时自然轮次未复验 |
 | 11月18日百度恢复 | source61项回归；17761两文件45,961B及官方内容/目录/账号核验通过，首自然18125四文件255,864B成功 | 后者未再次逐文件独立官方核验；父103处理/84成功/19跳过/2历史失败为当时快照 |

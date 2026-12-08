@@ -72,16 +72,19 @@ threading.Event().wait()
         statuses=[request("/api/auth/login",method="POST")[0] for _ in range(12)]
         assert 429 in statuses; checks.append("nginx-auth-rate-limit")
         baidu_path="/api/admin/resource-hub/baidu/backfill/run"
+        model_test_path="/api/admin/ai-models/test"
         def delayed_request(path,method="GET",headers=None):
             started=time.monotonic()
             result=request(path,method=method,headers=headers,timeout=45)
             return result,time.monotonic()-started
         forged_headers={"Host":"fixture.example","X-Forwarded-For":"1.2.3.4","CF-Connecting-IP":"5.6.7.8"}
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        with ThreadPoolExecutor(max_workers=3) as pool:
             baidu=pool.submit(delayed_request,baidu_path+"?fixture_delay=31","POST",forged_headers)
             ordinary=pool.submit(delayed_request,"/api/test.js?fixture_delay=31")
+            model=pool.submit(delayed_request,model_test_path+"?fixture_delay=31","POST",forged_headers)
             (status,headers,body),baidu_elapsed=baidu.result()
             (ordinary_status,_,_),ordinary_elapsed=ordinary.result()
+            (model_status,model_headers,model_body),model_elapsed=model.result()
         data=json.loads(body)
         assert status==200 and baidu_elapsed>=30 and data["port"]==8880 and data["path"]==baidu_path+"?fixture_delay=31"
         assert data["xff"]==data["real"] and data["xff"]!="1.2.3.4" and not data["cf"] and data["proto"]=="https"
@@ -89,11 +92,17 @@ threading.Event().wait()
         checks.append("baidu-run-over-30s-routing-and-header-sanitization")
         assert ordinary_status==504 and ordinary_elapsed>=29
         checks.append("ordinary-api-30s-read-timeout")
+        model_data=json.loads(model_body)
+        assert model_status==200 and model_elapsed>=30 and model_data["port"]==8880
+        assert model_data["path"]==model_test_path+"?fixture_delay=31" and model_data["xff"]==model_data["real"]
+        assert model_data["xff"]!="1.2.3.4" and not model_data["cf"] and model_data["proto"]=="https"
+        assert model_headers.get("X-Content-Type-Options")=="nosniff"
+        checks.append("model-test-over-30s-routing-and-header-sanitization")
         with ThreadPoolExecutor(max_workers=8) as pool:
             statuses=list(pool.map(lambda _: request(baidu_path,method="POST")[0],range(64)))
         assert 429 in statuses and all(status in (200,429) for status in statuses)
         checks.append("baidu-run-inherited-api-rate-limit")
-        result={"status":"PASS","checks":checks,"timeout_observations":{"baidu_run_status":status,"baidu_run_seconds":round(baidu_elapsed,3),"ordinary_api_status":ordinary_status,"ordinary_api_seconds":round(ordinary_elapsed,3),"baidu_run_rate_limited_requests":statuses.count(429)},"nginx_uid":docker("exec",nginx,"id","-u")}
+        result={"status":"PASS","checks":checks,"timeout_observations":{"baidu_run_status":status,"baidu_run_seconds":round(baidu_elapsed,3),"ordinary_api_status":ordinary_status,"ordinary_api_seconds":round(ordinary_elapsed,3),"model_test_status":model_status,"model_test_seconds":round(model_elapsed,3),"baidu_run_rate_limited_requests":statuses.count(429)},"nginx_uid":docker("exec",nginx,"id","-u")}
     except Exception:
         print(docker("logs", "--tail", "30", nginx, check=False))
         raise
