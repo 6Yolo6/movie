@@ -97,9 +97,9 @@
 | M0-A | Keep-Alive、有界长轮询与配置同步 | 1–2 人日 | Agent246项verify通过，21:58受管上线，22:06空闲确认/真实网站问答验收通过 |
 | M0-B | 聚合排序 SQL、卡片投影、首页聚合 | 3–5 人日 | 12月8日20:54前后端上线，21:13实际契约/入口验收通过 |
 | M0-C | 共享不可变片库、按需派生索引 | 首轮3–5人日；可靠失效路径另估 | 离线活对象降13.12%、初始化分配降38.25%，但周期SQL耗时估算增至4.84倍；全量轮询候选不启用 |
-| M1 | 镜像/JAR/缓存保护清单与净可回收量 | 1–2 人日盘点 | 227镜像/19 JAR盘点完成，30镜像/2 JAR待审；非共享层账面9.34GB，缓存异常使净物理回收量仍未知；无删除 |
-| M2 | 原图文件存储与 nginx 同路径直出 | 5–10 人日，另加自然写入观测 | 未实施，数据/基础设施迁移流程 |
-| M3 | 任务 JSON 查询索引化；缓存/Redis 分别裁决 | 任务项 3–5 人日，其他先做 2–4 人日可行性检查 | 未实施；安全与 SQL 分开发版 |
+| M1 | 镜像/JAR/缓存保护清单与净可回收量 | 1–2 人日盘点 | 227镜像/19 JAR盘点完成，30镜像/2 JAR待审；source.local分区150项约2.81GB，regular缺快照，净物理回收仍未知；无删除 |
+| M2 | 原图文件存储与同路径缓存读取 | 5–10 人日，另加自然写入观测 | 18,359对象列表盘点；默认关闭的文件层/HTTP候选及25项Linux隔离回归通过，尚未接入两个写入者/迁移/部署 |
+| M3 | 任务 JSON 查询索引化；缓存/Redis 分别裁决 | 任务项 3–5 人日，其他先做 2–4 人日可行性检查 | 三轮只读7查询样本累计中位约93ms/轮，暂不做SQL迁移；累计扫描/频次仍缺证，缓存与Redis保持 |
 | M4 | OpenClaw 能力裁决、前端及低占空比服务实验 | 清单 2–3 人日；前端 5–10；每个按需服务 3–7 | 未实施；逐个决定是否保留 |
 | S1 | MySQL Windows I/O 995 独立定位 | 首轮 2–5 人日，根因闭环取决于复现 | 恢复措施已存在，原因未定位 |
 | S2 | 同模型向量运行时受控对比 | 3–5 人日首轮 | 未实施；无 20–40ms 承诺 |
@@ -159,11 +159,13 @@
 
 ### M2：替换不必要的对象存储进程，保留原图契约
 
-先盘点所有桶/键/元数据、ACL、列举/读取/覆盖/删除与备份依赖；若存在无法等价承接的 S3 能力，则保留 MinIO。至少覆盖 Java TMDB/手工上传、Python crawler 与 nginx 图片链路。
+先盘点所有桶/键/元数据、ACL、列举/读取/覆盖/删除与备份依赖；若存在无法等价承接的 S3 能力，则保留 MinIO。至少覆盖 Java TMDB/手工上传、Python crawler、nginx与social-publisher图片链路；迅雷的另一个云端S3上传仍使用MinIO SDK，不因移除本地服务删依赖。
 
 实施顺序：存储适配层与开关 → 通过 S3 API 导出 → 键/长度/自行计算的 SHA-256/MIME 全量核对 → 全部写入者覆盖及增量同步 → 影子读取对照 → 切换 nginx 同 URL → 观察自然新增/覆盖 → 停用 MinIO。不要直接复制 MinIO 底层内部目录；multipart ETag 不当作内容 SHA。
 
 保留原始对象字节、格式、路径和可访问性。WebP/缩略图只能作为额外派生版本，不能以有损替换旧图宣称无损优化。写入必须在最终 URL 可见前完成验证和所需持久化，正确处理临时文件、覆盖、Windows 文件占用、崩溃和磁盘满；原子改名本身不证明崩溃持久性。限制路径穿越/符号链接和允许格式，禁止目录列举。
+
+12月9日候选已实现专用根标记、原图不可变版本、原子元数据发布、文件/目录同步、64个记录锁及原始校验器/响应头保留；HTTP入口复用现有Java进程，在nginx未命中时校验SHA-256并流式响应，默认关闭。静态alias原型发现来源ETag/条件请求与删除竞争需要额外NJS和内部代理；完整静态原型虽17项通过，仍需与Java读取比较净资源和维护成本。读入口不为“直出”标签牺牲HTTP语义，详见[候选与剩余门禁](poster-files.md)。
 
 净内存回收的单点参考上限约 180MiB，必须扣除替代开销和页缓存；由于当前 CPU 未重现旧异常，不预先记 CPU 收益。读性能与现有 nginx 缓存相比较，分别报告命中/未命中。旧 9P 相关性如需解释，以实际挂载方式和对照实验定位。
 
@@ -252,8 +254,20 @@ M0-C离线实验：22:54只读导出18,324条公开元数据，不含用户、�
 
 热查询组中位1,528.62→1,535.17ms几乎不变；同样的无变更刷新工作组143.14→307.25ms，后者还未包含真实SQL。独立真实SQL的每分钟累计耗时估算445.142→2,153.886ms；小样本不等于P95或CPU秒。最终全量后端回归1,731项（1,590通过、141环境跳过、0失败/错误），17项隔离MySQL通过，单独compile通过；包括同秒外部写入、资源审核/失效、空值/非数组/null元素、排序及用户隔离。非法JSON由单测覆盖，真实MySQL的JSON列仍拒绝非法值。结论是保留受开关保护的候选和复现实验工具，不启用生产、不改模型/向量索引或数据库。
 
-复现工具 [catalog_snapshot_profile.py](../tools/maintenance/catalog_snapshot_profile.py) 编译已有依赖下的[Java探针](../tools/benchmarks/CatalogSnapshotProfile.java)，对冻结公开JDBC行启动独立旧/新JVM；指定`--input`、`--java`、`--libraries`、仓库外`--output`和`--repeats 3`。输入及三轮结果在 `E:/gying-tools/releases/performance-m0-20261208/catalog-profile/`；`run-1/summary.json`与`sql-refresh-profile.json`分别记录对象和真实SQL证据。工具成功只表示离线一致性/局部收益成立，不批准生产切换。
+复现工具 [catalog_snapshot_profile.py](../tools/maintenance/catalog_snapshot_profile.py) 编译已有依赖下的[Java探针](../tools/benchmarks/CatalogSnapshotProfile.java)，对冻结公开JDBC行启动独立旧/新JVM；指定`--input`、`--java`、`--libraries`、仓库外`--output`和`--repeats 3`。输入及三轮结果在 `E:/gying-tools/releases/performance-m0-20261208/catalog-profile/`；最终`run-2/summary.json`与`sql-refresh-profile.json`分别记录对象和真实SQL证据。工具成功只表示离线一致性/局部收益成立，不批准生产切换。
 
 M1进一步定位：BuildKit缓存记录`qz1a00wd4y8randcrjhgxpggq`引用的overlayfs快照`1254/fs`不存在，完整用量统计因此失败；`default`与`desktop-linux`指向同一worker，并非可合并的两个缓存服务。没有手工改元数据、删除缓存或重启Docker，净物理回收量继续未知。只读探测回执在 `E:/gying-tools/releases/performance-m0-20261208/m1-cache-probe-final.json`。
 
-下一执行单元是M1具体对象审查与可恢复性确认，以及M0-C低成本可靠变更检测的设计；共享快照不因初始化收益自动启用。B0自然周期、OpenClaw能力清单与S1证据采集继续，不同时切换多项生产状态；删除、存储迁移、Redis与公开缓存分别遵循本方案门禁。
+12月9日M1：改为按BuildKit分区只读查询，`source.local`的150项可列举，格式化Size估算合计2.81GB，git/cachemount为空；regular仍因快照1254失败。不能把缓存与镜像账面数相加或当物理释放，未删除。回执为同目录`m1-cache-partitions-20261209.json`，工具已纳入[storage_inventory.py](../tools/maintenance/storage_inventory.py)。
+
+M0-C补查：MySQL8.0.28现有binlog为ROW/FULL、保留30天，GTID关闭且片库表无触发器。没有新增复制消费者、扩展应用权限或改库；binlog并非“免费通知”，需先核日志增长、断点/重启、权限及后台资源总成本，不能为约42.6MiB的离线活对象收益直接引入未验维护链路。
+
+M2：五个现有图片前缀分别完成S3列表盘点，共18,359对象/1,250,296,400B（约1.25GB），均为现有AVIF/JPEG/PNG/WebP；一个桶、无其他根前缀，未配置版本/对象锁/生命周期/复制/服务端加密。列表跨时段采集，未下载对象正文或全量逐键核对SHA/元数据，不能作迁移验收。约65秒MinIO窗口收发字节无增长、CPU中位0.062%但峰值12.13%，两个挂载均为9P；只证明闲时短峰存在，未定位根因、未计算删除服务收益。证据同目录`minio-*-20261209.json`及`minio-idle-20261209.json`。
+
+文件/HTTP候选全量后端1,756项（1,608执行通过、148环境跳过、0失败/错误），另25项无网络Linux原生卷隔离回归通过，覆盖真实fsync、跨进程锁、进程中止、读写竞争、原图/元数据/ETag/HEAD/Range、私有路径与损坏拒绝；隔离静态nginx原型17项通过。生产未部署、未切换存储、未改图或停MinIO；Linux证据`tmp/poster-files-linux-67b10ee38f0b/result.json`，操作契约及命令见[海报文件手册](poster-files.md)。
+
+独立compile、文档链接和本次变更密钥扫描通过；全仓扫描仍命中两份11月4日冻结评测JSON，逐字节确认与本轮HEAD相同，未修改冻结证据或把全仓结果标为0。现役前后端镜像/启动时间、Baidu PIN及文件开关关闭复核见`m2-candidate-runtime-check-20261209.json`。
+
+M3：18,915行任务/约12.1MB payload已有source/status及status/scheduled_at索引。三轮只读id/count查询中位：三来源active 0.7–1.0ms、latest 22.6/41.3/25.4ms、模拟UPDATES到期查询1.34ms；这组约93ms/轮，当前无充分收益依据去改SQL/schema。未读到累计频次/扫描数，不把这组简化查询冒充完整Worker性能；证据`task-queries-20261209.json`。Redis和公开缓存继续保持。
+
+下一执行单元是M2全部写入适配、源对象全量核验/恢复及固定预算下的影子对照，再按门禁决定是否切换；当前不能启用文件读取来替代仍在更新的MinIO。M1具体清理仍按对象清单授权，M0-C可靠失效方案、B0自然周期、OpenClaw能力清单与S1证据继续，不同时切换多项生产状态。

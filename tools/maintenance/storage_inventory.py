@@ -54,6 +54,35 @@ def image_usage():
                        for image in document.get("Images") or []]}
 
 
+def build_cache_partitions():
+    partitions = []
+    for cache_type in ("source.local", "source.git.checkout", "exec.cachemount", "regular"):
+        observed = run(["docker", "buildx", "du", "--format", "json", "--filter", "type=" + cache_type], timeout=45)
+        partition = {"type": cache_type, "available": observed.returncode == 0}
+        if observed.returncode:
+            missing = re.search(r"/snapshots/([0-9]+)/fs", observed.stderr)
+            cache_record = re.search(r"usage for ([a-z0-9]+)", observed.stderr)
+            partition.update({"missingSnapshot": missing.group(1) if missing else None,
+                              "failedCacheRecord": cache_record.group(1) if cache_record else None})
+        else:
+            records = [json.loads(line) for line in observed.stdout.splitlines() if line.strip()]
+            partition["records"] = [{key: record.get(key) for key in ["ID", "Size", "Type", "Shared", "Reclaimable", "Parents", "LastUsedAt"]}
+                                    for record in records]
+            partition["recordCount"] = len(records)
+            total = 0
+            for record in records:
+                match = re.fullmatch(r"([0-9.]+)\s*(B|kB|MB|GB|TB)", record["Size"])
+                if match is None:
+                    raise ValueError("Unsupported BuildKit size display")
+                total += int(float(match.group(1)) * {"B": 1, "kB": 1000, "MB": 1000000, "GB": 1000000000, "TB": 1000000000000}[match.group(2)])
+            partition["displaySizeBytesEstimate"] = total
+        partitions.append(partition)
+    return {"partitions": partitions, "netReclaimableBytes": None,
+            "limitations": ["Partition sizes are estimates parsed from rounded BuildKit display values, not physical reclaim measurements.",
+                            "Cache records may share data with images or other records; do not add partition totals to image totals.",
+                            "A failed regular partition still prevents complete cache accounting; no deletion is authorized."]}
+
+
 def reference_paths(repo, agent, releases):
     paths = set()
     for root in (repo, agent):
@@ -177,7 +206,8 @@ def collect(args):
         "containers": containers, "images": list(images.values()), "agentArchives": jars,
         "agentRecordedIdentity": {key: record.get(key) for key in ["processId", "startedAt", "instanceId"]},
         "agentReadyIdentityMatches": all(record.get(key) == ready.get(key) for key in ["processId", "startedAt", "instanceId"]),
-        "cacheUsage": cache_status, "imageOnlyUsage": usage, "netReclaimableBytes": None,
+        "cacheUsage": cache_status, "buildCachePartitions": build_cache_partitions(),
+        "imageOnlyUsage": usage, "netReclaimableBytes": None,
         "vhdx": {"path": str(vhdx), "fileLengthBytes": vhdx.stat().st_size} if vhdx else None,
         "summary": {"imageCount": len(images), "protectedImages": len(images) - len(candidates), "reviewCandidateImages": len(candidates),
                     "imageInspectBytesLogicalSum": sum(image["inspectSizeBytes"] for image in images.values()),
