@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新时间：2026-12-09（Asia/Shanghai；本次更新B0-H被动计数/离线筛选和阶段方案，线上产物未切换，各项运行事实保留各自观测日期，详见[发布台账](history/releases.md)）。
+更新时间：2026-12-09（Asia/Shanghai；本次更新B0-H全后端隔离协议及M4/S2只读观测，线上产物未切换，各项运行事实保留各自观测日期，详见[发布台账](history/releases.md)）。
 
 [文档导航](README.md) · [部署与回退](deployment.md) · [发布台账](history/releases.md) · [问题台账](history/issues.md) · [模型配置](ai-model-providers.md)
 
@@ -101,7 +101,8 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 | 主机/依赖 | 11月13日入口已恢复；内存压力、Quark2262远端结果及APP_TRUSTED_PROXIES精确地址失配未解决，MinIO/backend本进程完整业务链仍有验收边界 |
 | AI | 电影身份/核心主题与联网相关性仍缺证；11月4日7轮为部署前开发观测，模型满足3/部分1/缺证2/未满足1、真人0，第一阶段未完成；下一步见[质量诊断与实验设计](ai-evaluation.md#learning-evaluation) |
 | 性能后续 | M0-A/B已交付；M0-C刷新成本未达标而关闭。M2文件无稳态读优势；全量18,359对象原生/9P隔离均核验、均捕获后台扫描，尚无迁移净收益，生产MinIO/挂载保持。B0有30分钟61点：MinIO无网卡增量耗82.78CPU秒、backend约780.60MiB平坦；自然周期/进程归因未闭环。OpenClaw为QQ网关/扩展、Next有动态详情SSR/404，均保留；迅雷需SDK而非本机MinIO。M3暂不改SQL；M1的30镜像/2 JAR待审，regular缺快照1254、实际回收未知，无删除/压缩。证据/门禁见[执行台账](performance-execution.md#8-阶段交付与下一执行单元)、[能力清单](performance-capability-inventory.md)与[存储契约](poster-files.md) |
-| JVM资源候选 | B0-H只读120秒9点：约180–183MiB堆已用/488MiB空间容量、周期Full GC增加2次，非活对象普查。并发周期候选占用增加而拒绝；30组预热的10/30空闲比例通过有限离线/配对筛选，全片库预热后计时前cgroup约602→542MiB。生产JRE/堆上限/GC参数保持；真实60秒、完整业务、峰值和自然周期未验，不能报生产降幅，下一步见[独立门禁](performance-execution.md#b0-h先区别必要对象与jvm保留空间) |
+| JVM资源候选 | B0-H三对真实60秒周期、10接口共60,000次成功调用完成，响应摘要/已列契约一致；RSS中位约778.46→722.44MiB，仅降7.2%，多案例CPU超限，推荐一批P95退化59.26ms。门禁失败、候选结束不发布；生产JRE/堆上限/GC参数保持，任务/模型峰值及自然周期仍未覆盖，见[最终裁决](performance-execution.md#全后端60秒周期隔离协议) |
+| 低占空比/向量实验 | M4近七天233条任务/16条POSTED日志、source215个方法事件不是完整忙闲计数；publisher现役镜像440.67MB，旧1.61GB不能算本轮增量，两个进程仍常驻。S2仅核对F16 BGE权重/模型头及已部署保留包CPU/卸载分支；当前argv/provider、运行时与质量未验，无推理/重建/配置变化，见[观测边界](performance-capability-inventory.md#m4调用观测与边界)与[向量实验](performance-execution.md#s2bge-m3-运行时实验) |
 | 安全/维护 | G01–G11、完整自然备份/重启/登录恢复、异机与离线私钥验证未闭环 |
 | QQ/发布/UI | 真实群内端到端、主动消息权限、周榜、临时删除/配额、外部发布、真机/部分真实事务、Gmail免费域拒收仍待处理 |
 

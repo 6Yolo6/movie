@@ -18,6 +18,16 @@
 
 生产OpenClaw本次被动窗口中，60个非loopback网络采样区间有51个存在字节增量、9个为零；这只证明一般网卡活动，不能归因到QQ群消息、插件或具体工具。运行配置、容器healthy和固定插件路径证明启用/就绪，不证明能力调用频率及群内用户接受度。
 
+## M4调用观测与边界
+
+12月9日13:19（Asia/Shanghai）只读数据库汇总：近七天有233条已开始的Resource Hub任务；按创建日期选出的16条social_post_log当前为POSTED。任务墙钟包含backend/网盘/远端等待、可能重叠，不是source进程的忙时；POSTED是已记录状态，不是本次独立远端核验。当前还有4条RUNNING/UNKNOWN任务汇总与4条不确定发布记录，未重置或重放。回执`E:/gying-tools/releases/performance-m0-20261208/service-work-audit-20261209.json`只保留时间/来源/状态计数，不含payload、用户、目标地址、正文或凭据。
+
+当前两个容器从12月7日起运行，日志并不覆盖完整七天。source已有155个GET、60个POST方法响应事件，但现役日志不记录路由、状态或持续时间；这些事件不能区分health与业务，也不保证Docker日志时间等于请求完成时间。publisher只有启动日志，零匹配不能推断没有请求或没有发布。旧标准HTTP日志解析得到0，仅表示格式未匹配，方法事件复审另存`service-duty-log-review-20261209.json`，不改写原`service-duty-log-20261209.json`。
+
+源账号读取performance_schema累计Worker摘要被1142拒绝，触发器权限也未观察到；不能据不可见数据认定SQL没有成本或生产不存在触发器，不为性能审计增加权限。source/publisher占空比、冷启动、扫码/互斥/在途恢复和总资源门禁尚未成立，当前继续常驻。后续应取得有界完整调用/持续时间与自然周期证据，不以任务频次简单除以七天替代忙时测量。
+
+同日只读镜像核对：publisher440,671,481B、source74,711,476B、frontend67,218,214B，现役身份未变。旧publisher1.61GB不是本轮起点；这些是镜像逻辑大小，共享层/宿主物理回收另计。既有Chromium、腾讯CLI与持久会话仍属于实际功能依赖，不能只为数字删除。镜像回执为同根`m4-image-size-current-20261209.json`。
+
 ## M2 对象存储删除条件
 
 必须区分**MinIO SDK依赖与本机MinIO服务依赖**。`P2pCloudArchiveClient.uploadXunleiStorage`用SDK直连迅雷返回的云端HTTPS端点与临时凭据，域名受provider白名单限制，不使用本机poster endpoint。停止本机MinIO不会因此破坏这条云端上传链路；保留SDK即可，不需要重写迅雷上传器。之前把“SDK仍需保留”推成“本机服务不能移除”是错误推论，已纠正。

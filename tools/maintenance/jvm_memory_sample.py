@@ -12,7 +12,7 @@ import time
 
 BACKEND = 'gying-movie-backend-1'
 PERF_PATH = '/tmp/hsperfdata_gying/1'
-COUNTER = re.compile(r'(?:sun\.os\.hrt\.(?:frequency|ticks)|sun\.gc\.(?:cause|lastCause|collector\.\d+\.(?:name|invocations|time|lastEntryTime|lastExitTime)|(?:metaspace|compressedclassspace)\.(?:used|capacity|maxCapacity)|generation\.\d+\.space\.\d+\.(?:name|used|capacity))|java\.threads\.(?:live|daemon))')
+COUNTER = re.compile(r'(?:sun\.os\.hrt\.(?:frequency|ticks)|sun\.gc\.(?:cause|lastCause|collector\.\d+\.(?:name|invocations|time|lastEntryTime|lastExitTime)|(?:metaspace|compressedclassspace)\.(?:used|capacity|maxCapacity)|generation\.\d+\.space\.\d+\.(?:name|used|capacity))|sun\.ci\.(?:totalCompiles|standardCompiles|osrCompiles|totalBailouts|totalInvalidates)|java\.ci\.totalTime|java\.threads\.(?:live|daemon))')
 FLAG = re.compile(r'-(?:X(?:ms|mx|ss)\d+[kKmMgG]?|XX:(?:[+-](?:UseG1GC|G1PeriodicGCInvokesConcurrent|UseStringDeduplication|ExitOnOutOfMemoryError)|(?:MaxMetaspaceSize|ReservedCodeCacheSize)=\d+[kKmMgG]?|(?:G1PeriodicGCInterval|ActiveProcessorCount|MaxGCPauseMillis|MinHeapFreeRatio|MaxHeapFreeRatio)=\d+|G1PeriodicGCSystemLoadThreshold=\d+(?:\.\d+)?))')
 
 
@@ -64,12 +64,15 @@ def memory_summary(counters):
             prefix = key.removesuffix('.name')
             collectors.append({'name': counters[key], 'count': counters[prefix + '.invocations'],
                                'pauseSeconds': counters[prefix + '.time'] / frequency})
+    compilation = {key.removeprefix('sun.ci.'): value for key, value in counters.items() if key.startswith('sun.ci.')}
+    if 'java.ci.totalTime' in counters:
+        compilation['elapsedSeconds'] = counters['java.ci.totalTime'] / frequency
     return {'heapUsedBytes': sum(counters[prefix + '.used'] for prefix in names),
             'heapCommittedBytes': sum(counters[prefix + '.capacity'] for prefix in names),
             'metaspaceUsedBytes': counters['sun.gc.metaspace.used'],
             'metaspaceCommittedBytes': counters['sun.gc.metaspace.capacity'],
             'compressedClassSpaceUsedBytes': counters['sun.gc.compressedclassspace.used'],
-            'lastGcCause': counters['sun.gc.lastCause'], 'collectors': collectors,
+            'lastGcCause': counters['sun.gc.lastCause'], 'collectors': collectors, 'compilation': compilation,
             'uptimeSeconds': counters['sun.os.hrt.ticks'] / frequency,
             'memoryFlags': counters.get('java.rt.vmArgs', [])}
 
@@ -103,6 +106,7 @@ def main():
               'attached': False, 'gcRequested': False, 'samplerSha256': hashlib.sha256(source).hexdigest(), 'complete': False,
               'limitations': ['Shared counters are a point-in-time observation, not a heap census or retained-after-GC proof',
                               'Heap committed memory is distinct from process RSS and cgroup memory',
+                              'Compilation elapsed counters do not measure compiler CPU; old receipts without these counters are not backfilled',
                               'VM properties/credentials are excluded; only reviewed memory flags are retained'], 'samples': []}
     started = time.monotonic()
     try:

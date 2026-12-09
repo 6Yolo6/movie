@@ -1,0 +1,492 @@
+"""Bounded full-backend heap comparison on isolated SQL/Redis/MinIO fixtures, using the live image."""
+import argparse
+import datetime as dt
+import hashlib
+import importlib.util
+import json
+import math
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import time
+import uuid
+
+from heap_policy_compare import policy_options
+from jvm_memory_sample import memory_summary, parse_perf
+
+
+KIND = 'full-backend-heap'
+BACKEND = 'gying-movie-backend-1'
+SOURCE = 'gying-movie-gying-source-1'
+MINIO = 'minio-server'
+JAR = '/app/movie-backend-0.0.1-SNAPSHOT.jar'
+WORKER_SPEC = importlib.util.spec_from_file_location('full_backend_heap_protocol', Path(__file__).resolve().parents[1] / 'benchmarks/full_backend_heap_worker.py')
+WORKER = importlib.util.module_from_spec(WORKER_SPEC)
+WORKER_SPEC.loader.exec_module(WORKER)
+SCHEMA_QUERY = '''import os,json,re,pymysql
+database=os.environ['GYING_DB_NAME']
+if not re.fullmatch('[A-Za-z0-9_]+',database): raise ValueError('Unexpected database name')
+connection=pymysql.connect(host=os.environ['GYING_DB_HOST'],port=int(os.environ.get('GYING_DB_PORT','3306')),user=os.environ['GYING_DB_USER'],password=os.environ['GYING_DB_PASSWORD'],database=database,charset='utf8mb4',autocommit=False,cursorclass=pymysql.cursors.DictCursor)
+with connection.cursor() as cursor:
+ cursor.execute('SET SESSION TRANSACTION READ ONLY')
+ cursor.execute('START TRANSACTION READ ONLY')
+ cursor.execute('SELECT VERSION() AS version,@@sql_mode AS mode,@@character_set_database AS charset,@@collation_database AS collation')
+ facts=cursor.fetchone()
+ cursor.execute('SHOW FULL TABLES')
+ names=[next(iter(row.values())) for row in cursor.fetchall() if list(row.values())[-1]=='BASE TABLE']
+ if not 1<=len(names)<=100: raise ValueError('Unbounded schema')
+ cursor.execute('SHOW GRANTS FOR CURRENT_USER()')
+ trigger_grant=False
+ for grant in cursor.fetchall():
+  privileges,separator,remainder=str(next(iter(grant.values()))).upper().partition(' ON ')
+  scope=remainder.partition(' TO ')[0].replace('`','')
+  if separator and scope in (database.upper()+'.*','*.*') and ('ALL PRIVILEGES' in privileges or 'TRIGGER' in privileges.split('GRANT ',1)[-1].split(', ')):
+   trigger_grant=True
+ tables=[]
+ for name in sorted(names):
+  if not re.fullmatch('[A-Za-z0-9_]+',name): raise ValueError('Unexpected table name')
+  cursor.execute('SHOW CREATE TABLE `'+name+'`')
+  ddl=cursor.fetchone()['Create Table']
+  ddl=re.sub(r' AUTO_INCREMENT=\d+','',ddl)
+  tables.append(dict(name=name,ddl=ddl))
+ cursor.execute('SHOW TRIGGERS')
+ triggers=[]
+ for row in cursor.fetchall():
+  cursor.execute('SHOW CREATE TRIGGER `'+row['Trigger']+'`')
+  ddl=cursor.fetchone()['SQL Original Statement']
+  ddl=re.sub(r'^CREATE DEFINER=.*? TRIGGER ', 'CREATE TRIGGER ',ddl,count=1)
+  ddl=ddl.replace('`'+database+'`.','')
+  triggers.append(dict(name=row['Trigger'],ddl=ddl))
+ triggers.sort(key=lambda item:item['name'])
+ connection.rollback()
+print(json.dumps(dict(version=facts['version'],sqlMode=facts['mode'],charset=facts['charset'],collation=facts['collation'],triggerGrantObserved=trigger_grant,tables=tables,triggers=triggers),ensure_ascii=False))
+connection.close()
+'''
+
+
+def call(arguments, timeout=120, data=None):
+    result = subprocess.run(arguments, input=data, capture_output=True, timeout=timeout)
+    if result.returncode:
+        raise RuntimeError('Fixture command failed: ' + arguments[0] + '; exit=' + str(result.returncode))
+    return result.stdout
+
+
+def inspect(identifier):
+    return json.loads(call(['docker', 'inspect', identifier]))[0]
+
+
+def identity(facts):
+    return {key: facts[key] for key in ('Id', 'Image')} | {'startedAt': facts['State']['StartedAt'],
+            'memory': facts['HostConfig']['Memory'], 'nanoCpus': facts['HostConfig']['NanoCpus']}
+
+
+def owned(identifier, run_id):
+    if not re.fullmatch('[0-9a-f]{64}', identifier):
+        raise RuntimeError('A complete fixture container ID is required')
+    facts = inspect(identifier)
+    labels = facts['Config']['Labels'] or {}
+    if facts['Id'] != identifier or labels.get('com.gying.fixture') != KIND or labels.get('com.gying.fixture.run') != run_id:
+        raise RuntimeError('Fixture ownership differs; refusing mutation/cleanup')
+    if facts['HostConfig']['Privileged'] or facts['HostConfig']['PortBindings']:
+        raise RuntimeError('Fixture must not be privileged or publish a host port')
+    network = facts['HostConfig']['NetworkMode']
+    if network != 'none':
+        if network != 'full-heap-net-' + run_id:
+            raise RuntimeError('Fixture must use only its isolated internal network')
+        parent = json.loads(call(['docker', 'network', 'inspect', network]))[0]
+        parent_labels = parent['Labels'] or {}
+        if (not parent['Internal'] or parent_labels.get('com.gying.fixture') != KIND
+                or parent_labels.get('com.gying.fixture.run') != run_id):
+            raise RuntimeError('Fixture network owner or external isolation differs')
+    for mount in facts['Mounts']:
+        if mount['Type'] == 'volume':
+            volume = json.loads(call(['docker', 'volume', 'inspect', mount['Name']]))[0]
+            labels = volume['Labels'] or {}
+            if labels.get('com.gying.fixture') != KIND or labels.get('com.gying.fixture.run') != run_id:
+                raise RuntimeError('Unexpected persistent or anonymous volume in a fixture')
+    return facts
+
+
+def state_snapshot(identifier, run_id):
+    owned(identifier, run_id)
+    data = call(['docker', 'exec', identifier, 'sh', '-ec',
+                 "test -f /app/data/ai-state/queue.bin; test -f /run/gying-ai/queue.key; "
+                 "! grep -a -q 'heap-fixture-answer' /app/data/ai-state/queue.bin; "
+                 "wc -c < /app/data/ai-state/queue.bin; sha256sum /run/gying-ai/queue.key /app/data/ai-state/queue.bin"]).decode().splitlines()
+    size = int(data[0].strip())
+    if not 1 <= size <= 4 * 1024 ** 2:
+        raise RuntimeError('Synthetic encrypted state exceeds its budget')
+    return {'bytes': size, 'keySha256': data[1].split()[0], 'stateSha256': data[2].split()[0], 'plaintextAnswerAbsent': True}
+
+
+def worker_counters(identifier, run_id):
+    facts = owned(identifier, run_id)
+    if not facts['State']['Running']:
+        return {'running': False, 'exit': facts['State']['ExitCode'], 'oomKilled': facts['State']['OOMKilled']}
+    raw = call(['docker', 'exec', identifier, 'sh', '-ec',
+                "cat /sys/fs/cgroup/memory.events; printf '\nPEAK\n'; cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.current"]).decode()
+    events, sizes = raw.split('\nPEAK\n', 1)
+    return {'running': True, 'memoryEvents': {key: int(value) for key, value in (line.split() for line in events.splitlines())},
+            'peakBytes': int(sizes.splitlines()[0]), 'currentBytes': int(sizes.splitlines()[1])}
+
+
+def snapshot(identifier, run_id):
+    owned(identifier, run_id)
+    raw = call(['docker', 'exec', identifier, 'cat', '/tmp/hsperfdata_gying/1'])
+    memory = memory_summary(parse_perf(raw))
+    text = call(['docker', 'exec', identifier, 'sh', '-ec',
+                 "cat /sys/fs/cgroup/cpu.stat; printf '\nMEMORY\n'; cat /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.peak; printf '\nEVENTS\n'; cat /sys/fs/cgroup/memory.events; printf '\nMEMSTAT\n'; cat /sys/fs/cgroup/memory.stat; printf '\nRSS\n'; cat /proc/1/status" ]).decode()
+    cpu, rest = text.split('\nMEMORY\n', 1)
+    sizes, rest = rest.split('\nEVENTS\n', 1)
+    events, rest = rest.split('\nMEMSTAT\n', 1)
+    raw_stats, status = rest.split('\nRSS\n', 1)
+    memory_stats = {key: int(value) for key, value in (line.split() for line in raw_stats.splitlines())}
+    memory.update({'cgroupCpuUsec': int(dict(line.split() for line in cpu.splitlines())['usage_usec']),
+                   'cgroupMemoryBytes': int(sizes.splitlines()[0]), 'cgroupPeakBytes': int(sizes.splitlines()[1]),
+                   'memoryEvents': {key: int(value) for key, value in (line.split() for line in events.splitlines())},
+                   'memoryStatBytes': {key: memory_stats[key] for key in ('anon', 'file', 'kernel', 'shmem', 'file_mapped') if key in memory_stats},
+                   'processRssKiB': {key: int(value) for key, value in re.findall(r'^(RssAnon|RssFile|RssShmem):\s+(\d+)', status, re.M)},
+                   'rssKiB': int(re.search(r'^VmRSS:\s+(\d+)', status, re.M).group(1))})
+    return memory
+
+
+def cleanup(identifier, run_id):
+    facts = owned(identifier, run_id)
+    if facts['State']['Running']:
+        call(['docker', 'stop', '--time', '20', identifier], timeout=40)
+    call(['docker', 'rm', identifier])
+
+
+def compare(results, samples, repeats):
+    if repeats not in (1, 3) or samples not in (10, 1000) or len(results) != 2 * repeats:
+        raise ValueError('Only the complete bounded comparison matrices are permitted')
+    if len({(row['round'], row['mode']) for row in results}) != len(results):
+        raise ValueError('Duplicate comparison arms cannot be hidden')
+    pairs = []
+    for iteration in range(1, repeats + 1):
+        pair = {row['mode']: row for row in results if row['round'] == iteration}
+        if set(pair) != {'baseline', 'candidate'}:
+            raise ValueError('A complete paired backend comparison is required')
+        old, new = pair['baseline'], pair['candidate']
+        expected = list(WORKER.KINDS)
+        if (not old['complete'] or not new['complete'] or expected != new['expectedCases']
+                or len(old['loads']) != len(expected) or len(new['loads']) != len(expected)
+                or [row['case'] for row in old['loads']] != expected or [row['case'] for row in new['loads']] != expected):
+            raise ValueError('A complete declared workload matrix is required')
+        cases = []
+        for before, after in zip(old['loads'], new['loads']):
+            if before['case'] != after['case'] or before['samples'] != samples or after['samples'] != samples:
+                raise ValueError('Workloads are not comparable')
+            if any(not isinstance(row.get(key), (int, float)) or not math.isfinite(row[key]) or row[key] <= 0
+                   for row in (before, after) for key in ('p95Ms', 'backendCpuUsec')):
+                raise ValueError('Finite positive latency and CPU observations are required')
+            if any(row.get('failures') != 0 or row.get('successful') != samples for row in (before, after)):
+                raise ValueError('Successful work counts cannot be omitted')
+            limit = max(2, before['p95Ms'] * .05)
+            cases.append({'case': before['case'], 'digestEqual': before['digest'] == after['digest'],
+                          'p95RegressionMs': after['p95Ms'] - before['p95Ms'], 'allowedRegressionMs': limit,
+                          'p95Passed': after['p95Ms'] <= before['p95Ms'] + limit,
+                          'cpuRatio': after['backendCpuUsec'] / before['backendCpuUsec']})
+        pairs.append({'round': iteration, 'cases': cases,
+                      'idleMemoryRatio': new['idle'][-1]['cgroupMemoryBytes'] / old['idle'][-1]['cgroupMemoryBytes'],
+                      'idleRssRatio': new['idle'][-1]['rssKiB'] / old['idle'][-1]['rssKiB'],
+                      'peakMemoryRatio': new['afterLoad']['cgroupPeakBytes'] / old['afterLoad']['cgroupPeakBytes']})
+    complete_samples = repeats == 3 and samples == 1000
+    correctness = all(case['digestEqual'] for pair in pairs for case in pair['cases'])
+    performance = all(case['p95Passed'] and case['cpuRatio'] <= 1.05 for pair in pairs for case in pair['cases'])
+    resource = all(pair['idleMemoryRatio'] <= .8 and pair['idleRssRatio'] <= .8 and pair['peakMemoryRatio'] <= 1.05 for pair in pairs)
+    return {'pairs': pairs, 'correctnessPassed': correctness, 'sufficientSamples': complete_samples,
+            'fullFixtureGatePassed': complete_samples and correctness and performance and resource,
+            'productionReady': False}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--catalog', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--smoke', action='store_true')
+    args = parser.parse_args()
+    repo = Path(call(['git', 'rev-parse', '--show-toplevel']).decode().strip()).resolve()
+    output = args.output.resolve()
+    catalog = args.catalog.resolve(strict=True)
+    if output.exists() or output.is_relative_to(repo) or catalog.stat().st_size > 128 * 1024 ** 2:
+        raise ValueError('Use a new evidence directory outside the repository and the bounded frozen catalog')
+    catalog_sha = hashlib.sha256(catalog.read_bytes()).hexdigest()
+    if catalog_sha != '83a1356d077370ed2f00487c21f3d5fd8478ecdadd717873232b7fb56f6be129':
+        raise ValueError('The frozen complete catalog fingerprint differs')
+    backend, source = inspect(BACKEND), inspect(SOURCE)
+    original = identity(backend)
+    if backend['Config']['User'] != 'gying' or not backend['State']['Running'] or not source['State']['Running']:
+        raise RuntimeError('Expected production identity is not running')
+    production_memory = memory_summary(parse_perf(call(['docker', 'exec', backend['Id'], 'cat', '/tmp/hsperfdata_gying/1'])))
+    if set(production_memory['memoryFlags']) != set(policy_options('baseline', 'free-ratio', 60000)):
+        raise RuntimeError('The baseline policy no longer matches the reviewed production memory flags')
+    images = {'backend': backend['Image'], 'worker': source['Image'], 'minio': inspect(MINIO)['Image']}
+    for role, tag in (('mysql', 'mysql:8.0'), ('redis', 'redis:7-alpine')):
+        images[role] = call(['docker', 'image', 'inspect', tag, '--format', '{{.Id}}']).decode().strip()
+    output.mkdir(parents=True)
+    schema_raw = call(['docker', 'exec', source['Id'], 'python', '-c', SCHEMA_QUERY])
+    if len(schema_raw) > 2 * 1024 ** 2:
+        raise ValueError('Observed schema exceeds its evidence budget')
+    schema = json.loads(schema_raw)
+    (output / 'schema.json').write_bytes(schema_raw)
+    worker_path = repo / 'tools/benchmarks/full_backend_heap_worker.py'
+    shutil.copyfile(worker_path, output / 'worker.py')
+    scripts = [Path(__file__).resolve(), worker_path, repo / 'tools/maintenance/heap_policy_compare.py', repo / 'tools/maintenance/jvm_memory_sample.py']
+    fingerprints = {str(path.relative_to(repo)): hashlib.sha256(path.read_bytes()).hexdigest() for path in scripts}
+    for script in scripts:
+        shutil.copyfile(script, output / ('source-' + script.name))
+    report = {'startedAt': dt.datetime.now(dt.timezone.utc).isoformat(), 'sourceCommit': call(['git', 'rev-parse', 'HEAD']).decode().strip(),
+              'productionIdentity': original, 'productionMemoryFlags': production_memory['memoryFlags'], 'images': images, 'schemaVersion': schema['version'],
+              'triggerGrantObserved': schema['triggerGrantObserved'], 'sourceFingerprints': fingerprints,
+              'catalogSha256': catalog_sha, 'schemaSha256': hashlib.sha256(schema_raw).hexdigest(),
+              'periodicIntervalMs': 60000, 'caseBudgetSeconds': 600, 'complete': False, 'productionChanged': False, 'productionReady': False,
+              'smokeOnly': args.smoke, 'results': [], 'actions': [], 'cleanup': [],
+              'limits': {'backendCpu': 4, 'backendMemoryBytes': original['memory'], 'workerMemoryBytes': 128 * 1024 ** 2,
+                         'mysqlMemoryBytes': 768 * 1024 ** 2, 'mysqlDataAndSortBytes': 512 * 1024 ** 2},
+              'limitations': ['Existing Spring backend image with observed table definitions, public catalog and synthetic resource links/users',
+                              'Isolated Linux MySQL image is not the Windows production engine; version is recorded separately',
+                              'External accounts, LLM/embedding runtimes, crawler/publisher work and private histories are not replayed',
+                              'HTTP work is paced below existing security quotas; achieved RPS is not unthrottled capacity',
+                              'Only fixture gates are evaluated; real entry-point, write-cycle, rollout and long-term gates remain separate']}
+    if not schema['triggerGrantObserved']:
+        report['limitations'].append('Source DB identity has no observed trigger visibility grant; an empty trigger list does not prove absence of production triggers')
+    samples, repeats, idle_periods = (10, 1, 1) if args.smoke else (1000, 3, 3)
+    env = dict(item.split('=', 1) for item in backend['Config']['Env'])
+    try:
+        for iteration in range(1, repeats + 1):
+            for mode in (('baseline', 'candidate') if iteration % 2 else ('candidate', 'baseline')):
+                run_id = uuid.uuid4().hex[:12]
+                arm = output / (mode + '-' + str(iteration))
+                arm.mkdir()
+                value = {'runId': run_id, 'database': 'heap_fixture_' + run_id, 'apiHost': 'heap-backend-' + run_id, 'dbPassword': secrets.token_hex(32),
+                         'minioIdentity': 'heap-fixture',
+                         'redisSecret': secrets.token_hex(32), 'jwtSecret': secrets.token_hex(32), 'bridgeSecret': secrets.token_hex(32),
+                         'minioSecret': secrets.token_hex(32), 'internalSecret': secrets.token_hex(32),
+                         'jwtIssuedAt': int(time.time()), 'globalRate': int(env.get('API_GLOBAL_RATE_LIMIT_PER_MINUTE', '1200'))}
+                (arm / 'context.json').write_text(json.dumps(value), encoding='utf-8')
+                variables = {'SPRING_PROFILES_ACTIVE': 'prod', 'SPRING_SQL_INIT_MODE': 'never', 'SERVER_PORT': '8080', 'DB_HOST': 'heap-mysql-' + run_id, 'DB_PORT': '3306', 'DB_NAME': value['database'], 'DB_USER': 'heap_app', 'DB_PASSWORD': value['dbPassword'],
+                             'REDIS_HOST': 'heap-redis-' + run_id, 'REDIS_PORT': '6379', 'REDIS_PASSWORD': value['redisSecret'],
+                             'JWT_SECRET': value['jwtSecret'], 'APP_AI_BRIDGE_TOKEN': value['bridgeSecret'], 'APP_INTERNAL_TOKEN': value['internalSecret'],
+                             'GYING_SOURCE_API_TOKEN': value['internalSecret'], 'SOCIAL_PUBLISHER_TOKEN': value['internalSecret'],
+                             'CORS_ALLOWED_ORIGIN': 'https://fixture.invalid', 'APP_PUBLIC_BASE_URL': 'https://fixture.invalid',
+                             'MINIO_ENDPOINT': 'http://heap-minio-' + run_id + ':9000', 'MINIO_ACCESS_KEY': value['minioIdentity'], 'MINIO_SECRET_KEY': value['minioSecret'],
+                             'MINIO_BUCKET': 'heap-posters', 'MINIO_URL_PREFIX': '/media/', 'MINIO_SECURE': 'false',
+                             'APP_TRUSTED_PROXIES': '127.0.0.1', 'APP_AI_STATE_FILE': '/app/data/ai-state/queue.bin', 'APP_AI_STATE_KEY_FILE': '/run/gying-ai/queue.key',
+                             'RESOURCE_HUB_ENABLED': 'false', 'RESOURCE_HUB_WORKER_ENABLED': 'false', 'RESOURCE_HUB_TMDB_AUTO_SYNC_ENABLED': 'false',
+                             'RESOURCE_HUB_GYING_AUTO_SYNC_ENABLED': 'false', 'RESOURCE_HUB_DISCOVERED_RETRY_ENABLED': 'false', 'QQ_BOT_ENABLED': 'false',
+                             'XUNLEI_ENABLED': 'false', 'XUNLEI_SHARE_ENABLED': 'false', 'QUARK_DIRECTORY_AI_ENABLED': 'false',
+                             'GYING_SOURCE_BASE_URL': 'http://127.0.0.1:1', 'SOCIAL_PUBLISHER_BASE_URL': 'http://127.0.0.1:1', 'TZ': 'Asia/Shanghai'}
+                for key in ('API_RATE_LIMIT_PER_MINUTE', 'API_GLOBAL_RATE_LIMIT_PER_MINUTE'):
+                    if key in env:
+                        variables[key] = env[key]
+                (arm / 'backend.env').write_text('\n'.join(key + '=' + val for key, val in variables.items()) + '\n', encoding='utf-8')
+                common = ['--pull', 'never', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+                          '--label', 'com.gying.fixture=' + KIND, '--label', 'com.gying.fixture.run=' + run_id]
+                created = []
+                volumes = []
+                network = 'full-heap-net-' + run_id
+                network_created = False
+                try:
+                    existing = subprocess.run(['docker', 'network', 'inspect', network], capture_output=True, timeout=15)
+                    if existing.returncode == 0:
+                        raise RuntimeError('Refusing to reuse an existing fixture network')
+                    call(['docker', 'network', 'create', '--internal', '--label', 'com.gying.fixture=' + KIND,
+                          '--label', 'com.gying.fixture.run=' + run_id, network])
+                    network_created = True
+                    for role in ('data', 'key'):
+                        name = 'full-heap-' + role + '-' + run_id
+                        exists = subprocess.run(['docker', 'volume', 'inspect', name], capture_output=True, timeout=15)
+                        if exists.returncode == 0:
+                            raise RuntimeError('Refusing to reuse an existing fixture volume')
+                        call(['docker', 'volume', 'create', '--label', 'com.gying.fixture=' + KIND, '--label', 'com.gying.fixture.run=' + run_id, name])
+                        volumes.append(name)
+                    prepare = ("import os,sys; material=sys.stdin.buffer.read(65); "
+                               "assert len(material)==32; os.makedirs('/data/ai-state',exist_ok=True); "
+                               "open('/keys/queue.key','xb').write(material); os.chmod('/keys/queue.key',0o600); "
+                               "os.chown('/keys/queue.key',10001,10001); "
+                               "os.chmod('/data/ai-state',0o700); os.chown('/data/ai-state',10001,10001); "
+                               "os.chmod('/data',0o700); os.chown('/data',10001,10001); "
+                               "os.chmod('/keys',0o700); os.chown('/keys',10001,10001)")
+                    helper = call(['docker', 'create', *common, '--network', 'none', '--user', '0:0', '--cap-add', 'CHOWN',
+                                   '--memory', '64m', '--cpus', '.5', '--pids-limit', '32', '--interactive',
+                                   '--mount', 'type=volume,source=' + volumes[0] + ',target=/data',
+                                   '--mount', 'type=volume,source=' + volumes[1] + ',target=/keys', '--entrypoint', 'python', images['worker'], '-c', prepare]).decode().strip()
+                    created.append(helper)
+                    owned(helper, run_id)
+                    call(['docker', 'start', '--attach', '--interactive', helper], data=secrets.token_bytes(32))
+                    if owned(helper, run_id)['State']['ExitCode'] != 0:
+                        raise RuntimeError('Private fixture volume preparation failed')
+                    mysql = call(['docker', 'create', *common, '--network', network, '--hostname', 'heap-mysql-' + run_id, '--network-alias', 'heap-mysql-' + run_id,
+                                  '--user', '999:999', '--memory', '768m', '--cpus', '1', '--pids-limit', '256',
+                                  '--tmpfs', '/var/lib/mysql:rw,nosuid,size=512m,uid=999,gid=999', '--tmpfs', '/var/run/mysqld:rw,nosuid,size=16m,uid=999,gid=999',
+                                  '--tmpfs', '/tmp:rw,nosuid,size=64m,mode=1777', '--env', 'MYSQL_ALLOW_EMPTY_PASSWORD=yes', '--env', 'MYSQL_ROOT_HOST=%', '--env', 'MYSQL_DATABASE=' + value['database'],
+                                  '--env', 'MYSQL_INITDB_SKIP_TZINFO=1', '--env', 'TZ=Asia/Shanghai', images['mysql'], '--mysqlx=OFF', '--skip-log-bin', '--innodb-buffer-pool-size=64M', '--tmpdir=/var/lib/mysql',
+                                  '--character-set-server=' + schema['charset'], '--collation-server=' + schema['collation'], '--sql-mode=' + schema['sqlMode']]).decode().strip()
+                    created.append(mysql)
+                    owned(mysql, run_id)
+                    call(['docker', 'start', mysql])
+                    for attempt in range(100):
+                        ping = subprocess.run(['docker', 'exec', mysql, 'mysqladmin', '-h127.0.0.1', '-uroot', 'ping'], capture_output=True, timeout=10)
+                        if not ping.returncode:
+                            break
+                        time.sleep(1)
+                    else:
+                        raise RuntimeError('Fixture MySQL did not initialize')
+                    marker = "CREATE TABLE __gying_heap_fixture(run_id CHAR(12) PRIMARY KEY); INSERT INTO __gying_heap_fixture VALUES ('" + run_id + "');"
+                    call(['docker', 'exec', '-i', mysql, 'mysql', '-h127.0.0.1', '-uroot', value['database']], data=marker.encode())
+                    call(['docker', 'exec', '-i', mysql, 'mysql', '-h127.0.0.1', '-uroot'],
+                         data=b"UPDATE performance_schema.setup_consumers SET ENABLED='YES' WHERE NAME='events_statements_history_long';")
+                    grant = "CREATE USER 'heap_app'@'%' IDENTIFIED BY '" + value['dbPassword'] + "'; GRANT ALL ON `" + value['database'] + "`.* TO 'heap_app'@'%';"
+                    call(['docker', 'exec', '-i', mysql, 'mysql', '-h127.0.0.1', '-uroot'], data=grant.encode())
+                    for role, command, budget in (('redis', ['redis-server', '--save', '', '--appendonly', 'no', '--requirepass', value['redisSecret']], '64m'),
+                                                  ('minio', ['server', '/data'], '256m')):
+                        extra = ['--entrypoint', command[0]] if role == 'redis' else ['--env', f"MINIO_ROOT_USER={value['minioIdentity']}", '--env', f"MINIO_ROOT_PASSWORD={value['minioSecret']}"]
+                        identifier = call(['docker', 'create', *common, '--network', network, '--hostname', 'heap-' + role + '-' + run_id, '--network-alias', 'heap-' + role + '-' + run_id,
+                                           '--memory', budget, '--cpus', '1', '--pids-limit', '256',
+                                           '--tmpfs', '/tmp:rw,nosuid,size=32m,mode=1777', '--tmpfs', '/data:rw,nosuid,size=32m,mode=1777',
+                                           *extra, images[role], *(command[1:] if role == 'redis' else command)]).decode().strip()
+                        created.append(identifier)
+                        owned(identifier, run_id)
+                        call(['docker', 'start', identifier])
+                    worker = call(['docker', 'create', *common, '--network', network, '--user', '10001:10001', '--memory', '128m', '--cpus', '1', '--pids-limit', '128',
+                                   '--tmpfs', '/tmp:rw,nosuid,size=16m,mode=1777', '--env', 'GYING_HEAP_FIXTURE=internal-network-mysql',
+                                   '--mount', 'type=bind,source=' + str(output / 'worker.py') + ',target=/worker.py,readonly',
+                                   '--mount', 'type=bind,source=' + str(output / 'schema.json') + ',target=/schema.json,readonly',
+                                   '--mount', 'type=bind,source=' + str(catalog) + ',target=/catalog.json,readonly',
+                                   '--mount', 'type=bind,source=' + str(arm / 'context.json') + ',target=/context.json,readonly',
+                                   '--mount', 'type=bind,source=' + str(arm) + ',target=/results', '--entrypoint', 'python', images['worker'], '-c', 'import time; time.sleep(7200)']).decode().strip()
+                    created.append(worker)
+                    owned(worker, run_id)
+                    call(['docker', 'start', worker])
+                    variables['APP_TRUSTED_PROXIES'] = inspect(worker)['NetworkSettings']['Networks'][network]['IPAddress']
+                    (arm / 'backend.env').write_text('\n'.join(key + '=' + val for key, val in variables.items()) + '\n', encoding='utf-8')
+                    def action(name, filename, extra=(), timeout=150):
+                        owned(worker, run_id)
+                        started = time.monotonic()
+                        counters_before = worker_counters(worker, run_id)
+                        if not counters_before['running']:
+                            raise RuntimeError('The fixture worker is not running')
+                        process = subprocess.run(['docker', 'exec', worker, 'python', '/worker.py', '--context', '/context.json', '--catalog', '/catalog.json', '--schema', '/schema.json',
+                                                  '--output', '/results/' + filename, '--action', name, *extra], capture_output=True, timeout=timeout)
+                        (arm / (filename + '.worker.log')).write_bytes(process.stdout + process.stderr)
+                        observation = {'mode': mode, 'round': iteration, 'action': name, 'output': filename, 'execExit': process.returncode,
+                                       'elapsedSeconds': time.monotonic() - started, 'before': counters_before, 'after': worker_counters(worker, run_id)}
+                        report['actions'].append(observation)
+                        (output / 'summary.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+                        if process.returncode:
+                            owned(mysql, run_id)
+                            diagnostic = subprocess.run(['docker', 'exec', mysql, 'mysql', '-h127.0.0.1', '-uroot', '--batch', '--skip-column-names', '-e',
+                                                         "SELECT MYSQL_ERRNO,MESSAGE_TEXT,SQL_TEXT FROM performance_schema.events_statements_history_long WHERE MYSQL_ERRNO>0 ORDER BY TIMER_END DESC LIMIT 5"], capture_output=True, timeout=20)
+                            (arm / (filename + '.sql-errors.log')).write_bytes(diagnostic.stdout + diagnostic.stderr)
+                            filesystem = subprocess.run(['docker', 'exec', mysql, 'df', '-B1', '/tmp', '/var/lib/mysql'], capture_output=True, timeout=15)
+                            (arm / (filename + '.filesystem.log')).write_bytes(filesystem.stdout + filesystem.stderr)
+                            raise RuntimeError('Fixture action failed: ' + name + '; see bounded local diagnostic logs')
+                        if not observation['after']['running']:
+                            raise RuntimeError('The fixture worker stopped during an action')
+                        if observation['after']['memoryEvents']['oom_kill'] != observation['before']['memoryEvents']['oom_kill']:
+                            raise RuntimeError('A worker subprocess was killed inside its fixed memory budget')
+                        if name in ('seed', 'warm', 'contracts', 'restore'):
+                            print(json.dumps({'mode': mode, 'round': iteration, 'phase': name, 'execExit': process.returncode,
+                                              'workerPeakBytes': observation['after']['peakBytes']}), flush=True)
+                        return json.loads((arm / filename).read_text(encoding='utf-8'))
+                    seeded = action('seed', 'seed.json')
+                    identifier = call(['docker', 'create', *common, '--network', network, '--hostname', value['apiHost'], '--network-alias', value['apiHost'],
+                                       '--user', 'gying', '--memory', str(original['memory']), '--cpus', '4', '--pids-limit', '512',
+                                       '--tmpfs', '/tmp:rw,nosuid,size=64m,mode=1777',
+                                       '--mount', 'type=volume,source=' + volumes[0] + ',target=/app/data',
+                                       '--mount', 'type=volume,source=' + volumes[1] + ',target=/run/gying-ai,readonly',
+                                       '--tmpfs', '/app/logs:rw,nosuid,size=16m,uid=10001,gid=10001', '--env-file', str(arm / 'backend.env'),
+                                       '--mount', 'type=bind,source=' + str(arm) + ',target=/results', '--entrypoint', 'java', images['backend'],
+                                       *policy_options(mode, 'free-ratio', 60000), '-Duser.timezone=Asia/Shanghai',
+                                       '-Xlog:gc:file=/results/gc.log:time,uptimemillis,level,tags:filecount=1,filesize=8m', '-jar', JAR]).decode().strip()
+                    created.append(identifier)
+                    owned(identifier, run_id)
+                    call(['docker', 'start', identifier])
+                    action('ready', 'ready.json')
+                    contract = action('contracts', 'contracts.json')
+                    warm = action('warm', 'warm.json', timeout=600)
+                    row = {'mode': mode, 'round': iteration, 'seed': seeded, 'contracts': contract, 'beforeIdle': snapshot(identifier, run_id),
+                           'expectedCases': list(WORKER.KINDS), 'idle': [], 'loads': [], 'complete': False}
+                    if [item['case'] for item in warm['cases']] != row['expectedCases']:
+                        raise RuntimeError('Not every declared feature was preheated')
+                    report['results'].append(row)
+                    for period in range(idle_periods):
+                        time.sleep(65)
+                        row['idle'].append(snapshot(identifier, run_id))
+                        print(json.dumps({'mode': mode, 'round': iteration, 'phase': 'idle', 'period': period + 1, 'memoryBytes': row['idle'][-1]['cgroupMemoryBytes']}), flush=True)
+                    for kind in row['expectedCases']:
+                        before = snapshot(identifier, run_id)
+                        result = action('load', 'load-' + kind + '.json', ('--case', kind, '--samples', str(samples), '--concurrency', '4'), timeout=600)
+                        after = snapshot(identifier, run_id)
+                        result['backendCpuUsec'] = after['cgroupCpuUsec'] - before['cgroupCpuUsec']
+                        result['before'] = before
+                        result['after'] = after
+                        if result['backendCpuUsec'] <= 0 or after['memoryEvents']['oom'] != before['memoryEvents']['oom']:
+                            raise RuntimeError('Backend fixture counter/OOM gate failed')
+                        row['loads'].append(result)
+                        print(json.dumps({'mode': mode, 'round': iteration, 'phase': 'load', 'case': kind, 'samples': samples, 'p95Ms': result['p95Ms']}), flush=True)
+                        (output / 'summary.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+                    row['afterLoad'] = snapshot(identifier, run_id)
+                    fresh = action('contracts', 'contracts-before-restart.json')
+                    before_restart = state_snapshot(identifier, run_id)
+                    owned(identifier, run_id)
+                    call(['docker', 'stop', '--time', '20', identifier], timeout=40)
+                    call(['docker', 'start', identifier])
+                    action('ready', 'ready-after-restart.json')
+                    row['restartRecovery'] = action('restore', 'restore.json', ('--job', fresh['persistedJobId']))
+                    after_restart = state_snapshot(identifier, run_id)
+                    if after_restart['keySha256'] != before_restart['keySha256']:
+                        raise RuntimeError('Fixture restart rotated the encryption key')
+                    row['encryptedState'] = {'beforeRestart': before_restart, 'afterRestart': after_restart}
+                    row['complete'] = True
+                finally:
+                    for identifier in reversed(created):
+                        try:
+                            logs = subprocess.run(['docker', 'logs', '--tail', '300', identifier], capture_output=True, timeout=15)
+                            (arm / (identifier[:12] + '.log')).write_bytes(logs.stdout + logs.stderr)
+                            cleanup(identifier, run_id)
+                            report['cleanup'].append({'id': identifier, 'removed': True})
+                        except Exception as error:
+                            report['cleanup'].append({'id': identifier, 'removed': False, 'error': type(error).__name__})
+                    for name in reversed(volumes):
+                        try:
+                            facts = json.loads(call(['docker', 'volume', 'inspect', name]))[0]
+                            labels = facts['Labels'] or {}
+                            if labels.get('com.gying.fixture') != KIND or labels.get('com.gying.fixture.run') != run_id:
+                                raise RuntimeError('Fixture volume ownership differs')
+                            if call(['docker', 'ps', '-aq', '--filter', 'volume=' + name]).strip():
+                                raise RuntimeError('Fixture volume is still referenced')
+                            call(['docker', 'volume', 'rm', name])
+                            report['cleanup'].append({'volume': name, 'removed': True})
+                        except Exception as error:
+                            report['cleanup'].append({'volume': name, 'removed': False, 'error': type(error).__name__})
+                    if network_created:
+                        try:
+                            facts = json.loads(call(['docker', 'network', 'inspect', network]))[0]
+                            labels = facts['Labels'] or {}
+                            if (not facts['Internal'] or labels.get('com.gying.fixture') != KIND
+                                    or labels.get('com.gying.fixture.run') != run_id or facts['Containers']):
+                                raise RuntimeError('Fixture network ownership/isolation or remaining references differ')
+                            call(['docker', 'network', 'rm', network])
+                            report['cleanup'].append({'network': network, 'removed': True})
+                        except Exception as error:
+                            report['cleanup'].append({'network': network, 'removed': False, 'error': type(error).__name__})
+        if any(not row['removed'] for row in report['cleanup']):
+            raise RuntimeError('A fixture could not be removed safely')
+        if identity(inspect(BACKEND)) != original:
+            raise RuntimeError('Production backend changed during the experiment')
+        if (hashlib.sha256(catalog.read_bytes()).hexdigest() != catalog_sha
+                or any(hashlib.sha256(path.read_bytes()).hexdigest() != fingerprints[str(path.relative_to(repo))] for path in scripts)):
+            raise RuntimeError('Frozen sources or catalog changed')
+        report['acceptance'] = compare(report['results'], samples, repeats)
+        report['complete'] = True
+    finally:
+        report['finishedAt'] = dt.datetime.now(dt.timezone.utc).isoformat()
+        (output / 'summary.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+
+
+if __name__ == '__main__':
+    main()

@@ -55,6 +55,14 @@ class JvmSharedCounterBoundaryTest(unittest.TestCase):
         self.assertEqual(15, result['compressedClassSpaceUsedBytes'])
         self.assertEqual(0.25, result['collectors'][0]['pauseSeconds'])
 
+    def test_compilation_counters_are_selected_without_compiler_method_or_properties(self):
+        result = JVM.parse_perf(perfdata([('sun.os.hrt.frequency', 1000), ('sun.ci.totalCompiles', 20),
+                                         ('java.ci.totalTime', 250), ('sun.ci.lastMethod', 'not-retained'),
+                                         ('java.property.fixture', 'not-retained')]))
+        self.assertEqual(20, result['sun.ci.totalCompiles'])
+        self.assertEqual(250, result['java.ci.totalTime'])
+        self.assertNotIn('not-retained', str(result))
+
     def test_truncated_inaccessible_duplicate_or_overflowing_input_is_rejected(self):
         original = perfdata([('sun.os.hrt.frequency', 1)])
         for broken in (b'bad', original[:-1], original[:7] + b'\0' + original[8:], original[:12] + struct.pack('<i', 1) + original[16:],
