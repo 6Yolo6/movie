@@ -6,6 +6,7 @@
 
 | 日期 | 范围与最终结果 | 验证/恢复入口 |
 | --- | --- | --- |
+| 12月9日 B0-H与阶段方案 | 只读HotSpot计数，分离已用/空间容量与RSS；现役约180–183MiB/488MiB，120秒周期Full GC增2。当前生产JRE镜像的三对隔离验证、16项边界与配对门禁通过，未改线上参数/镜像或外发 | 并发周期候选占用+12.9%而拒绝；30组预热的10/30比例通过有限筛选，全片库预热后计时前cgroup约602→542MiB，仍无生产准入。原图清单去重上限仅0.119%。[完整方案与下一门禁](../performance-execution.md#b0-h先区别必要对象与jvm保留空间)；先完整业务/60秒/峰值/自然周期，再决定参数发布，原镜像/配置与恢复链保持 |
 | 12月9日 MinIO隔离诊断/S1 | 同镜像原生卷/9P分别回读18,359原图约1.25GB，SHA/MIME/ETag通过；只对隔离副本取有界CPU profile，生产身份/挂载不变、临时设施清理。MySQL系统事件只读补查支持8.0.28断言崩溃但未找I/O取消者 | 两侧profile都含后台NSScanner，短窗/新cache不同，不能据此迁移或关闭扫描；保留MinIO/Next SSR/OpenClaw职责。36项边界、编译与扫描通过；[证据和限制](../performance-capability-inventory.md#minio-隔离挂载与cpu诊断协议)，MySQL[独立排查](../weekly-graceful-restart.md#2026-12-06-恢复后的数据库崩溃) |
 | 12月9日 B0/M4被动观测 | 新增有界cgroup/进程/线程采样工具；30分钟六服务61点身份/配额稳定、无OOM/内存限额事件；OpenClaw实际QQ网关、启用扩展与backend/频道/publisher职责分开，生产未变 | MinIO无网卡增量仍耗82.78CPU秒，10/5分钟I/O续查不能靠块计数定位9P根因；backend约780.60MiB平坦。纠正迅雷SDK≠本机MinIO进程依赖；OpenClaw暂保留，无真实出站；[能力、测量与限制](../performance-capability-inventory.md)，隔离挂载/CPU诊断继续 |
 | 12月9日 M2源身份校正/扩样 | 发现含源观察者两网络`minio`别名重名，旧同配额2.1倍结论撤销；改唯一别名及每次绕过实际上游断言，补GC/JIT/cgroup诊断与fixture-only扩样 | 20项边界/编译检查、80图三源与三批各1,040次契约通过。修正后MinIO/文件2.910/3.308ms、源CPU2.167/2.250ms、命中相同，未证明文件替代优势，继续关闭；生产/原图不变。旧回执保留并降级，优先B0/M4及原生MinIO可行性；[当前证据与限制](../poster-files.md#固定预算http影子比较) |
