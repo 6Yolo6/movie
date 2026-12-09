@@ -1,0 +1,68 @@
+# 性能阶段依赖与能力清单
+
+[阶段方案](performance-execution.md#5-阶段执行顺序) · [当前运行](current-project-status.md) · [发布与重试](social-publishing.md)
+
+整理于2026-12-09。以本地提交源码、运行时镜像/只读配置和计划任务枚举作证；没有重放QQ消息、触发转存/发布、启动任务或探测私有对话。启用配置只证明可用路径，不等于窗口内有业务流量或已端到端验收。
+
+## 网关与调度边界
+
+| 能力 | 所有者及证据 | 当前事实与裁决 |
+| --- | --- | --- |
+| QQ 群接入与业务检索 | OpenClaw启用唯一`qqbot` channel，1.7.2受保护插件负责官方消息接入、slash命令和GYing查询；实际配置指向backend `/api/qq-bot/search-reply`。backend提供搜索/上下文业务，另有旧OneBot入站适配；`QQ_BOT_ENABLED=true`不证明旧OneBot客户端仍在使用，NapCat保持停用。 | 这是传输网关与业务服务的分层链路，不是可互换的两个群机器人。运行配置另启用`codex`插件；不能仅因共享片库/LLM就停用OpenClaw而丢失其消息入口、命令路由与扩展执行。 |
+| OpenClaw QQBot 安全与恢复 | 运行时配置有`plugins.allow`三项、插件`entries`两项、唯一`plugins.load.paths`；运行镜像 `ghcr.io/openclaw/openclaw:2026.6.11`，health=healthy，RestartCount=0。插件包仅一份并启用channel。 | 唯一插件路径、非命令消息前缀分流、管理员命令白名单与未授权拒绝守卫已在实际加载副本中读到；仓库脚本同时负责同步受保护运行副本、UTF-8搜索进度和群图片回复。本次没有实发消息，活体端到端仍待自然观察。 |
+| QQ 每日推荐 | backend `QqDailyRecommendationScheduler`每60秒按配置检查，使用`QqOfficialBotClient`官方API；容器运行环境中`QQ_BOT_ENABLED=true`，配置版本/接收群和自然出站另按现有状态手册审计。 | 后端专属调度，不由OpenClaw cron或social-publisher代替。部署变更可能引发群外部副作用，性能采样不触发调度或手动发送。 |
+| QQ 频道发布 | 宿主任务`GYing QQ Channel Auto Post`为Ready，Daily触发、单一PowerShell入口；当次已读下一计划时间并确认任务身份。 | 在主机脚本和腾讯频道 CLI 调度，独立于OpenClaw实时群插件、backend QQBot每日推荐及social-publisher。任务计划存在/ready不证明当天实际官方帖子成功；真实发送不可用于探活。 |
+| 多平台 QQ/微博发布 | backend与独立`social-publisher`双侧，目标/日志/两发布状态卷由自己的状态机协调。 | 不属于OpenClaw或 QQBot频道消息的可互换worker。状态`PUBLISHING/UNKNOWN`及外部发布审计不允许为停服务而重放或直接重置。 |
+| Web AI与本机Agent | Next.js→backend任务状态机→Agent主动领取/续期→模型/片库；Agent受管独立进程。 | 不能将活跃OpenClaw Gateway和影视Research Agent仅因都含LLM而合并；认证/任务所有权、工具权限、持久状态和超时恢复不同。 |
+| 动态影片详情HTML | `frontend/src/app/movie/[id]/page.tsx`是实际服务端组件，按ID以`no-store`请求backend，区分404和后端失败，再将完整详情交给客户端组件；根layout提供Metadata及AntdRegistry。 | “页面全部use client”不符合当前源码。直接静态导出会失去按新ID读取、刷新后404/失败与详情HTML契约，约70MiB进程内存不能作为零成本可删除预算。保留Next服务端，后续只针对实测的重复请求/浏览器工作优化。 |
+
+生产OpenClaw本次被动窗口中，60个非loopback网络采样区间有51个存在字节增量、9个为零；这只证明一般网卡活动，不能归因到QQ群消息、插件或具体工具。运行配置、容器healthy和固定插件路径证明启用/就绪，不证明能力调用频率及群内用户接受度。
+
+## M2 对象存储删除条件
+
+必须区分**MinIO SDK依赖与本机MinIO服务依赖**。`P2pCloudArchiveClient.uploadXunleiStorage`用SDK直连迅雷返回的云端HTTPS端点与临时凭据，域名受provider白名单限制，不使用本机poster endpoint。停止本机MinIO不会因此破坏这条云端上传链路；保留SDK即可，不需要重写迅雷上传器。之前把“SDK仍需保留”推成“本机服务不能移除”是错误推论，已纠正。
+
+目前生产Java/Python海报写入、nginx `/media/`、发布图片消费者与备份仍依赖本机MinIO；未经[完整搬迁契约](poster-files.md#允许上线前的剩余门禁)验收不能停用。如果这些本机消费者全部迁出并通过一致性、恢复、净资源与维护门禁，本机服务可以移除而仍保留迅雷SDK。当前保留服务的理由是本机消费者尚未迁移且文件候选未证实净收益，不是云端SDK阻止关停。
+
+下一条可测路线是只改MinIO**自有海报数据**的绑定/挂载层，不改其S3 API、迅雷动态外域请求、backend/S3写者或nginx URL。先在相同已缓存 MinIO镜像与固定CPU/RAM配置下，用全量公开对象的验证副本测原生Docker卷和现役Windows共享目录；已有1.25GB副本仅能证明对象可恢复，不能因为回执存在就承担额外重复数据而直接生产切换。若候选需新增超过已有验证/备份盘预算的完整复制、无法在线回退或无一致性检查点，则停止并继续调查现役挂载/MinIO CPU的根因。只有明确预期收益、系统可在线回退和预算获批后，才建立受保护的正式迁移清单，原源保留到自然写/恢复门禁通过后。
+
+上述重新界定不等同于已经验证原生MinIO卷性能、实际零流量、关停能力、完整链路恢复或业务目标百倍；这些继续未决。
+
+## 30 分钟只读资源观测
+
+`tools/maintenance/runtime_cost_sample.py`读现有容器cgroup CPU、匿名与文件缓存内存、OOM/限额、I/O累计及网卡计数；后续版本还读取PID1进程I/O和线程CPU。原始30分钟版本未含I/O/线程字段，不回填旧样本。工具不产生HTTP请求、不调整容器、不登录网盘/模型、不写/清理对象。61行样本与身份回执在`E:/gying-tools/releases/performance-m0-20261208/runtime-cost-clean-30m-20261209/`；首次与文件树盘点重叠的部分窗口`runtime-cost-30m-20261209/`终止后保留，不作为基线。长周期任务、真实用户流量、JVM活对象与进程内堆不能由本窗分离；峰值是容器生命周期高水位，不是窗口峰值。
+
+| 服务 | 内存中位；末值匿名 / 文件缓存 | 全窗CPU；每核均值 | 网卡无字节窗口 | 窗口内OOM/内存限额事件 |
+| --- | --- | --- | --- | --- |
+| backend | 780.60MiB；766.74 / 7.67MiB | 24.89s；1.383% | 0/60 | 0 |
+| MinIO | 203.75MiB；131.16 / 67.61MiB | 82.78s；4.599% | 60/60 | 0 |
+| OpenClaw Gateway | 332.91MiB；242.75 / 79.88MiB | 11.13s；0.618% | 9/60 | 0 |
+| frontend | 69.55MiB；59.41 / 5.28MiB | 2.14s；0.119% | 60/60 | 0 |
+| gying-source | 88.73MiB；74.39 / 11.32MiB | 2.80s；0.155% | 59/60 | 0 |
+| social-publisher | 86.82MiB；73.62 / 8.70MiB | 2.30s；0.128% | 60/60 | 0 |
+
+百分比以单核为100%，不是整机占比；backend已在窗口开始前约780MiB且此窗基本平坦，不能解释为新泄漏或优化后下降。MinIO在60个30秒无非loopback收/发增量区间仍耗82.78CPU秒；与旧65秒12.13%瞬时峰值是不同窗口/口径。零网卡字节不证明无内部磁盘、Unix/loopback调用。OpenClaw此窗约333MiB且仍提供独有网关能力，不因空闲CPU低就关停。
+
+另两轮无业务请求窗口：10分钟MinIO耗21.27CPU秒（3.545%单核），40区间网卡与cgroup块I/O增量为0，但`/proc/1/io.read_bytes`增量21,378,762B，读调用25,556、写调用19,921、写字节0。5分钟线程窗口耗20.40CPU秒（6.798%），同样无网卡/块I/O增量，进程读13,487,155B；多个Go线程均名`minio`，按名称合计1,375 jiffies并不能定位某个goroutine，且会漏掉短命线程。9P不是普通块设备，块I/O为0不能推成没有文件系统工作；计数器不足以判定具体CPU根因。回执分别为同根`runtime-cost-minio-io-10m-20261209/`和`runtime-cost-minio-threads-5m-20261209/`。
+
+该窗口的应用镜像/PID/启动时间/配额始终完全一致，容器OOM/max事件增量皆为0。运行采样脚本的每轮Docker exec/读取开销包含于目标cgroup的操作计数；没有增加监控sidecar或真实流量。结果不是RPS/分位延迟、完整6/24小时任务周期、进程GC后保留曲线或可删除实例的净成本。
+
+能力配置与实际插件的脱敏回执为同根`capability-inventory-20261209.json`；不包含账号ID、白名单成员、密钥、对话或实际消息正文。采样工具后续完善了独立loopback计数、必需字段拒绝、源指纹与中断时`complete=false`回执；旧观测不具备的字段保持缺失，不回填或冒充新版本数据。
+
+复用命令：`python -X utf8 tools/maintenance/runtime_cost_sample.py --output <仓库外新目录> --duration 1800 --interval 30`。时长限制60–1,800秒、间隔15–60秒；按实际容器ID读取，每轮核对镜像/启动/配额，计数器回退或缺字段就失败。`processIo`/线程只属于PID1，不代表有启动器的容器内全部子进程；cgroup CPU/内存属于整个容器。每次源文件及SHA、原始JSONL与结果均保留；一分钟`runtime-sampler-final-smoke-20261209/`验证新回执/loopback读取，不作为额外性能基线。
+
+## MinIO 隔离挂载与CPU诊断协议
+
+实际MinIO为`RELEASE.2025-09-07T16-13-09Z`、提交`07c3a429bfed433e49018cb0f78a52145d4bedeb`。按该提交核对`ProfileHandler`和`madmin-go v3.0.109`：`POST /minio/admin/v3/profile?duration=...&profilerType=cpu`会先停掉所有既有profiler，超时/断连会停止本次profile。它不是无状态的只读GET，当前不在生产调用，也不开放诊断权限或更改Prometheus认证。官方源码快照、hash及现役版本命令证据在仓库外`minio-profile-source-20261209/`。
+
+[minio_idle_compare.py](../tools/maintenance/minio_idle_compare.py)和[隔离worker](../tools/benchmarks/minio_idle_worker.py)使用已缓存的同一MinIO镜像、临时随机账号、内部网络及唯一run别名；worker拒绝`minio`、`minio-server`、localhost和非fixture主机，不接收生产凭据。每个MinIO限1CPU/256MiB、worker限1CPU/128MiB，两种挂载顺序运行，不同时保留两份数据；不连接生产网络、修改原服务、改图或外发。`/data`与`/root/.minio`一并使用新原生卷或新9P目录，宿主底层G/E磁盘不同，不能把差异全部归因到协议。隔离服务复用旧root UID只是为了控制运行条件，不代表生产身份问题已解决。
+
+命令为`python -X utf8 tools/maintenance/minio_idle_compare.py --copy <原图验证副本目录> --output <仓库外新目录> --idle-seconds 60 --profile-seconds 60`；默认80图，可加`--full-copy`使用18,359图原始清单，上限30,000对象/2GiB。每键从验证副本读出、核SHA，S3 PUT后再GET逐字节核SHA/MIME/ETag，服务器修改时间是本次导入时间，不冒充来源mtime。最多新增一份2GiB临时数据，另留64MiB诊断空间；已有副本、归档和恢复材料保留。测试后只清理经标签/绝对路径/归属标记验证的本次临时数据/卷/网络/容器；原图、验证副本、恢复卷与profile结果均不删除。
+
+未加profile的空闲窗口按累计cgroup CPU、loopback/网卡和I/O差分计时；之后另取5–60秒CPU profile，ZIP最多8MiB、解压profile最多16MiB，存储在仓库外。解析器只读取bounded protobuf字段、函数/调用栈与CPU权重，不解包任意路径或保存敏感内存；相应边界、端点拒绝与归属清理均有测试。新数据域的scanner缓存、导入时间、预热、执行次序和原生产运行期不同，单轮结果不当生产P95、完整周期或迁移/恢复验收。
+
+80图初试两侧都未重现现役4–7%单核CPU：原生卷60.375秒耗0.324CPU秒，9P耗0.521CPU秒；30秒profile前者只有0.07采样CPU秒、后者0，采样稀疏不做倍数推断。结果为同根`minio-idle-mount-20261209/result.json`，临时设施已清理。完整规模另作对照，不能用80图结果批准生产切换。scanner源代码同时承担数据统计、生命周期/复制和heal检查；关闭它、延迟校验或降低扫描频率不能在“不牺牲功能/稳定性”的约束下作为无损收益。
+
+完整规模随后完成：两侧各18,359对象/1,250,296,400B的S3回读SHA/MIME/ETag通过，现役源身份/镜像/启动不变，所有本次临时数据/卷/容器/网络已移除。无profile的原生窗口60.453秒耗3.058CPU秒，9P窗口60.407秒耗0.302CPU秒；各无loopback/网卡流量。后续独立60秒CPU采样，原生6.75采样CPU秒中`NSScanner/scanFolder`包含3.16秒（46.8%），9P1.74秒中包含1.06秒（60.9%）；同一调用链多个函数的包含时间不能相加。两种挂载都存在后台扫描，短窗恰好落在哪个扫描阶段会显著改变数值，不能据原生窗口CPU更高反向宣称9P更优，也不能宣称换原生卷消除生产CPU。
+
+回执为`E:/gying-tools/releases/performance-m0-20261208/minio-idle-full-mount-20261209/result.json`，原始profile、解析结果、执行源码及其SHA均保留；每轮都在新对象/新scanner缓存上运行，导入后只等10秒，再观察一分钟，尚未比较完整扫描周期、相同已成熟cache的CPU/成功工作量或生产进程函数分布。测得的是隔离副本的具体扫描开销，现役CPU归因仍未闭环。当前裁决：**保留原MinIO挂载与扫描行为，停止将原生挂载列为已经证实的优化**；进一步投入须先用完整周期和相同后台工作量作比较，不为已建立实验而推进生产迁移。

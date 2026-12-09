@@ -52,6 +52,8 @@ python -X utf8 -m unittest discover -s tools/maintenance/tests -v
 
 09:38:40 Windows 启动、09:42:19 登录任务返回 0 后，09:45:55 MySQL 8.0.28 因 Windows I/O 995 及 `os0file.cc:3776` 断言崩溃（未配故障动作导致查询超时）；09:57 启动原服务完成自身崩溃恢复，底层 I/O 取消原因仍待定位。现役已启用上文 10 分钟连续复检与 `mysqlCrashRecovery=true`（30/60 秒两次重启），144 项回归通过，10:24:56 连续 600 秒稳定窗口通过（`state/20261206-093019/state.json` 的 `verification`）。回退：原脚本/配置在 `G:/gying-tools/restart-20261018/recovery-20261206/`，原策略在 `state/mysql-failure-actions.before.json`；先设 `mysqlCrashRecovery=false`，再在管理员会话调用 `windows_service_recovery.py` 的 `restore_policy`。下次自然重启 `12月13日 09:30:30`（仍需 ASUS 手动登录）。
 
+12月9日S1只读核对12月6日09:30–10:30系统/应用事件：09:45:58的Application Error 1000及09:46:05的WER 1001均为`mysqld.exe 8.0.28.0`、异常`80000003`、偏移`0000000001042f42`，支持断言后进程崩溃，未识别是谁取消I/O。窗口中两次7040启动类型变化属于另一个停用的`mysqlzt`服务，不可当作现役MySQL被停的证据；未命中磁盘/存储警告也不能排除驱动或防护软件原因。脱敏回执为`E:/gying-tools/releases/performance-m0-20261208/mysql-995-windows-events-20261209.json`；未改服务策略、引擎、数据或防护设置。
+
 ## 2026-11-29 登录恢复故障
 
 周日重启后 Windows TCP 排除范围 `8845–8944` 占用宿主 `127.0.0.1:8880`，导致后端无法绑定、旧脚本中断。已将后端同镜像/原卷宿主映射改为 `127.0.0.1:18880`（容器内仍 `8880`），同步 `.env` `BACKEND_PORT`、维护配置 `backendHostPort`、本机 AI `gyingBaseUrl`、百度扫码助手与 OpenClaw（后续补丁须显式传 `-SearchUrl http://host.docker.internal:18880/api/qq-bot/search-reply`）。09:52 手动补跑恢复返回 0，10 容器/4 AI/入口与 Tunnel 均通过；证据 `state/20261129-093019/state.json`，回退副本 `recovery-20261129/`（`8880` 仍被排除时禁止改回）。
