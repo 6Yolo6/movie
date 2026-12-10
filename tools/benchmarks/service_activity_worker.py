@@ -10,7 +10,7 @@ import sys
 import time
 
 
-COUNT = 2000
+COUNT = int(os.getenv('ACTIVITY_PROFILE_COUNT', '2000'))
 PORT = 18091
 TOKEN = 'fixture-only-performance-token-xxxxxxxx'
 SERVICE = '''import sys
@@ -68,8 +68,9 @@ def main():
                     if process.poll() is not None or time.monotonic() >= deadline:
                         raise
                     time.sleep(0.05)
-            cases = [('health', '/health', False, 200), ('denied', '/account', False, 401),
-                     ('read', '/recent?limit=30', True, 200), ('invalid', '/recent?limit=invalid', True, 400)]
+            cases = ([('health', '/health', False, 200)] if os.getenv('ACTIVITY_PROFILE_CASES') == 'health' else
+                     [('health', '/health', False, 200), ('denied', '/account', False, 401),
+                      ('read', '/recent?limit=30', True, 200), ('invalid', '/recent?limit=invalid', True, 400)])
             with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
                 for name, path, authorized, expected in cases:
                     for unused in range(200):

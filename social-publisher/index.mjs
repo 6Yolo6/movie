@@ -609,11 +609,10 @@ async function health() {
 
 const server = http.createServer(async (req, res) => {
   const authorized = authenticated(internalToken, req.headers['x-internal-token']);
-  const finishActivity = activity.enabled
-    ? activity.observeRequest(req, res, requestRoute(req.method, req.url, authorized))
-    : () => {};
+  let finishActivity;
   try {
     const url = new URL(req.url || '/', 'http://social-publisher');
+    if (activity.enabled) finishActivity = activity.observeRequest(req, res, requestRoute(req.method, url, authorized));
     if (req.method === 'GET' && url.pathname === '/health') {
       writeJson(res, 200, authorized ? await health() : { ok: true });
       return;
@@ -661,10 +660,11 @@ const server = http.createServer(async (req, res) => {
     }
     writeJson(res, 404, { error: 'Not found' });
   } catch (error) {
+    if (activity.enabled && !finishActivity) finishActivity = activity.observeRequest(req, res, 'other');
     console.error('security_event=upstream_error', error?.constructor?.name || 'Error');
     writeJson(res, 502, { error: 'Upstream request failed' });
   } finally {
-    finishActivity();
+    finishActivity?.();
   }
 });
 

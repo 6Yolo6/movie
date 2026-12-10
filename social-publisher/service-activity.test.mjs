@@ -90,6 +90,7 @@ test('all labels are allowlisted and inputs never appear in output', () => {
   assert.equal(requestRoute('POST', '/posts/123?secret=private'), 'publish');
   assert.equal(requestRoute('GET', '/accounts/qq/private-account/login-status'), 'qq-login-status');
   assert.equal(requestRoute('GET', 'http://['), 'other');
+  assert.equal(requestRoute('GET', new URL('http://social-publisher/accounts/weibo/session-status?private=hidden')), 'weibo-session-status');
   for (let index = 0; index < 1000; index++) activity.beginWork(`private-${index}`)();
   const res = response();
   activity.observeRequest({ method: 'PRIVATE' }, res, '/private-value')();
@@ -98,6 +99,23 @@ test('all labels are allowlisted and inputs never appear in output', () => {
   assert.deepEqual(Object.keys(snapshot.work), ['other']);
   assert.deepEqual(Object.keys(snapshot.requests), ['OTHER:other']);
   assert.equal(JSON.stringify(snapshot).includes('private'), false);
+});
+
+test('nanosecond counters remain exact and snapshots never retain mutable internal rows', () => {
+  const { activity, time } = fixture();
+  const first = activity.beginWork('cli');
+  time(9_007_199_254_740_993n);
+  first();
+  const snapshot = activity.snapshot();
+  assert.equal(snapshot.work.cli.durationNs, '9007199254740993');
+  snapshot.work.cli.finished = 1000;
+  const second = activity.beginWork('cli');
+  time(9_007_199_254_741_003n);
+  second();
+  assert.equal(activity.snapshot().work.cli.finished, 2);
+  assert.equal(activity.snapshot().work.cli.durationNs, '9007199254741003');
+  assert.equal(activity.snapshot().work.cli.maxDurationNs, '9007199254740993');
+  assert.doesNotThrow(() => JSON.stringify(activity.snapshot()));
 });
 
 test('summary output is bounded to a minute and errors never escape to business', () => {

@@ -5,10 +5,11 @@ import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const count = 2000;
+const count = Number(process.env.ACTIVITY_PROFILE_COUNT || 2000);
 const port = 18093;
 const token = 'fixture-only-performance-token-xxxxxxxx';
 const logPath = '/tmp/publisher-service.log';
+const diagnostic = process.env.ACTIVITY_CPU_DIAGNOSTIC === 'true';
 const clockTicks = Number(execFileSync('getconf', ['CLK_TCK'], { encoding: 'utf8' }).trim());
 if (!Number.isInteger(clockTicks) || clockTicks <= 0) throw new Error('Invalid process CPU clock resolution');
 
@@ -50,7 +51,10 @@ function request(path, authorized) {
 
 const rows = [];
 const log = fs.openSync(logPath, 'w');
-const child = spawn(process.execPath, ['/app/index.mjs'], {
+const childArguments = diagnostic
+  ? ['--cpu-prof', '--cpu-prof-dir=/tmp', '--cpu-prof-name=publisher-service.cpuprofile', '/app/index.mjs']
+  : ['/app/index.mjs'];
+const child = spawn(process.execPath, childArguments, {
   env: { ...process.env, SOCIAL_PUBLISHER_PORT: String(port), SOCIAL_PUBLISHER_TOKEN: token,
     DB_HOST: '127.0.0.1', DB_USER: 'fixture-user', DB_PASSWORD: 'fixture-only-unused', DB_NAME: 'fixture',
     QQ_CHANNEL_ACCOUNTS_ROOT: '/tmp/fixture-qq', WEIBO_PROFILE_ROOT: '/tmp/fixture-weibo' },
@@ -69,8 +73,10 @@ try {
       await delay(50);
     }
   }
-  const cases = [['health', '/health', false, 200], ['denied', '/accounts/weibo/session-status', false, 401],
-    ['read', '/accounts/weibo/session-status', true, 200], ['missing', '/fixture-missing', true, 404]];
+  const cases = process.env.ACTIVITY_PROFILE_CASES === 'health'
+    ? [['health', '/health', false, 200]]
+    : [['health', '/health', false, 200], ['denied', '/accounts/weibo/session-status', false, 401],
+       ['read', '/accounts/weibo/session-status', true, 200], ['missing', '/fixture-missing', true, 404]];
   for (const [name, path, authorized, expected] of cases) {
     for (let index = 0; index < 200; index++) await request(path, authorized);
     const beforeCpu = cpuSeconds(child.pid);
@@ -101,5 +107,11 @@ try {
 const summaries = fs.readFileSync(logPath, 'utf8').split('\n').filter(line => line.startsWith('{"event":"service_activity"')).map(line => JSON.parse(line));
 const enabled = process.env.SOCIAL_ACTIVITY_ENABLED === 'true';
 if (exitCode || (enabled && (!summaries.length || summaries.at(-1).phase !== 'stop' || summaries.at(-1).active))) throw new Error('Publisher activity shutdown summary is incomplete');
-console.log(JSON.stringify({ role: 'publisher', enabled, countPerCase: count, rows, exit: exitCode,
-  summaries, logBytes: fs.statSync(logPath).size }));
+let cpuProfile;
+if (diagnostic) {
+  const profilePath = '/tmp/publisher-service.cpuprofile';
+  if (fs.statSync(profilePath).size > 8 * 1024 ** 2) throw new Error('CPU profile exceeds the frozen evidence budget');
+  cpuProfile = JSON.parse(fs.readFileSync(profilePath, 'utf8'));
+}
+console.log(JSON.stringify({ role: 'publisher', enabled, diagnostic, countPerCase: count, rows, exit: exitCode,
+  summaries, logBytes: fs.statSync(logPath).size, cpuProfile }));

@@ -7,7 +7,7 @@ const noop = () => {};
 
 export function requestRoute(method, rawUrl, detailedHealth = false) {
   let pathname;
-  try { pathname = new URL(rawUrl || '/', 'http://social-publisher').pathname; } catch { return 'other'; }
+  try { pathname = (rawUrl instanceof URL ? rawUrl : new URL(rawUrl || '/', 'http://social-publisher')).pathname; } catch { return 'other'; }
   if (method === 'GET' && pathname === '/health') return detailedHealth ? 'health-detail' : 'health';
   if (method === 'GET' && pathname === '/accounts/qq') return 'qq-accounts';
   if (method === 'POST' && pathname === '/accounts/qq/login') return 'qq-login';
@@ -50,7 +50,7 @@ export function createActivityMonitor({ enabled = false, emit = () => true,
     advance(since);
     const row = rows[key] ||= { started: 0, finished: 0, active: 0, peak: 0, complete: 0,
       aborted: 0, error: 0, '2xx': 0, '3xx': 0, '4xx': 0, '5xx': 0, other: 0,
-      durationNs: '0', maxDurationNs: '0' };
+      durationNs: 0n, maxDurationNs: 0n };
     row.started++;
     row.active++;
     row.peak = Math.max(row.peak, row.active);
@@ -66,10 +66,15 @@ export function createActivityMonitor({ enabled = false, emit = () => true,
       row.finished++;
       row[['complete', 'aborted', 'error'].includes(outcome) ? outcome : 'error']++;
       row[Number.isInteger(status) && status >= 200 && status < 600 ? `${Math.floor(status / 100)}xx` : 'other']++;
-      row.durationNs = String(BigInt(row.durationNs) + elapsed);
-      if (elapsed > BigInt(row.maxDurationNs)) row.maxDurationNs = String(elapsed);
+      row.durationNs += elapsed;
+      if (elapsed > row.maxDurationNs) row.maxDurationNs = elapsed;
       if (business) active--;
     };
+  }
+
+  function serializeRows(rows) {
+    return Object.fromEntries(Object.entries(rows).map(([key, row]) => [key,
+      { ...row, durationNs: String(row.durationNs), maxDurationNs: String(row.maxDurationNs) }]));
   }
 
   function snapshot(phase = 'sample') {
@@ -79,7 +84,7 @@ export function createActivityMonitor({ enabled = false, emit = () => true,
       phase: ['start', 'sample', 'stop'].includes(phase) ? phase : 'sample', epochMs: wall(),
       uptimeNs: String(now > started ? now - started : 0n), busyNs: String(busyNs),
       connectionBusyNs: String(connectionBusyNs), active, peakActive, connections, peakConnections,
-      emitFailures, requests: structuredClone(requests), work: structuredClone(work) };
+      emitFailures, requests: serializeRows(requests), work: serializeRows(work) };
   }
 
   function flush(phase = 'sample') {

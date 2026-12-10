@@ -2,6 +2,7 @@ import importlib.util
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
 
 
 MAINTENANCE = Path(__file__).resolve().parents[1] / 'maintenance'
@@ -38,6 +39,18 @@ class ActivityProfileGateTest(unittest.TestCase):
         candidate['rows'].pop()
         with self.assertRaises(ValueError):
             PROFILE.compare(report(), candidate)
+
+    def test_single_case_comparison_is_supported_for_diagnosis(self):
+        one = {'rows': [report()['rows'][0]]}
+        self.assertTrue(PROFILE.compare(one, one, 1)['passed'])
+
+    def test_duplicate_roles_are_rejected_before_identity_or_fixture_access(self):
+        arguments = ['profile', '--candidate', 'unused.json', '--output', 'unused',
+                     '--role', 'publisher', '--role', 'publisher', '--run']
+        with mock.patch.object(sys, 'argv', arguments), mock.patch.object(PROFILE, 'identity') as identity:
+            with self.assertRaises(ValueError):
+                PROFILE.main()
+        identity.assert_not_called()
 
 
 if __name__ == '__main__':

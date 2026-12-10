@@ -12,6 +12,16 @@ SPEC.loader.exec_module(CANDIDATE)
 
 
 class ActivitySourceOverlayTest(unittest.TestCase):
+    def test_candidate_tag_binds_all_overlay_files_and_the_base_image(self):
+        files = {'social-publisher/index.mjs': 'first', 'social-publisher/service-activity.mjs': 'second'}
+        tag = CANDIDATE.overlay_tag('publisher', 'base', files)
+        self.assertEqual(tag, CANDIDATE.overlay_tag('publisher', 'base', dict(reversed(list(files.items())))))
+        self.assertNotEqual(tag, CANDIDATE.overlay_tag('publisher', 'other-base', files))
+        for name in files:
+            changed = dict(files)
+            changed[name] = 'changed'
+            self.assertNotEqual(tag, CANDIDATE.overlay_tag('publisher', 'base', changed))
+
     def source(self, value):
         return ('from urllib.parse import parse_qs, urlparse, urljoin, unquote\n'
                 'def other_business():\n    return "unchanged"\n'

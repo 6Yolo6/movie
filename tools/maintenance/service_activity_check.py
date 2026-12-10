@@ -61,6 +61,14 @@ def stage_sources(root, stage):
     return manifest
 
 
+def validate_source_root(source_root, roles):
+    entrypoints = {'source': 'crawler/gying_crawler.py', 'publisher': 'social-publisher/index.mjs'}
+    if not roles or len(set(roles)) != len(roles) or any(role not in entrypoints for role in roles):
+        raise ValueError('Select each known service at most once')
+    if any(not (source_root / entrypoints[role]).is_file() for role in roles):
+        raise ValueError('Explicit source tree is missing a selected service entrypoint')
+
+
 def main():
     parser = argparse.ArgumentParser(description='Plan-first source/publisher regression in cached production runtimes, without external network or state')
     parser.add_argument('--output', required=True, type=Path)
@@ -71,8 +79,7 @@ def main():
     root = Path(subprocess.check_output(['git', 'rev-parse', '--show-toplevel'], text=True).strip())
     source_root = args.source_root.resolve() if args.source_root else root
     roles = args.role or list(SERVICES)
-    if not (source_root / 'crawler/gying_crawler.py').is_file() or not (source_root / 'social-publisher/index.mjs').is_file():
-        raise ValueError('Explicit source tree must contain both service entrypoints')
+    validate_source_root(source_root, roles)
     production = {role: identity(name) for role, name in SERVICES.items()}
     for item in production.values():
         image = json.loads(docker(['image', 'inspect', item['image']]))[0]
@@ -81,7 +88,8 @@ def main():
             raise ValueError('Cached image contains private environment values')
     protocol = {'production': production, 'roles': roles, 'network': 'none', 'cpus': 1, 'memoryBytes': 256 * 1024 ** 2,
                 'hostPorts': [], 'productionMounts': [], 'sourceReadOnly': True,
-                'checks': ['complete crawler unittest discovery', 'all publisher node tests in the deployed Node runtime'],
+                'checks': [dict(source='complete crawler unittest discovery',
+                                publisher='all publisher node tests in the deployed Node runtime')[role] for role in roles],
                 'limitations': ['No production database, credentials, login, transfers or external publication',
                                 'Test success is not an overhead, real duty or lifecycle admission gate'],
                 'productionReady': False}

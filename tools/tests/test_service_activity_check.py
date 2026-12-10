@@ -19,6 +19,17 @@ def fixture(stage):
 
 
 class ActivityFixtureTest(unittest.TestCase):
+    def test_single_service_staging_requires_only_its_own_entrypoint(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            publisher = root / 'social-publisher'
+            publisher.mkdir()
+            (publisher / 'index.mjs').write_text('export {};', encoding='utf-8')
+            CHECK.validate_source_root(root, ['publisher'])
+            for roles in (['source'], ['source', 'publisher'], [], ['publisher', 'publisher'], ['unknown']):
+                with self.subTest(roles=roles), self.assertRaises(ValueError):
+                    CHECK.validate_source_root(root, roles)
+
     def test_only_exact_readonly_owned_source_fixture_can_be_controlled(self):
         stage = Path('tmp/activity-safety-test')
         facts = fixture(stage)

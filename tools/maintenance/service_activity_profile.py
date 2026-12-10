@@ -9,7 +9,9 @@ import uuid
 from service_activity_check import KIND, LABEL, RUN_LABEL, SERVICES, docker, identity, validate_fixture
 
 
-def compare(baseline, candidate):
+def compare(baseline, candidate, expected_cases=4):
+    if len(baseline['rows']) != expected_cases or len(candidate['rows']) != expected_cases:
+        raise ValueError('All requested activity cases must finish exactly once')
     checks = []
     for old, new in zip(baseline['rows'], candidate['rows']):
         if old['case'] != new['case'] or old['count'] != new['count']:
@@ -24,8 +26,8 @@ def compare(baseline, candidate):
                        'rssPassed': new['memory']['VmRSS'] <= old['memory']['VmRSS'] * 1.05,
                        'peakRatio': new['memory']['VmHWM'] / old['memory']['VmHWM'],
                        'peakPassed': new['memory']['VmHWM'] <= old['memory']['VmHWM'] * 1.05})
-    if len(checks) != 4:
-        raise ValueError('All four activity cases must finish')
+    if len(checks) != expected_cases:
+        raise ValueError('All requested activity cases must finish')
     return {'checks': checks, 'passed': all(all(row[name] for name in ('digestEqual', 'cpuPassed', 'p95Passed', 'rssPassed', 'peakPassed')) for row in checks)}
 
 
@@ -34,14 +36,28 @@ def main():
     parser.add_argument('--candidate', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--run', action='store_true')
+    parser.add_argument('--role', choices=sorted(SERVICES), action='append')
+    parser.add_argument('--case', choices=('all', 'health'), default='all')
+    parser.add_argument('--requests', type=int, default=2000)
+    parser.add_argument('--cpu-diagnostic', action='store_true')
     args = parser.parse_args()
+    roles = args.role or list(SERVICES)
+    if len(set(roles)) != len(roles):
+        raise ValueError('Select each service at most once')
+    if args.cpu_diagnostic and roles != ['publisher']:
+        raise ValueError('CPU diagnostic is restricted to one publisher pair')
+    if args.requests < 200 or args.requests > 10000:
+        raise ValueError('--requests must stay within the bounded profiling range')
+    case_count = 4 if args.case == 'all' else 1
     candidate = json.loads(args.candidate.read_text(encoding='utf-8'))
     production = {role: identity(name) for role, name in SERVICES.items()}
-    if production != candidate['base'] or candidate['productionChanged'] or len(candidate['images']) != 2:
+    if production != candidate['base'] or candidate['productionChanged'] or any(role not in candidate['images'] for role in roles):
         raise ValueError('Candidate no longer matches current production identities or is incomplete')
     root = Path(subprocess.check_output(['git', 'rev-parse', '--show-toplevel'], text=True).strip())
+    pairs = 1 if args.cpu_diagnostic else 3
     protocol = {'production': production, 'candidateImages': candidate['images'],
-                'pairs': 3, 'order': ['AB', 'BA', 'AB'], 'casesPerArm': 4, 'requestsPerCase': 2000,
+                'roles': roles, 'caseMode': args.case, 'pairs': pairs, 'order': ['AB'] if args.cpu_diagnostic else ['AB', 'BA', 'AB'],
+                'cpuDiagnostic': args.cpu_diagnostic, 'casesPerArm': case_count, 'requestsPerCase': args.requests,
                 'warmupPerCase': 200, 'concurrency': 4, 'connections': 'close', 'cpus': 1, 'memoryBytes': 256 * 1024 ** 2,
                 'network': 'none', 'productionMounts': [], 'hostPorts': [],
                 'gates': {'responses': 'exact digest by case', 'cpu': 'service CPU at least .1s and candidate <= baseline * 1.05',
@@ -66,8 +82,8 @@ def main():
     result = {'startedAt': dt.datetime.now(dt.timezone.utc).isoformat(), 'runs': [], 'pairs': [], 'cleanup': [],
               'productionChanged': None, 'productionReady': False}
     try:
-        for pair in range(1, 4):
-            for role in SERVICES:
+        for pair in range(1, pairs + 1):
+            for role in roles:
                 reports = {}
                 for arm in (['baseline', 'candidate'] if pair != 2 else ['candidate', 'baseline']):
                     run_id = uuid.uuid4().hex[:12]
@@ -79,6 +95,9 @@ def main():
                                '--mount', 'type=bind,source=' + str(stage) + ',target=/fixture-source,readonly',
                                '--env', 'GYING_ACTIVITY_ENABLED=' + str(arm == 'candidate').lower(),
                                '--env', 'SOCIAL_ACTIVITY_ENABLED=' + str(arm == 'candidate').lower(),
+                               '--env', 'ACTIVITY_PROFILE_CASES=' + args.case,
+                               '--env', 'ACTIVITY_PROFILE_COUNT=' + str(args.requests),
+                               '--env', 'ACTIVITY_CPU_DIAGNOSTIC=' + str(args.cpu_diagnostic).lower(),
                                '--env', 'PYTHONDONTWRITEBYTECODE=1', '--entrypoint', 'python' if role == 'source' else 'node', image,
                                '/fixture-source/service_activity_worker.' + ('py' if role == 'source' else 'mjs')]
                     identifier = docker(command).decode().strip()
@@ -94,6 +113,12 @@ def main():
                             (output / (name + '-stdout.log')).write_bytes(log.stdout)
                             raise RuntimeError('Isolated service activity worker failed; inspect fixture logs')
                         report = json.loads(log.stdout)
+                        if args.cpu_diagnostic:
+                            profile = json.dumps(report.pop('cpuProfile')).encode('utf-8')
+                            if len(profile) > 8 * 1024 ** 2:
+                                raise RuntimeError('CPU profile exceeds the frozen evidence budget')
+                            json.loads(profile)
+                            (output / (name + '.cpuprofile')).write_bytes(profile)
                         (output / (name + '.json')).write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
                         reports[arm] = report
                         result['runs'].append({'pair': pair, 'role': role, 'arm': arm, 'image': image,
@@ -108,10 +133,11 @@ def main():
                         result['cleanup'].append({'id': identifier, 'removed': absent})
                         if not absent:
                             raise RuntimeError('Owned profile fixture remains')
-                reviewed = compare(reports['baseline'], reports['candidate'])
+                reviewed = compare(reports['baseline'], reports['candidate'], case_count)
                 result['pairs'].append({'pair': pair, 'role': role, **reviewed})
         result['completed'] = True
-        result['screenPassed'] = all(pair['passed'] for pair in result['pairs'])
+        result['cpuDiagnostic'] = args.cpu_diagnostic
+        result['screenPassed'] = not args.cpu_diagnostic and all(pair['passed'] for pair in result['pairs'])
     finally:
         result['productionChanged'] = {role: identity(name) for role, name in SERVICES.items()} != production
         result['completedAt'] = dt.datetime.now(dt.timezone.utc).isoformat()
