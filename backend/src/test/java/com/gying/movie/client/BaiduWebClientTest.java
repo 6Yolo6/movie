@@ -33,6 +33,79 @@ class BaiduWebClientTest {
         transport.owned.put("/", "["+file("20", "target", "/target", 0, true, null)+"]");
         transport.owned.put("/target", "[]");
     }
+    @Test void theOfficialTokenLoginErrorStopsBeforeAccountAndSourceRequests() {
+        transport.overrides.put("/api/gettemplatevariable", ok("{\"errno\":-6}"));
+        transport.overrides.put("/api/user/getinfo", new BaiduWebClient.WebResponse(
+                400, Map.of(), "{\"errno\":2}".getBytes(StandardCharsets.UTF_8)));
+
+        var error = assertThrows(BaiduActionException.class,
+                () -> client.planTransfer("https://pan.baidu.com/s/1source", null, "/target"));
+
+        assertEquals("LOGIN_REQUIRED", error.code());
+        assertTrue(error.actionRequired());
+        assertFalse(error.uncertain());
+        assertEquals(1, transport.count("GET", "/api/gettemplatevariable"));
+        assertEquals(0, transport.count("GET", "/api/user/getinfo"));
+        assertEquals(0, transport.count("GET", "/s/1source"));
+        assertTrue(transport.requests.stream().allMatch(request -> request.method().equals("GET")));
+    }
+
+    @Test void accountHttpFailurePreservesItsStatusStageAndIntegerErrnoWithoutTheBody() {
+        transport.overrides.put("/api/user/getinfo", new BaiduWebClient.WebResponse(
+                400, Map.of(), "{\"errno\":2,\"message\":\"fixture private account detail\"}".getBytes(StandardCharsets.UTF_8)));
+
+        var error = assertThrows(BaiduActionException.class,
+                () -> client.planTransfer("https://pan.baidu.com/s/1source", null, "/target"));
+
+        assertEquals("BAIDU_HTTP_400_ACCOUNT_INFO_ERRNO_2", error.code());
+        assertTrue(BaiduWebClient.isSafeDiagnosticCode(error.code()));
+        assertFalse(error.uncertain());
+        assertFalse(error.getMessage().contains("fixture private"));
+        assertEquals(0, transport.count("GET", "/s/1source"));
+        assertTrue(transport.requests.stream().allMatch(request -> request.method().equals("GET")));
+    }
+
+    @Test void anAccountApiErrorCannotBeReportedAsAnExpiredSourceShare() {
+        transport.overrides.put("/api/user/getinfo", ok("{\"errno\":2}"));
+
+        var error = assertThrows(BaiduActionException.class,
+                () -> client.planTransfer("https://pan.baidu.com/s/1source", null, "/target"));
+
+        assertEquals("BAIDU_API_2_ACCOUNT_INFO", error.code());
+        assertTrue(BaiduWebClient.isSafeDiagnosticCode(error.code()));
+        assertTrue(error.actionRequired());
+        assertEquals(0, transport.count("GET", "/s/1source"));
+    }
+
+    @Test void aSourceReadHttpErrorKeepsTheFailureStageAndIsNeverAnUncertainWrite() {
+        transport.overrides.put("/share/list", new BaiduWebClient.WebResponse(
+                503, Map.of(), "{\"errno\":-2}".getBytes(StandardCharsets.UTF_8)));
+
+        var error = assertThrows(BaiduActionException.class,
+                () -> client.planTransfer("https://pan.baidu.com/s/1source", null, "/target"));
+
+        assertEquals("BAIDU_HTTP_503_SOURCE_DIRECTORY_ERRNO_NEG_2", error.code());
+        assertTrue(error.retryable());
+        assertFalse(error.uncertain());
+        assertTrue(transport.requests.stream().allMatch(request -> request.method().equals("GET")));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"400,false,false", "401,true,true", "429,false,false", "503,false,true"})
+    void transferHttpDiagnosticRetainsTheExistingWriteUncertainty(int status, boolean actionRequired, boolean uncertain) {
+        var plan = client.planTransfer("https://pan.baidu.com/s/1source", null, "/target");
+        transport.overrides.put("/share/transfer", new BaiduWebClient.WebResponse(
+                status, Map.of(), "{\"errno\":31067}".getBytes(StandardCharsets.UTF_8)));
+
+        var error = assertThrows(BaiduActionException.class, () -> client.transfer(plan));
+
+        assertEquals("BAIDU_HTTP_" + status + "_TRANSFER_SUBMISSION_ERRNO_31067", error.code());
+        assertEquals(actionRequired, error.actionRequired());
+        assertEquals(uncertain, error.uncertain());
+        assertEquals(1, transport.count("POST", "/share/transfer"));
+        assertEquals(0, transport.count("POST", "/share/pset"));
+    }
+
     @Test void normalizesOnlyExactHostsAndRejectsAmbiguousUrls() {
         assertEquals("https://pan.baidu.com/s/1abcd?pwd=a1B2", BaiduWebClient.normalizedShareUrl("http://yun.baidu.com/share/init?surl=abcd&pwd=a1B2", null));
         for (String url : List.of("https://pan.baidu.com.evil/s/1abc", "https://user@pan.baidu.com/s/1abc", "https://pan.baidu.com:443/s/1abc", "https://pan.baidu.com/s/1abc#x", "https://pan.baidu.com/s/1abc?pwd=abcd&pwd=efgh", "https://pan.baidu.com/s/1abc?pwd=toolong")) assertThrows(IllegalArgumentException.class, () -> BaiduWebClient.normalizedShareUrl(url, null));
@@ -578,6 +651,7 @@ class BaiduWebClientTest {
     private static BaiduWebClient.WebResponse ok(String value){return new BaiduWebClient.WebResponse(200,Map.of(),value.getBytes(StandardCharsets.UTF_8));}
     private static final class Fake implements BaiduWebClient.Transport {
         final List<HttpRequest> requests=new ArrayList<>();
+        final Map<String,BaiduWebClient.WebResponse> overrides = new HashMap<>();
         final Map<String,String> shared=new HashMap<>(),owned=new HashMap<>();
         String failurePath,redirect,owner="200",records="{\"errno\":0,\"list\":[]}",transfer="{\"errno\":0,\"taskid\":\"task1\"}",createBody;
         boolean failAfterShare,shareCreated,needsCode,verified;
@@ -589,6 +663,7 @@ class BaiduWebClientTest {
         public BaiduWebClient.WebResponse exchange(HttpRequest request) throws IOException {
             requests.add(request); String path=request.uri().getPath(); var q=query(request.uri().getRawQuery());
             if(path.equals(failurePath)||failAfterShare&&shareCreated&&path.equals("/api/user/getinfo"))throw new IOException("fixture failure with secret must stay private");
+            if (overrides.containsKey(path)) return overrides.get(path);
             return switch(path) {
                 case "/api/user/getinfo" -> ok("{\"errno\":0,\"records\":[{\"uk\":100,\"uname\":\"fixture\"}]}");
                 case "/api/gettemplatevariable" -> ok("{\"errno\":0,\"result\":{\"bdstoken\":\"fixture-token\"}}");

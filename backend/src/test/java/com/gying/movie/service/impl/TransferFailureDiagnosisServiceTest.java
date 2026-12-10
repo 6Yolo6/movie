@@ -1,0 +1,230 @@
+package com.gying.movie.service.impl;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import com.gying.movie.client.TransferFailureDiagnosisClient;
+import com.gying.movie.client.TransferFailureDiagnosisClient.Status;
+import com.gying.movie.service.impl.TransferFailureDiagnosisService.Category;
+import com.gying.movie.service.impl.TransferFailureDiagnosisService.Stage;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+class TransferFailureDiagnosisServiceTest {
+    @Test
+    void reportedSourceOwnerRestrictionIsAProviderFactAndNeverCallsTheModel() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        var service = new TransferFailureDiagnosisService(client);
+
+        var diagnosis = service.diagnose("QUARK", "read Quark share directory failed: 分享者用户封禁链接查看受限; upstream code 500");
+
+        assertEquals(Category.SOURCE_RESTRICTED, diagnosis.category());
+        assertEquals(Stage.SOURCE_DIRECTORY, diagnosis.stage());
+        assertFalse(diagnosis.aiAssisted());
+        assertEquals(Status.NOT_NEEDED, diagnosis.aiStatus());
+        assertTrue(diagnosis.userMessage().contains("原分享者账号或分享链接"));
+        assertTrue(diagnosis.userMessage().contains("分享者用户封禁链接查看受限"));
+        assertTrue(diagnosis.userMessage().contains("500"));
+        assertFalse(diagnosis.userMessage().contains("登录会话已失效"));
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void explicitProviderErrorsAreExplainedWithoutModelInference() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        var service = new TransferFailureDiagnosisService(client);
+        Map<String, Category> cases = Map.ofEntries(
+                Map.entry("原分享已失效", Category.SOURCE_EXPIRED),
+                Map.entry("invalid cookie", Category.LOGIN_EXPIRED),
+                Map.entry("提取码错误", Category.PASSCODE_REQUIRED),
+                Map.entry("too many requests", Category.RATE_LIMITED),
+                Map.entry("connection refused", Category.NETWORK_FAILURE),
+                Map.entry("Quark source target movie directory could not be identified", Category.DIRECTORY_UNMATCHED),
+                Map.entry("share task rejected", Category.SHARE_REJECTED),
+                Map.entry("insufficient space", Category.CAPACITY_OR_QUOTA));
+        for (var entry : cases.entrySet()) {
+            var diagnosis = service.diagnose("QUARK", entry.getKey());
+            assertEquals(entry.getValue(), diagnosis.category(), entry.getKey());
+            assertFalse(diagnosis.aiAssisted());
+        }
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void aGroundedProposalIsMarkedAsAnInferenceAndPreservesTheConfirmedStageAndReturn() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        String fact = "directory response rejected the session as inactive";
+        when(client.diagnose(any())).thenReturn(new TransferFailureDiagnosisClient.Result(Status.ACCEPTED, "LOGIN_EXPIRED", "session as inactive"));
+        var service = new TransferFailureDiagnosisService(client);
+
+        var diagnosis = service.diagnose("QUARK", "read Quark share directory failed: " + fact + "; upstream code 500");
+
+        assertEquals(Category.LOGIN_EXPIRED, diagnosis.category());
+        assertTrue(diagnosis.aiAssisted());
+        assertEquals("session as inactive", diagnosis.evidence());
+        assertTrue(diagnosis.userMessage().contains("AI辅助判断：可能是"));
+        assertTrue(diagnosis.userMessage().contains("读取原分享目录"));
+        assertTrue(diagnosis.userMessage().contains(fact));
+        assertTrue(diagnosis.userMessage().contains("500"));
+        verify(client).diagnose(any());
+    }
+
+    @Test
+    void fabricatedEvidenceAndAnUnsupportedCategoryCannotReplaceTheKnownFacts() {
+        String fact = "provider returned an unspecified directory failure";
+        for (String quotation : List.of("cookie expired", fact)) {
+            var client = mock(TransferFailureDiagnosisClient.class);
+            when(client.diagnose(any())).thenReturn(new TransferFailureDiagnosisClient.Result(Status.ACCEPTED, "LOGIN_EXPIRED", quotation));
+            var service = new TransferFailureDiagnosisService(client);
+
+            var diagnosis = service.diagnose("QUARK", "read Quark share directory failed: " + fact + "; upstream code 500");
+
+            assertEquals(Category.UNKNOWN, diagnosis.category());
+            assertFalse(diagnosis.aiAssisted());
+            assertEquals(Status.REJECTED, diagnosis.aiStatus());
+            assertTrue(diagnosis.userMessage().contains(fact));
+            assertTrue(diagnosis.userMessage().contains("读取原分享目录"));
+            assertFalse(diagnosis.userMessage().contains("登录会话已失效"));
+        }
+    }
+
+    @Test
+    void onlySanitizedWhitelistFieldsReachTheModel() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        when(client.diagnose(any())).thenReturn(TransferFailureDiagnosisClient.Result.withoutProposal(Status.REJECTED));
+        var service = new TransferFailureDiagnosisService(client);
+        String diagnostic = "read Quark share directory failed: provider returned an unspecified directory failure; upstream code 500\n"
+                + "url=https://pan.quark.cn/s/private-share?pwd=private-code\n"
+                + "Cookie: __uid=135791357913; credential=private-session\n"
+                + "Authorization: Bearer private-auth\n"
+                + "UID: 123456789012; nickname=private-person\n"
+                + "sourcePath=D:\\private\\account\\movie; nickname=private-person\n"
+                + "savedPath=/GYing QQ Temp/private-folder\n"
+                + "Ｃookie: private-wide-secret\n"
+                + "contact=private-person@example.invalid\n"
+                + "resource_id=123456789012";
+
+        var diagnosis = service.diagnose("QUARK", diagnostic);
+
+        ArgumentCaptor<TransferFailureDiagnosisClient.Evidence> request = ArgumentCaptor.forClass(TransferFailureDiagnosisClient.Evidence.class);
+        verify(client).diagnose(request.capture());
+        var evidence = request.getValue();
+        assertEquals("QUARK", evidence.provider());
+        assertEquals("SOURCE_DIRECTORY", evidence.stage());
+        assertEquals("500", evidence.upstreamCode());
+        String sent = String.join("\n", evidence.upstreamMessages());
+        for (String value : List.of("private-share", "private-code", "private-session", "private-auth", "135791357913",
+                "123456789012", "private-person", "D:\\", "/GYing", "private-folder", "private-wide-secret", "example.invalid")) {
+            assertFalse(sent.contains(value), value);
+            assertFalse(diagnosis.userMessage().contains(value), value);
+        }
+        assertTrue(sent.contains("provider returned an unspecified directory failure"));
+    }
+
+    @Test
+    void unknownFailuresStillReportTheStageAndCodeWhenTheModelTimesOutOrRefuses() {
+        String fact = "provider returned an unspecified directory failure";
+        for (Status status : List.of(Status.TIMED_OUT, Status.REJECTED, Status.UNAVAILABLE, Status.DISABLED)) {
+            var client = mock(TransferFailureDiagnosisClient.class);
+            when(client.diagnose(any())).thenReturn(TransferFailureDiagnosisClient.Result.withoutProposal(status));
+            var service = new TransferFailureDiagnosisService(client);
+
+            var diagnosis = service.diagnose("QUARK", "read Quark share directory failed: " + fact + "; upstream code 500");
+
+            assertEquals(Category.UNKNOWN, diagnosis.category());
+            assertEquals(status, diagnosis.aiStatus());
+            assertTrue(diagnosis.userMessage().contains("读取原分享目录"));
+            assertTrue(diagnosis.userMessage().contains(fact));
+            assertTrue(diagnosis.userMessage().contains("500"));
+            if (status == Status.TIMED_OUT) assertTrue(diagnosis.userMessage().contains("诊断超时"));
+        }
+    }
+
+    @Test
+    void aMissingProviderDetailCannotProduceAStageOnlyModelGuess() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        var service = new TransferFailureDiagnosisService(client);
+        var input = new TransferFailureDiagnosisService.FailureEvidence("QUARK", Stage.SOURCE_DIRECTORY, "500", List.of());
+
+        var diagnosis = service.diagnose(input);
+
+        assertEquals(Category.UNKNOWN, diagnosis.category());
+        assertTrue(diagnosis.userMessage().contains("读取原分享目录"));
+        assertTrue(diagnosis.userMessage().contains("500"));
+        assertTrue(diagnosis.userMessage().contains("未提供可用的错误说明"));
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void accountSpecificQuarkCodesAndBackupSessionFailuresHaveAnExplicitExplanation() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        var service = new TransferFailureDiagnosisService(client);
+        var backup = service.diagnose("QUARK", "QUARK_BACKUP_ACCOUNT_LOGIN_EXPIRED");
+        assertEquals(Category.LOGIN_EXPIRED, backup.category());
+        assertEquals(Stage.ACCOUNT_VERIFICATION, backup.stage());
+        assertTrue(backup.userMessage().contains("替补夸克账号"));
+        assertFalse(backup.userMessage().contains("原分享已失效"));
+        for (String value : List.of("auth_error", "upstream code 31004", "upstream code 50051")) {
+            var input = new TransferFailureDiagnosisService.FailureEvidence("QUARK", Stage.ACCOUNT_VERIFICATION,
+                    value.contains("31004") ? "31004" : value.contains("50051") ? "50051" : "UNKNOWN", List.of(value));
+            assertEquals(Category.LOGIN_EXPIRED, service.diagnose(input).category());
+        }
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void anAccountErrnoCannotBeReusedAsEvidenceThatTheSourceExpired() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        when(client.diagnose(any())).thenReturn(TransferFailureDiagnosisClient.Result.withoutProposal(Status.REJECTED));
+        var service = new TransferFailureDiagnosisService(client);
+        String accountCode = "BAIDU_" + "HTTP_400_ACCOUNT_INFO_ERRNO_2";
+        var account = service.diagnose("BAIDU", accountCode);
+        assertEquals(Category.UNKNOWN, account.category());
+        assertEquals(Stage.ACCOUNT_VERIFICATION, account.stage());
+        assertTrue(account.userMessage().contains(accountCode));
+        assertTrue(account.userMessage().contains("400"));
+        assertFalse(account.userMessage().contains("原分享已失效"));
+        var source = service.diagnose("QUARK", "read Quark share directory failed: auth_error; upstream code 50051");
+        assertEquals(Stage.SOURCE_DIRECTORY, source.stage());
+        assertEquals(Category.UNKNOWN, source.category());
+        assertFalse(source.userMessage().contains("登录会话已失效"));
+        var baiduLogin = service.diagnose("BAIDU", "LOGIN_REQUIRED");
+        assertEquals(Category.LOGIN_EXPIRED, baiduLogin.category());
+        assertEquals(Stage.ACCOUNT_VERIFICATION, baiduLogin.stage());
+    }
+
+    @Test
+    void temporaryMarkerMismatchesStopAtTheirKnownContextWithoutModelGuessing() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        var service = new TransferFailureDiagnosisService(client);
+        var result = service.diagnose("QUARK", "QQ_MARKER_MISMATCH");
+        assertEquals(Category.TEMPORARY_CONTEXT_INVALID, result.category());
+        assertTrue(result.userMessage().contains("临时转存的账号或目录标记不一致"));
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void structuredUpstreamErrorsDiscardOtherJsonFields() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        when(client.diagnose(any())).thenReturn(TransferFailureDiagnosisClient.Result.withoutProposal(Status.REJECTED));
+        var service = new TransferFailureDiagnosisService(client);
+
+        service.diagnose(new TransferFailureDiagnosisService.FailureEvidence("QUARK", Stage.SOURCE_DIRECTORY,
+                "500", List.of("provider returned an unspecified directory failure")));
+        var diagnosis = service.diagnose("QUARK", "{\"code\":500,\"data\":{\"error\":\"provider returned an unspecified directory failure\"},"
+                + "\"token\":\"private-token\",\"url\":\"https://private.example/\",\"nickname\":\"private-person\"}");
+
+        assertTrue(diagnosis.userMessage().contains("provider returned an unspecified directory failure"));
+        assertTrue(diagnosis.userMessage().contains("500"));
+        assertFalse(diagnosis.userMessage().contains("private-token"));
+        assertFalse(diagnosis.userMessage().contains("private-person"));
+    }
+}

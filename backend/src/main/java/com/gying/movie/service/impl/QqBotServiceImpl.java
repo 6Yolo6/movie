@@ -40,6 +40,7 @@ import com.gying.movie.utils.QqResourcePreferenceParser;
 import com.gying.movie.utils.QqResourcePreferenceParser.ResourcePreference;
 import com.gying.movie.utils.ResourceTitleMatcher;
 import com.gying.movie.utils.BaiduTemporaryScope;
+import com.gying.movie.utils.QqTransferMarker;
 import com.gying.movie.client.BaiduWebClient;
 import com.gying.movie.utils.SeasonSearchUtils;
 import java.time.Instant;
@@ -111,6 +112,12 @@ public class QqBotServiceImpl implements IQqBotService {
     private final ThreadLocal<SearchTiming> searchTiming = new ThreadLocal<>();
     private final ThreadLocal<Map<String, Boolean>> baiduValidation = new ThreadLocal<>();
     private BaiduTemporaryTransferService baiduTransfers;
+    private TransferFailureDiagnosisService transferFailureDiagnosis = new TransferFailureDiagnosisService(null);
+
+    @Autowired
+    public void configureTransferFailureDiagnosis(TransferFailureDiagnosisService service) {
+        this.transferFailureDiagnosis = service;
+    }
 
     @Autowired
     public void configureBaiduSearch(BaiduTemporaryTransferService service) {
@@ -868,12 +875,11 @@ public class QqBotServiceImpl implements IQqBotService {
                     buildSelectedResourceReply(candidates.movieId(), candidates.movieTitle(), transferred)
                             + (remaining == null ? "" : continuationReply(remaining)), null);
         }
-        String detail = transferNotes.stream()
-                .filter(note -> !note.startsWith("已"))
-                .map(this::userFacingTransferError)
-                .distinct().limit(2)
-                .collect(java.util.stream.Collectors.joining("；"));
-        if (detail.isBlank()) detail = "本次未能生成可用分享，请选择其他资源或稍后重试。";
+        String diagnostic = transferNotes.stream().filter(java.util.Objects::nonNull)
+                .filter(note -> !note.startsWith("已")).distinct().limit(2)
+                .collect(java.util.stream.Collectors.joining("\n"));
+        String detail = diagnostic.isBlank() ? "本次未能生成可用分享，请选择其他资源或稍后重试。"
+                : userFacingTransferError(choice.provider(), diagnostic);
         rememberFailedResourceSelection(userKey, candidates);
         String reply = containsInvalidShareError(transferNotes)
                 ? invalidResourceSelectionReply(candidates)
@@ -905,14 +911,30 @@ public class QqBotServiceImpl implements IQqBotService {
             case "WAITING_TRANSFER", "WAITING_SHARE", "RUNNING", "PENDING" ->
                     "已提交，正在确认百度转存或分享。请稍后回复同一资源序号查询进度，无需重新搜索。";
             case "EXPIRED" -> "本次百度临时分享已到期，清理确认完成后可重新选择同一资源。";
-            case "BAIDU_NOT_READY" -> "百度转存暂不可用，请检查百度网盘登录和转存设置。";
-            case "SOURCE_FORMAT_INVALID" -> "所选百度分享链接或提取码格式不正确，请选择其他资源。";
-            case "INVALID_RESOURCE" -> invalidResourceSelectionReply(candidates);
+            case "BAIDU_NOT_READY" -> "百度转存工作流尚未就绪，请管理员检查百度账号配置与转存开关。";
+            case "LOGIN_REQUIRED", "ACCOUNT_CHANGED", "SESSION_INVALID", "SESSION_STORAGE_INVALID" ->
+                    "百度转存登录已失效，请管理员在网盘工作流中重新扫码登录后重试。";
+            case "SOURCE_FORMAT_INVALID", "EXTRACTION_CODE_INVALID" ->
+                    "所选百度分享链接或提取码格式不正确，请选择其他资源。";
+            case "INVALID_RESOURCE", "SOURCE_INVALID" -> invalidResourceSelectionReply(candidates);
             case "CHALLENGE_REQUIRED" -> "百度要求验证账号或分享页面，请管理员在百度官方页面完成验证后再查询。";
             case "SOURCE_NO_ALLOWED_FILES" -> "所选百度分享没有当前允许转存的文件，请选择其他资源；临时视频转存需要开启自动清理。";
+            case "SHARE_EXPIRED" -> "所选百度分享已失效或已过期，请选择其他资源。";
+            case "CAPACITY_OR_QUOTA" -> "百度网盘空间或配额不足，请管理员处理后重试。";
+            case "NETWORK_UNAVAILABLE" -> "百度网盘请求发生网络连接异常，请稍后查询，避免重复提交同一资源。";
+            case "RATE_LIMITED" -> "百度网盘限制了请求频率，请稍后查询，避免连续重复提交。";
+            case "HTTP_REJECTED", "API_REJECTED", "RESPONSE_INVALID" -> userFacingTransferError("BAIDU", status);
+            case "BAIDU_STATE_OR_STORAGE_FAILURE", "BAIDU_PROGRESS_NOT_PERSISTED" ->
+                    "百度转存进度暂时无法保存，请稍后重试；请勿重复提交同一资源。";
+            case "BAIDU_TRANSFER_UNCONFIRMED", "BAIDU_SHARE_UNCONFIRMED", "BAIDU_SHARE_UNAVAILABLE",
+                    "BAIDU_TEMPORARY_DESTINATION_CHANGED" ->
+                    "百度转存已提交但尚未确认完成，请稍后回复同一序号查询，避免重复转存。";
             case "TEMPORARY_TASK_FAILED" -> "百度临时转存任务创建失败，请稍后重试或选择其他资源。";
-            case "ACTION_REQUIRED", "REVIEW_REQUIRED" -> "百度任务需要检查账号或资源，请稍后查询，避免重复转存。";
-            default -> "当前百度资源暂不可用，请继续选择其他资源序号。";
+            case "ACTION_REQUIRED", "REVIEW_REQUIRED", "BAIDU_ACCOUNT_MISMATCH" ->
+                    "百度任务需要检查账号或资源，请稍后查询，避免重复转存。";
+            case "FAILED" -> userFacingTransferError("BAIDU", "百度临时任务执行失败，返回状态 FAILED");
+            default -> userFacingTransferError("BAIDU", status);
+
         };
         return finishSearch(userKey, keyword, status, candidates.movieId(), 0, reply, status);
     }
@@ -983,10 +1005,10 @@ public class QqBotServiceImpl implements IQqBotService {
                 return ready;
             }
             if (refreshed != null && hasText(refreshed.getFailureReason())) {
-                transferNotes.add(userFacingTransferError(refreshed.getFailureReason()));
+                transferNotes.add(refreshed.getFailureReason());
             }
         } catch (Exception error) {
-            transferNotes.add(userFacingTransferError(error.getMessage()));
+            transferNotes.add(error.getMessage());
         }
         return null;
     }
@@ -1025,7 +1047,9 @@ public class QqBotServiceImpl implements IQqBotService {
                 .like("request_payload", "QQ_BOT")
                 .orderByDesc("created_at")
                 .last("LIMIT 1"), false);
-        if (task != null) return task;
+        if (task != null && !(transferCleanupService != null && "FAILED".equalsIgnoreCase(task.getStatus())
+                && hasText(task.getSavedPath()) && QqTransferMarker.quarkAccountId(task.getRequestPayload()) == null
+                && QqTransferMarker.quarkExecutionState(task.getRequestPayload()) == null)) return task;
         if (transferCleanupService == null) {
             resourceDiscoveryService.ensureTransferTask(discovery.getId());
             return quarkTransferTaskService.getOne(new QueryWrapper<QuarkTransferTask>()
@@ -1087,14 +1111,14 @@ public class QqBotServiceImpl implements IQqBotService {
             ensureShareUrl(refreshed, transferNotes);
             addSavedPathNote(refreshed, transferNotes);
             if (refreshed != null && hasText(refreshed.getLastError())) {
-                transferNotes.add(userFacingTransferError(refreshed.getLastError()));
+                transferNotes.add(refreshed.getLastError());
             }
             if (result != null && result.getFailed() > 0
                     && result.getErrors() != null && !result.getErrors().isEmpty()) {
                 transferNotes.add(result.getErrors().get(0));
             }
         } catch (Exception e) {
-            transferNotes.add(userFacingTransferError(e.getMessage()));
+            transferNotes.add(e.getMessage());
         }
     }
 
@@ -1126,14 +1150,14 @@ public class QqBotServiceImpl implements IQqBotService {
             }
             addSavedPathNote(refreshed, transferNotes);
             if (refreshed != null && hasText(refreshed.getLastError())) {
-                transferNotes.add(userFacingTransferError(refreshed.getLastError()));
+                transferNotes.add(refreshed.getLastError());
             }
             if (result != null && result.getFailed() > 0
                     && result.getErrors() != null && !result.getErrors().isEmpty()) {
                 transferNotes.add(result.getErrors().get(0));
             }
         } catch (Exception e) {
-            transferNotes.add(userFacingTransferError(e.getMessage()));
+            transferNotes.add(e.getMessage());
         }
     }
 
@@ -2634,52 +2658,12 @@ public class QqBotServiceImpl implements IQqBotService {
     }
 
     private String userFacingTransferError(String message) {
-        String lower = java.util.Objects.toString(message, "").toLowerCase(Locale.ROOT);
-        // Classify the full diagnostic before truncation: task/source prefixes
-        // can otherwise hide the actual cause beyond the first 120 characters.
-        if (lower.contains("no transferred media") || lower.contains("no new matching")
-                || lower.contains("没有新的转存任务") || lower.contains("本次未转入视频")) {
-            return "转存失败：本次未转入视频，不代表原分享没有视频，请选择其他资源或联系管理员处理";
-        }
-        if (lower.contains("target movie directory") || lower.contains("movie directory scan limit")
-                || lower.contains("target movie metadata") || lower.contains("未能确认目标影片子目录")) {
-            return "转存失败：未能确认目标影片子目录，已停止转存以避免混入其他影片";
-        }
-        // A directory lookup is the failed operation, not the root cause.
-        // Interpret concrete provider errors before generic lookup failures.
+        return userFacingTransferError("UNKNOWN", message);
+    }
+
+    private String userFacingTransferError(String provider, String message) {
         if (isInvalidShareError(message)) return "该分享已失效，不可访问";
-        if (lower.contains("登录") || lower.contains("未登录") || lower.contains("not logged in")
-                || lower.contains("login expired") || lower.contains("login required")
-                || lower.contains("cookie is not configured") || lower.contains("cookie expired")) {
-            return "转存失败：网盘登录已失效或未配置，请联系管理员重新登录后重试";
-        }
-        if (lower.contains("http 401") || lower.contains("unauthorized") || lower.contains("认证失败")) {
-            return "转存失败：转存服务认证失败，请联系管理员检查账号和服务配置";
-        }
-        if (lower.contains("违规") || lower.contains("forbidden") || lower.contains("violation")
-                || lower.contains("policy") || lower.contains("blocked")) {
-            return "转存失败：资源可能违规或已被平台拦截";
-        }
-        if (lower.contains("提取码") || lower.contains("passcode")) {
-            return "转存失败：分享需要正确的提取码";
-        }
-        if (lower.contains("share detail request failed")) {
-            return "转存失败：分享目录请求失败，请稍后重试；无法据此判断分享是否失效";
-        }
-        if (lower.contains("read quark share directory") || lower.contains("source directory listing")
-                || lower.contains("share detail response") || lower.contains("暂时无法读取分享目录")) {
-            return "转存失败：未能读取分享目录，具体原因尚未确认，请选择其他资源或联系管理员检查";
-        }
-        if (lower.contains("saved quark folder") || lower.contains("saved folder")
-                || lower.contains("quark save path")) {
-            return "转存失败：保存目录暂不可用，不能据此判断原分享是否有视频";
-        }
-        if (lower.contains("no video") || lower.contains("没有视频") || lower.contains("无视频")) {
-            return "转存失败：分享内没有视频文件";
-        }
-        // Internal paths, exception chains and provider responses stay in task
-        // diagnostics, not the public QQ reply.
-        return "转存失败：本次未能生成可用分享，请稍后重试或选择其他资源";
+        return transferFailureDiagnosis.diagnose(provider, message).userMessage();
     }
 
     private boolean isInvalidShareError(String message) {

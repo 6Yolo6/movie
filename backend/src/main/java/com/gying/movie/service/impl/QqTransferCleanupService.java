@@ -2,6 +2,7 @@ package com.gying.movie.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.gying.movie.client.QuarkAutoSaveClient;
+import com.gying.movie.client.QuarkShareClient;
 import com.gying.movie.client.XunleiClient;
 import com.gying.movie.entity.QqTransferCleanupJob;
 import com.gying.movie.entity.QuarkTransferTask;
@@ -19,6 +20,7 @@ import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -34,6 +36,12 @@ public class QqTransferCleanupService {
     private final IResourceLinkService resourceLinkService;
     private final QuarkAutoSaveClient quarkClient;
     private final XunleiClient xunleiClient;
+    private QuarkShareClient quarkShareClient;
+
+    @Autowired
+    public void configureQuarkAccountCleanup(QuarkShareClient client) {
+        this.quarkShareClient = client;
+    }
 
     public QqTransferCleanupService(
             QqTransferCleanupSettings settings,
@@ -56,7 +64,7 @@ public class QqTransferCleanupService {
 
     public void prepareTemporaryTask(QuarkTransferTask task) {
         if (task == null || task.getId() == null) return;
-        task.setRequestPayload(QqTransferMarker.payload(settings.quarkTarget(task.getId())));
+        task.setRequestPayload(QqTransferMarker.quarkPayload(settings.quarkTarget(task.getId())));
         task.setUpdatedAt(LocalDateTime.now());
         if (!quarkTaskService.updateById(task)) {
             throw new IllegalStateException("Failed to mark QQ Quark transfer as temporary");
@@ -104,7 +112,8 @@ public class QqTransferCleanupService {
             String savedPath, String targetPath, Long resourceLinkId) {
         if (savedPath == null || savedPath.isBlank() || targetPath == null || targetPath.isBlank()) return;
         boolean safeTarget = "QUARK".equalsIgnoreCase(provider)
-                ? settings.isUnderQuarkRoot(targetPath)
+                ? settings.isUnderQuarkRoot(targetPath) && targetPath.equals(savedPath)
+                        && targetPath.equals(settings.quarkTarget(transferTaskId))
                 : "XUNLEI".equalsIgnoreCase(provider) && settings.isUnderXunleiRoot(targetPath);
         if (!safeTarget) return;
         QqTransferCleanupJob existing = jobService.getOne(new QueryWrapper<QqTransferCleanupJob>()
@@ -151,12 +160,25 @@ public class QqTransferCleanupService {
         job.setStatus("RUNNING");
         job.setAttempts(job.getAttempts() == null ? 1 : job.getAttempts() + 1);
         job.setUpdatedAt(now);
-        jobService.updateById(job);
         try {
+            if (!jobService.updateById(job)) {
+                throw new IllegalStateException("Cleanup refused: running state could not be persisted");
+            }
             if ("QUARK".equalsIgnoreCase(job.getProvider())) {
                 QuarkTransferTask task = quarkTaskService.getById(job.getTransferTaskId());
                 requireTemporary(task == null ? null : task.getRequestPayload(), job.getTargetPath(), true);
-                quarkClient.deletePath(job.getSavedPath());
+                if (!job.getTargetPath().equals(job.getSavedPath()) || task == null
+                        || !job.getSavedPath().equals(task.getSavedPath()) || task.getId() == null
+                        || !job.getSavedPath().equals(settings.quarkTarget(task.getId()))) {
+                    throw new IllegalStateException("Cleanup refused: saved path does not match temporary task and job");
+                }
+                String accountId = QqTransferMarker.quarkExecutionAccountId(task.getRequestPayload());
+                if (accountId == null) {
+                    quarkClient.deletePath(job.getSavedPath());
+                } else {
+                    if (quarkShareClient == null) throw new IllegalStateException("QQ Quark account-bound cleanup is unavailable");
+                    quarkShareClient.trashPath(job.getSavedPath(), accountId);
+                }
             } else if ("XUNLEI".equalsIgnoreCase(job.getProvider())) {
                 XunleiTransferTask task = xunleiTaskService.getById(job.getTransferTaskId());
                 requireTemporary(task == null ? null : task.getRequestPayload(), job.getTargetPath(), false);

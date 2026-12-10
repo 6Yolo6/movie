@@ -130,6 +130,59 @@ class BaiduTemporaryTransferServiceTest {
     }
 
     @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "HTTP_REJECTED,HTTP_REJECTED",
+            "NETWORK_UNAVAILABLE,NETWORK_UNAVAILABLE",
+            "BAIDU_STATE_OR_STORAGE_FAILURE,BAIDU_STATE_OR_STORAGE_FAILURE",
+            "SOURCE_INVALID,INVALID_RESOURCE",
+            "BAIDU_HTTP_400_ACCOUNT_INFO_ERRNO_2,BAIDU_HTTP_400_ACCOUNT_INFO_ERRNO_2",
+            "BAIDU_HTTP_502_SOURCE_DIRECTORY_ERRNO_NEG_6,BAIDU_HTTP_502_SOURCE_DIRECTORY_ERRNO_NEG_6",
+            "BAIDU_API_13_OWN_SHARE_RECORD,BAIDU_API_13_OWN_SHARE_RECORD"
+    })
+    void selectionReturnsOnlyRecognizedFailureReasons(String lastError, String expectedStatus) {
+        when(tasks.getById(100L)).thenAnswer(i -> inserted.get(0));
+        doAnswer(i -> {
+            BaiduTransferTask task = inserted.get(0);
+            task.setStatus("FAILED");
+            task.setPhase("NEW");
+            task.setLastError(lastError);
+            return null;
+        }).when(runner).submitOne(100L);
+
+        var result = service.select(1L, "qq:user1");
+
+        assertEquals(expectedStatus, result.status());
+        assertNull(result.resource());
+        assertEquals(100L, result.taskId());
+        verify(runner, times(1)).submitOne(100L);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "UNRECOGNIZED_INTERNAL_DETAIL",
+            "BAIDU_HTTP_400_OTHER_ERRNO_2",
+            "BAIDU_HTTP_999_ACCOUNT_INFO_ERRNO_2",
+            "BAIDU_HTTP_400_ACCOUNT_INFO_ERRNO_2147483648",
+            "BAIDU_API_NEG_2147483649_ACCOUNT_INFO",
+            "BAIDU_HTTP_400_ACCOUNT_INFO_ERRNO_NEG_0"
+    })
+    void unknownFailedTaskDiagnosticStaysGeneric(String lastError) {
+        when(tasks.getById(100L)).thenAnswer(i -> inserted.get(0));
+        doAnswer(i -> {
+            BaiduTransferTask task = inserted.get(0);
+            task.setStatus("FAILED");
+            task.setLastError(lastError);
+            return null;
+        }).when(runner).submitOne(100L);
+
+        var result = service.select(1L, "qq:user1");
+
+        assertEquals("FAILED", result.status());
+        assertNull(result.resource());
+        assertEquals(100L, result.taskId());
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"CHALLENGE_REQUIRED", "SOURCE_NO_ALLOWED_FILES"})
     void selectionPreservesTheUpstreamActionRequiredReason(String code) {
         when(tasks.getById(100L)).thenAnswer(i -> inserted.get(0));

@@ -108,10 +108,14 @@ public class QuarkShareClient {
     }
 
     public QuarkShareResult createShareForPath(String savePath, String title) {
+        return createShareForPath(savePath, title, null);
+    }
+
+    public QuarkShareResult createShareForPath(String savePath, String title, String accountId) {
         if (!properties.getQuark().isShareEnabled()) {
             throw new IllegalStateException("Quark share creation is disabled");
         }
-        String cookie = quarkAutoSaveClient.getPrimaryCookie();
+        String cookie = accountCookie(accountId);
         PathInfo pathInfo = resolvePath(cookie, savePath);
         String shareTitle = firstText(title, pathInfo.name(), "GYing Resource");
         QuarkShareResult result;
@@ -163,10 +167,14 @@ public class QuarkShareClient {
 
     /** Copies the account-owned image, never moving it or taking an image from the source share. */
     public void ensureTransferImage(String folderFid) {
+        ensureTransferImage(folderFid, null);
+    }
+
+    public void ensureTransferImage(String folderFid, String accountId) {
         if (!hasText(folderFid)) {
             throw new IllegalArgumentException("Quark transfer folder id is required");
         }
-        String cookie = quarkAutoSaveClient.getPrimaryCookie();
+        String cookie = accountCookie(accountId);
         if (hasText(findTransferImageFid(cookie, folderFid))) {
             return;
         }
@@ -229,17 +237,25 @@ public class QuarkShareClient {
     }
 
     public FolderContentCheck checkFolderContent(String savePath) {
-        String cookie = quarkAutoSaveClient.getPrimaryCookie();
+        return checkFolderContent(savePath, null);
+    }
+
+    public FolderContentCheck checkFolderContent(String savePath, String accountId) {
+        String cookie = accountCookie(accountId);
         PathInfo pathInfo = resolvePath(cookie, savePath);
         int mediaFileCount = findMediaFiles(cookie, pathInfo.fid(), 0, new HashSet<>());
         return new FolderContentCheck(pathInfo.fid(), pathInfo.name(), mediaFileCount > 0, mediaFileCount);
     }
 
     public FolderContentCheck waitForFolderContent(String savePath, int attempts, long intervalMs) {
+        return waitForFolderContent(savePath, attempts, intervalMs, null);
+    }
+
+    public FolderContentCheck waitForFolderContent(String savePath, int attempts, long intervalMs, String accountId) {
         int safeAttempts = Math.max(attempts, 1);
         FolderContentCheck lastCheck = null;
         for (int index = 0; index < safeAttempts; index++) {
-            lastCheck = checkFolderContent(savePath);
+            lastCheck = checkFolderContent(savePath, accountId);
             if (lastCheck.hasContent()) {
                 return lastCheck;
             }
@@ -248,6 +264,32 @@ public class QuarkShareClient {
             }
         }
         return lastCheck;
+    }
+
+    private String accountCookie(String accountId) {
+        return accountId == null ? quarkAutoSaveClient.getPrimaryCookie() : quarkAutoSaveClient.getAccountCookie(accountId);
+    }
+
+    /** QQ cleanup goes to the recycle bin of the recorded owner, never to another configured account. */
+    public void trashPath(String path, String accountId) {
+        if (path == null || !path.matches("/[^\\\\%\\r\\n]+/quark-[1-9][0-9]*")
+                || path.contains("..") || path.contains("//")) {
+            throw new IllegalStateException("QQ Quark cleanup refused: invalid temporary path");
+        }
+        if (accountId == null || !accountId.matches("[a-f0-9]{64}")) {
+            throw new IllegalStateException("QQ Quark cleanup refused: account owner is missing or invalid");
+        }
+        String cookie = accountCookie(accountId);
+        JsonNode body = post(cookie, "/1/clouddrive/file/info/path_list", Map.of("file_path", List.of(path), "namespace", "0"));
+        ensureOk(body, "resolve QQ Quark cleanup path failed");
+        JsonNode data = body.path("data");
+        if (!data.isArray()) throw new IllegalStateException("QQ Quark cleanup path response is invalid");
+        if (data.isEmpty()) return;
+        String fid = data.get(0).path("fid").asText(null);
+        if (!hasText(fid) || "0".equals(fid)) throw new IllegalStateException("QQ Quark cleanup folder id is invalid");
+        JsonNode deleted = post(cookie, "/1/clouddrive/file/delete", Map.of(
+                "action_type", 2, "filelist", List.of(fid), "exclude_fids", List.of()));
+        ensureOk(deleted, "QQ Quark temporary file deletion failed");
     }
 
     private int findMediaFiles(String cookie, String folderFid, int depth, Set<String> visited) {

@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新时间：2026-12-10（Asia/Shanghai；source分钟调用观测已上线，publisher观测及Research/推荐/共享快照候选未通过性能准入；搜索资源计数式季合集识别已上线。各项运行事实保留各自观测日期，详见[发布台账](history/releases.md)）。
+更新时间：2026-12-10（Asia/Shanghai；source分钟调用观测已上线，publisher观测及Research/推荐/共享快照候选未通过性能准入；搜索资源计数式季合集、QQ指定账号替补与失败诊断已上线。各项运行事实保留各自观测日期，详见[发布台账](history/releases.md)）。
 
 [文档导航](README.md) · [部署与回退](deployment.md) · [发布台账](history/releases.md) · [问题台账](history/issues.md) · [模型配置](ai-model-providers.md)
 
@@ -21,7 +21,7 @@
 
 - **QQ / 频道**：QQBot每日推荐、原腾讯频道CLI（独立安装于 `LOCALAPPDATA/GYing/tools/tencent-channel-cli` 1.0.10，每日09:00/3篇/间隔300秒）、social-publisher分开维护；NapCat停用，旧secondary/qq-v3为 `enabled=0`。11月27日重启OpenClaw恢复READY，群内新消息与下次频道发帖待自然验证。
 - **隧道与网络**：cloudflared 2026.11.1（`E:/gying-tools/cloudflared/config.yml`，产物 `E:/gying-tools/releases/tunnel-stability-20261123/`），规则模式独立固定美国V6666（30秒健康检查），仅此一条已验出站，有效备用线路待补；BrightData服务已停用并改为手动启动，11月28日13:04复核隧道4/4且公网首页/API均200。
-- **网盘主账号**：11月28日已将备用夸克账号切至首位（根目录已补 `救星小窝基地.jpg`），1,364条旧追更停用并保留记录；迅雷与百度各具备3个加密备用栏位，主账号继续执行任务。
+- **网盘主账号**：夸克仍以原第二账号为主、原第一账号为QQ临时转存替补，本次两号和百度专用会话均通过官方只读验证；根配图保留，1,364条旧追更保持停用。迅雷与百度各具备3个加密备用栏位。
 
 ## 已具备能力
 
@@ -62,6 +62,8 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 ## 当前部署与恢复基线
 
+QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封禁，Cookie标识合法字符解析已修复。两夸克账号、百度INFO/TOKEN正常，目录模型真实单次诊断HTTP200且证据校验通过；527项Java（复用未变部分）、35项Python、本机/公网VPL8入口与启动日志通过。仅更新backend和Quark，群内新转存及异步回收/配额仍待自然验证。
+
 12月10日搜索资源计数式季合集识别已上线：在12月8日现役镜像上只替换季合集识别字节码；175项现役兼容回归、线上第1–5季识别、本机及公网页面/影片接口和启动日志通过，原分享范围与单季边界保持。
 
 12月8日20:54 M0 前后端、21:58 Agent 已上线：featured资源时间单次聚合、卡片/首页聚合、Keep-Alive与有界长轮询。首页JSON 159,285→34,471B（-78.36%），卡片36,635→8,019B（-78.11%）；22:06真实只读问答attempt1成功，空闲确认约13秒一次。共享快照默认关闭，不计算未测内存收益；验收与M1只读盘点见[执行台账](performance-execution.md#8-阶段交付与下一执行单元)。
@@ -72,7 +74,8 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:22a7dbd39ed587132afa94f2894a8d3cf0a2d4b7fd4a9845049d913122b0fb68 | 2026-12-10 13:05:59；搜索资源计数式季合集全季转存 |
+| backend | sha256:eac549d0820ab19f228f0bde0be10e36af1f247264117cf68fa0719de23f24a6 | 2026-12-11 01:21:40；QQ账号替补、失败诊断与百度登录检查；季合集保持 |
+| quark-auto-save | sha256:3f7943df2091432359ded021c0c3d5af12a18226b421f5a34be36a9931a87207 | 2026-12-11 01:21:28；指定账号QQ执行、合法Cookie标识及写入前回执 |
 | frontend | sha256:411e895a9850adf78569edbab9b3ce348e87c9402fc0343303ffc7409fb8f43f | 2026-12-08 20:54:40；首页单请求与卡片投影、管理同步退避 |
 | gying-source | sha256:e2e0ddbbcfc2c80147da959413b2ec4964c383f5fd3902dee306cebe2cd2aad2 | 2026-12-10 19:11:51；分钟聚合调用/忙时观测，保持常驻及原存储 |
 | 本机Agent | JAR 8a055bff84a1181e169aa2179d5b77be0fda0906d40583d4c5d7a4852684e022 | 2026-12-08 21:58:12；Keep-Alive/长轮询；正常排空后独立受管PID25608 |
@@ -81,6 +84,7 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 | 回退对象 | 保留材料 |
 | --- | --- |
+| 本次QQ网盘恢复 | 保留backend `1ebdf898…` / Quark `78a624a8…` 的账号绑定兼容组合；`python E:/gying-tools/releases/qq-uid-compat-20261211/delivery.py rollback`沿用原Compose并同步Baidu host PIN。更早 `22a7dbd3…` / `4d97439c…` 有新QQ账号/执行标记时禁止恢复，不覆盖任务或Cookie |
 | 12月10日 source调用观测 | 旧source镜像`3d799f289cab…`保留`:rollback-activity-20261210`；`python -X utf8 tools/maintenance/service_activity_release.py --output E:/gying-tools/releases/performance-m0-20261208/service-activity-release-20261210 --rollback`恢复原Compose链/观测false，SQL/对象/任务保持，先确认在途及账号ENV边界 |
 | 12月10日 搜索资源季合集 | 前backend镜像 `73eef19053bc…` 保留 `:rollback-search-collection-20261210`；`python E:/gying-tools/releases/search-collection-20261210/delivery.py rollback` 只恢复后端并同步Baidu host PIN，保留当前SQL/state/网盘文件 |
 | 12月8日 M0 前后端 | 旧镜像 a6d378d2… / 9d1ad258…保留 `:rollback-performance-m0-20261208`；`python E:/gying-tools/releases/performance-m0-20261208/delivery.py rollback` 沿用原Compose并同步Baidu host PIN，保留当前SQL/state/模型配置和索引 |
@@ -93,14 +97,14 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 | Agent | 上一JAR 0ecca4de…及历史包保留在`.local/runtime/backend`；按当前受管身份正常排空后恢复，不恢复旧state/索引。受管回退脚本/固定计划在 `E:/gying-tools/releases/performance-m0-20261208/agent/rollback/`，执行前核对当前PID与计划hash；先退Agent再退Movie时兼容旧claim。沿用既有加密备份 |
 | 日常/灾备 | 沿用[加密备份计划](security/backup-plan.md)；已记录的dry-run不等于完整自然备份或异机恢复 |
 
-当前SQL、来源身份、别名、任务审计、上传文件及state/key在应用回退时保留；有新身份历史、百度未决意图或不兼容进度时禁止直接启动旧消费者。早期检查点和旧版本从[发布台账](history/releases.md)及[Git原文](history/README.md#git-history)追溯。
+当前SQL、来源身份、别名、任务审计、上传文件及state/key在应用回退时保留；有新身份历史、百度未决意图或不兼容进度时禁止直接启动旧消费者。存在QQ账号或执行标记时只可恢复识别该标记的后端/夸克组合。早期检查点和旧版本从[发布台账](history/releases.md)及[Git原文](history/README.md#git-history)追溯。
 
 ## 仍需处理
 
 | 事项 | 下一步与边界 |
 | --- | --- |
 | 自然元数据轮次 | TVmaze真实6小时间隔、版本变化/积压，以及TMDB→GYING新资源上传仍待自然观测；11月19日22:37最后回读仍是18190，不能据预计时间补记次轮成功 |
-| 百度 | 自动采集仅种子；临时搜索视频在清理开启时允许，成功后10分钟清理。22日QQ7/8仍CHALLENGE_REQUIRED需官方验证；来源格式误报已修。17584/17606/17622等deferred UNKNOWN保留 |
+| 百度 | 当前专用账号INFO/TOKEN已验证正常；自动采集仅种子；临时搜索视频在清理开启时允许，成功后10分钟清理。22日QQ7/8仍CHALLENGE_REQUIRED需官方验证；来源格式误报已修。17584/17606/17622等deferred UNKNOWN保留 |
 | 重复影片 | 11月11日66组、11月17日新增6组已成功；7组运行态/清理/身份阻塞及排除理由保留，候选不等于已确认重复 |
 | 主机/依赖 | 11月13日入口已恢复；内存压力、Quark2262远端结果及APP_TRUSTED_PROXIES精确地址失配未解决，MinIO/backend本进程完整业务链仍有验收边界 |
 | AI | 电影身份/核心主题与联网相关性仍缺证；11月4日7轮为部署前开发观测，模型满足3/部分1/缺证2/未满足1、真人0，第一阶段未完成；下一步见[质量诊断与实验设计](ai-evaluation.md#learning-evaluation) |

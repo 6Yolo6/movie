@@ -4,6 +4,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gying.movie.config.ResourceHubProperties;
 import com.gying.movie.utils.SeasonSearchUtils;
+import com.gying.movie.utils.QqTransferMarker;
+import com.gying.movie.utils.ResourceHubHashUtils;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -22,6 +25,7 @@ import org.springframework.boot.web.client.RestTemplateBuilder;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClientException;
@@ -42,8 +46,14 @@ public class QuarkAutoSaveClient {
     private static final Pattern DIRECTORY_YEAR_PATTERN = Pattern.compile("(?<!\\d)(?:18|19|20)\\d{2}(?!\\d)");
     private static final Pattern VIDEO_FILE_PATTERN = Pattern.compile(
             "(?i).*\\.(?:mp4|mkv|avi|mov|wmv|flv|ts|m4v|webm|rmvb|iso)$");
+    private static final Pattern ACCOUNT_UID_FIELD_PATTERN = Pattern.compile("(?:^|;) *__uid *=([^;]*)");
+    // Keep opaque Cookie values and this RFC 6265 cookie-octet rule identical to the QQ execution helper.
+    private static final Pattern ACCOUNT_UID_VALUE_PATTERN = Pattern.compile(
+            "[\\x21\\x23-\\x2B\\x2D-\\x3A\\x3C-\\x5B\\x5D-\\x7E]{1,256}");
 
     private final RestTemplate restTemplate;
+    private final RestTemplate accountVerificationTemplate = new RestTemplateBuilder()
+            .setConnectTimeout(Duration.ofSeconds(5)).setReadTimeout(Duration.ofSeconds(8)).build();
     private final ObjectMapper objectMapper;
     private final ResourceHubProperties properties;
     private final QuarkMovieDirectoryAiClient directoryAi;
@@ -794,9 +804,37 @@ public class QuarkAutoSaveClient {
 
     public String runTaskNow(Map<String, Object> payload) {
         requireConfigured();
-        Map<String, Object> request = new LinkedHashMap<>();
-        request.put("tasklist", Collections.singletonList(payload));
+        Object owner = payload == null ? null : payload.get(QqTransferMarker.QUARK_ACCOUNT_ID);
+        if (owner != null) {
+            if (!(owner instanceof String accountId)) throw new IllegalStateException("QQ Quark account owner marker is invalid");
+            return runTaskNow(payload, accountId);
+        }
+        return runRequest(Map.of("tasklist", Collections.singletonList(payload)));
+    }
 
+    public String runTaskNow(Map<String, Object> payload, String accountId) {
+        requireQqAccountRouting();
+        requireAccountId(accountId);
+        if (payload == null || !QqTransferMarker.ORIGIN.equals(payload.get("origin"))
+                || !accountId.equals(payload.get(QqTransferMarker.QUARK_ACCOUNT_ID))
+                || !(payload.get("savepath") instanceof String savePath)
+                || !savePath.equals(payload.get("targetPath"))) {
+            throw new IllegalStateException("QQ Quark execution owner or target does not match task marker");
+        }
+        Map<String, Object> request = new LinkedHashMap<>();
+        Map<String, Object> executionTask = new LinkedHashMap<>();
+        for (String field : List.of("taskname", "shareurl", "savepath", "pattern", "replace", "update_subdir",
+                "ignore_extension", "origin", "targetPath", QqTransferMarker.QUARK_ACCOUNT_ID)) {
+            if (payload.containsKey(field)) executionTask.put(field, payload.get(field));
+        }
+        request.put("tasklist", Collections.singletonList(executionTask));
+        request.put("execution_scope", "QQ_TEMPORARY");
+        request.put(QqTransferMarker.QUARK_ACCOUNT_ID, accountId);
+        return runRequest(request);
+    }
+
+    private String runRequest(Map<String, Object> request) {
+        requireConfigured();
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         String url = UriComponentsBuilder.fromUriString(properties.getQuark().getBaseUrl())
@@ -810,6 +848,114 @@ public class QuarkAutoSaveClient {
         } catch (RestClientException e) {
             throw new IllegalStateException("quark-auto-save run task request failed", e);
         }
+    }
+
+    /** Account IDs are hashes of the stable __uid, never Cookie hashes or array indexes. */
+    public List<String> getConfiguredAccountIds() {
+        requireConfigured();
+        return List.copyOf(configuredAccountCookies().keySet());
+    }
+
+    public String getAccountCookie(String accountId) {
+        if (accountId == null) return getPrimaryCookie();
+        requireConfigured();
+        requireAccountId(accountId);
+        String cookie = configuredAccountCookies().get(accountId);
+        if (cookie == null) throw new IllegalStateException("QUARK_ACCOUNT_NOT_CONFIGURED: task owner is unavailable; check the configured account");
+        return cookie;
+    }
+
+    private Map<String, String> configuredAccountCookies() {
+        JsonNode cookies = loadConfigData().path("cookie");
+        if (!cookies.isArray() || cookies.isEmpty()) {
+            throw new AccountAuthenticationException("QUARK_ACCOUNT_LOGIN_EXPIRED: no configured transfer account");
+        }
+        Map<String, String> result = new LinkedHashMap<>();
+        for (JsonNode item : cookies) {
+            String cookie = item.isTextual() ? item.asText() : null;
+            if (!hasUsableCookie(cookie) || cookie.length() > 16384
+                    || cookie.chars().anyMatch(character -> character < 32 || character == 127)) {
+                throw new IllegalStateException("QUARK_ACCOUNT_ID_UNAVAILABLE: configured account lacks its stable identity");
+            }
+            Matcher uid = ACCOUNT_UID_FIELD_PATTERN.matcher(cookie);
+            if (!uid.find()) throw new IllegalStateException("QUARK_ACCOUNT_ID_UNAVAILABLE: configured account lacks its stable identity");
+            String identity = uid.group(1);
+            if (uid.find()) throw new IllegalStateException("QUARK_ACCOUNT_ID_AMBIGUOUS: duplicate stable identity field");
+            identity = identity.trim();
+            if (!ACCOUNT_UID_VALUE_PATTERN.matcher(identity).matches()) {
+                throw new IllegalStateException("QUARK_ACCOUNT_ID_UNAVAILABLE: configured account lacks its stable identity");
+            }
+            String accountId = ResourceHubHashUtils.sha256(identity);
+            if (result.putIfAbsent(accountId, cookie.trim()) != null) {
+                throw new IllegalStateException("QUARK_ACCOUNT_ID_AMBIGUOUS: configured accounts have duplicate identities");
+            }
+        }
+        return result;
+    }
+
+    private void requireAccountId(String accountId) {
+        if (accountId == null || !accountId.matches("[a-f0-9]{64}")) {
+            throw new IllegalStateException("QQ Quark account owner marker is invalid");
+        }
+    }
+
+    public void requireQqAccountRouting() {
+        requireConfigured();
+        String url = UriComponentsBuilder.fromUriString(properties.getQuark().getBaseUrl())
+                .path("/get_execution_capabilities").queryParam("token", properties.getQuark().getToken()).toUriString();
+        try {
+            JsonNode body = objectMapper.readTree(restTemplate.getForEntity(url, byte[].class).getBody());
+            JsonNode capability = body == null ? null : body.path("data");
+            if (body == null || !body.path("success").asBoolean(false)
+                    || !capability.path("qq_account_routing").asBoolean(false)
+                    || capability.path("qq_account_routing_version").asInt(0) != 1) {
+                throw new IllegalStateException("QUARK_ACCOUNT_ROUTING_UNAVAILABLE: transfer service does not support account-bound QQ tasks");
+            }
+        } catch (IllegalStateException error) {
+            throw error;
+        } catch (Exception error) {
+            throw new IllegalStateException("QUARK_ACCOUNT_ROUTING_UNAVAILABLE: cannot confirm account-bound QQ execution");
+        }
+    }
+
+    /** Read-only official account check. Only definite authentication failures allow a pre-transfer fallback. */
+    public void verifyAccount(String accountId) {
+        String cookie = getAccountCookie(accountId);
+        HttpHeaders headers = new HttpHeaders();
+        headers.set(HttpHeaders.COOKIE, cookie);
+        headers.set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) quark-cloud-drive/3.14.2");
+        headers.set("Origin", "https://pan.quark.cn");
+        headers.set("Referer", "https://pan.quark.cn/");
+        String url = UriComponentsBuilder.fromUriString("https://drive-pc.quark.cn")
+                .path("/1/clouddrive/file/sort").queryParam("pr", "ucpro").queryParam("fr", "pc")
+                .queryParam("uc_param_str", "").queryParam("pdir_fid", "0").queryParam("_page", "1")
+                .queryParam("_size", "1").queryParam("_fetch_total", "0").toUriString();
+        try {
+            ResponseEntity<String> response = accountVerificationTemplate.exchange(
+                    url, HttpMethod.GET, new HttpEntity<>(headers), String.class);
+            JsonNode body = objectMapper.readTree(response.getBody());
+            int code = body == null ? -1 : body.path("code").asInt(-1);
+            if (code == 31004 || code == 50051) {
+                throw new AccountAuthenticationException("QUARK_ACCOUNT_LOGIN_EXPIRED: account verification rejected; upstream code " + code);
+            }
+            if (code != 0 || !body.path("data").path("list").isArray()) {
+                throw new IllegalStateException("QUARK_ACCOUNT_VERIFICATION_FAILED: upstream code " + code);
+            }
+        } catch (RestClientResponseException error) {
+            int status = error.getStatusCode().value();
+            if (status == 401) throw new AccountAuthenticationException("QUARK_ACCOUNT_LOGIN_EXPIRED: account verification failed; HTTP 401");
+            throw new IllegalStateException("QUARK_ACCOUNT_VERIFICATION_FAILED: HTTP " + status);
+        } catch (RestClientException error) {
+            throw new IllegalStateException("QUARK_ACCOUNT_VERIFICATION_FAILED: account verification request failed (" + error.getClass().getSimpleName() + ")");
+        } catch (IllegalStateException error) {
+            throw error;
+        } catch (Exception error) {
+            throw new IllegalStateException("QUARK_ACCOUNT_VERIFICATION_FAILED: invalid official account response");
+        }
+    }
+
+    public static final class AccountAuthenticationException extends IllegalStateException {
+        public AccountAuthenticationException(String message) { super(message); }
     }
 
     public void requireAccountReady() {

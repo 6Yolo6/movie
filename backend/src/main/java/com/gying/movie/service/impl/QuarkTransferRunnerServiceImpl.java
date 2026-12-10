@@ -107,7 +107,17 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
             return;
         }
         LocalDateTime now = LocalDateTime.now();
+        boolean qqTemporary = QqTransferMarker.isTemporary(task.getRequestPayload());
+        boolean previousExecution = task.getSavedPath() != null && !task.getSavedPath().isBlank();
         try {
+            String initialOwner = qqTemporary ? QqTransferMarker.quarkAccountId(task.getRequestPayload()) : null;
+            String initialState = qqTemporary ? QqTransferMarker.quarkExecutionState(task.getRequestPayload()) : null;
+            // A new pre-write refusal cannot erase the uncertainty of an older execution.
+            boolean mayHaveWrittenPreviously = initialOwner != null && !"VERIFICATION".equals(initialState);
+            if (alreadySubmitted || qqTemporary && "TRANSFER_COMPLETE".equals(QqTransferMarker.quarkExecutionState(task.getRequestPayload()))) {
+                if (ensureOwnShareUrl(task, result)) result.setSubmitted(result.getSubmitted() + 1);
+                return;
+            }
             task.setStatus("RUNNING");
             task.setAttempts(task.getAttempts() == null ? 1 : task.getAttempts() + 1);
             task.setStartedAt(now);
@@ -151,12 +161,15 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
                     savePath,
                     updateSubdir);
             task.setRequestPayload(writePayload(requestPayload));
-            if (resourceHubProperties.getQuark().isRunImmediately()) {
+            if (qqTemporary && !previousExecution && QqTransferMarker.quarkAccountId(task.getRequestPayload()) == null) {
+                requestPayload.put(QqTransferMarker.QUARK_EXECUTION_STATE, "VERIFICATION");
+                persistQqExecution(task, requestPayload);
+            }
+            if (resourceHubProperties.getQuark().isRunImmediately() && !qqTemporary) {
                 quarkAutoSaveClient.requireAccountReady();
             }
 
             task.setSavedPath(savePath);
-            boolean qqTemporary = QqTransferMarker.isTemporary(task.getRequestPayload());
             boolean oneShot = qqTemporary || isWeeklyOneShot(task.getRequestPayload());
             if (oneShot && !resourceHubProperties.getQuark().isRunImmediately()) {
                 throw new IllegalStateException("One-shot Quark transfer requires immediate execution");
@@ -167,19 +180,47 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
                 task.setResponsePayload(writeResponsePayload(response, null));
             }
             if (resourceHubProperties.getQuark().isRunImmediately()) {
-                String runOutput = quarkAutoSaveClient.runTaskNow(requestPayload);
+                String owner = QqTransferMarker.quarkAccountId(task.getRequestPayload());
+                boolean[] backupSelected = {false};
+                if (qqTemporary && (owner != null || !previousExecution
+                        || QqTransferMarker.quarkExecutionState(task.getRequestPayload()) != null)) {
+                    if (!savePath.equals(QqTransferMarker.targetPath(task.getRequestPayload()))
+                            || task.getId() == null
+                            || !savePath.endsWith("/quark-" + task.getId())
+                            || !savePath.matches("/[^\\\\%\\r\\n]+/quark-[1-9][0-9]*")
+                            || savePath.contains("..") || savePath.contains("//")) {
+                        throw new IllegalStateException("QQ Quark execution target does not match temporary marker");
+                    }
+                    owner = prepareQqExecutionAccount(task, requestPayload, backupSelected);
+                    requestPayload.put(QqTransferMarker.QUARK_EXECUTION_STATE, "TRANSFER_STARTED");
+                    persistQqExecution(task, requestPayload);
+                } else if (qqTemporary) {
+                    // Existing ownerless tasks stay with the primary account they historically used.
+                    quarkAutoSaveClient.requireAccountReady();
+                }
+                String runOutput = owner == null ? quarkAutoSaveClient.runTaskNow(requestPayload)
+                        : qqTemporary ? runQqAccountTask(task, requestPayload, owner, !mayHaveWrittenPreviously, !backupSelected[0])
+                        : quarkAutoSaveClient.runTaskNow(requestPayload, owner);
+                if (qqTemporary && owner != null) owner = QqTransferMarker.quarkAccountId(task.getRequestPayload());
                 task.setResponsePayload(writeResponsePayload(response, runOutput));
                 String runError = detectRunError(runOutput);
-                if (runError != null) {
-                    throw new IllegalStateException(runError);
+                if (runError != null) throw new IllegalStateException(runError);
+                if (qqTemporary && owner != null && !hasQqTransferCompletion(runOutput)) {
+                    throw new IllegalStateException("QUARK_TRANSFER_RESULT_UNCONFIRMED: execution returned no completion evidence");
+                }
+                if (qqTemporary && owner != null) {
+                    requestPayload.put(QqTransferMarker.QUARK_EXECUTION_STATE, "TRANSFER_COMPLETE");
+                    task.setRequestPayload(writePayload(requestPayload));
                 }
             }
             task.setStatus("SUBMITTED");
             task.setFinishedAt(LocalDateTime.now());
             task.setUpdatedAt(LocalDateTime.now());
-            quarkTransferTaskService.updateById(task);
-            ensureOwnShareUrl(task, result);
-            result.setSubmitted(result.getSubmitted() + 1);
+            if (qqTemporary && !quarkTransferTaskService.updateById(task)) {
+                throw new IllegalStateException("QQ_QUARK_PROGRESS_NOT_PERSISTED: cannot save transfer completion");
+            }
+            if (!qqTemporary) quarkTransferTaskService.updateById(task);
+            if (ensureOwnShareUrl(task, result)) result.setSubmitted(result.getSubmitted() + 1);
         } catch (Exception e) {
             task.setStatus("FAILED");
             task.setLastError(trim(e.getMessage(), 1000));
@@ -193,9 +234,122 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
         }
     }
 
-    private void ensureOwnShareUrl(QuarkTransferTask task, QuarkTransferRunResult result) {
+    private String prepareQqExecutionAccount(QuarkTransferTask task, Map<String, Object> payload, boolean[] backupSelected) {
+        quarkAutoSaveClient.requireQqAccountRouting();
+        List<String> accounts = quarkAutoSaveClient.getConfiguredAccountIds();
+        if (accounts.isEmpty()) throw new IllegalStateException("QUARK_ACCOUNT_LOGIN_EXPIRED: no configured transfer account");
+        String owner = QqTransferMarker.quarkAccountId(task.getRequestPayload());
+        String state = QqTransferMarker.quarkExecutionState(task.getRequestPayload());
+        if (owner == null && state != null && !"VERIFICATION".equals(state)) {
+            throw new IllegalStateException("QQ Quark execution owner is missing for a started transfer");
+        }
+        boolean writesMayHaveStarted = owner != null && !"VERIFICATION".equals(state);
+        if (owner == null || !writesMayHaveStarted && !owner.equals(accounts.get(0))) {
+            owner = accounts.get(0);
+            payload.put(QqTransferMarker.QUARK_ACCOUNT_ID, owner);
+            payload.put(QqTransferMarker.QUARK_EXECUTION_STATE, "VERIFICATION");
+            persistQqExecution(task, payload);
+        }
         try {
-            quarkShareService.ensureShareUrl(task);
+            quarkAutoSaveClient.verifyAccount(owner);
+            return owner;
+        } catch (QuarkAutoSaveClient.AccountAuthenticationException primaryFailure) {
+            if (writesMayHaveStarted) throw primaryFailure;
+            if (!owner.equals(accounts.get(0))) throw primaryFailure;
+            String backup = accounts.size() > 1 ? accounts.get(1) : null;
+            if (backup == null) {
+                throw new IllegalStateException("QUARK_ACCOUNT_LOGIN_EXPIRED: 主账号登录失效，未配置可接管的备用账号");
+            }
+            backupSelected[0] = true;
+            payload.put(QqTransferMarker.QUARK_ACCOUNT_ID, backup);
+            payload.put(QqTransferMarker.QUARK_EXECUTION_STATE, "VERIFICATION");
+            persistQqExecution(task, payload);
+            try {
+                quarkAutoSaveClient.verifyAccount(backup);
+                return backup;
+            } catch (QuarkAutoSaveClient.AccountAuthenticationException backupFailure) {
+                throw new IllegalStateException("QUARK_PRIMARY_AND_BACKUP_LOGIN_EXPIRED: 主账号和备用账号登录均已失效，请管理员重新登录");
+            } catch (Exception backupFailure) {
+                throw new IllegalStateException("QUARK_BACKUP_VERIFICATION_FAILED: 主账号登录失效，备用账号验证失败；" + trim(backupFailure.getMessage(), 500));
+            }
+        }
+    }
+
+    /** At most two executions; only a complete, write-free account refusal can reopen verification. */
+    private String runQqAccountTask(QuarkTransferTask task, Map<String, Object> payload, String owner,
+            boolean allowPrewriteRecovery, boolean allowAccountSwitch) {
+        String output = quarkAutoSaveClient.runTaskNow(payload, owner);
+        if (!allowPrewriteRecovery || !hasQqPrewriteAccountRefusal(output)) return output;
+
+        task.setResponsePayload(writeResponsePayload(null, output));
+        payload.put(QqTransferMarker.QUARK_EXECUTION_STATE, "VERIFICATION");
+        persistQqExecution(task, payload);
+        if (!allowAccountSwitch) return output;
+        // The helper's account-info refusal alone cannot prove an expired session. Recheck officially.
+        try {
+            quarkAutoSaveClient.verifyAccount(owner);
+            return output;
+        } catch (QuarkAutoSaveClient.AccountAuthenticationException authenticationFailure) {
+            List<String> accounts = quarkAutoSaveClient.getConfiguredAccountIds();
+            if (accounts.isEmpty() || !owner.equals(accounts.get(0))) return output;
+            String backup = accounts.size() > 1 ? accounts.get(1) : null;
+            if (backup == null || backup.equals(owner)) {
+                throw new IllegalStateException("QUARK_ACCOUNT_LOGIN_EXPIRED: 主账号登录失效，未配置可接管的备用账号");
+            }
+            payload.put(QqTransferMarker.QUARK_ACCOUNT_ID, backup);
+            persistQqExecution(task, payload);
+            try {
+                quarkAutoSaveClient.verifyAccount(backup);
+            } catch (QuarkAutoSaveClient.AccountAuthenticationException backupFailure) {
+                throw new IllegalStateException("QUARK_PRIMARY_AND_BACKUP_LOGIN_EXPIRED: 主账号和备用账号登录均已失效，请管理员重新登录");
+            } catch (Exception backupFailure) {
+                throw new IllegalStateException("QUARK_BACKUP_VERIFICATION_FAILED: 主账号登录失效，备用账号验证失败；" + trim(backupFailure.getMessage(), 500));
+            }
+            payload.put(QqTransferMarker.QUARK_EXECUTION_STATE, "TRANSFER_STARTED");
+            persistQqExecution(task, payload);
+            String backupOutput = quarkAutoSaveClient.runTaskNow(payload, backup);
+            if (hasQqPrewriteAccountRefusal(backupOutput)) {
+                task.setResponsePayload(writeResponsePayload(null, backupOutput));
+                payload.put(QqTransferMarker.QUARK_EXECUTION_STATE, "VERIFICATION");
+                persistQqExecution(task, payload);
+            }
+            return backupOutput;
+        }
+    }
+
+    private boolean hasQqPrewriteAccountRefusal(String output) {
+        if (output == null || !(output.endsWith("\n\n") || output.endsWith("\r\n\r\n"))) return false;
+        int businessLine = 0;
+        for (String line : output.split("\\R")) {
+            String text = line.trim();
+            if (text.isEmpty()) continue;
+            if (!text.startsWith("data:")) return false;
+            text = text.substring("data:".length()).trim();
+            if (businessLine == 0 && !"GYING_QQ_TRANSFER_NOT_STARTED account_bound=true".equals(text)) return false;
+            if (businessLine == 1 && !java.util.Set.of("GYING_QQ_TRANSFER_ERROR code=QUARK_ACCOUNT_NOT_READY",
+                    "GYING_QQ_TRANSFER_ERROR code=QUARK_ACCOUNT_VALIDATION_UNAVAILABLE").contains(text)) return false;
+            if (businessLine == 2 && !"[DONE]".equals(text)) return false;
+            if (++businessLine > 3) return false;
+        }
+        return businessLine == 3;
+    }
+
+    private void persistQqExecution(QuarkTransferTask task, Map<String, Object> payload) {
+        task.setRequestPayload(writePayload(payload));
+        task.setUpdatedAt(LocalDateTime.now());
+        if (!quarkTransferTaskService.updateById(task)) {
+            throw new IllegalStateException("QQ_QUARK_PROGRESS_NOT_PERSISTED: cannot save account owner and execution state");
+        }
+    }
+
+    private boolean ensureOwnShareUrl(QuarkTransferTask task, QuarkTransferRunResult result) {
+        try {
+            String shareUrl = quarkShareService.ensureShareUrl(task);
+            if (QqTransferMarker.isTemporary(task.getRequestPayload()) && resourceHubProperties.getQuark().isShareEnabled()
+                    && (shareUrl == null || shareUrl.isBlank()) && (task.getShareUrl() == null || task.getShareUrl().isBlank())) {
+                throw new IllegalStateException("QUARK_SHARE_RESULT_UNCONFIRMED: no usable own share was returned");
+            }
+            return true;
         } catch (Exception e) {
             LocalDateTime now = LocalDateTime.now();
             String error = trim("share creation failed: " + e.getMessage(), 1000);
@@ -208,7 +362,21 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
             enqueuePansouFallback(task);
             result.setFailed(result.getFailed() + 1);
             addError(result, "task " + task.getId() + " share: " + e.getMessage());
+            return false;
         }
+    }
+
+    private boolean hasQqTransferCompletion(String output) {
+        if (output == null || output.isBlank()) return false;
+        boolean completed = false;
+        for (String line : output.split("\\R")) {
+            String text = line.trim();
+            if (!text.startsWith("data:")) continue;
+            text = text.substring("data:".length()).trim();
+            if ("[DONE]".equals(text)) return completed;
+            if (!text.isBlank()) completed = "GYING_QQ_TRANSFER_COMPLETE account_bound=true".equals(text);
+        }
+        return false;
     }
 
     private void markDiscoveryFailed(QuarkTransferTask task, String error, LocalDateTime now) {
@@ -226,7 +394,7 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
     }
 
     private void enqueuePansouFallback(QuarkTransferTask transferTask) {
-        if (isWeeklyOneShot(transferTask.getRequestPayload())) return;
+        if (isWeeklyOneShot(transferTask.getRequestPayload()) || QqTransferMarker.isTemporary(transferTask.getRequestPayload())) return;
         if (transferTask.getDiscoveryResultId() == null) {
             return;
         }
@@ -289,6 +457,10 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
         if (QqTransferMarker.isTemporary(task.getRequestPayload())) {
             payload.put("origin", QqTransferMarker.ORIGIN);
             payload.put("targetPath", QqTransferMarker.targetPath(task.getRequestPayload()));
+            String owner = QqTransferMarker.quarkAccountId(task.getRequestPayload());
+            if (owner != null) payload.put(QqTransferMarker.QUARK_ACCOUNT_ID, owner);
+            String state = QqTransferMarker.quarkExecutionState(task.getRequestPayload());
+            if (state != null) payload.put(QqTransferMarker.QUARK_EXECUTION_STATE, state);
         }
         return payload;
     }
@@ -388,7 +560,7 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
         try {
             return objectMapper.writeValueAsString(payload);
         } catch (Exception e) {
-            return "{}";
+            throw new IllegalStateException("Failed to encode Quark transfer request");
         }
     }
 
@@ -414,7 +586,8 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
         String[] lines = runOutput.split("\\R");
         for (String line : lines) {
             String text = line.replaceFirst("^data:\\s*", "").trim();
-            if (text.contains("❌")
+            if (text.contains("GYING_QQ_TRANSFER_ERROR") || text.contains("❌")
+                    || text.contains("跳过任务") && text.contains("网络异常")
                     || text.contains("好友已取消")
                     || text.contains("分享为空")
                     || text.contains("转存失败")

@@ -9,6 +9,7 @@ import com.gying.movie.dto.ResourceSubmissionDTO;
 import com.gying.movie.client.PanSouClient;
 import com.gying.movie.client.PanSouClient.LinkCheckResult;
 import com.gying.movie.client.QuarkShareClient;
+import com.gying.movie.utils.QqTransferMarker;
 import com.gying.movie.client.XunleiClient;
 import com.gying.movie.entity.MovieMetadata;
 import com.gying.movie.entity.QuarkTransferTask;
@@ -1030,7 +1031,9 @@ public class ResourceLinkController {
             row.put("folderState", "NO_SAVED_PATH");
         } else {
             try {
-                QuarkShareClient.FolderContentCheck check = quarkShareClient.checkFolderContent(task.getSavedPath());
+                QuarkShareClient.FolderContentCheck check = (QqTransferMarker.quarkExecutionAccountId(task.getRequestPayload()) == null
+                        ? quarkShareClient.checkFolderContent(task.getSavedPath())
+                        : quarkShareClient.checkFolderContent(task.getSavedPath(), QqTransferMarker.quarkExecutionAccountId(task.getRequestPayload())));
                 row.put("folderState", check.hasContent() ? "HAS_CONTENT" : "EMPTY");
                 row.put("folderItemCount", check.itemCount());
             } catch (Exception e) {
@@ -1189,7 +1192,9 @@ public class ResourceLinkController {
         if (task == null || task.getSavedPath() == null || task.getSavedPath().isBlank()) {
             return null;
         }
-        QuarkShareClient.FolderContentCheck contentCheck = quarkShareClient.checkFolderContent(task.getSavedPath());
+        QuarkShareClient.FolderContentCheck contentCheck = (QqTransferMarker.quarkExecutionAccountId(task.getRequestPayload()) == null
+                        ? quarkShareClient.checkFolderContent(task.getSavedPath())
+                        : quarkShareClient.checkFolderContent(task.getSavedPath(), QqTransferMarker.quarkExecutionAccountId(task.getRequestPayload())));
         if (!contentCheck.hasContent()) {
             throw new IllegalStateException(
                     "Saved Quark folder has no transferred media files: " + task.getSavedPath());

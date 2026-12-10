@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -26,6 +27,7 @@ import com.gying.movie.service.IResourceDiscoveryResultService;
 import com.gying.movie.service.IResourceHubTaskService;
 import com.gying.movie.utils.QqTransferMarker;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.Test;
@@ -293,13 +295,14 @@ class QuarkTransferRunnerServiceImplTest {
         assertEquals(1, result.getSubmitted(), result.getErrors().toString());
         assertEquals(0, result.getFailed());
         ArgumentCaptor<Map> request = ArgumentCaptor.forClass(Map.class);
-        verify(fixture.client(), times(1)).runTaskNow(request.capture());
+        verify(fixture.client(), times(1)).runTaskNow(request.capture(), eq("a".repeat(64)));
         Map<?, ?> payload = request.getValue();
         assertEquals(fixture.task().getOriginalUrl(), payload.get("shareurl"));
         assertEquals(".*", payload.get("update_subdir"));
         assertEquals(title, payload.get("taskname"));
         assertEquals("QQ_BOT", payload.get("origin"));
-        assertEquals("/GYing QQ Temp/quark-11533", payload.get("savepath"));
+        assertEquals("a".repeat(64), payload.get(QqTransferMarker.QUARK_ACCOUNT_ID));
+        assertEquals("/GYing QQ Temp/quark-25940", payload.get("savepath"));
         assertEquals(payload.get("savepath"), fixture.task().getSavedPath());
         var persisted = new ObjectMapper().readTree(fixture.task().getRequestPayload());
         assertEquals(fixture.task().getOriginalUrl(), persisted.path("shareurl").asText());
@@ -325,10 +328,11 @@ class QuarkTransferRunnerServiceImplTest {
         verify(fixture.client(), times(1)).resolveSeasonShareUrl(
                 fixture.task().getOriginalUrl(), 4, title, "单身即地狱");
         ArgumentCaptor<Map> request = ArgumentCaptor.forClass(Map.class);
-        verify(fixture.client(), times(1)).runTaskNow(request.capture());
+        verify(fixture.client(), times(1)).runTaskNow(request.capture(), eq("a".repeat(64)));
         assertEquals(seasonUrl, request.getValue().get("shareurl"));
         assertEquals("单身即地狱 第4季", request.getValue().get("taskname"));
         assertEquals("QQ_BOT", request.getValue().get("origin"));
+        assertEquals("a".repeat(64), request.getValue().get(QqTransferMarker.QUARK_ACCOUNT_ID));
         verify(fixture.client(), never()).addTask(any());
     }
 
@@ -356,7 +360,7 @@ class QuarkTransferRunnerServiceImplTest {
         task.setDiscoveryResultId(11533L);
         task.setOriginalUrl("https://pan.quark.cn/s/five-season-fixture");
         task.setStatus("PENDING");
-        task.setRequestPayload(QqTransferMarker.payload("/GYing QQ Temp/quark-11533"));
+        task.setRequestPayload(QqTransferMarker.payload("/GYing QQ Temp/quark-25940"));
         var movie = new MovieMetadata();
         movie.setId("VPL8");
         movie.setTitleCn("单身即地狱第四季");
@@ -369,6 +373,8 @@ class QuarkTransferRunnerServiceImplTest {
         discovery.setProvider("QUARK");
         discovery.setTitle(title);
         when(tasks.getById(task.getId())).thenReturn(task);
+        when(tasks.updateById(any(QuarkTransferTask.class))).thenReturn(true);
+        when(client.getConfiguredAccountIds()).thenReturn(List.of("a".repeat(64), "b".repeat(64)));
         when(discoveries.getById(discovery.getId())).thenReturn(discovery);
         when(movies.getById(movie.getId())).thenReturn(movie);
         when(client.buildTaskPayload(anyString(), anyString(), anyString(), any())).thenAnswer(call -> {
@@ -379,7 +385,8 @@ class QuarkTransferRunnerServiceImplTest {
             payload.put("update_subdir", call.getArgument(3));
             return payload;
         });
-        when(client.runTaskNow(any())).thenReturn("ok");
+        when(client.runTaskNow(any(), eq("a".repeat(64)))).thenReturn(
+                "data: GYING_QQ_TRANSFER_COMPLETE account_bound=true\n\ndata: [DONE]\n\n");
         when(shares.ensureShareUrl(task)).thenReturn("https://pan.quark.cn/s/owned-fixture");
         return new TemporarySeasonTransfer(service, client, task, hub);
     }

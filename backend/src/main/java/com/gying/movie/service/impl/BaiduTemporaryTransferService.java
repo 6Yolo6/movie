@@ -118,12 +118,33 @@ public class BaiduTemporaryTransferService {
     }
 
     private SelectionResult outcome(BaiduTransferTask task, String status) {
-        if (task != null && "ACTION_REQUIRED".equals(status)) {
-            if ("CHALLENGE_REQUIRED".equals(task.getLastError()) || "SOURCE_NO_ALLOWED_FILES".equals(task.getLastError())) status = task.getLastError();
-            else if ("SOURCE_INVALID".equals(task.getLastError())) status = "INVALID_RESOURCE";
+        if (task != null && ("ACTION_REQUIRED".equals(status) || "FAILED".equals(status))) {
+            String reason = safeFailureStatus(task.getLastError());
+            if (reason != null) {
+                status = "SOURCE_INVALID".equals(reason) ? "INVALID_RESOURCE" : reason;
+            }
         }
         return new SelectionResult(null, status == null ? "WAITING_SHARE" : status,
                 task == null ? null : task.getId(), task == null ? null : cleanup.expiresAt(task.getId()));
+    }
+
+    /**
+     * Convert persisted runner diagnostics into a small, public status vocabulary.
+     * The task stores only fixed provider error codes; never expose arbitrary exception text
+     * from storage to QQ users.
+     */
+    private String safeFailureStatus(String value) {
+        if (value == null || value.isBlank()) return null;
+        return switch (value) {
+            case "CHALLENGE_REQUIRED", "SOURCE_NO_ALLOWED_FILES", "SOURCE_INVALID",
+                    "LOGIN_REQUIRED", "ACCOUNT_CHANGED", "SESSION_INVALID", "SESSION_STORAGE_INVALID",
+                    "SHARE_EXPIRED", "EXTRACTION_CODE_INVALID", "CAPACITY_OR_QUOTA",
+                    "NETWORK_UNAVAILABLE", "RATE_LIMITED", "HTTP_REJECTED", "API_REJECTED",
+                    "RESPONSE_INVALID", "BAIDU_STATE_OR_STORAGE_FAILURE", "BAIDU_TRANSFER_UNCONFIRMED",
+                    "BAIDU_SHARE_UNCONFIRMED", "BAIDU_SHARE_UNAVAILABLE", "BAIDU_ACCOUNT_MISMATCH",
+                    "BAIDU_PROGRESS_NOT_PERSISTED", "BAIDU_TEMPORARY_DESTINATION_CHANGED" -> value;
+            default -> BaiduWebClient.isSafeDiagnosticCode(value) ? value : null;
+        };
     }
 
     private boolean validSource(ResourceDiscoveryResult source) {

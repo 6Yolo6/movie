@@ -23,9 +23,11 @@ import com.gying.movie.client.NapCatClient;
 import com.gying.movie.client.PanSouClient;
 import com.gying.movie.client.PanSouClient.LinkCheckResult;
 import com.gying.movie.client.QqOfficialBotClient;
+import com.gying.movie.client.TransferFailureDiagnosisClient;
 import com.gying.movie.config.QqBotProperties;
 import com.gying.movie.config.ResourceHubProperties;
 import com.gying.movie.security.RedisRateLimiter;
+import com.gying.movie.utils.QqTransferMarker;
 import com.gying.movie.dto.DiscoveredResource;
 import com.gying.movie.dto.MovieSearchCandidate;
 import com.gying.movie.dto.QuarkTransferRunResult;
@@ -1671,7 +1673,7 @@ class QqBotServiceImplTest {
         }
         String actualEmptySource = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service,
                 "userFacingTransferError", "Quark source has no video files");
-        assertTrue(actualEmptySource.contains("分享内没有视频文件"));
+        assertTrue(actualEmptySource.contains("原分享目录未检测到"));
         Boolean unavailableIsInvalid = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service,
                 "isInvalidShareError", "quark-auto-save share detail request failed");
         assertFalse(unavailableIsInvalid);
@@ -1698,11 +1700,197 @@ class QqBotServiceImplTest {
         }
         String unknown = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service,
                 "userFacingTransferError", "task 2130: read Quark share directory failed");
-        assertTrue(unknown.contains("具体原因尚未确认"));
-        assertFalse(unknown.contains("请稍后重试"));
+        assertTrue(unknown.contains("读取原分享目录"));
+        assertTrue(unknown.contains("read Quark share directory failed"));
+        assertTrue(unknown.contains("稍后重试"));
+        assertFalse(unknown.contains("具体原因尚未确认"));
         Boolean invalid = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service,
                 "isInvalidShareError", "read Quark share directory failed: 好友已取消了分享");
         assertTrue(invalid);
+    }
+
+    @Test
+    void aLegacyFailedStatelessQuarkTaskGetsAFreshTemporaryTaskWithoutChangingItsHistory() {
+        var config = mock(com.gying.movie.service.ISysConfigService.class);
+        when(config.getConfigValue(eq(QqTransferCleanupSettings.KEY_QUARK_ROOT), any())).thenReturn("/GYing QQ Temp");
+        var cleanup = new QqTransferCleanupService(new QqTransferCleanupSettings(config),
+                mock(com.gying.movie.service.IQqTransferCleanupJobService.class), quarkTransferTaskService,
+                xunleiTransferTaskService, discoveryResultService, resourceLinkService,
+                mock(com.gying.movie.client.QuarkAutoSaveClient.class), mock(com.gying.movie.client.XunleiClient.class));
+        var withCleanup = qqServiceWithCleanup(cleanup);
+        var source = discovery(23101L, "VPL8", "QUARK", "单身即地狱（5季合）4K", "https://pan.quark.cn/s/legacy-fixture");
+        var historical = new QuarkTransferTask();
+        historical.setId(23102L);
+        historical.setDiscoveryResultId(source.getId());
+        historical.setMovieId(source.getMovieId());
+        historical.setStatus("FAILED");
+        historical.setSavedPath("/GYing QQ Temp/quark-23102");
+        historical.setRequestPayload(QqTransferMarker.payload(historical.getSavedPath()));
+        historical.setLastError("previous source directory failure");
+        String previousPayload = historical.getRequestPayload();
+        when(quarkTransferTaskService.getOne(any(QueryWrapper.class), eq(false))).thenReturn(historical);
+        when(quarkTransferTaskService.save(any(QuarkTransferTask.class))).thenAnswer(call -> {
+            ((QuarkTransferTask) call.getArgument(0)).setId(23103L);
+            return true;
+        });
+        when(quarkTransferTaskService.updateById(any(QuarkTransferTask.class))).thenReturn(true);
+
+        QuarkTransferTask fresh = org.springframework.test.util.ReflectionTestUtils.invokeMethod(withCleanup,
+                "findOrCreateQqQuarkTask", source);
+
+        org.junit.jupiter.api.Assertions.assertNotSame(historical, fresh);
+        assertEquals(23103L, fresh.getId());
+        assertEquals("PENDING", fresh.getStatus());
+        assertEquals(source.getId(), fresh.getDiscoveryResultId());
+        assertEquals(source.getOriginalUrl(), fresh.getOriginalUrl());
+        assertEquals("/GYing QQ Temp/quark-23103", QqTransferMarker.targetPath(fresh.getRequestPayload()));
+        assertEquals("VERIFICATION", QqTransferMarker.quarkExecutionState(fresh.getRequestPayload()));
+        assertEquals(null, QqTransferMarker.quarkAccountId(fresh.getRequestPayload()));
+        assertEquals("FAILED", historical.getStatus());
+        assertEquals("/GYing QQ Temp/quark-23102", historical.getSavedPath());
+        assertEquals(previousPayload, historical.getRequestPayload());
+        assertEquals("previous source directory failure", historical.getLastError());
+        verify(quarkTransferTaskService, never()).updateById(historical);
+        verify(resourceDiscoveryService, never()).ensureTransferTask(source.getId());
+        verify(quarkTransferTaskService).save(fresh);
+        verify(quarkTransferTaskService).updateById(fresh);
+    }
+
+    @Test
+    void aFailedNewProtocolQuarkTaskKeepsItsIdAndMarkerForAccountBoundRetry() {
+        var cleanup = mock(QqTransferCleanupService.class);
+        var withCleanup = qqServiceWithCleanup(cleanup);
+        var source = discovery(23201L, "VPL8", "QUARK", "单身即地狱（5季合）4K", "https://pan.quark.cn/s/retry-fixture");
+        var pendingRetry = new QuarkTransferTask();
+        pendingRetry.setId(23202L);
+        pendingRetry.setDiscoveryResultId(source.getId());
+        pendingRetry.setMovieId(source.getMovieId());
+        pendingRetry.setOriginalUrl(source.getOriginalUrl());
+        pendingRetry.setStatus("FAILED");
+        pendingRetry.setSavedPath("/GYing QQ Temp/quark-23202");
+        pendingRetry.setRequestPayload(QqTransferMarker.quarkPayload(pendingRetry.getSavedPath()));
+        String marker = pendingRetry.getRequestPayload();
+        when(quarkTransferTaskService.getOne(any(QueryWrapper.class), eq(false))).thenReturn(pendingRetry);
+
+        QuarkTransferTask selected = org.springframework.test.util.ReflectionTestUtils.invokeMethod(withCleanup,
+                "findOrCreateQqQuarkTask", source);
+
+        org.junit.jupiter.api.Assertions.assertSame(pendingRetry, selected);
+        assertEquals(marker, selected.getRequestPayload());
+        assertEquals("VERIFICATION", QqTransferMarker.quarkExecutionState(selected.getRequestPayload()));
+        verify(quarkTransferTaskService, never()).save(any(QuarkTransferTask.class));
+        org.mockito.Mockito.verifyNoInteractions(cleanup);
+    }
+
+    private QqBotServiceImpl qqServiceWithCleanup(QqTransferCleanupService cleanup) {
+        return new QqBotServiceImpl(qqBotProperties, resourceHubProperties, napCatClient, panSouClient,
+                mock(QqOfficialBotClient.class), movieService, resourceLinkService, resourceDiscoveryService,
+                discoveryResultService, quarkShareService, quarkTransferTaskService, quarkTransferRunnerService,
+                xunleiTransferTaskService, xunleiTransferRunnerService, resourceHubPublishService, tmdbMetadataSyncService,
+                mock(IQqBotSearchLogService.class), gyingSourceWorkflowService, cleanup, rateLimiter);
+    }
+
+    @Test
+    void qqReportsTheActualSourceOwnerRestrictionWithoutCallingAi() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        service.configureTransferFailureDiagnosis(new TransferFailureDiagnosisService(client));
+        String diagnostic = "task 2130: read Quark share directory failed: 分享者用户封禁链接查看受限; upstream code 500";
+
+        String reply = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service,
+                "userFacingTransferError", "QUARK", diagnostic);
+
+        assertTrue(reply.contains("原分享者账号或分享链接被平台限制访问"));
+        assertTrue(reply.contains("分享者用户封禁链接查看受限"));
+        assertTrue(reply.contains("500"));
+        assertFalse(reply.contains("当前转存账号的登录"));
+        assertFalse(reply.contains("具体原因尚未确认"));
+        assertFalse(reply.contains("AI辅助判断"));
+        org.mockito.Mockito.verifyNoInteractions(client);
+    }
+
+    @Test
+    void qqExplainsTwoExpiredQuarkSessionsWithoutCallingAi() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        service.configureTransferFailureDiagnosis(new TransferFailureDiagnosisService(client));
+
+        String reply = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service,
+                "userFacingTransferError", "QUARK", "QUARK_PRIMARY_AND_BACKUP_LOGIN_EXPIRED: 主账号和备用账号登录均已失效，请管理员重新登录");
+
+        assertTrue(reply.contains("主夸克账号和备用夸克账号的登录均已失效"));
+        assertTrue(reply.contains("重新登录这两个账号"));
+        assertFalse(reply.contains("原分享已失效"));
+        assertFalse(reply.contains("AI辅助判断"));
+        org.mockito.Mockito.verifyNoInteractions(client);
+    }
+
+    @Test
+    void qqMarksAnEvidenceGroundedAmbiguousDiagnosisAsAiAssistedAndSanitizesItsInput() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        when(client.diagnose(any())).thenReturn(new TransferFailureDiagnosisClient.Result(
+                TransferFailureDiagnosisClient.Status.ACCEPTED, "LOGIN_EXPIRED", "session as inactive"));
+        service.configureTransferFailureDiagnosis(new TransferFailureDiagnosisService(client));
+        String diagnostic = "read Quark share directory failed: directory response rejected the session as inactive; upstream code 500\n"
+                + "Cookie: " + "__uid" + "=fixture-session; credential=private-session\n"
+                + "Authorization: Bearer private-auth\n"
+                + "sourceUrl=https://pan.quark.cn/s/private-share?pwd=private-code\n"
+                + "savedPath=/GYing QQ Temp/private-folder\n"
+                + "nickname=private-person";
+
+        String reply = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service,
+                "userFacingTransferError", "QUARK", diagnostic);
+
+        assertTrue(reply.contains("读取原分享目录"));
+        assertTrue(reply.contains("directory response rejected the session as inactive"));
+        assertTrue(reply.contains("500"));
+        assertTrue(reply.contains("AI辅助判断：可能是"));
+        ArgumentCaptor<TransferFailureDiagnosisClient.Evidence> request = ArgumentCaptor.forClass(TransferFailureDiagnosisClient.Evidence.class);
+        verify(client, times(1)).diagnose(request.capture());
+        assertEquals("QUARK", request.getValue().provider());
+        assertEquals("SOURCE_DIRECTORY", request.getValue().stage());
+        String sent = String.join("\n", request.getValue().upstreamMessages());
+        for (String secret : List.of("private-session", "fixture-session", "private-auth", "private-share", "private-code", "private-folder", "private-person")) {
+            assertFalse(sent.contains(secret), secret);
+            assertFalse(reply.contains(secret), secret);
+        }
+    }
+
+    @Test
+    void qqRejectsFabricatedOrSemanticallyUnsupportedAiQuotesWhileKeepingTheKnownFailure() {
+        String fact = "provider returned an unspecified directory failure";
+        for (String quote : List.of("cookie expired", fact)) {
+            var client = mock(TransferFailureDiagnosisClient.class);
+            when(client.diagnose(any())).thenReturn(new TransferFailureDiagnosisClient.Result(
+                    TransferFailureDiagnosisClient.Status.ACCEPTED, "LOGIN_EXPIRED", quote));
+            service.configureTransferFailureDiagnosis(new TransferFailureDiagnosisService(client));
+
+            String reply = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service,
+                    "userFacingTransferError", "QUARK", "read Quark share directory failed: " + fact + "; upstream code 500");
+
+            assertTrue(reply.contains("读取原分享目录"));
+            assertTrue(reply.contains(fact));
+            assertTrue(reply.contains("500"));
+            assertFalse(reply.contains("AI辅助判断：可能是"));
+            assertFalse(reply.contains("登录会话已失效"));
+            verify(client, times(1)).diagnose(any());
+        }
+    }
+
+    @Test
+    void qqKeepsTheKnownStageAndProviderMessageWhenAiTimesOut() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        when(client.diagnose(any())).thenReturn(TransferFailureDiagnosisClient.Result.withoutProposal(
+                TransferFailureDiagnosisClient.Status.TIMED_OUT));
+        service.configureTransferFailureDiagnosis(new TransferFailureDiagnosisService(client));
+
+        String reply = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service,
+                "userFacingTransferError", "QUARK", "read Quark share directory failed: upstream directory response incomplete; upstream code 500");
+
+        assertTrue(reply.contains("读取原分享目录"));
+        assertTrue(reply.contains("upstream directory response incomplete"));
+        assertTrue(reply.contains("500"));
+        assertTrue(reply.contains("AI辅助诊断超时"));
+        assertFalse(reply.contains("具体原因尚未确认"));
+        verify(client, times(1)).diagnose(any());
     }
 
     @Test
@@ -1881,7 +2069,18 @@ class QqBotServiceImplTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"SOURCE_FORMAT_INVALID,格式不正确", "CHALLENGE_REQUIRED,百度官方页面", "SOURCE_NO_ALLOWED_FILES,没有当前允许转存的文件", "TEMPORARY_TASK_FAILED,任务创建失败"})
+    @CsvSource({
+            "SOURCE_FORMAT_INVALID,格式不正确",
+            "CHALLENGE_REQUIRED,百度官方页面",
+            "SOURCE_NO_ALLOWED_FILES,没有当前允许转存的文件",
+            "TEMPORARY_TASK_FAILED,任务创建失败",
+            "HTTP_REJECTED,网盘提示",
+            "NETWORK_UNAVAILABLE,网络连接异常",
+            "LOGIN_REQUIRED,登录已失效",
+            "BAIDU_" + "HTTP_400_ACCOUNT_INFO_ERRNO_2,验证转存账号",
+            "BAIDU_API_2_SOURCE_DIRECTORY,读取原分享目录",
+            "BAIDU_" + "HTTP_429_SOURCE_DIRECTORY_ERRNO_2,请求频率"
+    })
     void baiduSelectionFailuresExplainTheCauseAndKeepTheCandidateWithoutPublishing(String status, String expected) {
         resourceHubProperties.setEnabled(true);
         MovieMetadata local = movie("baidu-failure", "百度失败提示测试", 2025);

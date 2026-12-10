@@ -41,6 +41,14 @@ public class BaiduWebClient {
     private static final int MAX_ITEMS = 2000;
     private static final int MAX_DEPTH = 12;
     private static final Set<String> VIDEOS = Set.of("mp4", "mkv", "avi", "mov", "flv", "wmv", "webm", "m4v", "ts", "m2ts", "mpg", "mpeg", "rmvb", "rm", "3gp", "vob");
+    private static final Set<String> DIAGNOSTIC_STAGES = Set.of(
+            "ACCOUNT_INFO", "ACCOUNT_TOKEN", "SOURCE_PAGE", "SOURCE_DIRECTORY", "SOURCE_VERIFICATION",
+            "DESTINATION_LIST", "DESTINATION_CREATE", "TRANSFER_SUBMISSION", "OWN_SHARE_RECORD",
+            "OWN_SHARE_CREATE", "OWN_SHARE_DETAILS", "FILE_OPERATION", "RECYCLE_LIST", "CLEANUP_PURGE", "REQUEST");
+    private static final Pattern HTTP_DIAGNOSTIC = Pattern.compile(
+            "BAIDU_HTTP_([1-5][0-9]{2})_([A-Z_]+?)(?:_ERRNO_(NEG_)?(0|[1-9][0-9]{0,9}))?");
+    private static final Pattern API_DIAGNOSTIC = Pattern.compile(
+            "BAIDU_API_(NEG_)?(0|[1-9][0-9]{0,9})_([A-Z_]+)");
     private final ResourceHubProperties properties;
     private final BaiduSessionVault vault;
     private final ObjectMapper mapper;
@@ -90,6 +98,27 @@ public class BaiduWebClient {
         @Override public String toString() { return "BaiduShareContext[redacted]"; }
     }
     private record RemoteFile(String fsid, String name, String path, long size, boolean directory, String md5) { }
+
+    /** Only fixed operation labels, valid HTTP statuses and bounded integer errnos may leave task storage. */
+    public static boolean isSafeDiagnosticCode(String value) {
+        if (value == null || value.length() > 64) return false;
+        var http = HTTP_DIAGNOSTIC.matcher(value);
+        if (http.matches()) {
+            return DIAGNOSTIC_STAGES.contains(http.group(2))
+                    && validIntegerCode(http.group(3), http.group(4));
+        }
+        var api = API_DIAGNOSTIC.matcher(value);
+        return api.matches() && DIAGNOSTIC_STAGES.contains(api.group(3))
+                && validIntegerCode(api.group(1), api.group(2));
+    }
+    private static boolean validIntegerCode(String negative, String number) {
+        if (number == null) return negative == null;
+        try {
+            long absolute = Long.parseLong(number);
+            return absolute <= (negative == null ? Integer.MAX_VALUE : -(long) Integer.MIN_VALUE)
+                    && (negative == null || absolute > 0);
+        } catch (NumberFormatException invalid) { return false; }
+    }
 
     public boolean isConfigured() {
         try { return vault.metadata().configured(); }
@@ -664,7 +693,11 @@ public class BaiduWebClient {
         if (response.body() == null) throw invalidUploadResponse(stage, "BODY_MISSING");
         if (response.body().length > MAX_RESPONSE) throw invalidUploadResponse(stage, "BODY_TOO_LARGE");
         try { requireHttp(response, true); }
-        catch (BaiduActionException error) { throw action(stage + "_HTTP_" + response.status(), error.retryable(), error.actionRequired(), error.uncertain()); }
+        catch (BaiduActionException error) {
+            Integer errno = responseErrno(response);
+            throw action(stage + "_HTTP_" + response.status() + (errno == null ? "" : "_ERRNO_" + integerCode(errno)),
+                    error.retryable(), error.actionRequired(), error.uncertain());
+        }
         JsonNode json;
         try { json = mapper.readTree(response.body()); }
         catch (IOException ignored) { throw invalidUploadResponse(stage, "JSON_INVALID"); }
@@ -791,11 +824,13 @@ public class BaiduWebClient {
         return auth;
     }
     private Auth authenticate(List<BaiduSessionVault.Cookie> cookies) {
-        JsonNode info = json("GET", "/api/user/getinfo", Map.of("need_selfinfo", "1"), null, cookies, null, false);
-        String uid = numeric(first(info.path("records").path(0).path("uk"), info.path("user_info").path("uk"), info.path("uk")), "LOGIN_REQUIRED");
+        // Saved cookie metadata is not proof of a valid remote login. Check the official
+        // token endpoint first so an explicit login error cannot be hidden by getinfo's HTTP 400.
         JsonNode token = json("GET", "/api/gettemplatevariable", Map.of("fields", "[\"bdstoken\"]"), null, cookies, null, false);
         String bdstoken = firstText(token.path("result").path("bdstoken"), token.path("bdstoken"));
         if (bdstoken == null || !bdstoken.matches("[A-Za-z0-9_-]{8,200}")) throw action("LOGIN_REQUIRED", false, true, false);
+        JsonNode info = json("GET", "/api/user/getinfo", Map.of("need_selfinfo", "1"), null, cookies, null, false);
+        String uid = numeric(first(info.path("records").path(0).path("uk"), info.path("user_info").path("uk"), info.path("uk")), "LOGIN_REQUIRED");
         return new Auth(uid, bdstoken, cookies);
     }
     private ShareContext openShare(String url, String code, Auth auth) {
@@ -813,7 +848,7 @@ public class BaiduWebClient {
             if (shareId != null) query.put("shareid", shareId);
             if (owner != null) query.put("uk", owner);
             WebResponse response = exchange("POST", uri("/share/verify", query), Map.of("pwd", code, "vcode", "", "vcode_str", "", "bdstoken", auth.bdstoken()), cookies, canonical.toString(), false);
-            JsonNode verified = parseJson(response, false);
+            JsonNode verified = parseJson(response, false, "SOURCE_VERIFICATION");
             sekey = firstText(verified.path("randsk"));
             if (sekey != null) {
                 if (sekey.length() > 4096 || hasControl(sekey)) throw action("SOURCE_INVALID", false, true, false);
@@ -929,21 +964,31 @@ public class BaiduWebClient {
                 requireFixedOrigin(current);
                 continue;
             }
-            requireHttp(response, false);
+            requireHttp(response, false, "SOURCE_PAGE");
             return new String(response.body(), StandardCharsets.UTF_8);
         }
         throw action("SHARE_REDIRECT_LIMIT", false, true, false);
     }
     private JsonNode json(String method, String path, Map<String, String> query, Map<String, String> form, List<BaiduSessionVault.Cookie> cookies, String referer, boolean write) {
-        return parseJson(exchange(method, uri(path, query), form, cookies, referer, write), write);
+        return parseJson(exchange(method, uri(path, query), form, cookies, referer, write), write, endpointStage(path));
     }
-    private JsonNode parseJson(WebResponse response, boolean write) {
-        requireHttp(response, write);
+    private JsonNode parseJson(WebResponse response, boolean write, String stage) {
+        requireHttp(response, write, stage);
         try {
             JsonNode json = mapper.readTree(response.body());
             if (json == null || !json.isObject() || (!json.path("errno").isIntegralNumber() || !json.path("errno").canConvertToInt())) throw action("RESPONSE_INVALID", !write, false, write);
             int errno = json.path("errno").asInt();
-            if (errno != 0) throw apiError(errno, write);
+            if (errno != 0) {
+                BaiduActionException failure = apiError(errno, write);
+                // Generic API errors need their integer and operation. An account endpoint's
+                // errno 2 is not evidence that the requested source share has expired.
+                if ("API_REJECTED".equals(failure.code())
+                        || (stage.startsWith("ACCOUNT_") && "SHARE_EXPIRED".equals(failure.code()))) {
+                    throw action("BAIDU_API_" + integerCode(errno) + "_" + stage,
+                            failure.retryable(), failure.actionRequired(), failure.uncertain());
+                }
+                throw failure;
+            }
             return json;
         } catch (BaiduActionException error) { throw error; }
         catch (Exception ignored) { throw action("RESPONSE_INVALID", !write, false, write); }
@@ -977,12 +1022,48 @@ public class BaiduWebClient {
         }
         catch (Exception ignored) { throw action("NETWORK_UNAVAILABLE", true, false, write); }
     }
-    private static void requireHttp(WebResponse response, boolean write) {
+    private void requireHttp(WebResponse response, boolean write) {
+        requireHttp(response, write, "REQUEST");
+    }
+    private void requireHttp(WebResponse response, boolean write, String stage) {
         int status = response.status();
         if (status >= 200 && status < 300) return;
-        if (status == 401 || status == 403 || status >= 300 && status < 400) throw action("LOGIN_REQUIRED", false, true, write);
-        if (status == 429) throw action("RATE_LIMITED", true, false, false);
-        throw action("HTTP_REJECTED", status >= 500, false, write && status >= 500);
+        Integer errno = responseErrno(response);
+        String code = "BAIDU_HTTP_" + status + "_" + stage
+                + (errno == null ? "" : "_ERRNO_" + integerCode(errno));
+        // Preserve the original remote-write uncertainty policy while adding fixed diagnostic facts.
+        if (status == 401 || status == 403 || status >= 300 && status < 400) throw action(code, false, true, write);
+        if (status == 429) throw action(code, true, false, false);
+        throw action(code, status >= 500, false, write && status >= 500);
+    }
+    private Integer responseErrno(WebResponse response) {
+        if (response.body() == null || response.body().length > MAX_RESPONSE) return null;
+        try {
+            JsonNode body = mapper.readTree(response.body());
+            JsonNode errno = body == null || !body.isObject() ? null : body.get("errno");
+            return errno != null && errno.isIntegralNumber() && errno.canConvertToInt() ? errno.intValue() : null;
+        } catch (IOException ignored) { return null; }
+    }
+    private static String integerCode(int value) {
+        return value < 0 ? "NEG_" + -(long) value : Integer.toString(value);
+    }
+    private static String endpointStage(String path) {
+        return switch (path) {
+            case "/api/user/getinfo" -> "ACCOUNT_INFO";
+            case "/api/gettemplatevariable" -> "ACCOUNT_TOKEN";
+            case "/share/list" -> "SOURCE_DIRECTORY";
+            case "/share/verify" -> "SOURCE_VERIFICATION";
+            case "/api/list" -> "DESTINATION_LIST";
+            case "/api/create" -> "DESTINATION_CREATE";
+            case "/share/transfer" -> "TRANSFER_SUBMISSION";
+            case "/share/record" -> "OWN_SHARE_RECORD";
+            case "/share/pset" -> "OWN_SHARE_CREATE";
+            case "/share/surlinfoinrecord" -> "OWN_SHARE_DETAILS";
+            case "/api/filemanager" -> "FILE_OPERATION";
+            case "/api/recycle/list" -> "RECYCLE_LIST";
+            case "/api/recycle/delete" -> "CLEANUP_PURGE";
+            default -> "REQUEST";
+        };
     }
     private static BaiduActionException apiError(int errno, boolean write) {
         if (Set.of(-6, -7, 31045, 31046).contains(errno)) return action("LOGIN_REQUIRED", false, true, false);

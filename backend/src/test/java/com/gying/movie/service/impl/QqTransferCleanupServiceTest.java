@@ -133,6 +133,7 @@ class QqTransferCleanupServiceTest {
         QqTransferCleanupJob job = dueQuarkJob("/GYing QQ Temp/quark-14");
         QuarkTransferTask task = new QuarkTransferTask();
         task.setId(14L);
+        task.setSavedPath("/GYing QQ Temp/quark-14");
         task.setRequestPayload(QqTransferMarker.payload("/GYing QQ Temp/quark-14"));
         when(jobService.list(any(QueryWrapper.class))).thenReturn(List.of(job));
         when(jobService.updateById(any())).thenReturn(true);

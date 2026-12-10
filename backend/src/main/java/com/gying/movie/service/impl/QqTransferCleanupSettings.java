@@ -62,7 +62,7 @@ public class QqTransferCleanupSettings {
     }
 
     public boolean isUnderQuarkRoot(String path) {
-        return isUnder(path, quarkRoot());
+        return path != null && path.matches(java.util.regex.Pattern.quote(quarkRoot()) + "/quark-[1-9][0-9]*");
     }
 
     public boolean isUnderXunleiRoot(String path) {

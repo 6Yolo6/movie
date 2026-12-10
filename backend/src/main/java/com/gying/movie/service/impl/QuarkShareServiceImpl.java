@@ -14,6 +14,7 @@ import com.gying.movie.service.IQuarkShareService;
 import com.gying.movie.service.IQuarkTransferTaskService;
 import com.gying.movie.service.IResourceLinkService;
 import com.gying.movie.utils.ResourceHubHashUtils;
+import com.gying.movie.utils.QqTransferMarker;
 import com.gying.movie.utils.SeasonSearchUtils;
 import java.time.LocalDateTime;
 import org.springframework.stereotype.Service;
@@ -52,15 +53,18 @@ public class QuarkShareServiceImpl implements IQuarkShareService {
                         && !"FAILED".equalsIgnoreCase(task.getStatus()))) {
             return null;
         }
-        QuarkShareClient.FolderContentCheck contentCheck = quarkShareClient.waitForFolderContent(
-                task.getSavedPath(),
-                resourceHubProperties.getQuark().getSharePollAttempts(),
-                resourceHubProperties.getQuark().getSharePollIntervalMs());
+        String accountId = QqTransferMarker.quarkExecutionAccountId(task.getRequestPayload());
+        QuarkShareClient.FolderContentCheck contentCheck = accountId == null
+                ? quarkShareClient.waitForFolderContent(task.getSavedPath(),
+                        resourceHubProperties.getQuark().getSharePollAttempts(), resourceHubProperties.getQuark().getSharePollIntervalMs())
+                : quarkShareClient.waitForFolderContent(task.getSavedPath(),
+                        resourceHubProperties.getQuark().getSharePollAttempts(), resourceHubProperties.getQuark().getSharePollIntervalMs(), accountId);
         if (!contentCheck.hasContent()) {
             throw new IllegalStateException(
                     "Saved Quark folder has no transferred media files: " + task.getSavedPath());
         }
-        quarkShareClient.ensureTransferImage(contentCheck.fid());
+        if (accountId == null) quarkShareClient.ensureTransferImage(contentCheck.fid());
+        else quarkShareClient.ensureTransferImage(contentCheck.fid(), accountId);
         if (!resourceHubProperties.getQuark().isShareEnabled()) {
             return null;
         }
@@ -70,7 +74,9 @@ public class QuarkShareServiceImpl implements IQuarkShareService {
             return task.getShareUrl();
         }
         MovieMetadata movie = movieService.getById(task.getMovieId());
-        QuarkShareResult result = quarkShareClient.createShareForPath(task.getSavedPath(), buildShareTitle(movie, task));
+        QuarkShareResult result = accountId == null
+                ? quarkShareClient.createShareForPath(task.getSavedPath(), buildShareTitle(movie, task))
+                : quarkShareClient.createShareForPath(task.getSavedPath(), buildShareTitle(movie, task), accountId);
         task.setShareUrl(result.getShareUrl());
         task.setShareUrlHash(ResourceHubHashUtils.sha256(result.getShareUrl()));
         markShareReady(task);
