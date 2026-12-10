@@ -1,0 +1,234 @@
+"""Check one full shared MinIO seed and scanner checkpoint within the existing fixture budget."""
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+from pathlib import Path
+import re
+import secrets
+import shutil
+import time
+import uuid
+
+import minio_idle_compare as EXISTING
+
+
+TASK_LABEL = 'com.gying.fixture.task'
+TASK = 'minio-common-input-v1'
+
+
+def bind_source(value):
+    selected = str(value).replace('\\', '/').lower()
+    translated = re.fullmatch(r'/run/desktop/mnt/host/([a-z])/(.+)', selected)
+    if translated:
+        return translated[1] + ':/' + translated[2]
+    return selected
+
+
+def validate_mounts(facts, expected):
+    mounts = facts.get('Mounts') or []
+    if len(mounts) != len(expected):
+        raise ValueError('Only the declared fixture and read-only verification mounts are permitted')
+    for mount in mounts:
+        destination = mount.get('Destination')
+        if destination not in expected:
+            raise ValueError('Unknown shared-seed fixture mount')
+        kind, source, writable = expected[destination]
+        actual = mount.get('Name') if kind == 'volume' else bind_source(mount.get('Source', ''))
+        selected = source if kind == 'volume' else bind_source(source)
+        if mount.get('Type') != kind or actual != selected or mount.get('RW') is not writable:
+            raise ValueError('Fixture mount source or writable scope differs')
+    return facts
+
+
+def owned(identifier, run_id, image=None):
+    facts = EXISTING.owned(identifier, run_id)
+    if facts['Config']['Labels'].get(TASK_LABEL) != TASK or image is not None and facts['Image'] != image:
+        raise ValueError('Only the owned shared-seed fixture may be controlled')
+    settings = facts['HostConfig']
+    if (settings.get('Privileged') or settings.get('PortBindings') or settings.get('CapDrop') != ['ALL']
+            or settings.get('PidsLimit') != 128 or not settings.get('ReadonlyRootfs')
+            or settings.get('NanoCpus') != 10 ** 9 or settings.get('Memory') not in (128 * 1024 ** 2, 256 * 1024 ** 2)
+            or settings.get('NetworkMode') not in ('none', 'minio-common-seed-' + run_id)):
+        raise ValueError('Shared-seed fixture security bounds changed')
+    return facts
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--copy', required=True, type=Path)
+    parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--run', action='store_true')
+    arguments = parser.parse_args()
+    repo = Path(EXISTING.command(['git', 'rev-parse', '--show-toplevel'])).resolve()
+    copy = arguments.copy.resolve(strict=True)
+    receipt = json.loads((copy / 'result.json').read_text())
+    if receipt.get('complete') is not True or receipt.get('productionChanged') is not False or receipt.get('sourceReadOnly') is not True:
+        raise ValueError('The complete original verification copy is required')
+    copy_volume = receipt['verificationVolume']
+    volume = json.loads(EXISTING.command(['docker', 'volume', 'inspect', copy_volume]))[0]
+    if volume['Labels'].get('com.gying.fixture') != 'poster-verification-copy' or volume['Labels'].get('com.gying.fixture.run') != receipt['runId']:
+        raise ValueError('Original verification volume ownership differs')
+    manifest_bytes = (copy / 'object-manifest.json').read_bytes()
+    rows = EXISTING.full_copy_samples(json.loads(manifest_bytes))
+    before = EXISTING.inspect('minio-server')
+    image = before['Image']
+    worker_image = EXISTING.inspect('gying-movie-gying-source-1')['Image']
+    source = repo / 'tools/benchmarks/minio_seed_worker.py'
+    contents = source.read_bytes()
+    protocol = {'sourceImage': image, 'workerImage': worker_image, 'sourceMinio': before['Id'],
+                'workerSha256': hashlib.sha256(contents).hexdigest(),
+                'toolSha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                'manifestSha256': hashlib.sha256(manifest_bytes).hexdigest(), 'objects': len(rows),
+                'originalBytes': sum(row['bytes'] for row in rows), 'dataBudgetBytes': 2 * 1024 ** 3,
+                'checkpointBudgetBytes': 64 * 1024 ** 2, 'minioCpu': 1, 'minioMemoryBytes': 256 * 1024 ** 2,
+                'workerCpu': 1, 'workerMemoryBytes': 128 * 1024 ** 2, 'phaseBudgetSeconds': 1800,
+                'hostPorts': [], 'productionMounts': [], 'migrationAdmitted': False,
+                'steps': ['one native verified import', 'stopped seed/checkpoint snapshot', 'verified filewise transfer',
+                          'reopen and S3 audit', 'stopped checkpoint replay and complete input equality'],
+                'limitations': ['Fixture feasibility only, no CPU ratio or production cutover',
+                                'Filesystem times normalize to the observed 9P whole-second resolution before either arm; S3 metadata bytes do not change',
+                                'Only owned fixture source files are removed after verified copying; original verification volume stays read-only']}
+    print(json.dumps(protocol, indent=2), flush=True)
+    if not arguments.run:
+        return 0
+    output = arguments.output.resolve()
+    if output.exists() or output == repo or output.is_relative_to(repo):
+        raise ValueError('Use a new shared-seed evidence directory outside the workspace')
+    parent = output.parent
+    while not parent.exists():
+        parent = parent.parent
+    EXISTING.ensure_fixture_space(shutil.disk_usage(parent).free)
+    output.mkdir(parents=True)
+    run_id = uuid.uuid4().hex[:12]
+    (output / 'worker.py').write_bytes(contents)
+    (output / 'samples.json').write_text(json.dumps(rows))
+    shadow = EXISTING.module(repo / 'tools/maintenance/poster_http_shadow.py', 'seed_shadow')
+    (output / 'audit-samples.json').write_text(json.dumps(shadow.choose_samples(rows, 80)))
+    (output / 'control.json').write_text(json.dumps({'runId': run_id, 'copyRunId': receipt['runId']}))
+    (output / 'protocol.json').write_text(json.dumps(protocol, indent=2) + '\n')
+    destinations = {name: output / name for name in ('data', 'config')}
+    for name, directory in destinations.items():
+        directory.mkdir()
+        (output / (directory.name + '.owner')).write_text(run_id)
+    result = {'runId': run_id, 'startedAt': dt.datetime.now(dt.timezone.utc).isoformat(), 'completed': False,
+              'productionChanged': None, 'migrationAdmitted': False, 'phases': {}}
+    created, volumes = [], []
+    network = None
+    try:
+        for role in ('data', 'config'):
+            name = 'minio-common-seed-' + role + '-' + run_id
+            EXISTING.command(['docker', 'volume', 'create', '--label', 'com.gying.fixture=' + EXISTING.KIND,
+                              '--label', 'com.gying.fixture.run=' + run_id, '--label', TASK_LABEL + '=' + TASK, name])
+            volumes.append(name)
+        network = 'minio-common-seed-' + run_id
+        EXISTING.command(['docker', 'network', 'create', '--internal', '--label', 'com.gying.fixture=' + EXISTING.KIND,
+                          '--label', 'com.gying.fixture.run=' + run_id, '--label', TASK_LABEL + '=' + TASK, network])
+        common = ['--pull', 'never', '--label', 'com.gying.fixture=' + EXISTING.KIND,
+                  '--label', 'com.gying.fixture.run=' + run_id, '--label', TASK_LABEL + '=' + TASK,
+                  '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--cpus', '1',
+                  '--pids-limit', '128', '--user', '0:0', '--tmpfs', '/tmp:rw,nosuid,size=16m,mode=1777']
+        access, secret = 'fixture-seed-operator', secrets.token_hex(24)
+        alias = 'fixture-minio-' + run_id
+        def worker(mode, connected=False):
+            command = ['docker', 'create', *common, '--memory', '128m', '--network', network if connected else 'none',
+                       '--mount', 'type=bind,source=' + str(output) + ',target=/work',
+                       '--mount', 'type=volume,source=' + copy_volume + ',target=/poster-copy,readonly',
+                       '--env', 'PYTHONDONTWRITEBYTECODE=1', '--env', 'FIXTURE_ENDPOINT=' + alias + ':9000',
+                       '--env', 'FIXTURE_ACCESS=' + access, '--env', 'FIXTURE_SECRET=' + secret]
+            if mode in ('prepare', 'audit'):
+                command.extend(['--user', '10001:10001'])
+            for role, volume_name in zip(('data', 'config'), volumes):
+                command.extend(['--mount', 'type=volume,source=' + volume_name + ',target=/native-' + role,
+                                '--mount', 'type=bind,source=' + str(destinations[role]) + ',target=/destination-' + role])
+            command.extend([worker_image, 'python', '/work/worker.py', mode])
+            identifier = EXISTING.command(command)
+            created.append(identifier)
+            expected = {'/work': ('bind', output, True), '/poster-copy': ('volume', copy_volume, False)}
+            for role, volume_name in zip(('data', 'config'), volumes):
+                expected['/native-' + role] = ('volume', volume_name, True)
+                expected['/destination-' + role] = ('bind', destinations[role], True)
+            validate_mounts(owned(identifier, run_id, worker_image), expected)
+            EXISTING.command(['docker', 'start', identifier])
+            started = time.monotonic()
+            while owned(identifier, run_id, worker_image)['State']['Running']:
+                if time.monotonic() - started > 1800:
+                    raise TimeoutError('Owned seed worker exceeded its frozen thirty-minute phase')
+                time.sleep(5)
+                print(json.dumps({'seedPhase': mode, 'elapsedSeconds': round(time.monotonic() - started, 1)}), flush=True)
+            facts = owned(identifier, run_id, worker_image)
+            if facts['State']['ExitCode'] or facts['State']['OOMKilled']:
+                failure = output / (mode + '-failure.json')
+                if failure.is_file() and failure.stat().st_size <= 4096:
+                    result['workerFailure'] = json.loads(failure.read_text())
+                raise RuntimeError('Owned shared-seed worker failed')
+            report = json.loads((output / (mode + '-result.json')).read_text())
+            result['phases'][mode] = report
+            return report
+        def origin(native):
+            command = ['docker', 'create', *common, '--memory', '256m', '--network', network, '--network-alias', alias,
+                       '--env', 'MINIO_ROOT_USER=' + access, '--env', 'MINIO_ROOT_PASSWORD=' + secret]
+            for role, destination in (('data', '/data'), ('config', '/root/.minio')):
+                mount = ('type=volume,source=' + volumes[0 if role == 'data' else 1]) if native else ('type=bind,source=' + str(destinations[role]))
+                command.extend(['--mount', mount + ',target=' + destination])
+            command.extend([image, 'server', '/data', '--console-address', ':9001'])
+            identifier = EXISTING.command(command)
+            created.append(identifier)
+            expected = {destination: ('volume', volumes[0 if role == 'data' else 1], True) if native
+                        else ('bind', destinations[role], True)
+                        for role, destination in (('data', '/data'), ('config', '/root/.minio'))}
+            validate_mounts(owned(identifier, run_id, image), expected)
+            EXISTING.command(['docker', 'start', identifier])
+            return identifier
+        worker('init')
+        native = origin(True)
+        worker('prepare', True)
+        EXISTING.command(['docker', 'stop', '--time', '30', native])
+        if owned(native, run_id, image)['State']['Running']:
+            raise RuntimeError('Native fixture is still writing the seed')
+        EXISTING.command(['docker', 'rm', native])
+        created.remove(native)
+        worker('snapshot')
+        worker('transfer')
+        reopened = origin(False)
+        worker('audit', True)
+        EXISTING.command(['docker', 'stop', '--time', '30', reopened])
+        if owned(reopened, run_id, image)['State']['Running']:
+            raise RuntimeError('Reopened fixture is still writing its checkpoint')
+        worker('restore')
+        result['completed'] = True
+    except BaseException as failure:
+        result['failureType'] = type(failure).__name__
+        raise
+    finally:
+        for identifier in reversed(created):
+            facts = owned(identifier, run_id)
+            if facts['State']['Running']:
+                EXISTING.command(['docker', 'stop', '--time', '5', identifier])
+            EXISTING.command(['docker', 'rm', identifier])
+        for name in volumes:
+            facts = json.loads(EXISTING.command(['docker', 'volume', 'inspect', name]))[0]
+            if facts['Name'] != name or facts['Labels'].get('com.gying.fixture.run') != run_id or facts['Labels'].get(TASK_LABEL) != TASK:
+                raise ValueError('Refusing to remove an unowned seed volume')
+            EXISTING.command(['docker', 'volume', 'rm', name])
+        for directory in destinations.values():
+            EXISTING.remove_owned_directory(directory, output, run_id)
+        if network is not None:
+            facts = json.loads(EXISTING.command(['docker', 'network', 'inspect', network]))[0]
+            if facts['Name'] != network or facts['Labels'].get('com.gying.fixture.run') != run_id or facts['Labels'].get(TASK_LABEL) != TASK:
+                raise ValueError('Refusing to remove an unowned seed network')
+            EXISTING.command(['docker', 'network', 'rm', network])
+        current = EXISTING.inspect('minio-server')
+        result['productionChanged'] = any(current[name] != before[name] for name in ('Id', 'Image')) or current['State']['StartedAt'] != before['State']['StartedAt']
+        result['fixturesRemoved'] = True
+        result['finishedAt'] = dt.datetime.now(dt.timezone.utc).isoformat()
+        (output / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+        print(json.dumps(result, indent=2), flush=True)
+    if result['productionChanged'] or not result['completed']:
+        raise RuntimeError('Shared-seed feasibility did not pass its complete-run gates')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
