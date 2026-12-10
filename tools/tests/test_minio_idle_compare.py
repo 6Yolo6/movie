@@ -1,4 +1,5 @@
 import gzip
+import copy
 import importlib.util
 import io
 import os
@@ -105,6 +106,115 @@ class MinioCpuProfileBoundaryTest(unittest.TestCase):
         for duration in (0, 4, 61, 1800):
             with self.assertRaises(ValueError):
                 WORKER.profile(duration)
+
+    def scanner_text(self):
+        return '\n'.join(name + ' 10' for name in WORKER.SCANNER_METRICS.values())
+
+    def test_scanner_metrics_require_all_unique_finite_integer_counters(self):
+        text = self.scanner_text()
+        self.assertEqual(dict.fromkeys(WORKER.SCANNER_METRICS, 10), WORKER.parse_scanner_metrics(text))
+        self.assertEqual(WORKER.parse_scanner_metrics(text), WORKER.parse_scanner_metrics(text + '\nother_metric{secret="private"} 1'))
+        for invalid in [text.split('\n', 1)[1], text + '\n' + text.splitlines()[0],
+                        text.replace(' 10', ' NaN'), text.replace(' 10', ' -1'),
+                        text.replace(' 10', ' 1.5'), text.replace(' 10', ' 1e10000')]:
+            with self.assertRaises(ValueError):
+                WORKER.parse_scanner_metrics(invalid)
+
+    def test_startup_missing_counters_are_unknown_not_zero(self):
+        text = 'minio_scanner_last_activity_seconds 10\n'
+        self.assertEqual({}, WORKER.parse_scanner_metrics(text, require_all=False))
+        with self.assertRaises(WORKER.ScannerMetricError):
+            WORKER.parse_scanner_metrics(text)
+        with self.assertRaises(WORKER.ScannerMetricError):
+            WORKER.parse_scanner_metrics('unrelated_metric 1', require_all=False)
+
+    def test_omitted_zero_counters_require_explicit_wire_attestation(self):
+        realtime = dict.fromkeys(WORKER.SCANNER_METRICS, 10)
+        del realtime['versions']
+        explicit = {**realtime, 'versions': 0}
+        counters, names = WORKER.merge_explicit_zero_counters(realtime, explicit)
+        self.assertEqual(0, counters['versions'])
+        self.assertEqual(['versions'], names)
+        for invalid in [{}, {**explicit, 'versions': 1}]:
+            with self.assertRaises(WORKER.ScannerMetricError):
+                WORKER.merge_explicit_zero_counters(realtime, invalid)
+        v2_names = {key: value.replace('minio_scanner_', 'minio_node_scanner_') for key, value in WORKER.SCANNER_METRICS.items()}
+        text = '\n'.join(value + ' 0' for value in v2_names.values())
+        self.assertEqual(dict.fromkeys(WORKER.SCANNER_METRICS, 0), WORKER.parse_scanner_metrics(text, names=v2_names))
+
+    def scanner_snapshot(self):
+        return {**dict.fromkeys(WORKER.SCANNER_METRICS, 10), 'cpuSeconds': 1.0,
+                'startTicks': 100, 'readBytes': 1000, 'logicalReadBytes': 2000}
+
+    def test_scanner_deltas_reject_restarts_or_backwards_work(self):
+        before = self.scanner_snapshot()
+        after = {**before, 'cpuSeconds': 1.5, 'objects': 11}
+        self.assertEqual(.5, WORKER.scanner_delta(before, after)['cpuSeconds'])
+        self.assertEqual(1, WORKER.scanner_delta(before, after)['objects'])
+        for field, value in [('startTicks', 101), ('cpuSeconds', .9), ('objects', 9)]:
+            with self.assertRaises(ValueError):
+                WORKER.scanner_delta(before, {**after, field: value})
+
+    def test_scanner_completion_waits_for_idle_and_exact_completed_work(self):
+        before = self.scanner_snapshot()
+        active = {**before, 'bucketsStarted': 11, 'cpuSeconds': 1.2}
+        after = {**active, 'bucketsFinished': 11, 'cpuSeconds': 1.5}
+        clock = {'now': 0.0}
+        def sleep(seconds):
+            clock['now'] += seconds
+        with patch.object(WORKER, 'scanner_snapshot', side_effect=[before, active, after]), \
+                patch.object(WORKER.time, 'monotonic', side_effect=lambda: clock['now']), \
+                patch.object(WORKER.time, 'sleep', side_effect=sleep), patch('builtins.print'):
+            result = WORKER.scan_cycles(1, 60)
+        self.assertTrue(result['complete'])
+        self.assertEqual(1, result['work']['bucketsFinished'])
+        self.assertEqual(.5, result['work']['cpuSeconds'])
+
+    def test_scanner_timeout_is_incomplete_not_zero_work(self):
+        active = {**self.scanner_snapshot(), 'bucketsStarted': 11}
+        clock = {'now': 0.0}
+        def sleep(seconds):
+            clock['now'] += seconds
+        with patch.object(WORKER, 'scanner_snapshot', side_effect=lambda: dict(active)), \
+                patch.object(WORKER.time, 'monotonic', side_effect=lambda: clock['now']), \
+                patch.object(WORKER.time, 'sleep', side_effect=sleep), patch('builtins.print'):
+            result = WORKER.scan_cycles(1, 60)
+        self.assertFalse(result['complete'])
+        self.assertIsNone(result['baseline'])
+        self.assertEqual('completion-budget-exhausted', result['reason'])
+        for cycles, seconds in [(True, 60), (0, 60), (3, 60), (1, 59), (1, 1801)]:
+            with self.assertRaises(ValueError):
+                WORKER.scan_cycles(cycles, seconds)
+
+    def test_unobservable_warmup_counters_cannot_complete_a_scan(self):
+        clock = {'now': 0.0}
+        def sleep(seconds):
+            clock['now'] += seconds
+        error = WORKER.ScannerMetricError({'missingCounters': ['objects']})
+        with patch.object(WORKER, 'scanner_snapshot', side_effect=error), \
+                patch.object(WORKER.time, 'monotonic', side_effect=lambda: clock['now']), \
+                patch.object(WORKER.time, 'sleep', side_effect=sleep):
+            result = WORKER.scan_cycles(1, 60)
+        self.assertFalse(result['complete'])
+        self.assertIsNone(result['baseline'])
+        self.assertTrue(all(sample['countersObservable'] is False for sample in result['samples']))
+
+    def test_scan_cpu_ratios_require_matching_work_not_only_cycle_counts(self):
+        work = {**dict.fromkeys(WORKER.SCANNER_METRICS, 10), 'cpuSeconds': 1.0}
+        runs = [{'mode': 'native', 'scanner': {'complete': True, 'work': dict(work)}},
+                {'mode': '9p', 'scanner': {'complete': True, 'work': {**work, 'cpuSeconds': 10.0}}}]
+        result = COMPARE.compare_scan_work(runs)
+        self.assertTrue(result['comparable'])
+        self.assertEqual(10, result['cpuRatio9pOverNative'])
+        self.assertFalse(result['migrationAdmitted'])
+        changed = copy.deepcopy(runs)
+        changed[1]['scanner']['work']['objects'] += 1
+        self.assertFalse(COMPARE.compare_scan_work(changed)['comparable'])
+        self.assertIsNone(COMPARE.compare_scan_work(changed)['cpuRatio9pOverNative'])
+        changed = copy.deepcopy(runs)
+        changed[0]['scanner']['work']['cpuSeconds'] = .01
+        self.assertIsNone(COMPARE.compare_scan_work(changed)['cpuRatio9pOverNative'])
+        self.assertFalse(COMPARE.compare_scan_work(runs + [runs[0]])['comparable'])
 
 
 if __name__ == '__main__':

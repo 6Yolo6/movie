@@ -171,6 +171,19 @@ def ensure_fixture_space(free_bytes):
         raise RuntimeError('Existing fixture filesystem cannot fit the fixed 2 GiB data and diagnostic reserve')
 
 
+def compare_scan_work(runs):
+    by_mode = {row['mode']: row for row in runs}
+    if len(runs) != 2 or set(by_mode) != {'native', '9p'} or any(not row.get('scanner', {}).get('complete') for row in runs):
+        return {'comparable': False, 'reason': 'both complete scanner modes are required', 'migrationAdmitted': False}
+    old, new = by_mode['9p']['scanner'], by_mode['native']['scanner']
+    work_names = ('bucketsStarted', 'bucketsFinished', 'directories', 'objects', 'versions')
+    matched = all(old['work'][name] == new['work'][name] for name in work_names)
+    ratio = old['work']['cpuSeconds'] / new['work']['cpuSeconds'] if min(old['work']['cpuSeconds'], new['work']['cpuSeconds']) >= .1 else None
+    return {'comparable': matched, 'workCountsEqual': matched, 'cpuRatio9pOverNative': ratio if matched else None,
+            'baselineCpuSeconds': old['work']['cpuSeconds'], 'nativeCpuSeconds': new['work']['cpuSeconds'],
+            'migrationAdmitted': False, 'limitations': ['One fresh-cache pair is not production attribution or a migration gate']}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--copy', type=Path, required=True)
@@ -178,9 +191,17 @@ def main():
     parser.add_argument('--idle-seconds', type=int, default=60)
     parser.add_argument('--profile-seconds', type=int, default=30)
     parser.add_argument('--full-copy', action='store_true', help='Use the original verified manifest up to 30,000 objects/2 GiB; fixtures are sequential and removed after each mode')
+    parser.add_argument('--scanner-cycles', type=int, choices=(0, 1, 2), default=0)
+    parser.add_argument('--scanner-seconds', type=int, default=1800)
+    parser.add_argument('--mode', choices=('native', '9p'), action='append')
     arguments = parser.parse_args()
     if not 30 <= arguments.idle_seconds <= 120 or not 5 <= arguments.profile_seconds <= 60:
         parser.error('Keep fixture idle/profile windows bounded')
+    modes = arguments.mode or ['native', '9p']
+    if len(set(modes)) != len(modes) or not 60 <= arguments.scanner_seconds <= 1800:
+        parser.error('Select each fixture mode once and keep scanner observation within thirty minutes')
+    if arguments.scanner_cycles and not arguments.full_copy:
+        parser.error('Completed scanner work comparison requires the full verified object set')
     repo = Path(command(['git', 'rev-parse', '--show-toplevel'])).resolve()
     copy = arguments.copy.resolve(strict=True)
     receipt = json.loads((copy / 'result.json').read_text())
@@ -217,6 +238,8 @@ def main():
               'sourceCommit': command(['git', 'rev-parse', 'HEAD']), 'probeSources': probe_sources,
               'manifestSha256': hashlib.sha256(manifest_bytes).hexdigest(), 'fullCopy': arguments.full_copy,
               'fixtureExtraStorageBudgetBytes': 2 * 1024 ** 3, 'fixtureModesRunSequentially': True,
+              'scannerCycles': arguments.scanner_cycles, 'scannerBudgetSeconds': arguments.scanner_seconds,
+              'fixtureModes': modes, 'migrationAdmitted': False,
               'limits': {'minioCpu': 1, 'minioMemoryBytes': 256 * 1024 * 1024, 'workerCpu': 1, 'workerMemoryBytes': 128 * 1024 * 1024},
               'limitations': ['Fresh fixtures with source original bytes, not a production CPU profile or completed migration',
                               'Data and config backing mounts change together; native G: and Windows E: backing are not identical physical storage',
@@ -225,7 +248,7 @@ def main():
                               'Counter probes and profiling have overhead; no ratio is reliable near zero sampled CPU'], 'runs': []}
     (output / 'result.json').write_text(json.dumps(report, indent=2) + '\n')
     try:
-        for mode in ('native', '9p'):
+        for mode in modes:
             run_id = uuid.uuid4().hex[:12]
             directory = output / mode
             directory.mkdir()
@@ -254,7 +277,8 @@ def main():
                           '--cpus', '1', '--pids-limit', '128', '--tmpfs', '/tmp:rw,nosuid,size=16m,mode=1777']
                 access, secret = 'fixture-profile-operator', secrets.token_hex(24)
                 alias = 'fixture-minio-' + run_id
-                origin = command(['docker', 'create', *common, '--user', '0:0', '--memory', '256m', '--network-alias', alias, *mounts,
+                metrics_options = ['--env', 'MINIO_PROMETHEUS_AUTH_TYPE=public'] if arguments.scanner_cycles else []
+                origin = command(['docker', 'create', *common, '--user', '0:0', '--memory', '256m', '--network-alias', alias, *mounts, *metrics_options,
                                   '--env', 'MINIO_ROOT_USER=' + access, '--env', 'MINIO_ROOT_PASSWORD=' + secret,
                                   images['minio'], 'server', '/data', '--console-address', ':9001'])
                 created.append(origin)
@@ -263,7 +287,8 @@ def main():
                 capacity = command(['docker', 'exec', origin, 'stat', '-f', '-c', '%a %S', '/data']).split()
                 ensure_fixture_space(int(capacity[0]) * int(capacity[1]))
                 def worker(kind):
-                    container = command(['docker', 'create', *common, '--user', '10001:10001', '--memory', '128m',
+                    process_options = ['--pid', 'container:' + origin] if kind == 'scan' else []
+                    container = command(['docker', 'create', *common, '--user', '0:0' if kind == 'scan' else '10001:10001', '--memory', '128m', *process_options,
                                          '--mount', 'type=bind,source=' + str(directory) + ',target=/work',
                                          '--mount', 'type=bind,source=' + str(repo / 'crawler') + ',target=/workspace/crawler,readonly',
                                          '--mount', 'type=volume,source=' + copy_volume + ',target=/poster-copy', '--workdir', '/workspace',
@@ -271,40 +296,56 @@ def main():
                                          '--env', 'FIXTURE_ENDPOINT=' + alias + ':9000', '--env', 'FIXTURE_ACCESS=' + access,
                                          '--env', 'FIXTURE_SECRET=' + secret,
                                          '--env', 'FIXTURE_FULL_COPY=' + ('true' if arguments.full_copy else 'false'),
+                                         '--env', 'FIXTURE_SCANNER_CYCLES=' + str(arguments.scanner_cycles),
+                                         '--env', 'FIXTURE_SCANNER_SECONDS=' + str(arguments.scanner_seconds),
                                          images['worker'], 'python', '/work/worker.py', kind, str(arguments.profile_seconds)])
                     created.append(container)
-                    owned(container, run_id)
+                    worker_facts = owned(container, run_id)
+                    if kind == 'scan' and worker_facts['HostConfig'].get('PidMode') != 'container:' + origin:
+                        raise RuntimeError('Scanner worker does not share the owned MinIO PID namespace')
                     command(['docker', 'start', container])
                     started = time.monotonic()
                     while owned(container, run_id)['State']['Running']:
-                        if time.monotonic() - started > 1800:
+                        if time.monotonic() - started > (arguments.scanner_seconds + 30 if kind == 'scan' else 1800):
                             raise RuntimeError('Fixture worker exceeded its 30 minute bound')
                         time.sleep(5)
                         print(json.dumps({'mode': mode, 'worker': kind, 'elapsedSeconds': round(time.monotonic() - started, 1)}), flush=True)
                     if owned(container, run_id)['State']['ExitCode'] != 0:
+                        failure_path = directory / (kind + '-failure.json')
+                        if failure_path.is_file() and failure_path.stat().st_size <= 65536:
+                            outcome['workerFailure'] = json.loads(failure_path.read_text())
                         raise RuntimeError('Isolated MinIO worker failed')
                     return json.loads((directory / (kind + '-result.json')).read_text())
+                if arguments.scanner_cycles:
+                    outcome['metricContract'] = worker('metrics')
                 outcome['prepared'] = worker('prepare')
                 outcome['dataFilesystem'] = command(['docker', 'exec', origin, 'stat', '-f', '-c', '%T', '/data'])
                 outcome['configFilesystem'] = command(['docker', 'exec', origin, 'stat', '-f', '-c', '%T', '/root/.minio'])
                 if (outcome['dataFilesystem'] in ('v9fs', '9p')) != (mode == '9p'):
                     raise ValueError('Fixture mount filesystem differs from the requested comparison')
-                bounded_wait(10)
-                before = sampler.parse_counters(command(['docker', 'exec', origin, '/bin/sh', '-c', sampler.READ_COUNTERS]))
-                before['monotonic'] = time.monotonic()
-                bounded_wait(arguments.idle_seconds)
-                after = sampler.parse_counters(command(['docker', 'exec', origin, '/bin/sh', '-c', sampler.READ_COUNTERS]))
-                after['monotonic'] = time.monotonic()
-                outcome['idle'] = sampler.window(before, after)
-                outcome['processReadBytes'] = after['processIo']['read_bytes'] - before['processIo']['read_bytes']
-                outcome['processWriteBytes'] = after['processIo']['write_bytes'] - before['processIo']['write_bytes']
-                outcome['before'], outcome['after'] = before, after
-                outcome['profiling'] = worker('profile')
-                outcome['cpuProfile'] = profile_summary((directory / 'profile.zip').read_bytes())
+                if arguments.scanner_cycles:
+                    outcome['scanner'] = worker('scan')
+                    if not outcome['scanner']['complete']:
+                        raise RuntimeError('Scanner did not complete the requested work within its frozen budget')
+                else:
+                    bounded_wait(10)
+                    before = sampler.parse_counters(command(['docker', 'exec', origin, '/bin/sh', '-c', sampler.READ_COUNTERS]))
+                    before['monotonic'] = time.monotonic()
+                    bounded_wait(arguments.idle_seconds)
+                    after = sampler.parse_counters(command(['docker', 'exec', origin, '/bin/sh', '-c', sampler.READ_COUNTERS]))
+                    after['monotonic'] = time.monotonic()
+                    outcome['idle'] = sampler.window(before, after)
+                    outcome['processReadBytes'] = after['processIo']['read_bytes'] - before['processIo']['read_bytes']
+                    outcome['processWriteBytes'] = after['processIo']['write_bytes'] - before['processIo']['write_bytes']
+                    outcome['before'], outcome['after'] = before, after
+                    outcome['profiling'] = worker('profile')
+                    outcome['cpuProfile'] = profile_summary((directory / 'profile.zip').read_bytes())
                 if hashlib.sha256((copy / 'object-manifest.json').read_bytes()).hexdigest() != report['manifestSha256']:
                     raise RuntimeError('Verification manifest changed during isolated comparison')
                 outcome['passed'] = True
-                print(json.dumps({'mode': mode, 'filesystem': outcome['dataFilesystem'], 'idle': outcome['idle'], 'profile': outcome['cpuProfile']}), flush=True)
+                print(json.dumps({'mode': mode, 'filesystem': outcome['dataFilesystem'],
+                                  'scannerComplete': outcome.get('scanner', {}).get('complete'),
+                                  'idle': outcome.get('idle'), 'profile': outcome.get('cpuProfile')}), flush=True)
             finally:
                 for identifier in reversed(created):
                     facts = owned(identifier, run_id)
@@ -327,13 +368,23 @@ def main():
         current = inspect('minio-server')
         report['sourceRuntimeUnchanged'] = all(source_before[key] == current[key] for key in ('Id', 'Image')) and source_before['State']['StartedAt'] == current['State']['StartedAt']
         report['passed'] = report['sourceRuntimeUnchanged'] and all(row['passed'] for row in report['runs'])
+        if arguments.scanner_cycles:
+            report['scannerComparison'] = compare_scan_work(report['runs'])
     except BaseException as failure:
         report['failureType'] = type(failure).__name__
         raise
     finally:
+        try:
+            current = inspect('minio-server')
+            report['sourceRuntimeUnchanged'] = all(source_before[key] == current[key] for key in ('Id', 'Image')) and source_before['State']['StartedAt'] == current['State']['StartedAt']
+            report['productionChanged'] = not report['sourceRuntimeUnchanged']
+        except Exception:
+            report['sourceRuntimeUnchanged'] = False
+            report['productionChanged'] = None
+        report['passed'] = report['passed'] and report['sourceRuntimeUnchanged']
         report['finishedAt'] = dt.datetime.now(dt.timezone.utc).isoformat()
         (output / 'result.json').write_text(json.dumps(report, indent=2) + '\n')
-        print(json.dumps({'output': str(output / 'result.json'), 'passed': report['passed'], 'productionChanged': False}), flush=True)
+        print(json.dumps({'output': str(output / 'result.json'), 'passed': report['passed'], 'productionChanged': report['productionChanged']}), flush=True)
     if not report['passed']:
         raise RuntimeError('MinIO fixture comparison failed its complete-run gate')
 
