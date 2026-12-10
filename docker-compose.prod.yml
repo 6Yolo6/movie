@@ -112,6 +112,7 @@ services:
       GYING_COOKIE: ${GYING_COOKIE:-}
       GYING_SOURCE_API_TOKEN: ${GYING_SOURCE_API_TOKEN:?Set GYING_SOURCE_API_TOKEN}
       GYING_REQUEST_INTERVAL_MS: ${GYING_REQUEST_INTERVAL_MS:-1000}
+      GYING_ACTIVITY_ENABLED: ${GYING_ACTIVITY_ENABLED:-false}
       TZ: Asia/Shanghai
     cap_drop: [ALL]
     read_only: true
@@ -129,6 +130,7 @@ services:
     build: {context: ./social-publisher, dockerfile: Dockerfile}
     environment:
       SOCIAL_PUBLISHER_PORT: 8093
+      SOCIAL_ACTIVITY_ENABLED: ${SOCIAL_ACTIVITY_ENABLED:-false}
       SOCIAL_PUBLISHER_TOKEN: ${SOCIAL_PUBLISHER_TOKEN:?Set SOCIAL_PUBLISHER_TOKEN}
       DB_HOST: ${DB_HOST:-host.docker.internal}
       DB_PORT: ${DB_PORT:-3306}

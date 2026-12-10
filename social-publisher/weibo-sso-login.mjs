@@ -3,6 +3,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
 import { compact, cookieValue, setWeiboRuntimeSession } from './weibo-web.mjs';
+import { activity } from './service-activity.mjs';
 
 const root = path.resolve(process.env.WEIBO_PROFILE_ROOT || '/data/weibo');
 const stateFile = path.join(root, 'session.json');
@@ -44,7 +45,9 @@ async function saveSession(context, page) {
 }
 
 export async function restoreWeiboSession() {
+  const finishActivity = activity.beginWork('session-restore');
   try { return setWeiboRuntimeSession(JSON.parse(await fs.readFile(stateFile, 'utf8'))); } catch { return false; }
+  finally { finishActivity(); }
 }
 
 function view(attempt) {
@@ -63,8 +66,11 @@ export async function startWeiboLogin() {
 }
 
 async function finishSso(alt) {
-  const browser = await chromium.launch({ headless: true, executablePath: process.env.WEIBO_BROWSER_PATH || '/usr/bin/chromium' });
+  const finishActivity = activity.beginWork('browser');
+  let browser;
+  let outcome = 'error';
   try {
+    browser = await chromium.launch({ headless: true, executablePath: process.env.WEIBO_BROWSER_PATH || '/usr/bin/chromium' });
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'zh-CN', userAgent });
     const page = await context.newPage();
     const callback = `STK_${Date.now()}`;
@@ -75,13 +81,17 @@ async function finishSso(alt) {
     for (const url of payload.crossDomainUrlList || []) await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
     await page.goto('https://weibo.com/', { waitUntil: 'domcontentloaded', timeout: 45000 });
     await page.waitForTimeout(2000);
-    return await saveSession(context, page);
+    const session = await saveSession(context, page);
+    outcome = 'complete';
+    return session;
   } finally {
-    await browser.close().catch(() => {});
+    await browser?.close().catch(() => {});
+    finishActivity(0, outcome);
   }
 }
 
 async function waitForLogin(attempt) {
+  const finishActivity = activity.beginWork('weibo-login');
   try {
     while (Date.now() < Date.parse(attempt.expiresAt)) {
       await delay(2500);
@@ -103,6 +113,7 @@ async function waitForLogin(attempt) {
     attempt.status = 'FAILED';
     attempt.error = compact(error.message);
   } finally {
+    finishActivity(0, attempt.status === 'AUTHORIZED' ? 'complete' : 'error');
     attempt.verificationImage = null;
   }
 }

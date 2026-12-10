@@ -10,6 +10,7 @@ import mysql from 'mysql2/promise';
 import sharp from 'sharp';
 import { compact, publishWeiboWeb, weiboWebHealth } from './weibo-web.mjs';
 import { restoreWeiboSession, startWeiboLogin, weiboLoginStatus } from './weibo-sso-login.mjs';
+import { activity, requestRoute } from './service-activity.mjs';
 
 sharp.cache(false);
 sharp.concurrency(1);
@@ -82,6 +83,7 @@ function run(command, args, options = {}) {
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    const finishActivity = activity.beginWork('cli');
     options.onChild?.(child);
     let stdout = '';
     let stderr = '';
@@ -153,6 +155,7 @@ function run(command, args, options = {}) {
     });
 
     child.on('close', code => {
+      finishActivity(0, code === 0 ? 'complete' : 'error');
       clearTimeout(timer);
       if (killTimer) {
         clearTimeout(killTimer);
@@ -318,6 +321,7 @@ async function startQqLogin(accountKeyValue, force = false) {
     cleanupTimer: null,
   };
   qqLoginAttempts.set(accountKey, attempt);
+  const finishActivity = activity.beginWork('qq-login');
   void run(
     'tencent-channel-cli',
     ['login', 'poll-token', '--json'],
@@ -334,6 +338,7 @@ async function startQqLogin(accountKeyValue, force = false) {
     attempt.status = attempt.status === 'WAITING' ? 'EXPIRED' : 'FAILED';
     attempt.error = compact(error.message, 1000);
   }).finally(() => {
+    finishActivity(0, attempt.status === 'AUTHORIZED' ? 'complete' : 'error');
     attempt.child = null;
     attempt.finishedAt = Date.now();
     qqStatusCache.delete(accountKey);
@@ -603,13 +608,17 @@ async function health() {
 }
 
 const server = http.createServer(async (req, res) => {
+  const authorized = authenticated(internalToken, req.headers['x-internal-token']);
+  const finishActivity = activity.enabled
+    ? activity.observeRequest(req, res, requestRoute(req.method, req.url, authorized))
+    : () => {};
   try {
     const url = new URL(req.url || '/', 'http://social-publisher');
     if (req.method === 'GET' && url.pathname === '/health') {
-      writeJson(res, 200, authenticated(internalToken, req.headers['x-internal-token']) ? await health() : { ok: true });
+      writeJson(res, 200, authorized ? await health() : { ok: true });
       return;
     }
-    if (!authenticated(internalToken, req.headers['x-internal-token'])) {
+    if (!authorized) {
       writeJson(res, 401, { error: 'Unauthorized' });
       return;
     }
@@ -654,13 +663,17 @@ const server = http.createServer(async (req, res) => {
   } catch (error) {
     console.error('security_event=upstream_error', error?.constructor?.name || 'Error');
     writeJson(res, 502, { error: 'Upstream request failed' });
+  } finally {
+    finishActivity();
   }
 });
 
+server.on('connection', socket => activity.observeConnection(socket));
 server.requestTimeout = 15_000;
 server.headersTimeout = 10_000;
 server.maxHeadersCount = 64;
 server.listen(port, '0.0.0.0', () => {
+  activity.start();
   void restoreWeiboSession();
   console.log(`social publisher listening on ${port}`);
 });
@@ -684,9 +697,11 @@ async function shutdown(signal) {
       server.closeIdleConnections?.();
     });
     await pool.end();
+    activity.stop();
     clearTimeout(forceExit);
     process.exit(0);
   } catch (error) {
+    activity.stop();
     console.error('social publisher shutdown error', error?.constructor?.name || 'Error');
     clearTimeout(forceExit);
     process.exit(1);

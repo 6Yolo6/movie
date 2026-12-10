@@ -28,6 +28,8 @@
 
 同日只读镜像核对：publisher440,671,481B、source74,711,476B、frontend67,218,214B，现役身份未变。旧publisher1.61GB不是本轮起点；这些是镜像逻辑大小，共享层/宿主物理回收另计。既有Chromium、腾讯CLI与持久会话仍属于实际功能依赖，不能只为数字删除。镜像回执为同根`m4-image-size-current-20261209.json`。
 
+M4较新交付：12月10日19:11只上线source分钟聚合观测，保留常驻与原存储；冻结现役77项回归和三对12案例全部门禁通过，首120秒3份摘要/零丢弃成立。publisher49项回归通过但CPU/P95开销失败，现役未变；七日及首次业务/会话/在途恢复继续未验。工具、原始回执、结果口径和读取/回退见[调用观测手册](service-activity.md)。
+
 ## M2 对象存储删除条件
 
 必须区分**MinIO SDK依赖与本机MinIO服务依赖**。`P2pCloudArchiveClient.uploadXunleiStorage`用SDK直连迅雷返回的云端HTTPS端点与临时凭据，域名受provider白名单限制，不使用本机poster endpoint。停止本机MinIO不会因此破坏这条云端上传链路；保留SDK即可，不需要重写迅雷上传器。之前把“SDK仍需保留”推成“本机服务不能移除”是错误推论，已纠正。

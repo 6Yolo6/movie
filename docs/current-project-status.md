@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新时间：2026-12-10（Asia/Shanghai；本次上线搜索资源计数式季合集识别，各项运行事实保留各自观测日期，详见[发布台账](history/releases.md)）。
+更新时间：2026-12-10（Asia/Shanghai；source分钟调用观测已上线，publisher观测及Research/推荐/共享快照候选未通过性能准入；搜索资源计数式季合集识别已上线。各项运行事实保留各自观测日期，详见[发布台账](history/releases.md)）。
 
 [文档导航](README.md) · [部署与回退](deployment.md) · [发布台账](history/releases.md) · [问题台账](history/issues.md) · [模型配置](ai-model-providers.md)
 
@@ -74,13 +74,14 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 | --- | --- | --- |
 | backend | sha256:22a7dbd39ed587132afa94f2894a8d3cf0a2d4b7fd4a9845049d913122b0fb68 | 2026-12-10 13:05:59；搜索资源计数式季合集全季转存 |
 | frontend | sha256:411e895a9850adf78569edbab9b3ce348e87c9402fc0343303ffc7409fb8f43f | 2026-12-08 20:54:40；首页单请求与卡片投影、管理同步退避 |
-| gying-source | sha256:3d799f289cabf478960ae376ba79d1ff4246b9c68265121edee78d8bad3d98f8 | 2026-12-07 23:25:38；依赖与连接复用/内存优化 |
+| gying-source | sha256:e2e0ddbbcfc2c80147da959413b2ec4964c383f5fd3902dee306cebe2cd2aad2 | 2026-12-10 19:11:51；分钟聚合调用/忙时观测，保持常驻及原存储 |
 | 本机Agent | JAR 8a055bff84a1181e169aa2179d5b77be0fda0906d40583d4c5d7a4852684e022 | 2026-12-08 21:58:12；Keep-Alive/长轮询；正常排空后独立受管PID25608 |
 | social-publisher | sha256:355833bd5dc9546dc21ad2b4da8852988e756b512d7e7284dbc4c1af50a623ee | 2026-12-07 23:25:40；V8堆约束与HTTP连接复用 |
 | 模型/索引 | 目录/影视/聊天主站均为chatflow、gpt-6.1-sol、Responses，版本21已应用、无备用；本地BGE-M3索引11,272条为此前索引基线，本轮未重建 | 历史索引SHA f74cb9c6afd7c5b029305a3c0a141a3d1348eb5116285fb7de43bcdbc9b43eb4，本轮未重新逐字节核验 |
 
 | 回退对象 | 保留材料 |
 | --- | --- |
+| 12月10日 source调用观测 | 旧source镜像`3d799f289cab…`保留`:rollback-activity-20261210`；`python -X utf8 tools/maintenance/service_activity_release.py --output E:/gying-tools/releases/performance-m0-20261208/service-activity-release-20261210 --rollback`恢复原Compose链/观测false，SQL/对象/任务保持，先确认在途及账号ENV边界 |
 | 12月10日 搜索资源季合集 | 前backend镜像 `73eef19053bc…` 保留 `:rollback-search-collection-20261210`；`python E:/gying-tools/releases/search-collection-20261210/delivery.py rollback` 只恢复后端并同步Baidu host PIN，保留当前SQL/state/网盘文件 |
 | 12月8日 M0 前后端 | 旧镜像 a6d378d2… / 9d1ad258…保留 `:rollback-performance-m0-20261208`；`python E:/gying-tools/releases/performance-m0-20261208/delivery.py rollback` 沿用原Compose并同步Baidu host PIN，保留当前SQL/state/模型配置和索引 |
 | 12月8日网页模型测试 | 前后端旧镜像 `7befce7e…` / `a2f49e56…` 保留 `:rollback-model-test-20261208` 标签；`python E:/gying-tools/releases/model-request-test-20261208/delivery.py rollback` 同步恢复原nginx测试路由及Baidu host PIN，不恢复模型配置、SQL或索引 |
@@ -105,7 +106,7 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 | AI | 电影身份/核心主题与联网相关性仍缺证；11月4日7轮为部署前开发观测，模型满足3/部分1/缺证2/未满足1、真人0，第一阶段未完成；下一步见[质量诊断与实验设计](ai-evaluation.md#learning-evaluation) |
 | 性能后续 | M0-A/B已交付；M0-C刷新成本未达标而关闭。M2文件无稳态读优势；全量18,359对象原生/9P隔离均核验、均捕获后台扫描，尚无迁移净收益，生产MinIO/挂载保持。B0有30分钟61点：MinIO无网卡增量耗82.78CPU秒、backend约780.60MiB平坦；自然周期/进程归因未闭环。OpenClaw为QQ网关/扩展、Next有动态详情SSR/404，均保留；迅雷需SDK而非本机MinIO。M3暂不改SQL；M1的30镜像/2 JAR待审，regular缺快照1254、实际回收未知，无删除/压缩。证据/门禁见[执行台账](performance-execution.md#8-阶段交付与下一执行单元)、[能力清单](performance-capability-inventory.md)与[存储契约](poster-files.md) |
 | JVM资源候选 | B0-H三对真实60秒周期、10接口共60,000次成功调用完成，响应摘要/已列契约一致；RSS中位约778.46→722.44MiB，仅降7.2%，多案例CPU超限，推荐一批P95退化59.26ms。门禁失败、候选结束不发布；生产JRE/堆上限/GC参数保持，任务/模型峰值及自然周期仍未覆盖，见[最终裁决](performance-execution.md#全后端60秒周期隔离协议) |
-| 低占空比/向量实验 | M4近七天233条任务/16条POSTED日志、source215个方法事件不是完整忙闲计数；publisher现役镜像440.67MB，旧1.61GB不能算本轮增量，两个进程仍常驻。S2仅核对F16 BGE权重/模型头及已部署保留包CPU/卸载分支；当前argv/provider、运行时与质量未验，无推理/重建/配置变化，见[观测边界](performance-capability-inventory.md#m4调用观测与边界)与[向量实验](performance-execution.md#s2bge-m3-运行时实验) |
+| 低占空比/向量实验 | M4 source分钟聚合观测19:11上线；77项冻结现役回归、三对12案例CPU/P95/占用及真实入口通过，首120秒3份摘要计账/零丢弃。publisher49项回归通过但开销门禁失败，候选未部署；两服务继续常驻，七日占空比及首次业务/会话/在途恢复未验，见[调用观测](service-activity.md)。S2仅模型头/保留包预查，无当前运行时、推理/质量或索引变化，见[向量实验](performance-execution.md#s2bge-m3-运行时实验) |
 | 安全/维护 | G01–G11、完整自然备份/重启/登录恢复、异机与离线私钥验证未闭环 |
 | QQ/发布/UI | 真实群内端到端、主动消息权限、周榜、临时删除/配额、外部发布、真机/部分真实事务、Gmail免费域拒收仍待处理 |
 

@@ -13,6 +13,7 @@ RUN npm ci --omit=dev
 COPY index.mjs security.mjs publish-task.mjs publish-qq.mjs ./
 COPY weibo-web.mjs ./
 COPY weibo-sso-login.mjs ./
+COPY service-activity.mjs ./
 
 ENV NODE_OPTIONS="--max-old-space-size=256" MALLOC_ARENA_MAX=2
 

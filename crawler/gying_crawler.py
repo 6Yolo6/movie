@@ -20,6 +20,10 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse, urljoin, unquote
 from email.utils import parsedate_to_datetime
+if __package__:
+    from .service_activity import ActivityMonitor
+else:
+    from service_activity import ActivityMonitor
 
 # ================= Configuration =================
 # MySQL Configuration
@@ -2252,6 +2256,10 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
     request_queue_size = 32
     _slots = threading.BoundedSemaphore(32)
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.activity = ActivityMonitor(enabled=os.getenv("GYING_ACTIVITY_ENABLED", "false").lower() == "true")
+
     def process_request(self, request, client_address):
         if not self._slots.acquire(blocking=False):
             self.shutdown_request(request)
@@ -2263,9 +2271,11 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
             raise
 
     def process_request_thread(self, request, client_address):
+        self.activity.connection_open()
         try:
             super().process_request_thread(request, client_address)
         finally:
+            self.activity.connection_close()
             self._slots.release()
 
 
@@ -2280,12 +2290,15 @@ def serve_source(server):
     for signum in (signal.SIGTERM, signal.SIGINT):
         previous[signum] = signal.signal(signum, stop)
     try:
+        server.activity.poll("start")
         while not stopped.is_set():
             server.handle_request()
+            server.activity.poll()
     finally:
         # Stop accepting requests, then wait for existing handlers to finish.
         server.server_close()
         close_runtime_resources()
+        server.activity.close()
         for signum, handler in previous.items():
             signal.signal(signum, handler)
 
@@ -2294,8 +2307,51 @@ class GyingSourceApiHandler(BaseHTTPRequestHandler):
     server_version = "GyingSource/1.0"
     protocol_version = "HTTP/1.1"
 
+    def handle_one_request(self):
+        self._activity_token = None
+        self._activity_status = 0
+        self._activity_outcome = "complete"
+        outcome = "complete"
+        try:
+            super().handle_one_request()
+        except (ConnectionError, TimeoutError):
+            outcome = "aborted"
+            raise
+        except BaseException:
+            outcome = "error"
+            raise
+        finally:
+            self.server.activity.finish(self._activity_token, self._activity_status,
+                                        self._activity_outcome if outcome == "complete" else outcome)
+
+    def parse_request(self):
+        parsed = super().parse_request()
+        if self.server.activity.enabled:
+            route = "other"
+            if parsed and self.command == "GET":
+                path = urlparse(self.path).path.rstrip("/") or "/"
+                if path in ("/health", "/recent", "/weekly-popular", "/catalog", "/search", "/series", "/my-resources", "/account"):
+                    route = path[1:]
+                else:
+                    for pattern, label in ((_RE_ROUTE_RESOURCES, "resources"), (_RE_ROUTE_TORRENT_FILE, "torrent-file"),
+                                           (_RE_ROUTE_BT, "bt"), (_RE_ROUTE_MOVIE, "movie")):
+                        if pattern.fullmatch(path):
+                            route = label
+                            break
+            elif parsed and self.command == "POST" and self.path in ("/account", "/ingest", "/poster", "/publish", "/update"):
+                route = self.path[1:]
+            self._activity_token = self.server.activity.begin(self.command, route)
+        return parsed
+
+    def send_response(self, code, message=None):
+        self._activity_status = code
+        super().send_response(code, message)
+
     def log_message(self, fmt, *args):
-        print("[gying-source] event=http_response method=" + self.command)
+        if fmt == "Request timed out: %r":
+            self._activity_outcome = "aborted"
+        if not self.server.activity.enabled:
+            print("[gying-source] event=http_response method=" + self.command)
 
     def send_json(self, status, payload):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -2436,7 +2492,8 @@ class GyingSourceApiHandler(BaseHTTPRequestHandler):
             return
         try:
             payload = self.read_json()
-            print(f"[gying-source] {self.path} payload keys: {sorted(payload.keys())}", flush=True)
+            if not self.server.activity.enabled:
+                print(f"[gying-source] {self.path} payload keys: {sorted(payload.keys())}", flush=True)
             if self.path == "/account":
                 result = configure_site_account(payload)
             elif self.path == "/ingest":
