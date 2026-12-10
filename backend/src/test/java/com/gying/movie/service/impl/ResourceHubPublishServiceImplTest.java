@@ -154,6 +154,50 @@ class ResourceHubPublishServiceImplTest {
         assertEquals("破产姐妹 第1-6季合集 1080p", saved.get().getName());
     }
 
+    @Test
+    void publishesTheReportedCountedCollectionWithItsFullSeasonRangeAndQuality() {
+        var properties = new ResourceHubProperties();
+        properties.setEnabled(true);
+        var discoveries = mock(IResourceDiscoveryResultService.class);
+        var resources = mock(IResourceLinkService.class);
+        var movies = mock(IMovieMetadataService.class);
+        var discovery = new ResourceDiscoveryResult();
+        discovery.setId(11533L);
+        discovery.setMovieId("VPL8");
+        discovery.setStatus("DISCOVERED");
+        discovery.setTitle("✅✅✅单身即地狱（5季合）4K高码率 韩语中字 【类型：爱情 / 真人秀】【440G】");
+        discovery.setResourceType("DISK");
+        discovery.setProvider("QUARK");
+        discovery.setOriginalUrl("https://pan.quark.cn/s/five-season-fixture");
+        discovery.setShareUrl("https://pan.quark.cn/s/owned-collection-fixture");
+        var movie = new MovieMetadata();
+        movie.setId("VPL8");
+        movie.setTitleCn("单身即地狱第四季");
+        movie.setSeriesName("单身即地狱");
+        movie.setSeason(4);
+        movie.setCategory("tv");
+        when(discoveries.getById(discovery.getId())).thenReturn(discovery);
+        when(movies.getById(movie.getId())).thenReturn(movie);
+        AtomicReference<ResourceLink> saved = new AtomicReference<>();
+        doAnswer(call -> {
+            ResourceLink link = call.getArgument(0);
+            link.setId(115340L);
+            saved.set(link);
+            return true;
+        }).when(resources).save(any(ResourceLink.class));
+        var service = new ResourceHubPublishServiceImpl(properties, discoveries, resources,
+                mock(IQuarkTransferTaskService.class), mock(IQuarkShareService.class), movies);
+
+        var result = service.publishDiscovery(discovery.getId());
+
+        assertEquals(1, result.getPublished(), result.getErrors().toString());
+        assertEquals(0, result.getFailed());
+        assertEquals("单身即地狱 第1-5季合集 4k", saved.get().getName());
+        assertEquals(movie.getId(), saved.get().getMovieId());
+        assertEquals(discovery.getShareUrl(), saved.get().getUrl());
+        assertEquals("SAVED", discovery.getStatus());
+    }
+
     @Test void temporaryCloneIsRejectedWithoutChangingItsHistoryOrPublishing() {
         var properties = new ResourceHubProperties(); properties.setEnabled(true);
         var discoveries = mock(IResourceDiscoveryResultService.class);

@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新时间：2026-12-09（Asia/Shanghai；本次更新B0-H全后端隔离协议及M4/S2只读观测，线上产物未切换，各项运行事实保留各自观测日期，详见[发布台账](history/releases.md)）。
+更新时间：2026-12-10（Asia/Shanghai；本次上线搜索资源计数式季合集识别，各项运行事实保留各自观测日期，详见[发布台账](history/releases.md)）。
 
 [文档导航](README.md) · [部署与回退](deployment.md) · [发布台账](history/releases.md) · [问题台账](history/issues.md) · [模型配置](ai-model-providers.md)
 
@@ -62,6 +62,8 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 ## 当前部署与恢复基线
 
+12月10日搜索资源计数式季合集识别已上线：在12月8日现役镜像上只替换季合集识别字节码；175项现役兼容回归、线上第1–5季识别、本机及公网页面/影片接口和启动日志通过，原分享范围与单季边界保持。
+
 12月8日20:54 M0 前后端、21:58 Agent 已上线：featured资源时间单次聚合、卡片/首页聚合、Keep-Alive与有界长轮询。首页JSON 159,285→34,471B（-78.36%），卡片36,635→8,019B（-78.11%）；22:06真实只读问答attempt1成功，空闲确认约13秒一次。共享快照默认关闭，不计算未测内存收益；验收与M1只读盘点见[执行台账](performance-execution.md#8-阶段交付与下一执行单元)。
 
 12月8日网页模型测试已上线：`/admin/ai-models` 按用途、主站/备用站独立测试已保存配置，显示HTTP、耗时和安全结果；模型测试总预算30秒，专用网关45秒，其他API限时保持。配置版本18同步及加密原字节保持，本次不更新Agent、不重建索引或转存发布。
@@ -70,7 +72,7 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:73eef19053bc97ef948b04e2d74d828cda1676841d436f7b0fbc157632848ef8 | 2026-12-08 20:54:23；聚合排序/卡片与首页接口、兼容长轮询 |
+| backend | sha256:22a7dbd39ed587132afa94f2894a8d3cf0a2d4b7fd4a9845049d913122b0fb68 | 2026-12-10 13:05:59；搜索资源计数式季合集全季转存 |
 | frontend | sha256:411e895a9850adf78569edbab9b3ce348e87c9402fc0343303ffc7409fb8f43f | 2026-12-08 20:54:40；首页单请求与卡片投影、管理同步退避 |
 | gying-source | sha256:3d799f289cabf478960ae376ba79d1ff4246b9c68265121edee78d8bad3d98f8 | 2026-12-07 23:25:38；依赖与连接复用/内存优化 |
 | 本机Agent | JAR 8a055bff84a1181e169aa2179d5b77be0fda0906d40583d4c5d7a4852684e022 | 2026-12-08 21:58:12；Keep-Alive/长轮询；正常排空后独立受管PID25608 |
@@ -79,6 +81,7 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 | 回退对象 | 保留材料 |
 | --- | --- |
+| 12月10日 搜索资源季合集 | 前backend镜像 `73eef19053bc…` 保留 `:rollback-search-collection-20261210`；`python E:/gying-tools/releases/search-collection-20261210/delivery.py rollback` 只恢复后端并同步Baidu host PIN，保留当前SQL/state/网盘文件 |
 | 12月8日 M0 前后端 | 旧镜像 a6d378d2… / 9d1ad258…保留 `:rollback-performance-m0-20261208`；`python E:/gying-tools/releases/performance-m0-20261208/delivery.py rollback` 沿用原Compose并同步Baidu host PIN，保留当前SQL/state/模型配置和索引 |
 | 12月8日网页模型测试 | 前后端旧镜像 `7befce7e…` / `a2f49e56…` 保留 `:rollback-model-test-20261208` 标签；`python E:/gying-tools/releases/model-request-test-20261208/delivery.py rollback` 同步恢复原nginx测试路由及Baidu host PIN，不恢复模型配置、SQL或索引 |
 | 12月7日性能优化四服务 | 原四镜像均保留 `:rollback-20261207` 标签（backend `65f02482…`、frontend `70d8629b…`、gying-source `f24203be…`、social-publisher `8b6dd6e7…`）；须先回退12月8日版本，再执行 `python E:/gying-tools/releases/perf-opt-20261207/deploy.py rollback`（含同步恢复宿主机 Baidu `expectedBackendImage` PIN 与重载 nginx），不改配置/state/审计 |

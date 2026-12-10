@@ -23,6 +23,12 @@ public final class SeasonSearchUtils {
     private static final Pattern COMPLETE_SEASONS = Pattern.compile(
             "全\\s*(" + NUMBER_TOKEN + ")\\s*季",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern COUNTED_SEASON_COLLECTION = Pattern.compile(
+            "(?<![0-9〇零一二两三四五六七八九十])(" + NUMBER_TOKEN + ")\\s*季\\s*合(?:集|(?![\\p{IsHan}]))",
+            Pattern.CASE_INSENSITIVE);
+    // English markers may be attached; a title's final "s" before a spaced count is not a marker.
+    private static final Pattern ORDINAL_SEASON_PREFIX = Pattern.compile(
+            "(?:第|(?<![a-z0-9])(?:seasons?|s))\\s*$|(?:seasons?|s)$", Pattern.CASE_INSENSITIVE);
     private static final Pattern EPISODE_COLLECTION = Pattern.compile(
             "(?:更(?:新)?至\\s*[0-9]+\\s*集|全\\s*[0-9]+\\s*集|[0-9]+\\s*集\\s*全"
                     + "|第?\\s*[0-9]+\\s*(?:[-~～至到])\\s*[0-9]+\\s*集)",
@@ -115,7 +121,29 @@ public final class SeasonSearchUtils {
     public static boolean hasSeasonCollection(String value) {
         return hasText(value)
                 && (SEASON_RANGE.matcher(value).find() || ENGLISH_SEASON_RANGE.matcher(value).find()
-                        || COMPLETE_SEASONS.matcher(value).find());
+                        || COMPLETE_SEASONS.matcher(value).find() || hasCountedSeasonCollection(value));
+    }
+
+    private static boolean hasCountedSeasonCollection(String value) {
+        Matcher matcher = COUNTED_SEASON_COLLECTION.matcher(value);
+        while (matcher.find()) {
+            if (countedSeasonCount(value, matcher) != null) return true;
+        }
+        return false;
+    }
+
+    private static Integer countedSeasonCount(String value, Matcher matcher) {
+        Integer count = parseNumber(matcher.group(1));
+        if (count == null || count < 1 || count > 99
+                || ORDINAL_SEASON_PREFIX.matcher(value.substring(0, matcher.start())).find()) return null;
+        // "2-5季合集" advertises seasons 2 through 5; its end is not a five-season count.
+        for (Pattern pattern : List.of(SEASON_RANGE, ENGLISH_SEASON_RANGE)) {
+            Matcher range = pattern.matcher(value);
+            while (range.find()) {
+                if (range.start() <= matcher.start() && matcher.start() < range.end()) return null;
+            }
+        }
+        return count;
     }
 
     /** A source title explicitly advertises a whole-series or multi-season set. */
@@ -156,6 +184,8 @@ public final class SeasonSearchUtils {
         }
         Matcher complete = COMPLETE_SEASONS.matcher(title);
         while (complete.find()) addSeasonRange(seasons, 1, parseNumber(complete.group(1)));
+        Matcher counted = COUNTED_SEASON_COLLECTION.matcher(title);
+        while (counted.find()) addSeasonRange(seasons, 1, countedSeasonCount(title, counted));
         return seasons;
     }
 
@@ -231,10 +261,7 @@ public final class SeasonSearchUtils {
         if (!hasText(value)) {
             return false;
         }
-        return SEASON_RANGE.matcher(value).find()
-                || ENGLISH_SEASON_RANGE.matcher(value).find()
-                || COMPLETE_SEASONS.matcher(value).find()
-                || EXPLICIT_SEASON.matcher(value).find();
+        return hasSeasonCollection(value) || EXPLICIT_SEASON.matcher(value).find();
     }
 
     private static String chineseNumber(int value) {

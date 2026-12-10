@@ -5,8 +5,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class SeasonSearchUtilsTest {
 
@@ -83,5 +86,68 @@ class SeasonSearchUtilsTest {
         assertTrue(SeasonSearchUtils.collectionSeasons("6-1季").isEmpty());
         assertTrue(SeasonSearchUtils.collectionSeasons("1-999季").isEmpty());
         assertTrue(SeasonSearchUtils.collectionSeasons("全集").isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "✅✅✅单身即地狱（5季合）4K高码率 韩语中字 【类型：爱情 / 真人秀】【440G】",
+            "单身即地狱（五季合集）4K",
+            "单身即地狱 5 季 合集 1080P",
+            "Friends 5季合 1080P"
+    })
+    void countedSeasonCollectionsCoverEveryAdvertisedSeason(String title) {
+        assertTrue(SeasonSearchUtils.isCollectionResource(title));
+        assertTrue(SeasonSearchUtils.hasSeasonCollection(title));
+        assertTrue(SeasonSearchUtils.hasSeasonMarker(title));
+        assertEquals(Set.of(1, 2, 3, 4, 5), SeasonSearchUtils.collectionSeasons(title));
+        assertEquals("第1-5季合集", SeasonSearchUtils.collectionLabel(title));
+        for (int season = 1; season <= 5; season++) {
+            assertTrue(SeasonSearchUtils.coversSeason(title, season));
+        }
+        assertFalse(SeasonSearchUtils.coversSeason(title, 6));
+        assertTrue(SeasonSearchUtils.matchesRequestedSeason(title, "单身即地狱第四季"));
+        assertFalse(SeasonSearchUtils.matchesRequestedSeason(title, "单身即地狱第六季"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "单身即地狱 第5季合集", "单身即地狱 第 五 季合集",
+            "单身即地狱 S05季合集", "单身即地狱 S05 季 合集", "单身即地狱 Season 5季合集",
+            "Single's InfernoS05季合集"
+    })
+    void anOrdinalSeasonCannotBecomeACountOfAllSeasons(String title) {
+        assertTrue(SeasonSearchUtils.collectionSeasons(title).isEmpty());
+        assertFalse(SeasonSearchUtils.hasSeasonCollection(title));
+        assertTrue(SeasonSearchUtils.hasSeasonMarker(title));
+        assertFalse(SeasonSearchUtils.coversSeason(title, 1));
+        assertFalse(SeasonSearchUtils.coversSeason(title, 4));
+        assertTrue(SeasonSearchUtils.coversSeason(title, 5));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"单身即地狱 2-5季合集", "单身即地狱 2～5季合"})
+    void aRangeEndingInACountedCollectionSuffixKeepsItsActualStart(String title) {
+        assertEquals(Set.of(2, 3, 4, 5), SeasonSearchUtils.collectionSeasons(title));
+        assertEquals("第2-5季合集", SeasonSearchUtils.collectionLabel(title));
+        assertFalse(SeasonSearchUtils.coversSeason(title, 1));
+        assertTrue(SeasonSearchUtils.coversSeason(title, 4));
+        assertFalse(SeasonSearchUtils.coversSeason(title, 6));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "单身即地狱 5集合 4K",
+            "单身即地狱 全12集 1080P",
+            "单身即地狱 4K 1080P 2025",
+            "单身即地狱 第四季",
+            "单身即地狱 5季合作",
+            "单身即地狱 5季合格",
+            "单身即地狱 0季合",
+            "单身即地狱 100季合"
+    })
+    void episodeCountsResolutionAndASingleSeasonNeverInventCollectionCoverage(String title) {
+        assertTrue(SeasonSearchUtils.collectionSeasons(title).isEmpty());
+        assertFalse(SeasonSearchUtils.hasSeasonCollection(title));
+        assertFalse(SeasonSearchUtils.isCollectionResource(title));
     }
 }

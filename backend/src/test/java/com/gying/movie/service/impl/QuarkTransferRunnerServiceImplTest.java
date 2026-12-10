@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -23,6 +24,7 @@ import com.gying.movie.service.IQuarkShareService;
 import com.gying.movie.service.IQuarkTransferTaskService;
 import com.gying.movie.service.IResourceDiscoveryResultService;
 import com.gying.movie.service.IResourceHubTaskService;
+import com.gying.movie.utils.QqTransferMarker;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.mockito.ArgumentCaptor;
@@ -279,6 +281,107 @@ class QuarkTransferRunnerServiceImplTest {
         assertTrue(task.getRequestPayload().contains("权力的游戏 1-8季合集 4K"));
         assertTrue(task.getRequestPayload().contains("\"update_subdir\":\".*\""));
         verify(autoSaveClient, never()).resolveSeasonShareUrl(anyString(), anyInt(), any());
+    }
+
+    @Test
+    void reportedFiveSeasonCollectionRunsOnceFromItsRootForTheFourthSeasonSearch() throws Exception {
+        String title = "✅✅✅单身即地狱（5季合）4K高码率 韩语中字 【类型：爱情 / 真人秀】【440G】";
+        var fixture = temporaryFourthSeasonTransfer(title);
+
+        var result = fixture.service().submitOne(fixture.task().getId());
+
+        assertEquals(1, result.getSubmitted(), result.getErrors().toString());
+        assertEquals(0, result.getFailed());
+        ArgumentCaptor<Map> request = ArgumentCaptor.forClass(Map.class);
+        verify(fixture.client(), times(1)).runTaskNow(request.capture());
+        Map<?, ?> payload = request.getValue();
+        assertEquals(fixture.task().getOriginalUrl(), payload.get("shareurl"));
+        assertEquals(".*", payload.get("update_subdir"));
+        assertEquals(title, payload.get("taskname"));
+        assertEquals("QQ_BOT", payload.get("origin"));
+        assertEquals("/GYing QQ Temp/quark-11533", payload.get("savepath"));
+        assertEquals(payload.get("savepath"), fixture.task().getSavedPath());
+        var persisted = new ObjectMapper().readTree(fixture.task().getRequestPayload());
+        assertEquals(fixture.task().getOriginalUrl(), persisted.path("shareurl").asText());
+        assertEquals(".*", persisted.path("update_subdir").asText());
+        verify(fixture.client(), never()).addTask(any());
+        verify(fixture.client(), never()).resolveSeasonShareUrl(anyString(), anyInt(), any());
+        verify(fixture.client(), never()).resolveSeasonShareUrl(anyString(), anyInt(), any(), any());
+        verify(fixture.hub(), never()).enqueue(any());
+    }
+
+    @Test
+    void anOrdinaryFourthSeasonCandidateStillUsesItsMatchingSeasonDirectory() {
+        String title = "单身即地狱 第四季 4K";
+        var fixture = temporaryFourthSeasonTransfer(title);
+        String seasonUrl = fixture.task().getOriginalUrl() + "#/list/share/season-four";
+        when(fixture.client().resolveSeasonShareUrl(fixture.task().getOriginalUrl(), 4, title, "单身即地狱"))
+                .thenReturn(seasonUrl);
+
+        var result = fixture.service().submitOne(fixture.task().getId());
+
+        assertEquals(1, result.getSubmitted(), result.getErrors().toString());
+        assertEquals(0, result.getFailed());
+        verify(fixture.client(), times(1)).resolveSeasonShareUrl(
+                fixture.task().getOriginalUrl(), 4, title, "单身即地狱");
+        ArgumentCaptor<Map> request = ArgumentCaptor.forClass(Map.class);
+        verify(fixture.client(), times(1)).runTaskNow(request.capture());
+        assertEquals(seasonUrl, request.getValue().get("shareurl"));
+        assertEquals("单身即地狱 第4季", request.getValue().get("taskname"));
+        assertEquals("QQ_BOT", request.getValue().get("origin"));
+        verify(fixture.client(), never()).addTask(any());
+    }
+
+    private record TemporarySeasonTransfer(
+            QuarkTransferRunnerServiceImpl service,
+            QuarkAutoSaveClient client,
+            QuarkTransferTask task,
+            IResourceHubTaskService hub) { }
+
+    private TemporarySeasonTransfer temporaryFourthSeasonTransfer(String title) {
+        var properties = new ResourceHubProperties();
+        properties.setEnabled(true);
+        properties.getQuark().setRunImmediately(true);
+        var client = mock(QuarkAutoSaveClient.class);
+        var shares = mock(IQuarkShareService.class);
+        var tasks = mock(IQuarkTransferTaskService.class);
+        var discoveries = mock(IResourceDiscoveryResultService.class);
+        var hub = mock(IResourceHubTaskService.class);
+        var movies = mock(IMovieMetadataService.class);
+        var service = new QuarkTransferRunnerServiceImpl(
+                properties, client, shares, tasks, discoveries, hub, movies, new ObjectMapper());
+        var task = new QuarkTransferTask();
+        task.setId(25940L);
+        task.setMovieId("VPL8");
+        task.setDiscoveryResultId(11533L);
+        task.setOriginalUrl("https://pan.quark.cn/s/five-season-fixture");
+        task.setStatus("PENDING");
+        task.setRequestPayload(QqTransferMarker.payload("/GYing QQ Temp/quark-11533"));
+        var movie = new MovieMetadata();
+        movie.setId("VPL8");
+        movie.setTitleCn("单身即地狱第四季");
+        movie.setSeriesName("单身即地狱");
+        movie.setCategory("tv");
+        movie.setSeason(4);
+        var discovery = new ResourceDiscoveryResult();
+        discovery.setId(11533L);
+        discovery.setMovieId(movie.getId());
+        discovery.setProvider("QUARK");
+        discovery.setTitle(title);
+        when(tasks.getById(task.getId())).thenReturn(task);
+        when(discoveries.getById(discovery.getId())).thenReturn(discovery);
+        when(movies.getById(movie.getId())).thenReturn(movie);
+        when(client.buildTaskPayload(anyString(), anyString(), anyString(), any())).thenAnswer(call -> {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("taskname", call.getArgument(0));
+            payload.put("shareurl", call.getArgument(1));
+            payload.put("savepath", call.getArgument(2));
+            payload.put("update_subdir", call.getArgument(3));
+            return payload;
+        });
+        when(client.runTaskNow(any())).thenReturn("ok");
+        when(shares.ensureShareUrl(task)).thenReturn("https://pan.quark.cn/s/owned-fixture");
+        return new TemporarySeasonTransfer(service, client, task, hub);
     }
 
     @org.junit.jupiter.params.ParameterizedTest
