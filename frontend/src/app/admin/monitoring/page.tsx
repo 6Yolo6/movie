@@ -6,6 +6,7 @@ import { ApiOutlined, CloudUploadOutlined, EyeOutlined, LineChartOutlined, Reloa
 import { useTranslation } from 'react-i18next';
 import { MetricCard, TrafficChart, HotSearchList, ResponseDistribution, SocialSummary } from '@/components/admin/MonitoringCharts';
 import { MonitoringLogs } from '@/components/admin/MonitoringLogs';
+import MonitoringResources from '@/components/admin/MonitoringResources';
 import { useMonitoringData } from '@/hooks/useMonitoringData';
 import { formatMonitoringTime, logUrl, parseLogPage, parseOverview } from '@/lib/monitoring';
 import type { LogKey, LogQuery, StatusFilter } from '@/lib/monitoring';
@@ -15,11 +16,12 @@ export default function MonitoringPage() {
     const [query, setQuery] = useState<LogQuery>({ type: 'access', q: '', status: 'all', page: 1, size: 20 });
     const [overviewRefresh, setOverviewRefresh] = useState(0);
     const [logsRefresh, setLogsRefresh] = useState(0);
+    const [resourcesRefresh, setResourcesRefresh] = useState(0);
     const [autoRefresh, setAutoRefresh] = useState(false);
     const overview = useMonitoringData('/api/admin/monitoring/overview', overviewRefresh, parseOverview);
     const logs = useMonitoringData(logUrl(query), logsRefresh, parseLogPage);
     const busy = overview.loading || logs.loading;
-    const refreshAll = () => { setOverviewRefresh(value => value + 1); setLogsRefresh(value => value + 1); };
+    const refreshAll = () => { setOverviewRefresh(value => value + 1); setLogsRefresh(value => value + 1); setResourcesRefresh(value => value + 1); };
 
     useEffect(() => {
         if (!autoRefresh || busy) return;
@@ -27,6 +29,7 @@ export default function MonitoringPage() {
             if (document.visibilityState !== 'visible') return;
             setOverviewRefresh(value => value + 1);
             setLogsRefresh(value => value + 1);
+            setResourcesRefresh(value => value + 1);
         };
         const timer = window.setInterval(refresh, 30000);
         document.addEventListener('visibilitychange', refresh);
@@ -87,6 +90,7 @@ export default function MonitoringPage() {
                 {data ? <SocialSummary overview={data} onFilter={status => showLogs('socialPosts', status)} /> : placeholder}
             </Card>
         </section>
+        <MonitoringResources refreshToken={resourcesRefresh} />
         <MonitoringLogs query={query} onQuery={setQuery} {...logs} onRetry={() => setLogsRefresh(value => value + 1)} />
     </main>;
 }

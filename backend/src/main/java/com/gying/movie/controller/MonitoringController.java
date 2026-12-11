@@ -16,6 +16,18 @@ public class MonitoringController {
     @PostMapping("/api/monitoring/page-view") public Map<String,Object> pageView(@RequestBody(required=false) Map<String,String> body,HttpServletRequest request){String path=body==null?"/":body.getOrDefault("path","/");monitoring.access(path,"VIEW",200,0,request,"PAGE_VIEW");return Map.of("ok",true);}
     @PostMapping("/api/monitoring/resource-operation") public Map<String,Object> resourceOperation(@RequestBody Map<String,Object> body,HttpServletRequest request){Long id=body.get("resourceLinkId") instanceof Number n?n.longValue():null;monitoring.resourceOperation(String.valueOf(body.getOrDefault("movieId","")),id,String.valueOf(body.getOrDefault("operationType","VIEW")),String.valueOf(body.getOrDefault("provider","")),"SUCCESS",null,request);return Map.of("ok",true);}
     @GetMapping("/api/admin/monitoring/overview") public Map<String,Object> overview(@RequestHeader(value="Authorization",required=false)String token){auth.requireAdmin(token);return monitoring.overview();}
+    @GetMapping("/api/admin/monitoring/resources")
+    public ResponseEntity<Map<String, Object>> resourceHealth(
+            @RequestHeader(value = "Authorization", required = false) String token,
+            @RequestParam(required = false) String provider,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "all") String linkStatus,
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        auth.requireAdmin(token);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(monitoring.resourceHealthPage(provider, keyword, linkStatus, page, size));
+    }
     @GetMapping("/api/admin/monitoring/logs")
     public ResponseEntity<Map<String,Object>> logs(@RequestHeader(value="Authorization",required=false) String token,
             @RequestParam(required=false) String type, @RequestParam(required=false) String q,

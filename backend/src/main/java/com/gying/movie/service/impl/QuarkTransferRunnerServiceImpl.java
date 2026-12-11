@@ -139,7 +139,11 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
                         transferShareUrl,
                         movie.getSeason(),
                         discovery == null ? null : discovery.getTitle(),
-                        firstText(movie.getSeriesName(), movie.getTitleCn(), movie.getTitleEn()));
+                        firstText(movie.getSeriesName(), movie.getTitleCn(), movie.getTitleEn()),
+                        movie.getTitleCn(),
+                        movie.getTitleEn(),
+                        movie.getAliases(),
+                        movie.getYear());
             } else if (movie != null && !seasonTransfer) {
                 QuarkAutoSaveClient.MovieShareSelection selection = quarkAutoSaveClient.resolveMovieShareUrl(
                         transferShareUrl,

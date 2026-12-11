@@ -13,8 +13,12 @@ public final class SeasonSearchUtils {
             "^(.*?)(?:第\\s*(" + NUMBER_TOKEN + ")\\s*季|(?:season|s)\\s*0*([0-9]{1,2}))\\s*$",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern EXPLICIT_SEASON = Pattern.compile(
-            "第\\s*(" + NUMBER_TOKEN + ")\\s*季|(?:season|s)\\s*0*([0-9]{1,2})",
+            "第\\s*(" + NUMBER_TOKEN + ")\\s*季|(?:season|s)\\s*0*([0-9]{1,2})(?![0-9])"
+                    + "(?:e\\s*0*[0-9]{1,3}(?![0-9]))?(?![a-z0-9])",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern VIDEO_EPISODE_SEASON = Pattern.compile(
+            "(?i)(?:^|[^a-z0-9])(?:season\\s*0*|s\\s*0*)([0-9]{1,2})"
+                    + "(?:[. _-]*e(?:p)?[. _-]*0*[0-9]{1,3})(?![0-9])(?=$|[^a-z0-9])");
     private static final Pattern SEASON_RANGE = Pattern.compile(
             "(?:第\\s*)?(" + NUMBER_TOKEN + ")\\s*(?:[-~～至到])\\s*(" + NUMBER_TOKEN + ")\\s*季",
             Pattern.CASE_INSENSITIVE);
@@ -99,6 +103,23 @@ public final class SeasonSearchUtils {
             }
         }
         return false;
+    }
+
+    /** Returns the explicit SxxEyy season in a video filename, or null when it is absent/ambiguous. */
+    public static Integer explicitVideoSeason(String value) {
+        if (!hasText(value)) return null;
+        Matcher matcher = VIDEO_EPISODE_SEASON.matcher(value);
+        Integer found = null;
+        while (matcher.find()) {
+            try {
+                int season = Integer.parseInt(matcher.group(1));
+                if (season < 1 || season > 99 || found != null && found != season) return null;
+                found = season;
+            } catch (NumberFormatException invalid) {
+                return null;
+            }
+        }
+        return found;
     }
 
     public static boolean matchesSeasonDirectory(String directoryName, String seriesTitle, int season) {

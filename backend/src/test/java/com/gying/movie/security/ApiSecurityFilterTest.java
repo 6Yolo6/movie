@@ -40,6 +40,45 @@ class ApiSecurityFilterTest {
         var res=new MockHttpServletResponse(); filter(limiter).doFilter(req,res,chain);
         assertEquals(400,res.getStatus()); verifyNoInteractions(limiter,chain);
     }
+    @Test void resourceMonitorCanReachItsLastPageBeyondTheGeneralPageCap() throws Exception {
+        var limiter=mock(RedisRateLimiter.class); var chain=mock(FilterChain.class);
+        var req=new MockHttpServletRequest("GET", "/api/admin/monitoring/resources");
+        req.setParameter("page", "1425"); req.setParameter("size", "20");
+        var res=new MockHttpServletResponse(); filter(limiter).doFilter(req,res,chain);
+        assertEquals(200,res.getStatus()); verify(limiter).requireAll(anyList());
+        verify(chain).doFilter(any(), any());
+    }
+    @Test void resourceMonitorPageStillRejectsInvalidOrOverflowingIntegerValuesBeforeRedis() throws Exception {
+        for (String value : new String[]{"0", "-1", "1.5", "2147483648", "9999999999", "10000000000"}) {
+            var limiter=mock(RedisRateLimiter.class); var chain=mock(FilterChain.class);
+            var req=new MockHttpServletRequest("GET", "/api/admin/monitoring/resources");
+            req.setParameter("page", value);
+            var res=new MockHttpServletResponse(); filter(limiter).doFilter(req,res,chain);
+            assertEquals(400,res.getStatus(), value); verifyNoInteractions(limiter,chain);
+        }
+    }
+    @Test void resourceMonitorPageExceptionDoesNotExpandOtherRoutesOrLimits() throws Exception {
+        for (String route : new String[]{"/api/movies", "/api/admin/monitoring/logs", "/api/admin/monitoring/resources-extra"}) {
+            var limiter=mock(RedisRateLimiter.class); var chain=mock(FilterChain.class);
+            var req=new MockHttpServletRequest("GET", route); req.setParameter("page", "1001");
+            var res=new MockHttpServletResponse(); filter(limiter).doFilter(req,res,chain);
+            assertEquals(400,res.getStatus(), route); verifyNoInteractions(limiter,chain);
+        }
+        var limiter=mock(RedisRateLimiter.class); var chain=mock(FilterChain.class);
+        var req=new MockHttpServletRequest("GET", "/api/admin/monitoring/resources"); req.setParameter("size", "5001");
+        var res=new MockHttpServletResponse(); filter(limiter).doFilter(req,res,chain);
+        assertEquals(400,res.getStatus()); verifyNoInteractions(limiter,chain);
+    }
+    @Test void resourceMonitorPageExceptionKeepsDuplicateParametersAndOtherMethodsBounded() throws Exception {
+        var limiter=mock(RedisRateLimiter.class); var chain=mock(FilterChain.class);
+        var req=new MockHttpServletRequest("GET", "/api/admin/monitoring/resources");
+        req.setParameter("page", "1425", "1");
+        var res=new MockHttpServletResponse(); filter(limiter).doFilter(req,res,chain);
+        assertEquals(400,res.getStatus()); verifyNoInteractions(limiter,chain);
+        req=new MockHttpServletRequest("POST", "/api/admin/monitoring/resources"); req.setParameter("page", "1425");
+        res=new MockHttpServletResponse(); filter(limiter).doFilter(req,res,chain);
+        assertEquals(400,res.getStatus()); verifyNoInteractions(limiter,chain);
+    }
     @Test void rateRejectionHasRetryAfterAndNoDownstreamWork() throws Exception {
         var limiter=mock(RedisRateLimiter.class); var chain=mock(FilterChain.class);
         doThrow(new RedisRateLimiter.RateLimitExceededException(1001)).when(limiter).requireAll(anyList());

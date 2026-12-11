@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新时间：2026-12-10（Asia/Shanghai；source分钟调用观测已上线，publisher观测及Research/推荐/共享快照候选未通过性能准入；搜索资源计数式季合集、QQ指定账号替补与失败诊断已上线。各项运行事实保留各自观测日期，详见[发布台账](history/releases.md)）。
+更新时间：2026-12-11（Asia/Shanghai；source分钟调用观测已上线，publisher观测及Research/推荐/共享快照候选未通过性能准入；搜索资源计数式季合集、QQ指定账号替补与失败诊断已上线；单季目录 AI 与资源有效性全量分页监控已上线。各项运行事实保留各自观测日期，详见[发布台账](history/releases.md)）。
 
 [文档导航](README.md) · [部署与回退](deployment.md) · [发布台账](history/releases.md) · [问题台账](history/issues.md) · [模型配置](ai-model-providers.md)
 
@@ -31,7 +31,8 @@
 | AI与推荐 | 复杂查询计划、人物核对、BM25+BGE-M3/RRF、指令4B、Bing来源、多轮候选和推荐理由；模型支持本地或外部兼容API配置 | [架构](ai-architecture.md)、[模型配置](ai-model-providers.md)、[评测](ai-evaluation.md)；质量与点击收益尚无完整结论 |
 | AI Harness | 加密任务/回执、requestKey、45秒可续期lease、有限重试、取消和幂等恢复 | [应用级Harness](ai-architecture.md#harness-scope) · [恢复契约](ai-architecture.md#7-租约回执与恢复) |
 | 元数据 | TMDB/GYING榜单增量、TVmaze剧集变更、来源身份和语义指纹去重 | [采集手册](metadata-weekly-transfer.md) |
-| 网盘/P2P | 按盘独立工作流、自有分享、磁力文本/种子归档、百度逐文件校验 | [网盘手册](cloud-drive-workflows.md)、[P2P](p2p-cloud-archive.md) |
+| 网盘/P2P | 按盘独立工作流、自有分享、季合集整份转存、单季目录规则/AI、磁力文本/种子归档、百度逐文件校验 | [网盘手册](cloud-drive-workflows.md)、[P2P](p2p-cloud-archive.md) |
+| 运营监控 | 访问/业务日志、资源有效/失效/疑似/未知全量统计与分页，复用 GYING 所选修复发布 | [资源看板](cloud-drive-workflows.md#资源有效性看板) |
 | 重复治理 | 全库扫描、预览审核、分批合并、永久旧ID别名和关联历史 | [合并规则](duplicate-movie-merge.md) |
 | 主机维护 | 独立后台启动、迅雷会话续期、百度无控制台扫码、优雅重启/登录恢复 | [迅雷](xunlei-token-sync.md)、[重启](weekly-graceful-restart.md) |
 
@@ -62,6 +63,8 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 ## 当前部署与恢复基线
 
+12月11日单季目录与资源监控已上线，仅更新 backend/frontend，Baidu host PIN 已同步。单季按完整影片元数据及视频季集标记校验，目录 AI 可辅助辨认简称；同片季合集仍整份转存。后台新增全量资源状态统计、完整分页及 GYING 所选修复发布；最终验收见下表，兼容回退见本节。
+
 QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封禁，Cookie标识合法字符解析已修复。两夸克账号、百度INFO/TOKEN正常，目录模型真实单次诊断HTTP200且证据校验通过；527项Java（复用未变部分）、35项Python、本机/公网VPL8入口与启动日志通过。仅更新backend和Quark，群内新转存及异步回收/配额仍待自然验证。
 
 12月10日搜索资源计数式季合集识别已上线：在12月8日现役镜像上只替换季合集识别字节码；175项现役兼容回归、线上第1–5季识别、本机及公网页面/影片接口和启动日志通过，原分享范围与单季边界保持。
@@ -74,9 +77,9 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:eac549d0820ab19f228f0bde0be10e36af1f247264117cf68fa0719de23f24a6 | 2026-12-11 01:21:40；QQ账号替补、失败诊断与百度登录检查；季合集保持 |
+| backend | sha256:4c40941922912eda864f82cb743b00d0c7d3839d3083a4d856e3b08b9d46a94a | 2026-12-11 20:38:38；单季目录规则/AI、资源状态全量 SQL 与分页；QQ账号/失败诊断保持 |
 | quark-auto-save | sha256:3f7943df2091432359ded021c0c3d5af12a18226b421f5a34be36a9931a87207 | 2026-12-11 01:21:28；指定账号QQ执行、合法Cookie标识及写入前回执 |
-| frontend | sha256:411e895a9850adf78569edbab9b3ce348e87c9402fc0343303ffc7409fb8f43f | 2026-12-08 20:54:40；首页单请求与卡片投影、管理同步退避 |
+| frontend | sha256:ce5188528fcb4e565da8dc508562cdd69e2323bcaff698e45d38dc511b7c9157 | 2026-12-11 20:09:15；资源状态看板、完整分页与所选 GYING 修复发布；首页聚合保持 |
 | gying-source | sha256:e2e0ddbbcfc2c80147da959413b2ec4964c383f5fd3902dee306cebe2cd2aad2 | 2026-12-10 19:11:51；分钟聚合调用/忙时观测，保持常驻及原存储 |
 | 本机Agent | JAR 8a055bff84a1181e169aa2179d5b77be0fda0906d40583d4c5d7a4852684e022 | 2026-12-08 21:58:12；Keep-Alive/长轮询；正常排空后独立受管PID25608 |
 | social-publisher | sha256:355833bd5dc9546dc21ad2b4da8852988e756b512d7e7284dbc4c1af50a623ee | 2026-12-07 23:25:40；V8堆约束与HTTP连接复用 |
@@ -84,6 +87,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 回退对象 | 保留材料 |
 | --- | --- |
+| 本次季目录/资源监控 | 保留 backend `eac549d0…` / frontend `411e895a…`；`python E:/gying-tools/releases/season-monitor-20261211/delivery.py rollback` 仅恢复这两服务并同步 Baidu host PIN，沿用现役 Compose；SQL/任务、模型配置及 Quark 保持 |
 | 本次QQ网盘恢复 | 保留backend `1ebdf898…` / Quark `78a624a8…` 的账号绑定兼容组合；`python E:/gying-tools/releases/qq-uid-compat-20261211/delivery.py rollback`沿用原Compose并同步Baidu host PIN。更早 `22a7dbd3…` / `4d97439c…` 有新QQ账号/执行标记时禁止恢复，不覆盖任务或Cookie |
 | 12月10日 source调用观测 | 旧source镜像`3d799f289cab…`保留`:rollback-activity-20261210`；`python -X utf8 tools/maintenance/service_activity_release.py --output E:/gying-tools/releases/performance-m0-20261208/service-activity-release-20261210 --rollback`恢复原Compose链/观测false，SQL/对象/任务保持，先确认在途及账号ENV边界 |
 | 12月10日 搜索资源季合集 | 前backend镜像 `73eef19053bc…` 保留 `:rollback-search-collection-20261210`；`python E:/gying-tools/releases/search-collection-20261210/delivery.py rollback` 只恢复后端并同步Baidu host PIN，保留当前SQL/state/网盘文件 |
@@ -128,6 +132,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 日期 | 已验结果 | 仍有的边界 |
 | --- | --- | --- |
+| 12月11日 季目录/资源监控 | 后端 201 项定向兼容测试通过，候选 JAR 与上线包一致；前端 10 项离线、12 项监控模型、TS/目标 lint 与生产构建通过；11678 原分享内第1季6集识别、全量统计和默认20条末页1425、ADMIN/no-store、真实页面/API入口与启动日志通过；修复入口单条/所选任务模拟和手机页面通过 | 目录 AI 主接口单次实时探针返回 HTTP 503（上游服务不可用），未返回季识别输出；11678 已按规则识别。修复交互采用模拟任务验收 |
 | 12月8日 M0桥接/M1盘点 | Agent246项verify，管理员受管正常停止旧8884/独立启动新25608，保护配置/索引/其他服务hash通过；版本21已应用，空闲确认12.995–13.002秒，真实网站只读问答单次SUCCEEDED/attempt1/39.437秒/2证据。M1扫描10,632份引用材料、227镜像及19 JAR，保护与候选清单/静态HTML已生成 | 单次问答非模型质量/长稳证明；M1无删除授权或动作，9.34GB为引擎非共享层账面、非净回收承诺。完整Docker缓存统计缺快照，image-only只读统计可用 |
 | 12月8日 M0前后端 | 后端1,583项执行通过/138环境跳过，另14项真实MySQL全部通过；前端构建/TS、2项模型页与12项首页浏览器回归通过。首页/卡片字节减少78.36%/78.11%；三轮旧新ID/总数对照、无重叠分页、完整详情、no-store/匿名401/内部公网404、旧Agent版本21同步、桌面390px无溢出、公网首页/API200和启动日志通过；Baidu PIN同步 | 三次回环样本非P95/容量；后端新首页642/11.8/8.0ms，旧并行四请求815/38/21ms，不承诺尾延迟倍数。共享快照未启用，完整长稳/自然周期与模型质量另验。全仓lint有既存测试display-name错误，改动页面lint无错误 |
 | 12月8日网页模型测试 | 40项后端定向、compile/package、2项网页回归、ESLint/TS/构建及17项隔离nginx检查通过；桌面/手机真实按钮：主站Responses结构化200/4.86秒，星驰403/0.98秒，本地BGE-M3 200/1024维/7.96秒；公网首页/API200、管理Access302及启动日志通过，版本18及配置原字节保持 | 星驰仍拒绝请求，不能充当有效备用；本次真实影视查询成功约36.47秒，但主站延迟波动，简单测试不证明复杂查询稳定；状态页模型列表探测曾offline后online，无真实转存/发布 |

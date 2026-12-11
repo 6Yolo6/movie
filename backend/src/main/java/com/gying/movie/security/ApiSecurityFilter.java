@@ -124,9 +124,12 @@ public class ApiSecurityFilter extends OncePerRequestFilter {
         for (String name : new String[]{"page", "size", "pageSize", "limit"}) {
             String[] values = request.getParameterValues(name);
             if (values == null) continue;
-            if (values.length != 1 || !values[0].matches("[0-9]{1,6}")) badParameter();
-            int value = Integer.parseInt(values[0]);
-            int max = "page".equals(name) ? 1000
+            // This ADMIN list counts all resources and clamps the page before OFFSET.
+            boolean resourceMonitorPage = "page".equals(name) && "GET".equals(request.getMethod())
+                    && "/api/admin/monitoring/resources".equals(path(request));
+            if (values.length != 1 || !values[0].matches(resourceMonitorPage ? "[0-9]{1,10}" : "[0-9]{1,6}")) badParameter();
+            long value = Long.parseLong(values[0]);
+            int max = resourceMonitorPage ? Integer.MAX_VALUE : "page".equals(name) ? 1000
                     : ("admin".equals(category(request)) ? ADMIN_LIMIT_MAX : PUBLIC_LIMIT_MAX);
             if (value < 1 || value > max) badParameter();
         }

@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -167,6 +168,153 @@ public class MonitoringService {
                 """));
         out.put("hotSearches", hotSearches(LocalDate.now(), 10));
         return out;
+    }
+
+    /**
+     * Returns resource-health statistics and a page in three bounded SQL reads.
+     * Summary deliberately ignores linkStatus so its buckets remain comparable
+     * with the independently filtered page. UNKNOWN includes NULL/blank and any
+     * status that is not one of the three persisted health states.
+     */
+    public Map<String, Object> resourceHealthPage(String provider, String keyword,
+            String linkStatus, int page, int size) {
+        String normalizedProvider = provider == null || "all".equalsIgnoreCase(provider.trim())
+                ? "" : provider.trim();
+        String term = keyword == null ? "" : keyword.trim();
+        if (normalizedProvider.length() > 50) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Provider must be at most 50 characters");
+        }
+        if (term.length() > 100) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Search must be at most 100 characters");
+        }
+        String selectedStatus = normalizeResourceHealthStatus(linkStatus);
+
+        ResourceHealthFilter filter = resourceHealthFilter(normalizedProvider, term);
+        String summarySql = "SELECT COUNT(*) total, "
+                + "COALESCE(SUM(CASE WHEN " + resourceHealthBucket("NORMAL") + " THEN 1 ELSE 0 END),0) normal, "
+                + "COALESCE(SUM(CASE WHEN " + resourceHealthBucket("INVALID") + " THEN 1 ELSE 0 END),0) invalid, "
+                + "COALESCE(SUM(CASE WHEN " + resourceHealthBucket("SUSPECTED_INVALID") + " THEN 1 ELSE 0 END),0) suspectedInvalid, "
+                + "COALESCE(SUM(CASE WHEN " + resourceHealthBucket("UNKNOWN") + " THEN 1 ELSE 0 END),0) unknown "
+                + "FROM resource_link rl LEFT JOIN movie_metadata mm ON mm.id=rl.movie_id "
+                + filter.where();
+        Map<String, Object> summaryRow = jdbc.queryForMap(summarySql, filter.args().toArray());
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("total", number(summaryRow.get("total")));
+        summary.put("normal", number(summaryRow.get("normal")));
+        summary.put("invalid", number(summaryRow.get("invalid")));
+        summary.put("suspectedInvalid", number(summaryRow.get("suspectedInvalid")));
+        summary.put("unknown", number(summaryRow.get("unknown")));
+
+        ResourceHealthFilter pageFilter = filter.withStatus(selectedStatus);
+        Long totalValue = jdbc.queryForObject("SELECT COUNT(*) FROM resource_link rl "
+                + "LEFT JOIN movie_metadata mm ON mm.id=rl.movie_id " + pageFilter.where(),
+                Long.class, pageFilter.args().toArray());
+        long total = totalValue == null ? 0L : totalValue;
+        int limit = Math.min(Math.max(size, 1), 100);
+        long pages = (total + limit - 1) / limit;
+        int current = (int) Math.min(Math.max(page, 1), Math.max(pages, 1));
+        List<Map<String, Object>> rows = List.of();
+        if (total > 0) {
+            List<Object> args = new ArrayList<>(pageFilter.args());
+            args.add(limit);
+            args.add(((long) current - 1) * limit);
+            List<Map<String, Object>> raw = jdbc.queryForList("SELECT rl.id,rl.movie_id,rl.name,rl.type,rl.provider,rl.url,"
+                    + "rl.link_status,rl.status,rl.audit_status,rl.source,rl.source_ref,rl.validated_at,"
+                    + "rl.last_check_error,rl.created_at,rl.updated_at,"
+                    + "COALESCE(mm.title_cn,mm.title_en,rl.name) movie_title,mm.category movie_category,"
+                    + "(SELECT CONCAT(CASE WHEN LOWER(si.source_type)='movie' THEN 'mv' ELSE LOWER(si.source_type) END,'/',si.external_id) "
+                    + "FROM movie_source_identity si WHERE si.source='GYING' AND si.movie_id=mm.id "
+                    + "AND si.match_status IN ('AUTO','CONFIRMED') AND LOWER(si.source_type) IN ('movie','mv','tv','ac') "
+                    + "ORDER BY (si.match_status='CONFIRMED') DESC,si.confidence DESC,si.id DESC LIMIT 1) gying_movie_key "
+                    + "FROM resource_link rl LEFT JOIN movie_metadata mm ON mm.id=rl.movie_id "
+                    + pageFilter.where() + " ORDER BY rl.created_at DESC,rl.id DESC LIMIT ? OFFSET ?", args.toArray());
+            rows = raw.stream().map(this::resourceHealthRow).toList();
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("summary", summary);
+        result.put("records", rows);
+        result.put("total", total);
+        result.put("page", current);
+        result.put("size", limit);
+        result.put("pages", pages);
+        result.put("linkStatus", selectedStatus == null ? "all" : selectedStatus);
+        return result;
+    }
+
+    private Map<String, Object> resourceHealthRow(Map<String, Object> row) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", row.get("id"));
+        out.put("movieId", row.get("movie_id"));
+        out.put("movieTitle", row.get("movie_title"));
+        out.put("movieCategory", row.get("movie_category"));
+        out.put("gyingMovieKey", row.get("gying_movie_key"));
+        out.put("name", row.get("name"));
+        out.put("type", row.get("type"));
+        out.put("provider", row.get("provider"));
+        out.put("url", row.get("url"));
+        out.put("linkStatus", row.get("link_status"));
+        out.put("status", row.get("status"));
+        out.put("auditStatus", row.get("audit_status"));
+        out.put("source", row.get("source"));
+        out.put("sourceRef", row.get("source_ref"));
+        out.put("validatedAt", row.get("validated_at"));
+        out.put("lastCheckError", row.get("last_check_error"));
+        out.put("createdAt", row.get("created_at"));
+        out.put("updatedAt", row.get("updated_at"));
+        return out;
+    }
+
+    private ResourceHealthFilter resourceHealthFilter(String provider, String term) {
+        List<Object> args = new ArrayList<>();
+        List<String> predicates = new ArrayList<>(List.of("rl.status='ACTIVE' AND rl.deleted_at IS NULL"));
+        if (!provider.isBlank()) {
+            predicates.add("rl.provider=?");
+            args.add(provider);
+        }
+        if (!term.isBlank()) {
+            String escaped = "%" + term.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+            predicates.add("(rl.movie_id LIKE ? ESCAPE '!' OR rl.name LIKE ? ESCAPE '!' "
+                    + "OR rl.url LIKE ? ESCAPE '!' OR rl.provider LIKE ? ESCAPE '!' "
+                    + "OR mm.title_cn LIKE ? ESCAPE '!' OR mm.title_en LIKE ? ESCAPE '!')");
+            for (int i = 0; i < 6; i++) args.add(escaped);
+        }
+        return new ResourceHealthFilter(" WHERE " + String.join(" AND ", predicates), args);
+    }
+
+    private String normalizeResourceHealthStatus(String value) {
+        if (value == null || value.isBlank() || "all".equalsIgnoreCase(value.trim())) return null;
+        String normalized = value.trim().toUpperCase(Locale.ROOT);
+        if (!Set.of("NORMAL", "INVALID", "SUSPECTED_INVALID", "UNKNOWN").contains(normalized)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid resource link status");
+        }
+        return normalized;
+    }
+
+    private String resourceHealthBucket(String bucket) {
+        String value = "UPPER(COALESCE(NULLIF(TRIM(rl.link_status),''),'UNKNOWN'))";
+        return switch (bucket) {
+            case "NORMAL", "INVALID", "SUSPECTED_INVALID" -> value + "='" + bucket + "'";
+            case "UNKNOWN" -> value + " NOT IN ('NORMAL','INVALID','SUSPECTED_INVALID')";
+            default -> throw new IllegalArgumentException("Unsupported resource bucket");
+        };
+    }
+
+    private static long number(Object value) {
+        return value instanceof Number n ? n.longValue() : 0L;
+    }
+
+    private record ResourceHealthFilter(String where, List<Object> args) {
+        ResourceHealthFilter withStatus(String value) {
+            if (value == null) return this;
+            String condition = switch (value) {
+                case "NORMAL", "INVALID", "SUSPECTED_INVALID", "UNKNOWN" -> "(" +
+                        (value.equals("UNKNOWN")
+                                ? "UPPER(COALESCE(NULLIF(TRIM(rl.link_status),''),'UNKNOWN')) NOT IN ('NORMAL','INVALID','SUSPECTED_INVALID')"
+                                : "UPPER(COALESCE(NULLIF(TRIM(rl.link_status),''),'UNKNOWN'))='" + value + "'") + ")";
+                default -> throw new IllegalArgumentException("Unsupported resource status");
+            };
+            return new ResourceHealthFilter(where + " AND " + condition, args);
+        }
     }
 
     public List<Map<String,Object>> hotSearches(LocalDate date, int limit) {

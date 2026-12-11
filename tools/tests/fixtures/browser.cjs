@@ -27,6 +27,10 @@ async function fixture(browser, options = {}) {
         if (options.onApi && await options.onApi(route, url, requests)) return;
         if (url.pathname === '/api/admin/monitoring/overview') return json(route, overview);
         if (url.pathname === '/api/admin/monitoring/logs') return json(route, logPage(url.searchParams));
+        if (url.pathname === '/api/admin/monitoring/resources') return json(route, {
+            summary: { total: 0, normal: 0, invalid: 0, suspectedInvalid: 0, unknown: 0 },
+            records: [], total: 0, page: 1, size: Number(url.searchParams.get('size')) || 20, pages: 0,
+        });
         if (url.pathname === '/api/auth/me') return json(route, { id: 1, username: 'fixture', role: 'ADMIN' });
         if (url.pathname === '/api/resources/mine') return json(route, { records: [] });
         if (url.pathname === '/api/resources/form-config') return json(route, { quickParams: [] });

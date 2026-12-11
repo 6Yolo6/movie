@@ -40,6 +40,11 @@ public class QuarkAutoSaveClient {
     private static final long CONFIG_CHECK_RETRY_INTERVAL_MS = 200;
     private static final int MOVIE_DIRECTORY_MAX_DEPTH = 6;
     private static final int MOVIE_DIRECTORY_MAX_COUNT = 64;
+    private static final int SEASON_DIRECTORY_MAX_DEPTH = 3;
+    private static final int SEASON_DIRECTORY_MAX_COUNT = 64;
+    private static final Pattern SEASON_VIDEO_MARKER = Pattern.compile(
+            "(?i)(?:^|[^a-z0-9])(?:season\\s*0*|s\\s*0*)[0-9]{1,2}"
+                    + "(?:[. _-]*e(?:p)?[. _-]*0*[0-9]{1,3})(?![0-9])(?=$|[^a-z0-9])");
     private static final Pattern MOVIE_COLLECTION_PATTERN = Pattern.compile(
             "(?i)(?:合集|全集|全\\s*[0-9一二两三四五六七八九十]+\\s*部|[0-9一二三四五六七八九十]+\\s*[-~至到]\\s*[0-9一二三四五六七八九十]+\\s*部|collection)");
     private static final int MOVIE_DIRECTORY_MIN_SCORE = 200;
@@ -161,6 +166,282 @@ public class QuarkAutoSaveClient {
             }
         }
         throw new IllegalStateException("Quark source has no explicit season " + season + " directory");
+    }
+
+    public String resolveSeasonShareUrl(String shareUrl, int season, String sourceTitle, String seriesTitle,
+            String titleCn, String titleEn, String aliases, Integer year) {
+        if (season < 1 || season > 99) return shareUrl;
+        if (SeasonSearchUtils.isCollectionResource(sourceTitle)) return shareUrl;
+        if (shareUrl == null || shareUrl.isBlank()) {
+            throw new IllegalStateException("Quark source season share URL is missing");
+        }
+        if (SeasonSearchUtils.hasSeasonMarker(sourceTitle) && !SeasonSearchUtils.coversSeason(sourceTitle, season)) {
+            throw new IllegalStateException("Quark source has no explicit season " + season + " directory: advertised season conflicts");
+        }
+        Set<String> titles = movieDirectoryTitles(SeasonSearchUtils.baseTitle(titleCn), SeasonSearchUtils.baseTitle(titleEn), aliases);
+        addNormalizedTitle(titles, SeasonSearchUtils.baseTitle(seriesTitle));
+        if (titles.isEmpty()) throw new IllegalStateException("Quark season target metadata is missing");
+        Integer sourceYear = extractDirectoryYear(sourceTitle, titles);
+        if (season == 1 && year != null && sourceYear != null && !year.equals(sourceYear)) {
+            throw new IllegalStateException("Quark first-season source year does not match the target");
+        }
+        requireConfigured();
+        String baseShareUrl = stripDirectoryFragment(shareUrl);
+        SeasonDirectoryScan scan = new SeasonDirectoryScan();
+        scanSeasonDirectories(baseShareUrl, shareUrl, "", "/", null, false, 0, new HashSet<>(), scan);
+        if (!scan.complete) throw new IllegalStateException("Quark season directory scan was incomplete");
+
+        List<SeasonDirectorySnapshot> deterministic = scan.directories.stream()
+                .filter(snapshot -> !snapshot.collectionParent())
+                .filter(snapshot -> !SeasonSearchUtils.isCollectionResource(snapshot.name()))
+                .filter(snapshot -> !seasonPathHasConflict(scan, snapshot, season, titles, year))
+                .filter(snapshot -> hasSafeSeasonVideoScope(snapshot.list(), season))
+                .filter(snapshot -> seasonPathMatchesTitle(scan, snapshot, titles) || snapshot.parentShareUrl() == null
+                        && hasTargetTitle(sourceTitle, titles))
+                .filter(snapshot -> videosAreTargetOrGeneric(snapshot.list(), titles))
+                .filter(snapshot -> hasExplicitSeasonVideos(snapshot.list(), season)
+                        || season == 1 || seasonPathHasMarker(scan, snapshot, season, titles)
+                        || snapshot.parentShareUrl() == null && SeasonSearchUtils.explicitlyMatchesSeason(sourceTitle, season))
+                .filter(snapshot -> !hasNestedDirectories(snapshot.list()))
+                .toList();
+        if (deterministic.size() == 1) {
+            SeasonDirectorySnapshot selected = deterministic.get(0);
+            verifySeasonPathUnchanged(scan, selected);
+            return selected.shareUrl();
+        }
+        if (deterministic.size() > 1) {
+            throw new IllegalStateException("Quark source has multiple verified directories for season " + season);
+        }
+
+        if (directoryAi != null) {
+            List<SeasonDirectorySnapshot> eligible = scan.directories.stream()
+                    .filter(snapshot -> !snapshot.collectionParent())
+                    .filter(snapshot -> !SeasonSearchUtils.isCollectionResource(snapshot.name()))
+                    .filter(snapshot -> !seasonPathHasConflict(scan, snapshot, season, titles, year))
+                    .filter(snapshot -> hasExplicitSeasonVideos(snapshot.list(), season))
+                    .filter(snapshot -> !hasAnySeasonVideoTitleMatch(snapshot.list(), titles))
+                    .filter(snapshot -> hasConsistentSeasonVideoTitle(snapshot.list()))
+                    .filter(snapshot -> hasPlausibleSeasonIdentity(snapshot, titles, titleEn, sourceTitle))
+                    .filter(snapshot -> !hasNestedDirectories(snapshot.list()))
+                    .toList();
+            if (!eligible.isEmpty() && eligible.size() <= 8) {
+                List<QuarkMovieDirectoryAiClient.SeasonCandidate> candidates = new ArrayList<>();
+                for (int index = 0; index < eligible.size(); index++) {
+                    SeasonDirectorySnapshot snapshot = eligible.get(index);
+                    List<String> videos = directVideoNames(snapshot.list()).stream().limit(8).toList();
+                    candidates.add(new QuarkMovieDirectoryAiClient.SeasonCandidate(
+                            "s" + index, snapshot.path(), List.copyOf(videos)));
+                }
+                String selectedId = directoryAi.selectSeason(titleCn, titleEn, aliases, year, season, List.copyOf(candidates));
+                if (selectedId != null) {
+                    for (int index = 0; index < candidates.size(); index++) {
+                        if (!selectedId.equals(candidates.get(index).id())) continue;
+                        SeasonDirectorySnapshot selected = eligible.get(index);
+                        if (!hasExplicitSeasonVideos(selected.list(), season) || hasNestedDirectories(selected.list())) break;
+                        verifySeasonPathUnchanged(scan, selected);
+                        return selected.shareUrl();
+                    }
+                }
+            }
+        }
+        throw new IllegalStateException("Quark source has no explicit season " + season + " directory or verified episode scope");
+    }
+
+    private void scanSeasonDirectories(String baseShareUrl, String currentShareUrl, String name, String path,
+            String parentShareUrl, boolean collectionParent, int depth, Set<String> visited,
+            SeasonDirectoryScan scan) {
+        if (!visited.add(currentShareUrl)) { scan.complete = false; return; }
+        if (visited.size() > SEASON_DIRECTORY_MAX_COUNT) { scan.complete = false; return; }
+        JsonNode list = getShareDetailData(currentShareUrl).path("list");
+        if (!list.isArray()) { scan.complete = false; return; }
+        scan.directories.add(new SeasonDirectorySnapshot(currentShareUrl, parentShareUrl, name,
+                path, list.deepCopy(), collectionParent));
+        boolean collection = collectionParent || SeasonSearchUtils.isCollectionResource(name);
+        if (depth >= SEASON_DIRECTORY_MAX_DEPTH) {
+            for (JsonNode item : list) if (item.path("dir").asBoolean(false)) scan.complete = false;
+            return;
+        }
+        for (JsonNode item : list) {
+            if (!item.path("dir").asBoolean(false)) continue;
+            String fid = item.path("fid").asText(null);
+            if (fid == null || !fid.matches("[A-Za-z0-9_-]{1,128}")) { scan.complete = false; continue; }
+            String childName = item.path("file_name").asText("");
+            scanSeasonDirectories(baseShareUrl, baseShareUrl + "#/list/share/" + fid, childName,
+                    "/".equals(path) ? path + childName : path + "/" + childName,
+                    currentShareUrl, collection, depth + 1, visited, scan);
+        }
+    }
+
+    private boolean hasExplicitSeasonVideos(JsonNode list, int season) {
+        if (list == null || !list.isArray()) return false;
+        List<String> videos = directVideoNames(list);
+        return !videos.isEmpty() && videos.stream().allMatch(name -> Integer.valueOf(season)
+                .equals(SeasonSearchUtils.explicitVideoSeason(name)));
+    }
+
+    private boolean hasSafeSeasonVideoScope(JsonNode list, int season) {
+        if (list == null || !list.isArray() || hasNestedDirectories(list)) return false;
+        List<String> videos = directVideoNames(list);
+        if (videos.isEmpty()) return false;
+        for (String video : videos) {
+            Integer videoSeason = SeasonSearchUtils.explicitVideoSeason(video);
+            if (videoSeason != null && videoSeason != season) return false;
+            if (videoSeason == null && SEASON_VIDEO_MARKER.matcher(video).find()) return false;
+            if (SeasonSearchUtils.hasSeasonMarker(video) && !SeasonSearchUtils.coversSeason(video, season)) return false;
+        }
+        return true;
+    }
+
+    private boolean seasonVideosMatchTitle(JsonNode list, Set<String> titles) {
+        List<String> videos = directVideoNames(list);
+        return !videos.isEmpty() && videos.stream().allMatch(video -> seasonVideoMatchesTitle(video, titles));
+    }
+
+    private boolean hasAnySeasonVideoTitleMatch(JsonNode list, Set<String> titles) {
+        return directVideoNames(list).stream().anyMatch(video -> seasonVideoMatchesTitle(video, titles));
+    }
+
+    private boolean seasonPathMatchesTitle(SeasonDirectoryScan scan, SeasonDirectorySnapshot leaf, Set<String> titles) {
+        SeasonDirectorySnapshot current = leaf;
+        while (current != null) {
+            if (hasTargetTitle(current.name(), titles) || seasonVideosMatchTitle(current.list(), titles)) return true;
+            String parent = current.parentShareUrl();
+            current = parent == null ? null : scan.directories.stream()
+                    .filter(directory -> parent.equals(directory.shareUrl())).findFirst().orElse(null);
+        }
+        return false;
+    }
+
+    private boolean videosAreTargetOrGeneric(JsonNode list, Set<String> titles) {
+        List<String> videos = directVideoNames(list);
+        return !videos.isEmpty() && videos.stream().allMatch(video -> seasonVideoMatchesTitle(video, titles)
+                || isGenericEpisodeName(video));
+    }
+
+    private boolean seasonVideoMatchesTitle(String video, Set<String> titles) {
+        Matcher marker = SEASON_VIDEO_MARKER.matcher(video);
+        if (marker.find()) {
+            String core = normalizeDirectoryTitle(video.substring(0, marker.start()))
+                    .replaceAll("(?:18|19|20)[0-9]{2}$", "");
+            return titles.contains(core);
+        }
+        return hasTargetTitle(video, titles);
+    }
+
+    private boolean hasConsistentSeasonVideoTitle(JsonNode list) {
+        Set<String> cores = new HashSet<>();
+        for (String video : directVideoNames(list)) {
+            Matcher marker = SEASON_VIDEO_MARKER.matcher(video);
+            if (!marker.find()) return false;
+            String core = normalizeDirectoryTitle(video.substring(0, marker.start()));
+            if (core.isBlank()) return false;
+            cores.add(core);
+        }
+        return cores.size() == 1;
+    }
+
+    private boolean hasPlausibleSeasonIdentity(SeasonDirectorySnapshot snapshot, Set<String> titles,
+            String titleEn, String sourceTitle) {
+        String firstVideo = directVideoNames(snapshot.list()).get(0);
+        Matcher marker = SEASON_VIDEO_MARKER.matcher(firstVideo);
+        if (!marker.find()) return false;
+        String core = normalizeDirectoryTitle(firstVideo.substring(0, marker.start()));
+        String english = normalizeDirectoryTitle(SeasonSearchUtils.baseTitle(titleEn));
+        if (core.codePoints().allMatch(character -> Character.UnicodeScript.of(character) == Character.UnicodeScript.HAN)
+                && !titles.stream().anyMatch(title -> core.length() >= 2 && title.contains(core))) return false;
+        // A fully spelled, different English show must not become an AI candidate merely because its season agrees.
+        if (!english.isBlank() && core.matches("[a-z]+") && !english.equals(core)) {
+            String words = titleEn == null ? "" : titleEn.trim().replaceAll("([a-z])([A-Z])", "$1 $2");
+            StringBuilder initials = new StringBuilder();
+            for (String word : words.split("[\\s\\p{Punct}]+")) if (!word.isBlank()) initials.append(Character.toLowerCase(word.charAt(0)));
+            if (!(core.length() >= 4 && english.startsWith(core)) && !core.equals(initials.toString())) return false;
+        }
+        return hasTargetTitle(snapshot.name(), titles) || hasTargetTitle(sourceTitle, titles)
+                || core.length() >= 4 && titles.stream().anyMatch(title -> title.startsWith(core));
+    }
+
+    private boolean seasonPathHasConflict(SeasonDirectoryScan scan, SeasonDirectorySnapshot leaf, int season,
+            Set<String> titles, Integer year) {
+        SeasonDirectorySnapshot current = leaf;
+        while (current != null) {
+            if (SeasonSearchUtils.hasSeasonMarker(current.name()) && !SeasonSearchUtils.coversSeason(current.name(), season)) return true;
+            Integer numericSeason = numericTitleSeason(current.name(), titles);
+            if (numericSeason != null && numericSeason != season) return true;
+            Integer directoryYear = extractDirectoryYear(current.name(), titles);
+            if (season == 1 && year != null && directoryYear != null && !year.equals(directoryYear)) return true;
+            String parent = current.parentShareUrl();
+            current = parent == null ? null : scan.directories.stream()
+                    .filter(directory -> parent.equals(directory.shareUrl())).findFirst().orElse(null);
+        }
+        return false;
+    }
+
+    private boolean seasonPathHasMarker(SeasonDirectoryScan scan, SeasonDirectorySnapshot leaf, int season,
+            Set<String> titles) {
+        SeasonDirectorySnapshot current = leaf;
+        while (current != null) {
+            if (SeasonSearchUtils.explicitlyMatchesSeason(current.name(), season)
+                    || Integer.valueOf(season).equals(numericTitleSeason(current.name(), titles))) return true;
+            String parent = current.parentShareUrl();
+            current = parent == null ? null : scan.directories.stream()
+                    .filter(directory -> parent.equals(directory.shareUrl())).findFirst().orElse(null);
+        }
+        return false;
+    }
+
+    private Integer numericTitleSeason(String name, Set<String> titles) {
+        String normalized = normalizeDirectoryTitle(name);
+        for (String title : titles) {
+            Matcher marker = Pattern.compile(Pattern.quote(title) + "0*([0-9]{1,2})$").matcher(normalized);
+            if (marker.find()) {
+                int number = Integer.parseInt(marker.group(1));
+                if (number >= 1 && number <= 99) return number;
+            }
+        }
+        return null;
+    }
+
+    private boolean hasTargetTitle(String value, Set<String> titles) {
+        String normalized = normalizeDirectoryTitle(value);
+        return !normalized.isBlank() && titles.stream().anyMatch(title -> title.length() >= 2 && normalized.contains(title));
+    }
+
+    private boolean isGenericEpisodeName(String video) {
+        String base = video.replaceFirst("(?i)\\.(?:mp4|mkv|avi|mov|wmv|flv|ts|m4v|webm|rmvb|iso)$", "")
+                .replaceAll("(?i)(?:season\\s*0*|s\\s*0*)[0-9]{1,2}(?:[. _-]*e(?:p)?[. _-]*0*[0-9]{1,3})", "")
+                .replaceAll("(?i)(?:2160p|1080p|720p|4k|8k|uhd|bluray|web-?dl|hdtv)", "")
+                .replaceAll("[\\s\\p{Punct}]+", "");
+        return base.isBlank() || base.matches("(?i)(?:episode|ep|e)?0*[0-9]{1,3}");
+    }
+
+    private List<String> directVideoNames(JsonNode list) {
+        List<String> videos = new ArrayList<>();
+        if (list != null && list.isArray()) for (JsonNode item : list) {
+            if (!item.path("dir").asBoolean(false) && isVideoFile(item.path("file_name").asText(""))) {
+                videos.add(item.path("file_name").asText());
+            }
+        }
+        return videos;
+    }
+
+    private boolean hasNestedDirectories(JsonNode list) {
+        if (list == null || !list.isArray()) return true;
+        for (JsonNode item : list) if (item.path("dir").asBoolean(false)) return true;
+        return false;
+    }
+
+    private void verifySeasonPathUnchanged(SeasonDirectoryScan scan, SeasonDirectorySnapshot selected) {
+        SeasonDirectorySnapshot current = selected;
+        while (current != null) {
+            JsonNode fresh = getShareDetailData(current.shareUrl()).path("list");
+            if (!directoryInventory(current.list()).equals(directoryInventory(fresh))) {
+                throw new IllegalStateException("Quark season directory changed during selection");
+            }
+            String parent = current.parentShareUrl();
+            current = parent == null ? null : scan.directories.stream()
+                    .filter(directory -> parent.equals(directory.shareUrl())).findFirst().orElse(null);
+            if (parent != null && current == null) throw new IllegalStateException("Quark season directory path changed");
+        }
     }
 
     private String resolveUnmarkedFirstSeasonRoot(String baseShareUrl, String shareUrl, String sourceTitle) {
@@ -411,6 +692,14 @@ public class QuarkAutoSaveClient {
         private final List<MovieDirectorySnapshot> directories = new ArrayList<>();
         private boolean complete = true;
     }
+
+    private static final class SeasonDirectoryScan {
+        private final List<SeasonDirectorySnapshot> directories = new ArrayList<>();
+        private boolean complete = true;
+    }
+
+    private record SeasonDirectorySnapshot(String shareUrl, String parentShareUrl, String name,
+            String path, JsonNode list, boolean collectionParent) { }
 
     private record MovieDirectorySnapshot(String shareUrl, String parentShareUrl, String name,
             String path, JsonNode list, boolean collectionParent) { }

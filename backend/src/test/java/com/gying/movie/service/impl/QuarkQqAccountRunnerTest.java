@@ -147,7 +147,7 @@ class QuarkQqAccountRunnerTest {
     void aSourceDirectoryRestrictionCannotBeMistakenForAnAccountFailure() {
         var f = new Fixture();
         f.discovery.setTitle("单身即地狱 第四季 4K");
-        when(f.client.resolveSeasonShareUrl(anyString(), anyInt(), any(), any()))
+        when(f.client.resolveSeasonShareUrl(anyString(), anyInt(), any(), any(), any(), any(), any(), any()))
                 .thenThrow(new IllegalStateException("read Quark share directory failed: 分享者用户封禁链接查看受限; upstream code 500"));
 
         var result = f.run();

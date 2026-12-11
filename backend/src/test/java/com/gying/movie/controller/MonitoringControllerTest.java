@@ -36,6 +36,27 @@ class MonitoringControllerTest {
         verify(service).logPage("socialPosts", "fixture", "attention", 3, 50);
         verifyNoMoreInteractions(service);
     }
+
+    @Test void resourceHealthEndpointPassesDashboardFiltersAndDisablesCaching() throws Exception {
+        when(service.resourceHealthPage("QUARK", "单身", "INVALID", 2, 25))
+                .thenReturn(Map.of("summary", Map.of("total", 4), "records", List.of(),
+                        "total", 1, "page", 2, "size", 25, "pages", 1));
+        mvc.perform(get("/api/admin/monitoring/resources")
+                .header("Authorization", "Bearer fixture-admin")
+                .param("provider", "QUARK").param("keyword", "单身")
+                .param("linkStatus", "INVALID").param("page", "2").param("size", "25"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.total").value(1));
+        verify(service).resourceHealthPage("QUARK", "单身", "INVALID", 2, 25);
+        verifyNoMoreInteractions(service);
+    }
+
+    @Test void resourceHealthEndpointRequiresAdministrator() throws Exception {
+        mvc.perform(get("/api/admin/monitoring/resources"))
+                .andExpect(status().isUnauthorized());
+        verifyNoInteractions(service);
+    }
     @Test void legacyConsumersKeepTheirMultiStreamResponse() throws Exception {
         when(service.logs(null, 1, 20)).thenReturn(Map.of("access", List.of()));
         mvc.perform(get("/api/admin/monitoring/logs").header("Authorization", "Bearer fixture-admin"))

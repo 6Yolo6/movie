@@ -318,7 +318,8 @@ class QuarkTransferRunnerServiceImplTest {
         String title = "单身即地狱 第四季 4K";
         var fixture = temporaryFourthSeasonTransfer(title);
         String seasonUrl = fixture.task().getOriginalUrl() + "#/list/share/season-four";
-        when(fixture.client().resolveSeasonShareUrl(fixture.task().getOriginalUrl(), 4, title, "单身即地狱"))
+        when(fixture.client().resolveSeasonShareUrl(fixture.task().getOriginalUrl(), 4, title, "单身即地狱",
+                "单身即地狱第四季", null, null, null))
                 .thenReturn(seasonUrl);
 
         var result = fixture.service().submitOne(fixture.task().getId());
@@ -326,7 +327,7 @@ class QuarkTransferRunnerServiceImplTest {
         assertEquals(1, result.getSubmitted(), result.getErrors().toString());
         assertEquals(0, result.getFailed());
         verify(fixture.client(), times(1)).resolveSeasonShareUrl(
-                fixture.task().getOriginalUrl(), 4, title, "单身即地狱");
+                fixture.task().getOriginalUrl(), 4, title, "单身即地狱", "单身即地狱第四季", null, null, null);
         ArgumentCaptor<Map> request = ArgumentCaptor.forClass(Map.class);
         verify(fixture.client(), times(1)).runTaskNow(request.capture(), eq("a".repeat(64)));
         assertEquals(seasonUrl, request.getValue().get("shareurl"));

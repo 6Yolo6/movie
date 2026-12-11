@@ -76,6 +76,19 @@ class SeasonSearchUtilsTest {
         assertFalse(SeasonSearchUtils.matchesSeasonDirectory("问心12集", "问心", 2));
         assertFalse(SeasonSearchUtils.matchesSeasonDirectory("2", "问心", 2));
     }
+
+    @Test
+    void distinguishesTheSeasonMarkerFromResolutionAndReadsExplicitEpisodeSeasons() {
+        assertFalse(SeasonSearchUtils.hasSeasonMarker("Y 月光骑S 4K"));
+        assertFalse(SeasonSearchUtils.explicitlyMatchesSeason("Y 月光骑S 4K", 4));
+        assertTrue(SeasonSearchUtils.explicitlyMatchesSeason("Moon.Knight.S01E02.2160p.mkv", 1));
+        assertTrue(SeasonSearchUtils.explicitlyMatchesSeason("Show S04 4K", 4));
+        assertTrue(SeasonSearchUtils.explicitlyMatchesSeason("Season 4 2160p", 4));
+        assertEquals(1, SeasonSearchUtils.explicitVideoSeason("Moon.Knight.S01E02.2160p.mkv"));
+        assertEquals(4, SeasonSearchUtils.explicitVideoSeason("Show.S04.E03.mkv"));
+        assertEquals(null, SeasonSearchUtils.explicitVideoSeason("Show.S01E02.S02E03.mkv"));
+        assertEquals(null, SeasonSearchUtils.explicitVideoSeason("Show.2160p.mkv"));
+    }
     @Test
     void parsesExplicitCollectionRangesWithoutConfusingEpisodesOrResolution() {
         assertEquals(java.util.Set.of(1, 2, 3, 4, 5, 6), SeasonSearchUtils.collectionSeasons("破产姐妹 全六季 1080P"));
