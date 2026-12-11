@@ -24,6 +24,134 @@ SPEC.loader.exec_module(WORKER)
 
 
 class MinioSeedProfileTest(unittest.TestCase):
+    def audit_originals(self):
+        prefixes = ('mv', 'tv', 'ac', 'tmdb', 'manual')
+        formats = (('webp', 'image/webp'), ('jpg', 'image/jpeg'), ('png', 'image/png'), ('avif', 'image/avif'))
+        return [{'key': prefixes[index % len(prefixes)] + '/image-' + str(index) + '.' + formats[index % len(formats)][0],
+                 'bytes': 1000 * (index + 1), 'sha256': 'a' * 64,
+                 'representation': {'contentType': formats[index % len(formats)][1], 'etag': 'b' * 32, 'modifiedMillis': 1234}}
+                for index in range(160)]
+
+    def test_original_image_manifest_is_bound_to_the_complete_immutable_copy_receipt(self):
+        originals = self.audit_originals()
+        receipt = {'complete': True, 'sourceReadOnly': True, 'productionChanged': False,
+                   'sourceListingUnchanged': True, 'sourceRuntimeUnchanged': True,
+                   'copiedObjects': len(originals), 'sourceObjects': len(originals),
+                   'copiedBytes': sum(row['bytes'] for row in originals), 'sourceBytes': sum(row['bytes'] for row in originals)}
+        self.assertEqual(PROFILE.EXISTING.full_copy_samples(originals), PROFILE.verified_original_samples(receipt, originals))
+        for name, value in (('copiedObjects', 128), ('sourceObjects', 128), ('copiedBytes', 1), ('sourceBytes', 1),
+                            ('copiedObjects', True), ('sourceBytes', None), ('complete', False), ('sourceReadOnly', False),
+                            ('sourceListingUnchanged', False), ('sourceRuntimeUnchanged', False), ('productionChanged', True)):
+            with self.subTest(name=name, value=value), self.assertRaises(ValueError):
+                PROFILE.verified_original_samples({**receipt, name: value}, originals)
+
+    def test_full_copy_manifest_cannot_be_silently_truncated_or_have_its_bytes_changed(self):
+        originals = self.audit_originals()
+        receipt = {'complete': True, 'sourceReadOnly': True, 'productionChanged': False,
+                   'sourceListingUnchanged': True, 'sourceRuntimeUnchanged': True,
+                   'copiedObjects': len(originals), 'sourceObjects': len(originals),
+                   'copiedBytes': sum(row['bytes'] for row in originals), 'sourceBytes': sum(row['bytes'] for row in originals)}
+        with self.assertRaises(ValueError):
+            PROFILE.verified_original_samples(receipt, originals[:128])
+        changed = copy.deepcopy(originals)
+        changed[0]['bytes'] += 1
+        with self.assertRaises(ValueError):
+            PROFILE.verified_original_samples(receipt, changed)
+
+    def test_bounded_file_cost_selection_is_deterministic_complete_in_shape_and_does_not_mutate_input(self):
+        originals = self.audit_originals()
+        frozen = copy.deepcopy(originals)
+        selected = PROFILE.bounded_audit_samples(originals, 128)
+        self.assertEqual(128, len(selected))
+        self.assertEqual(selected, PROFILE.bounded_audit_samples(originals, 128))
+        self.assertEqual(frozen, originals)
+        self.assertEqual(sorted(row['key'] for row in selected), [row['key'] for row in selected])
+        self.assertEqual({row['key'].split('/')[0] for row in originals}, {row['key'].split('/')[0] for row in selected})
+        self.assertEqual({row['representation']['contentType'] for row in originals},
+                         {row['representation']['contentType'] for row in selected})
+        self.assertEqual(min(row['bytes'] for row in originals), min(row['bytes'] for row in selected))
+        self.assertEqual(max(row['bytes'] for row in originals), max(row['bytes'] for row in selected))
+        self.assertLessEqual(sum(row['bytes'] for row in selected), WORKER.AUDIT_INPUT_BUDGET)
+
+    def test_bounded_file_cost_selection_rejects_count_namespace_representation_and_input_size_drift(self):
+        for count in (0, 31, 129, True, '32'):
+            with self.subTest(count=count), self.assertRaises(ValueError):
+                PROFILE.bounded_audit_samples(self.audit_originals(), count)
+        for change in ('missing', 'duplicate', 'escape', 'mime', 'bytes'):
+            originals = self.audit_originals()
+            if change == 'missing':
+                originals = originals[:31]
+            elif change == 'duplicate':
+                originals[1]['key'] = originals[0]['key']
+            elif change == 'escape':
+                originals[0]['key'] = 'mv/../outside.webp'
+            elif change == 'mime':
+                originals[0]['representation']['contentType'] = 'text/plain'
+            else:
+                for row in originals:
+                    row['bytes'] = 1024 ** 2
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                PROFILE.bounded_audit_samples(originals, 32)
+
+    def test_bounded_file_cost_scope_keeps_full_limits_unchanged_and_cannot_raise_the_budget(self):
+        self.assertEqual((2 * 1024 ** 3, 1800), WORKER.fixture_limits({}))
+        self.assertEqual((2 * 1024 ** 3, 1800), WORKER.fixture_limits({'inputScope': 'full-originals'}))
+        self.assertEqual((128 * 1024 ** 2, 180), WORKER.fixture_limits({'inputScope': 'bounded-seed-files'}))
+        self.assertEqual((128 * 1024 ** 2, 180), WORKER.fixture_limits(
+            {'inputScope': 'bounded-seed-files', 'dataBudgetBytes': 64 * 1024 ** 3, 'phaseBudgetSeconds': 9999}))
+        with self.assertRaises(ValueError):
+            WORKER.fixture_limits({'inputScope': 'unbounded'})
+
+    def test_bounded_completion_never_claims_full_input_proof(self):
+        self.assertTrue(PROFILE.full_input_proven('full-originals', True, 160, 160))
+        for scope, completed, original_count, selected_count in (
+                ('bounded-seed-files', True, 128, 128), ('bounded-seed-files', True, 18359, 128),
+                ('full-originals', False, 160, 160), ('full-originals', True, 160, 128),
+                ('full-originals', 1, 160, 160), ('unknown', True, 160, 160)):
+            with self.subTest(scope=scope, completed=completed, selected_count=selected_count):
+                self.assertFalse(PROFILE.full_input_proven(scope, completed, original_count, selected_count))
+
+    def test_seed_file_cost_groups_separate_checkpoints_internal_state_and_object_size_bands(self):
+        cases = (('data', '.minio.sys/buckets/.bloomcycle.bin/xl.meta', 3, 'checkpoint:le4k'),
+                 ('config', 'config.json', 4096, 'internal:le4k'),
+                 ('data', '.minio.sys/config/file', 65536, 'internal:le64k'),
+                 ('data', 'gying/mv/image/xl.meta', 65537, 'object:le128k'),
+                 ('data', 'gying/mv/image/part.1', 131073, 'object:gt128k'))
+        for role, relative, size, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertEqual(expected, WORKER.seed_file_group({'role': role, 'path': relative, 'bytes': size}))
+        for size in (-1, True, 1.5):
+            with self.subTest(size=size), self.assertRaises(ValueError):
+                WORKER.seed_file_group({'role': 'data', 'path': 'file', 'bytes': size})
+
+    def test_production_identity_receipt_does_not_export_environment_or_inspect_payloads(self):
+        facts = {'Id': 'a' * 64, 'Image': 'sha256:' + 'b' * 64,
+                 'State': {'StartedAt': 'fixture-start', 'Running': True}, 'Config': {'Env': ['FIXTURE_SECRET=fixture-not-real']}}
+        with mock.patch.object(PROFILE.EXISTING, 'inspect', return_value=facts):
+            receipt = PROFILE.production_identities()
+        self.assertEqual(4, len(receipt))
+        self.assertTrue(all(set(row) == {'Id', 'Image', 'StartedAt', 'Running'} for row in receipt.values()))
+
+    @unittest.skipIf(os.name == 'nt', 'Stopped seed snapshot uses the bounded Linux filesystem fixture')
+    def test_file_cost_snapshot_preserves_all_input_without_claiming_scanner_replay(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory).resolve()
+            roots, _ = self.audit_fixture(parent)
+            work = parent / 'work'
+            work.mkdir()
+            def fixture_path(value):
+                return work / value.removeprefix('/work/') if isinstance(value, str) and value.startswith('/work/') else Path(value)
+            with mock.patch.object(WORKER, 'NATIVE', roots), mock.patch.object(WORKER, 'Path', new=fixture_path):
+                with self.assertRaises(ValueError):
+                    WORKER.snapshot({'runId': 'a' * 12})
+                self.assertFalse((work / 'seed-manifest.json').exists())
+                result = WORKER.snapshot({'runId': 'a' * 12, 'inputScope': 'bounded-seed-files'})
+            self.assertFalse(result['completeCheckpointShapePresent'])
+            self.assertEqual(0, result['checkpointFiles'])
+            manifest = json.loads((work / 'seed-manifest.json').read_text())
+            self.assertEqual(2, len(manifest['files']))
+            self.assertEqual(manifest['inputSha256'], WORKER.input_digest(WORKER.inventory(roots, 'a' * 12)))
+
     def test_common_filesystem_time_matches_observed_9p_second_resolution(self):
         self.assertEqual(1000000000, WORKER.TIMESTAMP_QUANTUM_NS)
 
@@ -165,6 +293,10 @@ class MinioSeedProfileTest(unittest.TestCase):
             self.assertEqual(manifest['allocatedBytes'], result['allocatedBytes'])
             self.assertEqual(manifest['payloadBytes'], result['payloadBytes'])
             self.assertEqual(result['files'], progress['auditedFiles'])
+            self.assertEqual(result['files'], sum(group['files'] for group in result['fileAuditCosts'].values()))
+            self.assertEqual(result['payloadBytes'], sum(group['bytes'] for group in result['fileAuditCosts'].values()))
+            self.assertEqual(result['files'], sum(group['operations']['openHashAndStat']['calls']
+                                                  for group in result['fileAuditCosts'].values()))
 
     @unittest.skipIf(os.name == 'nt', 'Combined directory restoration requires the bounded Linux fixture')
     def test_combined_audit_restores_all_directory_times_without_another_walk_or_original_mutation(self):
@@ -188,6 +320,10 @@ class MinioSeedProfileTest(unittest.TestCase):
             self.assertEqual(len(manifest['directories']), result['directories'])
             self.assertEqual(len(manifest['files']), result['files'])
             self.assertEqual(result['directories'], progress['auditedDirectories'])
+            self.assertEqual(result['fileAuditCosts'], progress['fileAuditCosts'])
+            for operation in ('open', 'hashAndStat'):
+                self.assertEqual(result['files'], sum(group['operations'][operation]['calls']
+                                                      for group in result['fileAuditCosts'].values()))
             self.assertEqual(manifest['inputSha256'], WORKER.input_digest(WORKER.inventory(roots, 'a' * 12)))
             self.assertEqual(frozen, manifest)
             after = original.stat()
@@ -366,6 +502,7 @@ class MinioSeedProfileTest(unittest.TestCase):
                     tracemalloc.stop()
             self.assertEqual(file_count, result['files'])
             self.assertEqual(directory_count, result['directories'])
+            self.assertEqual(file_count, sum(group['files'] for group in result['fileAuditCosts'].values()))
             self.assertLess(peak, 32 * 1024 ** 2)
 
     def test_relative_seed_paths_cannot_escape_the_owned_root(self):

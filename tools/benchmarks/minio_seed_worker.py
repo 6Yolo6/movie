@@ -14,12 +14,32 @@ import time
 
 BUDGET = 2 * 1024 ** 3
 CHECKPOINT_BUDGET = 64 * 1024 ** 2
+AUDIT_DATA_BUDGET = 128 * 1024 ** 2
+AUDIT_INPUT_BUDGET = 16 * 1024 ** 2
+AUDIT_PHASE_SECONDS = 180
 TIMESTAMP_QUANTUM_NS = 1000000000
 OPENAT2_SYSCALL = 437
 RESOLVE_NO_LINKS_BENEATH = 0x0e
 MARKER = '.fixture-owner'
 NATIVE = {'data': Path('/native-data'), 'config': Path('/native-config')}
 DESTINATION = {'data': Path('/destination-data'), 'config': Path('/destination-config')}
+
+
+def fixture_limits(settings):
+    scope = settings.get('inputScope', 'full-originals')
+    if scope not in ('full-originals', 'bounded-seed-files'):
+        raise ValueError('Unknown frozen fixture input scope')
+    return (AUDIT_DATA_BUDGET, AUDIT_PHASE_SECONDS) if scope == 'bounded-seed-files' else (BUDGET, 1800)
+
+
+def seed_file_group(row):
+    if type(row['bytes']) is not int or row['bytes'] < 0:
+        raise ValueError('Seed file cost requires a nonnegative byte count')
+    kind = ('checkpoint' if checkpoint_path(row['role'], row['path']) else
+            'internal' if row['role'] == 'config' or row['path'].startswith('.minio.sys/') else 'object')
+    size = next((label for bound, label in ((4096, 'le4k'), (65536, 'le64k'), (131072, 'le128k'))
+                 if row['bytes'] <= bound), 'gt128k')
+    return kind + ':' + size
 
 
 def fixture_resources():
@@ -318,6 +338,9 @@ def verify_complete_input(roots, run_id, manifest, progress=None, deadline=None,
     if input_digest(manifest) != manifest['inputSha256']:
         raise ValueError('Frozen complete input digest differs')
     counts = {'directories': 0, 'files': 0}
+    file_costs = {}
+    if progress is not None:
+        progress['fileAuditCosts'] = file_costs
     allocated, payload = 0, 0
     last_emit = time.monotonic()
     def check_deadline():
@@ -349,8 +372,28 @@ def verify_complete_input(roots, run_id, manifest, progress=None, deadline=None,
             raise ValueError('Complete input file bytes, digest or time differs')
         allocated += info.st_blocks * 512
         payload += info.st_size
+        record_file_cost(row)
         counts['files'] += 1
         record_progress()
+
+    def measure_file(row, name, operation, *arguments, **keywords):
+        group = file_costs.setdefault(seed_file_group(row), {'files': 0, 'bytes': 0, 'operations': {}})
+        wall, cpu = time.perf_counter_ns(), time.process_time_ns()
+        try:
+            return operation(*arguments, **keywords)
+        finally:
+            details = group['operations'].setdefault(name, {'calls': 0, 'wallNanoseconds': 0, 'cpuNanoseconds': 0,
+                                                          'maxWallNanoseconds': 0})
+            elapsed = time.perf_counter_ns() - wall
+            details['calls'] += 1
+            details['wallNanoseconds'] += elapsed
+            details['cpuNanoseconds'] += time.process_time_ns() - cpu
+            details['maxWallNanoseconds'] = max(details['maxWallNanoseconds'], elapsed)
+
+    def record_file_cost(row):
+        group = file_costs[seed_file_group(row)]
+        group['files'] += 1
+        group['bytes'] += row['bytes']
 
     for role, root in roots.items():
         if directory_api == 'anchored':
@@ -380,9 +423,10 @@ def verify_complete_input(roots, run_id, manifest, progress=None, deadline=None,
                                     file_row = expected['files'].pop((role, child), None)
                                     if file_row is None:
                                         raise ValueError('Complete input contains an unexpected file')
-                                    file_descriptor = os.open(entry.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
-                                                              dir_fd=descriptor)
-                                    digest, info = file_hash_descriptor(file_descriptor)
+                                    file_descriptor = measure_file(file_row, 'open', os.open, entry.name,
+                                                                   os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                                                                   dir_fd=descriptor)
+                                    digest, info = measure_file(file_row, 'hashAndStat', file_hash_descriptor, file_descriptor)
                                     audit_file(file_row, digest, info)
                         check_deadline()
                         if restore_directory_times:
@@ -412,14 +456,14 @@ def verify_complete_input(roots, run_id, manifest, progress=None, deadline=None,
                 row = expected['files'].pop((role, child), None)
                 if row is None:
                     raise ValueError('Complete input contains an unexpected file')
-                digest, info = file_hash(parent / name)
+                digest, info = measure_file(row, 'openHashAndStat', file_hash, parent / name)
                 audit_file(row, digest, info)
     check_deadline()
     if any(expected.values()):
         raise ValueError('Complete input is missing required files or directories')
     return {'inputSha256': manifest['inputSha256'], 'files': counts['files'], 'directories': counts['directories'],
             'allocatedBytes': allocated, 'payloadBytes': payload, 'fullContentAndNamespaceVerified': True,
-            'directoryApi': directory_api, 'directoryTimesRestored': restore_directory_times}
+            'directoryApi': directory_api, 'directoryTimesRestored': restore_directory_times, 'fileAuditCosts': file_costs}
 
 
 def copy_verified(source, destination, row, replace=False):
@@ -513,7 +557,9 @@ def verify_object(connection, row):
 
 def prepare(settings):
     rows = json.loads(Path('/work/samples.json').read_text())
-    if not 25 <= len(rows) <= 30000 or sum(row['bytes'] for row in rows) > BUDGET:
+    budget, _ = fixture_limits(settings)
+    bounded = settings.get('inputScope') == 'bounded-seed-files'
+    if not (32 <= len(rows) <= 128 if bounded else 25 <= len(rows) <= 30000) or sum(row['bytes'] for row in rows) > (AUDIT_INPUT_BUDGET if bounded else budget):
         raise ValueError('Full original-image input exceeds its fixed budget')
     connection = client()
     wait_ready()
@@ -534,14 +580,17 @@ def prepare(settings):
 def snapshot(settings):
     manifest = inventory(NATIVE, settings['runId'], normalize=True)
     checkpoint = [row for row in manifest['files'] if checkpoint_path(row['role'], row['path'])]
-    if (sum(row['bytes'] for row in checkpoint) > CHECKPOINT_BUDGET or not any('.usage-cache.bin' in row['path'] for row in checkpoint)
-            or not any('.bloomcycle.bin' in row['path'] for row in checkpoint)):
+    complete_checkpoint = (any('.usage-cache.bin' in row['path'] for row in checkpoint)
+                           and any('.bloomcycle.bin' in row['path'] for row in checkpoint))
+    if (sum(row['bytes'] for row in checkpoint) > CHECKPOINT_BUDGET
+            or settings.get('inputScope') != 'bounded-seed-files' and not complete_checkpoint):
         raise ValueError('A bounded real scanner checkpoint is required')
     manifest['inputSha256'] = input_digest(manifest)
     Path('/work/seed-manifest.json').write_text(json.dumps(manifest, separators=(',', ':')))
     summary = {'files': len(manifest['files']), 'directories': len(manifest['directories']), 'allocatedBytes': manifest['allocatedBytes'],
                'payloadBytes': manifest['payloadBytes'], 'checkpointFiles': len(checkpoint),
                'checkpointBytes': sum(row['bytes'] for row in checkpoint), 'inputSha256': manifest['inputSha256'],
+               'completeCheckpointShapePresent': complete_checkpoint,
                'filesystemTimestampQuantumNs': TIMESTAMP_QUANTUM_NS, 's3MetadataBytesUnchanged': True}
     Path('/work/seed-inventory-result.json').write_text(json.dumps(summary, indent=2) + '\n')
     for row in checkpoint:
@@ -552,6 +601,7 @@ def snapshot(settings):
 
 def transfer(settings):
     manifest = json.loads(Path('/work/seed-manifest.json').read_text())
+    budget, phase_seconds = fixture_limits(settings)
     directory_api = settings.get('directoryApi', 'path')
     if directory_api not in ('path', 'anchored'):
         raise ValueError('Unknown verified seed transfer directory API')
@@ -562,11 +612,11 @@ def transfer(settings):
     directory_bounds = {(row['role'], row['path']): row['allocatedBytes'] + 2 * unit for row in manifest['directories']}
     inflation = sum(max(0, bound - row['allocatedBytes']) for row, bound in zip(manifest['files'], file_bounds))
     bound = manifest['allocatedBytes'] + inflation + sum(directory_bounds.values()) + max(file_bounds) + CHECKPOINT_BUDGET + 8 * unit
-    if bound > BUDGET:
-        raise ValueError('One-dataset verified transfer cannot fit the original 2 GiB budget')
+    if bound > budget:
+        raise ValueError('One-dataset verified transfer cannot fit its frozen data budget')
     progress = {'completed': False, 'arms': {}, 'directoryApi': directory_api, 'inputSha256': manifest['inputSha256'],
                 'transferredFiles': 0, 'allocatedPeakUpperBound': bound, 'migrationAdmitted': False}
-    deadline = time.monotonic() + 1800
+    deadline = time.monotonic() + phase_seconds
     with ExitStack() as stack:
         anchored = {role: stack.enter_context(AnchoredRoot(root, settings['runId'])) for role, root in DESTINATION.items()} if directory_api == 'anchored' else {}
         phase = ProbePhase(progress, 'transfer', 'create', deadline, 'transfer')
@@ -624,12 +674,14 @@ def transfer(settings):
         progress['completed'] = True
         phase.flush()
     return {'inputEqual': True, 'inputSha256': manifest['inputSha256'], 'files': copied['files'],
+            'directories': copied['directories'], 'fileAuditCosts': copied['fileAuditCosts'],
             'destinationAllocatedBytes': copied['allocatedBytes'], 'allocatedPeakUpperBound': bound,
             'nativeFilesRemovedOnlyAfterVerification': True, 'directoryApi': directory_api, 'stages': progress['arms']['transfer']}
 
 
 def restore(settings):
     manifest = json.loads(Path('/work/seed-manifest.json').read_text())
+    _, phase_seconds = fixture_limits(settings)
     for root in DESTINATION.values():
         owned_root(root, settings['runId'])
     checkpoint = [row for row in manifest['files'] if checkpoint_path(row['role'], row['path'])]
@@ -661,9 +713,10 @@ def restore(settings):
                 raise ValueError('Replayed directory time differs')
     if not mismatch_detected:
         raise ValueError('Scanner checkpoint replay did not restore the complete input')
-    verify_complete_input(DESTINATION, settings['runId'], manifest, directory_api=directory_api,
-                          restore_directory_times=directory_api == 'anchored')
-    return {'checkpointMismatchDetected': True, 'completeInputRestored': True, 'inputSha256': manifest['inputSha256']}
+    audited = verify_complete_input(DESTINATION, settings['runId'], manifest, deadline=time.monotonic() + phase_seconds,
+                                    directory_api=directory_api, restore_directory_times=directory_api == 'anchored')
+    return {'checkpointMismatchDetected': True, 'completeInputRestored': True, 'inputSha256': manifest['inputSha256'],
+            'files': audited['files'], 'directories': audited['directories'], 'fileAuditCosts': audited['fileAuditCosts']}
 
 
 class ProbePhase:
@@ -792,6 +845,7 @@ def probe(settings):
 def main():
     fixture_resources()
     settings = control()
+    fixture_limits(settings)
     mode = sys.argv[1]
     if mode == 'init':
         for root in [*NATIVE.values(), *DESTINATION.values()]:
@@ -811,7 +865,9 @@ def main():
         result = probe(settings)
     elif mode == 'audit':
         rows = json.loads(Path('/work/samples.json').read_text())
-        if not 25 <= len(rows) <= 30000 or sum(row['bytes'] for row in rows) > BUDGET:
+        budget, _ = fixture_limits(settings)
+        bounded = settings.get('inputScope') == 'bounded-seed-files'
+        if not (32 <= len(rows) <= 128 if bounded else 25 <= len(rows) <= 30000) or sum(row['bytes'] for row in rows) > (AUDIT_INPUT_BUDGET if bounded else budget):
             raise ValueError('The reopened fixture must verify the complete bounded original-image set')
         connection = client()
         wait_ready()

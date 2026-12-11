@@ -1,6 +1,7 @@
 """Check one full shared MinIO seed and scanner checkpoint within the existing fixture budget."""
 
 import argparse
+import collections
 import datetime as dt
 import hashlib
 import json
@@ -87,12 +88,69 @@ def owned(identifier, run_id, image=None):
     return facts
 
 
+def verified_original_samples(receipt, manifest):
+    if (any(receipt.get(name) is not True for name in ('complete', 'sourceReadOnly', 'sourceListingUnchanged', 'sourceRuntimeUnchanged'))
+            or receipt.get('productionChanged') is not False):
+        raise ValueError('The complete unchanged read-only verification copy is required')
+    rows = EXISTING.full_copy_samples(manifest)
+    total = sum(row['bytes'] for row in rows)
+    for name, expected in (('copiedObjects', len(rows)), ('sourceObjects', len(rows)),
+                           ('copiedBytes', total), ('sourceBytes', total)):
+        if type(receipt.get(name)) is not int or receipt[name] != expected:
+            raise ValueError('Original-image manifest does not match its complete verification receipt')
+    return rows
+
+
+def bounded_audit_samples(rows, count):
+    if type(count) is not int or not 32 <= count <= 128 or len(rows) < count:
+        raise ValueError('Choose 32 to 128 original objects for the bounded file-cost probe')
+    rows = EXISTING.full_copy_samples(rows)
+    ordered = sorted(rows, key=lambda row: (row['bytes'], row['key']))
+    groups = {}
+    for row in ordered:
+        content_type = row['representation']['contentType']
+        if not isinstance(content_type, str) or not content_type.startswith('image/'):
+            raise ValueError('Bounded file-cost input must retain an original image content type')
+        groups.setdefault(('prefix', row['key'].split('/', 1)[0]), row)
+        groups.setdefault(('mime', content_type), row)
+    selected = {row['key']: row for row in [ordered[0], ordered[-1], *groups.values()]}
+    if len(selected) > count:
+        raise ValueError('Bounded file-cost input cannot retain every original prefix and MIME')
+    for index in range(count):
+        row = ordered[index * (len(ordered) - 1) // (count - 1)]
+        if len(selected) < count:
+            selected.setdefault(row['key'], row)
+    for row in ordered:
+        if len(selected) == count:
+            break
+        selected.setdefault(row['key'], row)
+    if sum(row['bytes'] for row in selected.values()) > 16 * 1024 ** 2:
+        raise ValueError('Bounded file-cost images must fit the unchanged 16 MiB input cap')
+    return sorted(selected.values(), key=lambda row: row['key'])
+
+
+def full_input_proven(scope, completed, original_count, selected_count):
+    return (scope == 'full-originals' and completed is True and type(original_count) is int
+            and type(selected_count) is int and original_count >= 25 and original_count == selected_count)
+
+
+def production_identities():
+    result = {}
+    for name in ('minio-server', 'gying-movie-backend-1', 'gying-movie-gying-source-1', 'gying-movie-social-publisher-1'):
+        facts = EXISTING.inspect(name)
+        result[name] = {field: facts[field] for field in ('Id', 'Image')}
+        result[name]['StartedAt'] = facts['State']['StartedAt']
+        result[name]['Running'] = facts['State']['Running']
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--copy', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--directory-api', choices=('path', 'anchored'), default='path')
     parser.add_argument('--vhdx', type=Path, action='append', default=[])
+    parser.add_argument('--audit-objects', type=int, default=0)
     parser.add_argument('--run', action='store_true')
     arguments = parser.parse_args()
     repo = Path(EXISTING.command(['git', 'rev-parse', '--show-toplevel'])).resolve()
@@ -105,30 +163,48 @@ def main():
     if volume['Labels'].get('com.gying.fixture') != 'poster-verification-copy' or volume['Labels'].get('com.gying.fixture.run') != receipt['runId']:
         raise ValueError('Original verification volume ownership differs')
     manifest_bytes = (copy / 'object-manifest.json').read_bytes()
-    rows = EXISTING.full_copy_samples(json.loads(manifest_bytes))
+    originals = verified_original_samples(receipt, json.loads(manifest_bytes))
+    bounded = arguments.audit_objects != 0
+    rows = bounded_audit_samples(originals, arguments.audit_objects) if bounded else originals
+    scope = 'bounded-seed-files' if bounded else 'full-originals'
+    if bounded and arguments.directory_api != 'anchored':
+        raise ValueError('The bounded file-cost probe requires the verified anchored directory API')
     before = EXISTING.inspect('minio-server')
+    production_before = production_identities()
+    if not all(facts['Running'] for facts in production_before.values()):
+        raise ValueError('Required production services must be running before the isolated fixture')
     image = before['Image']
     worker_image = EXISTING.inspect('gying-movie-gying-source-1')['Image']
     source = repo / 'tools/benchmarks/minio_seed_worker.py'
     contents = source.read_bytes()
+    worker_api = EXISTING.module(source, 'seed_fixture_scope')
+    data_budget, phase_seconds = worker_api.fixture_limits({'inputScope': scope})
+    if source.read_bytes() != contents:
+        raise ValueError('Fixture worker changed while freezing its scope and budget')
     vhdx_paths = [path.resolve(strict=True) for path in arguments.vhdx]
     if len(vhdx_paths) > 4 or len(set(vhdx_paths)) != len(vhdx_paths) or any(not path.is_file() or path.suffix.lower() != '.vhdx' for path in vhdx_paths):
         raise ValueError('Only distinct existing Docker VHDX files may be measured')
     if arguments.directory_api == 'anchored' and not vhdx_paths:
         raise ValueError('The new full anchored feasibility run requires explicit Docker VHDX accounting')
     protocol = {'sourceImage': image, 'workerImage': worker_image, 'sourceMinio': before['Id'],
+                'inputScope': scope, 'originalObjects': len(originals), 'fullTransferProven': False,
+                'scannerCheckpointRequired': not bounded,
+                'selectedPrefixes': dict(collections.Counter(row['key'].split('/', 1)[0] for row in rows)),
+                'selectedContentTypes': dict(collections.Counter(row['representation']['contentType'] for row in rows)),
                 'workerSha256': hashlib.sha256(contents).hexdigest(), 'directoryApi': arguments.directory_api,
                 'toolSha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                 'manifestSha256': hashlib.sha256(manifest_bytes).hexdigest(), 'objects': len(rows),
-                'originalBytes': sum(row['bytes'] for row in rows), 'dataBudgetBytes': 2 * 1024 ** 3,
+                'originalBytes': sum(row['bytes'] for row in rows), 'dataBudgetBytes': data_budget,
                 'checkpointBudgetBytes': 64 * 1024 ** 2, 'minioCpu': 1, 'minioMemoryBytes': 256 * 1024 ** 2,
-                'workerCpu': 1, 'workerMemoryBytes': 128 * 1024 ** 2, 'phaseBudgetSeconds': 1800,
+                'workerCpu': 1, 'workerMemoryBytes': 128 * 1024 ** 2, 'phaseBudgetSeconds': phase_seconds,
                 'workerSwapBytes': 0, 'minioSwapBytes': 0,
                 'hostPorts': [], 'productionMounts': [], 'migrationAdmitted': False,
                 'hostVhdxPaths': [str(path) for path in vhdx_paths],
-                'steps': ['one native verified import', 'stopped seed/checkpoint snapshot', 'verified filewise transfer',
-                          'reopen and complete original S3 content/MIME/ETag audit', 'stopped checkpoint replay and complete input equality'],
+                'steps': ['one native verified import', 'stopped seed snapshot', 'verified filewise transfer',
+                          'reopen and complete selected original S3 content/MIME/ETag audit']
+                         + ([] if bounded else ['stopped checkpoint replay and complete input equality']),
                 'limitations': ['Fixture feasibility only, no CPU ratio or production cutover',
+                                'A bounded file-cost probe never proves full input equality, full-size transfer, or migration benefit',
                                 'Filesystem times normalize to the observed 9P whole-second resolution before either arm; S3 metadata bytes do not change',
                                 'Only owned fixture source files are removed after verified copying; original verification volume stays read-only']}
     print(json.dumps(protocol, indent=2), flush=True)
@@ -140,25 +216,28 @@ def main():
     parent = output.parent
     while not parent.exists():
         parent = parent.parent
-    EXISTING.ensure_fixture_space(shutil.disk_usage(parent).free)
+    if shutil.disk_usage(parent).free < data_budget + 64 * 1024 ** 2:
+        raise RuntimeError('The existing fixture filesystem cannot fit its frozen data and diagnostic reserve')
     storage_before = host_storage(vhdx_paths, parent) if vhdx_paths else None
     if vhdx_paths and any(path.anchor.lower() == output.anchor.lower() for path in vhdx_paths):
         raise ValueError('This accounting protocol requires separate destination and Docker host volumes')
-    if vhdx_paths and any(shutil.disk_usage(path.parent).free < 2 * 1024 ** 3 for path in vhdx_paths):
+    if vhdx_paths and any(shutil.disk_usage(path.parent).free < data_budget for path in vhdx_paths):
         raise ValueError('Existing Docker storage cannot fit the unchanged fixture reserve')
     output.mkdir(parents=True)
     run_id = uuid.uuid4().hex[:12]
     (output / 'worker.py').write_bytes(contents)
     (output / 'tool.py').write_bytes(Path(__file__).read_bytes())
     (output / 'samples.json').write_text(json.dumps(rows))
-    (output / 'control.json').write_text(json.dumps({'runId': run_id, 'copyRunId': receipt['runId'], 'directoryApi': arguments.directory_api}))
+    (output / 'control.json').write_text(json.dumps({'runId': run_id, 'copyRunId': receipt['runId'],
+                                                  'directoryApi': arguments.directory_api, 'inputScope': scope}))
     (output / 'protocol.json').write_text(json.dumps(protocol, indent=2) + '\n')
     destinations = {name: output / name for name in ('data', 'config')}
     for name, directory in destinations.items():
         directory.mkdir()
         (output / (directory.name + '.owner')).write_text(run_id)
     result = {'runId': run_id, 'startedAt': dt.datetime.now(dt.timezone.utc).isoformat(), 'completed': False,
-              'productionChanged': None, 'migrationAdmitted': False, 'phases': {}}
+              'productionChanged': None, 'migrationAdmitted': False, 'fullTransferProven': False, 'checkpointReplayProven': False,
+              'inputScope': scope, 'productionBefore': production_before, 'phases': {}}
     if storage_before is not None:
         result['hostStorageBefore'] = storage_before
         result['hostStorageObservedPeakGrowthBytes'] = 0
@@ -174,8 +253,8 @@ def main():
             with (output / 'host-storage.jsonl').open('a') as stream:
                 stream.write(json.dumps({'at': dt.datetime.now(dt.timezone.utc).isoformat(), 'mode': mode,
                                          'observedGrowthBytes': growth, **observed}, separators=(',', ':')) + '\n')
-            if growth > 2 * 1024 ** 3:
-                raise RuntimeError('Observed host physical growth exceeded the unchanged 2 GiB fixture budget')
+            if growth > data_budget:
+                raise RuntimeError('Observed host physical growth exceeded the frozen fixture budget')
         for role in ('data', 'config'):
             name = 'minio-common-seed-' + role + '-' + run_id
             EXISTING.command(['docker', 'volume', 'create', '--label', 'com.gying.fixture=' + EXISTING.KIND,
@@ -213,8 +292,8 @@ def main():
             started = time.monotonic()
             while owned(identifier, run_id, worker_image)['State']['Running']:
                 sample_storage(mode)
-                if time.monotonic() - started > 1800:
-                    raise TimeoutError('Owned seed worker exceeded its frozen thirty-minute phase')
+                if time.monotonic() - started > phase_seconds:
+                    raise TimeoutError('Owned seed worker exceeded its frozen phase budget')
                 time.sleep(5)
                 print(json.dumps({'seedPhase': mode, 'elapsedSeconds': round(time.monotonic() - started, 1)}), flush=True)
             facts = owned(identifier, run_id, worker_image)
@@ -257,8 +336,13 @@ def main():
         EXISTING.command(['docker', 'stop', '--time', '30', reopened])
         if owned(reopened, run_id, image)['State']['Running']:
             raise RuntimeError('Reopened fixture is still writing its checkpoint')
-        worker('restore')
+        if not bounded:
+            worker('restore')
+            result['checkpointReplayProven'] = True
+        else:
+            result['checkpointReplayNotAttempted'] = 'Bounded file-cost input does not require a complete scanner checkpoint'
         result['completed'] = True
+        result['fullTransferProven'] = full_input_proven(scope, result['completed'], len(originals), len(rows))
     except BaseException as failure:
         result['failureType'] = type(failure).__name__
         raise
@@ -280,8 +364,8 @@ def main():
             if facts['Name'] != network or facts['Labels'].get('com.gying.fixture.run') != run_id or facts['Labels'].get(TASK_LABEL) != TASK:
                 raise ValueError('Refusing to remove an unowned seed network')
             EXISTING.command(['docker', 'network', 'rm', network])
-        current = EXISTING.inspect('minio-server')
-        result['productionChanged'] = any(current[name] != before[name] for name in ('Id', 'Image')) or current['State']['StartedAt'] != before['State']['StartedAt']
+        result['productionAfter'] = production_identities()
+        result['productionChanged'] = result['productionAfter'] != production_before
         result['fixturesRemoved'] = True
         result['finishedAt'] = dt.datetime.now(dt.timezone.utc).isoformat()
         if storage_before is not None:
