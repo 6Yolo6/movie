@@ -54,6 +54,8 @@ python -X utf8 -m unittest discover -s tools/maintenance/tests -v
 
 12月9日S1只读核对12月6日09:30–10:30系统/应用事件：09:45:58的Application Error 1000及09:46:05的WER 1001均为`mysqld.exe 8.0.28.0`、异常`80000003`、偏移`0000000001042f42`，支持断言后进程崩溃，未识别是谁取消I/O。窗口中两次7040启动类型变化属于另一个停用的`mysqlzt`服务，不可当作现役MySQL被停的证据；未命中磁盘/存储警告也不能排除驱动或防护软件原因。脱敏回执为`E:/gying-tools/releases/performance-m0-20261208/mysql-995-windows-events-20261209.json`；未改服务策略、引擎、数据或防护设置。
 
+12月11日S1补齐原日志/官方源码：进程8008的995后进入8.0.28同步重试，`SyncFileIO::execute(slot)`在3776行对正常`ERROR_IO_PENDING`断言，真实AIO堆栈与同PID的Windows断点异常一致。官方Bug30567295及33840645在8.0.29修复该处理路径；取消源仍未知，不能归因于杀毒/磁盘或直接安装旧修复版本。12项Linux无跳过回归、Windows事件/PID、二进制/日志prefix/源指纹和原30/60秒恢复策略独立核对通过；现役bootstrap6340/child26156保持，未重启、注入故障、升级或改防护。候选升级需独立Windows异常路径/业务/资源/恢复门禁，见[诊断与验证方法](mysql-io-995.md)。
+
 ## 2026-11-29 登录恢复故障
 
 周日重启后 Windows TCP 排除范围 `8845–8944` 占用宿主 `127.0.0.1:8880`，导致后端无法绑定、旧脚本中断。已将后端同镜像/原卷宿主映射改为 `127.0.0.1:18880`（容器内仍 `8880`），同步 `.env` `BACKEND_PORT`、维护配置 `backendHostPort`、本机 AI `gyingBaseUrl`、百度扫码助手与 OpenClaw（后续补丁须显式传 `-SearchUrl http://host.docker.internal:18880/api/qq-bot/search-reply`）。09:52 手动补跑恢复返回 0，10 容器/4 AI/入口与 Tunnel 均通过；证据 `state/20261129-093019/state.json`，回退副本 `recovery-20261129/`（`8880` 仍被排除时禁止改回）。
