@@ -1011,12 +1011,24 @@ public class QuarkAutoSaveClient {
         if (shareUrl == null || shareUrl.isBlank() || expectedTitles.isEmpty()) {
             throw new IllegalStateException("Quark source target movie metadata is missing");
         }
+        Integer sourceYear = extractDirectoryYear(sourceTitle, expectedTitles);
+        if (hasMovieTelevisionEvidence(sourceTitle, expectedTitles)) {
+            throw movieMediaTypeConflict(year, sourceYear == null ? Set.of() : Set.of(sourceYear), Set.of("source_title"));
+        }
+        boolean sourceCollection = sourceTitle != null && MOVIE_COLLECTION_PATTERN.matcher(sourceTitle).find();
+        if (!sourceCollection && year != null && sourceYear != null && !year.equals(sourceYear)) {
+            throw movieYearConflict(year, Set.of(sourceYear), Set.of("source_title"));
+        }
         requireConfigured();
         // A failed lookup must never silently widen a collection back to its root.
         MovieDirectoryScan scan = new MovieDirectoryScan();
         MovieShareSelection selected = findMovieDirectory(
                 stripDirectoryFragment(shareUrl), shareUrl, "", expectedTitles, year,
-                false, 0, new HashSet<>(), "", null, false, scan);
+                false, 0, new HashSet<>(), "", null, false, false, false, scan);
+        if (selected == null && scan.complete && eligibleMovieDirectories(scan, titleCn, titleEn, year, sourceTitle, expectedTitles).isEmpty()) {
+            if (scan.televisionObserved) throw movieMediaTypeConflict(year, scan.televisionYears, scan.televisionEvidence);
+            if (!scan.conflictingYears.isEmpty()) throw movieYearConflict(year, scan.conflictingYears, scan.yearEvidence);
+        }
         if (selected == null && scan.complete && directoryAi != null) {
             selected = selectMovieDirectoryWithAi(scan, titleCn, titleEn, aliases, year, sourceTitle, expectedTitles);
         }
@@ -1085,11 +1097,41 @@ public class QuarkAutoSaveClient {
         return null;
     }
 
+    private boolean hasMovieTelevisionEvidence(String value, Set<String> titles) {
+        if (value == null || value.isBlank()) return false;
+        String evidence = stripMediaTitles(mediaText(value), titles);
+        return SeasonSearchUtils.hasSeasonMarker(evidence)
+                || Pattern.compile("(?<![0-9〇零一二两三四五六七八九十])(?:第\\s*)?[0-9〇零一二两三四五六七八九十]{1,6}\\s*季")
+                        .matcher(evidence).find()
+                || Pattern.compile("(?i)^\\s*(?:(?:\\[|【|\\()\\s*(?:电视剧|剧集|tv(?:[ _-]*series)?|television)\\s*(?:\\]|】|\\))"
+                        + "|(?:电视剧|剧集|tv[ _-]*series|television)[ :：])").matcher(evidence).find();
+    }
+
+    private IllegalStateException movieMediaTypeConflict(Integer target, Set<Integer> observed, Set<String> evidence) {
+        return new IllegalStateException("Quark source media type does not match the movie target; observedType=TV_SERIES; targetType=MOVIE; "
+                + movieIdentityYears(target, observed) + "; evidence=" + String.join(",", new java.util.TreeSet<>(evidence)));
+    }
+
+    private IllegalStateException movieYearConflict(Integer target, Set<Integer> observed, Set<String> evidence) {
+        return new IllegalStateException("Quark source movie year does not match the target; "
+                + movieIdentityYears(target, observed) + "; evidence=" + String.join(",", new java.util.TreeSet<>(evidence)));
+    }
+
+    private String movieIdentityYears(Integer target, Set<Integer> observed) {
+        String years = observed.isEmpty() ? "unknown" : observed.stream().sorted().map(String::valueOf)
+                .collect(java.util.stream.Collectors.joining(","));
+        return "observed=" + years + "; target=" + (target == null ? "unknown" : target);
+    }
+
+    private boolean namesMovieTarget(String name, Set<String> titles) {
+        return titles.stream().anyMatch(title -> matchesMovieTitle(name, title));
+    }
+
     private MovieShareSelection findMovieDirectory(
             String baseShareUrl, String currentShareUrl, String directoryName,
             Set<String> expectedTitles, Integer year, boolean trustedParent,
             int depth, Set<String> visited, String parentPath, String parentShareUrl,
-            boolean collectionParent, MovieDirectoryScan scan) {
+            boolean collectionParent, boolean wrongParent, boolean televisionParent, MovieDirectoryScan scan) {
         if (!visited.add(currentShareUrl)) { scan.complete = false; return null; }
         if (visited.size() > MOVIE_DIRECTORY_MAX_COUNT) {
             throw new IllegalStateException("Quark source movie directory scan limit reached");
@@ -1099,12 +1141,21 @@ public class QuarkAutoSaveClient {
             throw new IllegalStateException("Quark source directory listing is unavailable");
         }
         String path = parentPath + "/" + directoryName;
-        scan.directories.add(new MovieDirectorySnapshot(currentShareUrl, parentShareUrl, directoryName,
-                path, list.deepCopy(), collectionParent));
+        MovieDirectorySnapshot snapshot = new MovieDirectorySnapshot(currentShareUrl, parentShareUrl, directoryName,
+                path, list.deepCopy(), collectionParent);
+        scan.directories.add(snapshot);
         boolean collection = MOVIE_COLLECTION_PATTERN.matcher(directoryName).find();
         boolean anchoredCollection = collectionParent || matchesMovieCollection(directoryName, expectedTitles);
         Integer directoryYear = extractDirectoryYear(directoryName, expectedTitles);
-        boolean wrongDirectory = year != null && directoryYear != null && !year.equals(directoryYear)
+        boolean televisionScope = televisionParent || hasMovieTelevisionEvidence(directoryName, expectedTitles);
+        boolean targetDirectory = namesMovieTarget(directoryName, expectedTitles);
+        boolean targetPath = observedMoviePath(scan, snapshot).stream().anyMatch(parent -> namesMovieTarget(parent.name(), expectedTitles));
+        if (!collection && !televisionScope && targetDirectory && year != null && directoryYear != null && !year.equals(directoryYear)) {
+            scan.conflictingYears.add(directoryYear);
+            scan.yearEvidence.add("directory");
+        }
+        boolean wrongDirectory = wrongParent || televisionScope
+                || year != null && directoryYear != null && !year.equals(directoryYear)
                 || hasConflictingMovieSequence(directoryName, expectedTitles)
                 || !collection && hasConflictingMoviePart(directoryName, expectedTitles);
         boolean trustedTitle = !collection && !wrongDirectory
@@ -1120,7 +1171,27 @@ public class QuarkAutoSaveClient {
             } else if (isVideoFile(name)) {
                 videos++;
                 Integer fileYear = extractDirectoryYear(name, expectedTitles);
-                boolean conflict = year != null && fileYear != null && !year.equals(fileYear)
+                boolean televisionVideo = hasMovieTelevisionEvidence(name, expectedTitles);
+                boolean targetVideo = namesMovieTarget(name, expectedTitles);
+                if ((televisionScope || televisionVideo) && (targetPath || targetVideo)) {
+                    scan.televisionObserved = true;
+                    scan.televisionEvidence.add("video");
+                    if (televisionScope) scan.televisionEvidence.add("directory");
+                    if (fileYear != null) scan.televisionYears.add(fileYear);
+                    for (MovieDirectorySnapshot parent : observedMoviePath(scan, snapshot)) {
+                        Integer parentYear = extractDirectoryYear(parent.name(), expectedTitles);
+                        if (!MOVIE_COLLECTION_PATTERN.matcher(parent.name()).find() && parentYear != null) scan.televisionYears.add(parentYear);
+                    }
+                }
+                if (!televisionScope && !televisionVideo && targetVideo && year != null && fileYear != null && !year.equals(fileYear)) {
+                    scan.conflictingYears.add(fileYear);
+                    scan.yearEvidence.add("video");
+                    if (directoryYear != null && !year.equals(directoryYear)) {
+                        scan.conflictingYears.add(directoryYear);
+                        scan.yearEvidence.add("directory");
+                    }
+                }
+                boolean conflict = televisionScope || televisionVideo || year != null && fileYear != null && !year.equals(fileYear)
                         || hasConflictingMovieSequence(name, expectedTitles);
                 conflictingVideo |= conflict;
                 if (!conflict && scoreMovieDirectory(name, expectedTitles, year) >= MOVIE_DIRECTORY_MIN_SCORE
@@ -1128,6 +1199,11 @@ public class QuarkAutoSaveClient {
                     matchedVideos++;
                 }
             }
+        }
+        if (televisionScope && targetPath) {
+            scan.televisionObserved = true;
+            scan.televisionEvidence.add("directory");
+            if (directoryYear != null) scan.televisionYears.add(directoryYear);
         }
         boolean yearAnchoredDirectory = year != null && year.equals(directoryYear);
         if (videos > 0 && !collection && !wrongDirectory && !conflictingVideo
@@ -1146,13 +1222,25 @@ public class QuarkAutoSaveClient {
             int score = scoreMovieDirectory(name, expectedTitles, year);
             return year != null && year.equals(extractDirectoryYear(name, expectedTitles)) ? score + 100 : score;
         }).reversed());
+        // A generic wrapper's date does not establish the release year of its movie children.
+        // Named films and explicit installments still constrain every descendant.
+        boolean movieYearScope = targetDirectory || expectedTitles.stream()
+                .map(title -> title.replaceFirst("[0-9]{1,2}$", ""))
+                .filter(title -> title.length() >= 4)
+                .anyMatch(title -> normalizeDirectoryTitle(directoryName).contains(title))
+                || Pattern.compile("^[\\s\\[【（(]*第?\\s*([0-9]+|[一二两三四五六七八九十])\\s*部")
+                        .matcher(directoryName).find();
+        boolean nextWrongParent = wrongParent || !collection
+                && (hasConflictingMovieSequence(directoryName, expectedTitles)
+                        || hasConflictingMoviePart(directoryName, expectedTitles)
+                        || movieYearScope && year != null && directoryYear != null && !year.equals(directoryYear));
         for (JsonNode directory : directories) {
             String fid = directory.path("fid").asText();
             MovieShareSelection selected = findMovieDirectory(
                     baseShareUrl, baseShareUrl + "#/list/share/" + fid,
                     directory.path("file_name").asText(""), expectedTitles, year,
                     trustedTitle && !conflictingVideo, depth + 1, visited, path, currentShareUrl,
-                    anchoredCollection, scan);
+                    anchoredCollection, nextWrongParent, televisionScope, scan);
             if (selected != null) return selected;
         }
         return null;
@@ -1161,6 +1249,11 @@ public class QuarkAutoSaveClient {
 
     private static final class MovieDirectoryScan {
         private final List<MovieDirectorySnapshot> directories = new ArrayList<>();
+        private final Set<Integer> conflictingYears = new java.util.TreeSet<>();
+        private final Set<Integer> televisionYears = new java.util.TreeSet<>();
+        private final Set<String> yearEvidence = new LinkedHashSet<>();
+        private final Set<String> televisionEvidence = new LinkedHashSet<>();
+        private boolean televisionObserved;
         private boolean complete = true;
     }
 
@@ -1179,29 +1272,36 @@ public class QuarkAutoSaveClient {
     private record MovieDirectorySnapshot(String shareUrl, String parentShareUrl, String name,
             String path, JsonNode list, boolean collectionParent) { }
 
-    private MovieShareSelection selectMovieDirectoryWithAi(MovieDirectoryScan scan, String titleCn,
-            String titleEn, String aliases, Integer year, String sourceTitle, Set<String> titles) {
-        if (year == null) return null;
-        int installment = movieInstallment(titleCn, titleEn);
+    private List<MovieDirectorySnapshot> eligibleMovieDirectories(MovieDirectoryScan scan, String titleCn,
+            String titleEn, Integer year, String sourceTitle, Set<String> titles) {
+        if (year == null) return List.of();
         Integer sourceYear = extractDirectoryYear(sourceTitle, titles);
-        if (sourceYear != null && !year.equals(sourceYear)) return null;
+        boolean sourceCollection = sourceTitle != null && MOVIE_COLLECTION_PATTERN.matcher(sourceTitle).find();
+        if (!sourceCollection && sourceYear != null && !year.equals(sourceYear)) return List.of();
         Set<String> primaryTitles = movieDirectoryTitles(titleCn, titleEn, null);
         boolean verifiedSource = sourceTitle != null && primaryTitles.stream().anyMatch(t -> matchesMovieTitle(sourceTitle, t));
-        List<MovieDirectorySnapshot> eligible = new ArrayList<>();
+        int installment = movieInstallment(titleCn, titleEn);
+        return scan.directories.stream()
+                .filter(snapshot -> verifiedSource || snapshot.collectionParent())
+                .filter(snapshot -> observedMoviePath(scan, snapshot).stream().noneMatch(parent -> conflictsWithMovie(parent.name(), titles, year)))
+                .filter(snapshot -> isSafeAbbreviatedMovieDirectory(snapshot, titleCn, titleEn, year, installment))
+                .toList();
+    }
+
+    private MovieShareSelection selectMovieDirectoryWithAi(MovieDirectoryScan scan, String titleCn,
+            String titleEn, String aliases, Integer year, String sourceTitle, Set<String> titles) {
+        List<MovieDirectorySnapshot> eligible = eligibleMovieDirectories(scan, titleCn, titleEn, year, sourceTitle, titles);
+        if (eligible.isEmpty() || eligible.size() > 8) return null;
+        int installment = movieInstallment(titleCn, titleEn);
         List<QuarkMovieDirectoryAiClient.Candidate> candidates = new ArrayList<>();
-        for (MovieDirectorySnapshot snapshot : scan.directories) {
-            if ((!verifiedSource && !snapshot.collectionParent())
-                    || observedMoviePath(scan, snapshot).stream().anyMatch(parent -> conflictsWithMovie(parent.name(), titles, year))
-                    || !isSafeAbbreviatedMovieDirectory(snapshot, titleCn, titleEn, year, installment)) continue;
+        for (MovieDirectorySnapshot snapshot : eligible) {
             List<String> videoNames = new ArrayList<>();
             for (JsonNode item : snapshot.list()) {
                 if (isVideoFile(item.path("file_name").asText(""))) videoNames.add(item.path("file_name").asText());
             }
-            String id = "d" + eligible.size();
-            eligible.add(snapshot);
+            String id = "d" + candidates.size();
             candidates.add(new QuarkMovieDirectoryAiClient.Candidate(id, snapshot.path(), List.copyOf(videoNames)));
         }
-        if (candidates.isEmpty() || candidates.size() > 8) return null;
         String selectedId = directoryAi.select(titleCn, titleEn, aliases, year, installment, List.copyOf(candidates));
         if (selectedId == null) return null;
         for (int i = 0; i < candidates.size(); i++) {
@@ -1233,9 +1333,11 @@ public class QuarkAutoSaveClient {
 
     private boolean conflictsWithMovie(String name, Set<String> titles, Integer year) {
         Integer observedYear = extractDirectoryYear(name, titles);
-        return observedYear != null && !year.equals(observedYear)
+        boolean collection = MOVIE_COLLECTION_PATTERN.matcher(name).find();
+        return hasMovieTelevisionEvidence(name, titles)
+                || !collection && observedYear != null && !year.equals(observedYear)
                 || hasConflictingMovieSequence(name, titles)
-                || !MOVIE_COLLECTION_PATTERN.matcher(name).find() && hasConflictingMoviePart(name, titles);
+                || !collection && hasConflictingMoviePart(name, titles);
     }
 
     private List<String> directoryInventory(JsonNode list) {
@@ -1267,7 +1369,8 @@ public class QuarkAutoSaveClient {
             String name = item.path("file_name").asText("");
             if (!isVideoFile(name)) continue;
             videos++;
-            if (!Integer.valueOf(year).equals(extractDirectoryYear(name, titles)) || hasConflictingMovieSequence(name, titles)
+            if (hasMovieTelevisionEvidence(name, titles)
+                    || !Integer.valueOf(year).equals(extractDirectoryYear(name, titles)) || hasConflictingMovieSequence(name, titles)
                     || !(scoreMovieDirectory(name, titles, year) >= MOVIE_DIRECTORY_MIN_SCORE || isEncodingOnlyVideo(name, year, snapshot.name()))) return false;
         }
         return videos > 0 && videos <= 8;

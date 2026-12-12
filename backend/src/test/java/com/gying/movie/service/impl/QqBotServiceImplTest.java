@@ -82,6 +82,7 @@ class QqBotServiceImplTest {
     private NapCatClient napCatClient;
     private QqBotServiceImpl service;
     private RedisRateLimiter rateLimiter;
+    private java.util.Map<String, MovieMetadata> fixtureMovies;
 
     @BeforeEach
     void setUp() {
@@ -89,6 +90,8 @@ class QqBotServiceImplTest {
         qqBotProperties.setRateLimitPerMinute(1000);
         resourceHubProperties = new ResourceHubProperties();
         movieService = mock(IMovieMetadataService.class);
+        fixtureMovies = new java.util.HashMap<>();
+        when(movieService.getById(any())).thenAnswer(call -> fixtureMovies.get(String.valueOf((Object) call.getArgument(0))));
         resourceLinkService = mock(IResourceLinkService.class);
         resourceDiscoveryService = mock(IResourceDiscoveryService.class);
         discoveryResultService = mock(IResourceDiscoveryResultService.class);
@@ -466,6 +469,8 @@ class QqBotServiceImplTest {
         ResourceDiscoveryRunResult discovered = emptyDiscovery(11L);
         discovered.setDiscovered(1);
         when(resourceDiscoveryService.runTask(11L)).thenReturn(discovered);
+        when(discoveryResultService.list(any(QueryWrapper.class))).thenReturn(List.of(discovery(
+                11911L, movie.getId(), "QUARK", "密室大逃脱 第7季 1080P", "https://pan.quark.cn/s/season-seven-fixture")));
 
         String reply = service.buildSearchReply("密室大逃脱第七季", "season-user");
 
@@ -864,6 +869,8 @@ class QqBotServiceImplTest {
         ResourceDiscoveryRunResult discovered = emptyDiscovery(21L);
         discovered.setDiscovered(1);
         when(resourceDiscoveryService.runTask(21L)).thenReturn(discovered);
+        when(discoveryResultService.list(any(QueryWrapper.class))).thenReturn(List.of(discovery(
+                11921L, movie.getId(), "QUARK", "权力的游戏 2011 普通资源", "https://pan.quark.cn/s/after-library-fixture")));
 
         String initialReply = service.buildSearchReply("权力的游戏", "library-user");
         String quarkReply = service.buildSearchReply("夸克 2", "library-user");
@@ -1499,7 +1506,10 @@ class QqBotServiceImplTest {
         when(resourceDiscoveryService.enqueue(any())).thenReturn(task(9991L));
         ResourceDiscoveryRunResult found = new ResourceDiscoveryRunResult(); found.setDiscovered(1);
         when(resourceDiscoveryService.runTask(9991L)).thenReturn(found);
-        service.buildSearchReply("资源", "web:204");
+        var version = discovery(11991L, local.getId(), "QUARK", "其他版本测试 2024 新版", "https://pan.quark.cn/s/explicit-version-fixture");
+        when(discoveryResultService.list(any(QueryWrapper.class))).thenReturn(List.of(version));
+        String reply = service.buildSearchReply("资源", "web:204");
+        assertTrue(reply.contains(version.getTitle()), reply);
         verify(resourceDiscoveryService).enqueue(any());
     }
 
@@ -1510,6 +1520,7 @@ class QqBotServiceImplTest {
         movie.setYear(year);
         movie.setStatus("ACTIVE");
         movie.setTmdbId(2L);
+        fixtureMovies.put(id, movie);
         return movie;
     }
 
@@ -2162,6 +2173,7 @@ class QqBotServiceImplTest {
         var first = reportedFirstSeason();
         var collection = discovery(11707L, first.getId(), "QUARK", "唐朝诡事录之长安 全三部 (2025)", "https://pan.quark.cn/s/three-part-proof");
         collection.setStatus("FAILED");
+        collection.setFailureReason("Quark first-season source year does not match the target");
         var ordinary = discovery(11711L, first.getId(), "QUARK", "唐朝诡事录 (2022) 普通版本", "https://pan.quark.cn/s/ordinary-first");
         arrangeReportedSeasonSearch(first, List.of(collection, ordinary));
         var client = mock(com.gying.movie.client.QuarkAutoSaveClient.class);
@@ -2207,7 +2219,8 @@ class QqBotServiceImplTest {
     void qqSelectedResourceYearFailureHasAChineseReasonEvenWhenAiIsUnavailable() {
         var first = reportedFirstSeason();
         var source = discovery(11712L, first.getId(), "QUARK", "唐朝诡事录 4K", "https://pan.quark.cn/s/year-in-directory");
-        arrangeReportedSeasonSearch(first, List.of(source));
+        var other = discovery(11713L, first.getId(), "QUARK", "唐朝诡事录 (2022) 其他资源", "https://pan.quark.cn/s/year-correct-other");
+        arrangeReportedSeasonSearch(first, List.of(source, other));
         when(discoveryResultService.getById(source.getId())).thenReturn(source);
         var transfer = new QuarkTransferTask();
         transfer.setId(2642L);
@@ -2292,6 +2305,378 @@ class QqBotServiceImplTest {
         assertFalse(legacy.contains("explicit"));
         assertFalse(legacy.contains("AI辅助"));
         org.mockito.Mockito.verifyNoInteractions(ai);
+    }
+
+
+    @ParameterizedTest
+    @ValueSource(strings = {"NONE", "MOVIE_ONLY", "TV_ONLY"})
+    void genericSameNamedMovieAndExplicitTvSeasonsRequireIdentityConfirmation(String libraryState) {
+        var film = vampireMovie();
+        var first = vampireSeason(1, 2009);
+        var second = vampireSeason(2, 2010);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(film, second, first));
+        ResourceLink owned = link("QUARK", "身份确认后才展示", "https://pan.quark.cn/s/typed-library");
+        owned.setMovieId("MOVIE_ONLY".equals(libraryState) ? film.getId() : second.getId());
+        when(resourceLinkService.list(any(QueryWrapper.class)))
+                .thenReturn("NONE".equals(libraryState) ? List.of() : List.of(owned));
+        String user = "qq:typed-identity-" + libraryState;
+
+        String prompt = service.buildSearchReply("吸血鬼日记", user);
+
+        assertTrue(prompt.contains("请选择要搜索的影片"), prompt);
+        assertTrue(prompt.contains("电影 吸血鬼日记 (2007)"), prompt);
+        assertTrue(prompt.contains("剧集 吸血鬼日记 第一季 (2009)"), prompt);
+        assertTrue(prompt.contains("剧集 吸血鬼日记 第二季 (2010)"), prompt);
+        assertFalse(prompt.contains(owned.getUrl()), prompt);
+        verify(resourceDiscoveryService, never()).enqueue(any());
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, xunleiTransferRunnerService);
+
+        ResourceLink selected = link("QUARK", "第二季已确认资源", "https://pan.quark.cn/s/selected-second-season");
+        selected.setMovieId(second.getId());
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(List.of(selected));
+        String reply = service.buildSearchReply(candidateNumber(prompt, "剧集 吸血鬼日记 第二季 (2010)"), user);
+        assertTrue(reply.contains("片名：吸血鬼日记 第二季 (2010)"), reply);
+        assertTrue(reply.contains(selected.getUrl()), reply);
+        verify(movieService, org.mockito.Mockito.atLeastOnce()).getById(second.getId());
+        verify(tmdbMetadataSyncService, never()).syncSelectedCandidate(any());
+        verify(gyingSourceWorkflowService, never()).ensureMovieMetadata(anyString(), anyString());
+    }
+
+    @Test
+    void anExplicitSecondSeasonKeepsThatSeasonWithoutGenericMovieConfirmation() {
+        var film = vampireMovie(); var first = vampireSeason(1, 2009); var second = vampireSeason(2, 2010);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(film, first, second));
+        ResourceLink selected = link("QUARK", "吸血鬼日记 第二季 (2010) 1080P", "https://pan.quark.cn/s/explicit-second");
+        selected.setMovieId(second.getId());
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(List.of(selected));
+
+        String reply = service.buildSearchReply(second.getTitleCn(), "qq:explicit-second-not-generic");
+
+        assertTrue(reply.contains("片名：吸血鬼日记 第二季 (2010)"), reply);
+        assertTrue(reply.contains(selected.getUrl()), reply);
+        assertFalse(reply.contains("请选择要搜索的影片"), reply);
+        org.mockito.Mockito.verifyNoInteractions(resourceDiscoveryService, quarkTransferRunnerService);
+    }
+
+    @Test
+    void newIdentityConfirmationClearsThePreviousMovieResourceContinuation() {
+        var film = vampireMovie();
+        ResourceLink owned = link("QUARK", "吸血鬼日记 (2007) 电影", "https://pan.quark.cn/s/old-film-context");
+        owned.setMovieId(film.getId());
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(film));
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(List.of(owned));
+        String user = "qq:new-identity-clears-context";
+        assertTrue(service.buildSearchReply(film.getTitleCn(), user).contains(owned.getUrl()));
+        var tv = vampireSeason(1, 2009);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(film, tv));
+        assertTrue(service.buildSearchReply(film.getTitleCn(), user).contains("请选择要搜索的影片"));
+        org.mockito.Mockito.clearInvocations(resourceDiscoveryService, quarkTransferRunnerService, xunleiTransferRunnerService);
+
+        String reply = service.buildSearchReply("资源", user);
+
+        assertFalse(reply.contains(owned.getUrl()), reply);
+        assertFalse(reply.contains("请选择资源（"), reply);
+        verify(resourceDiscoveryService, never()).enqueue(any());
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, xunleiTransferRunnerService);
+    }
+
+    @Test
+    void cachedMovieCandidatesRejectTvSignalsWrongYearsAndConfirmedFailuresWithoutDirectoryReads() {
+        var film = vampireMovie();
+        var tv = discovery(11767L, film.getId(), "QUARK", "吸血鬼日记 (2009) S01-S08 全8季", "https://pan.quark.cn/s/tv-eight");
+        var sameYearTv = discovery(11768L, film.getId(), "QUARK", "吸血鬼日记 (2007) S01", "https://pan.quark.cn/s/same-year-tv");
+        var wrongYear = discovery(11769L, film.getId(), "QUARK", "吸血鬼日记 (2015) 电影", "https://pan.quark.cn/s/wrong-film-year");
+        var confirmed = discovery(11770L, film.getId(), "QUARK", "吸血鬼日记 4K 已确证错误", "https://pan.quark.cn/s/confirmed-tv");
+        confirmed.setStatus("FAILED"); confirmed.setFailureReason(mediaTypeConflict());
+        var valid = discovery(11771L, film.getId(), "QUARK", "吸血鬼日记 (2007) 正确电影", "https://pan.quark.cn/s/correct-film");
+        arrangeMovieVariantSearch(film, List.of(List.of(tv, sameYearTv, wrongYear, confirmed, valid)), List.of(confirmed), List.of());
+        var nativeClient = installMovieDirectoryClient();
+
+        String reply = service.buildSearchReply(film.getTitleCn(), "qq:cached-movie-identity");
+
+        assertTrue(reply.contains(valid.getTitle()), reply);
+        for (var rejected : List.of(tv, sameYearTv, wrongYear, confirmed)) assertFalse(reply.contains(rejected.getTitle()), reply);
+        assertTrue(reply.contains("年份或类型不一致"), reply);
+        org.mockito.Mockito.verifyNoInteractions(nativeClient, quarkTransferRunnerService, xunleiTransferRunnerService);
+        verify(resourceDiscoveryService, never()).ensureTransferTask(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"电影合集 全三部 (2025)", "电影合集 1-3部 (2025)", "电影合集 全三部合集 (2025)"})
+    void typedMovieCollectionsNeverEnterTheTvSeasonOrFirstSeasonProof(String sourceTitle) {
+        var film = movie("typed-film-collection", "电影合集", 2007);
+        film.setCategory("mv"); film.setTmdbType("movie"); film.setSeason(1);
+        var collection = discovery(11790L, film.getId(), "QUARK", sourceTitle, "https://pan.quark.cn/s/movie-collection");
+        arrangeMovieVariantSearch(film, List.of(List.of(collection)), List.of(), List.of());
+        var nativeClient = installMovieDirectoryClient();
+
+        String reply = service.buildSearchReply(film.getTitleCn(), "qq:movie-collection-" + sourceTitle);
+
+        assertTrue(reply.contains(collection.getTitle()), reply);
+        assertFalse(reply.contains("第一季"), reply);
+        org.mockito.Mockito.verifyNoInteractions(nativeClient, quarkTransferRunnerService);
+        verify(resourceDiscoveryService, never()).ensureTransferTask(any());
+    }
+
+    @Test
+    void brideWarsHistoricalWrongVersionIsCheckedOnceAndSearchContinuesToEnglishYear() {
+        var film = brideWarsMovie();
+        var old = failedMovieSource(11773L, film, "新娘大作战 4K 历史版本", "bride-old");
+        var correct = discovery(11774L, film.getId(), "QUARK", "Bride Wars (2009) 正确版本", "https://pan.quark.cn/s/bride-correct");
+        arrangeMovieVariantSearch(film, List.of(List.of(old), List.of(old), List.of(old, correct)), List.of(), List.of(old));
+        var client = installMovieDirectoryClient();
+        when(client.resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2009, old.getTitle()))
+                .thenThrow(new IllegalStateException(movieYearConflict()));
+
+        String reply = service.buildSearchReply(film.getTitleCn(), "qq:bride-english-recovery");
+
+        assertTrue(reply.contains(correct.getTitle()), reply);
+        assertFalse(reply.contains(old.getTitle()), reply);
+        assertTrue(reply.contains("2015") && reply.contains("2009"), reply);
+        verify(client, times(1)).resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2009, old.getTitle());
+        assertEquals(List.of("新娘大作战 2009", "新娘大作战", "Bride Wars 2009"), discoveryKeywords());
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, resourceHubPublishService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Quark source target movie directory could not be identified", "Quark first-season source year does not match the target"})
+    void aPreviouslyFailedCorrectMovieSourceCanRecoverAfterOneReadOnlyDirectoryCheck(String previousError) {
+        var film = brideWarsMovie();
+        var old = failedMovieSource(11773L, film, "新娘大作战 4K 可恢复版本", "bride-recovered");
+        old.setFailureReason(previousError);
+        arrangeMovieVariantSearch(film, List.of(List.of(old)), List.of(old), List.of(old));
+        var client = installMovieDirectoryClient();
+        when(client.resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2009, old.getTitle()))
+                .thenReturn(new com.gying.movie.client.QuarkAutoSaveClient.MovieShareSelection(old.getOriginalUrl() + "#/list/share/verified-2009", false));
+
+        String reply = service.buildSearchReply(film.getTitleCn(), "qq:recovered-old-movie-" + previousError);
+
+        assertTrue(reply.contains(old.getTitle()), reply);
+        verify(client, times(1)).resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2009, old.getTitle());
+        assertEquals(1, discoveryKeywords().size());
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, resourceHubPublishService);
+    }
+
+    @Test
+    void historicalMovieDirectoryChecksAreBoundedToTwoUniqueSourcesPerSearch() {
+        var film = brideWarsMovie();
+        var first = failedMovieSource(11801L, film, "新娘大作战 旧目录一", "budget-one");
+        var second = failedMovieSource(11802L, film, "新娘大作战 旧目录二", "budget-two");
+        var third = failedMovieSource(11803L, film, "新娘大作战 未核第三目录", "budget-three");
+        arrangeMovieVariantSearch(film, List.of(List.of(first, second, third)), List.of(), List.of(first, second, third));
+        var client = installMovieDirectoryClient();
+        when(client.resolveMovieShareUrl(anyString(), eq(film.getTitleCn()), eq(film.getTitleEn()), any(), eq(2009), anyString()))
+                .thenThrow(new IllegalStateException("Quark source target movie directory could not be identified"));
+
+        String reply = service.buildSearchReply(film.getTitleCn(), "qq:two-readonly-movie-checks");
+
+        assertFalse(reply.contains("1. " + third.getTitle()), reply);
+        assertTrue(reply.contains("核验") || reply.contains("未找到"), reply);
+        verify(client, times(2)).resolveMovieShareUrl(anyString(), eq(film.getTitleCn()), eq(film.getTitleEn()), any(), eq(2009), anyString());
+        verify(client, never()).resolveMovieShareUrl(eq(third.getOriginalUrl()), any(), any(), any(), any(), any());
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CURRENT_AND_HISTORY", "OUTSIDE_CURRENT_THIRTY"})
+    void aFreshDiscoveryInheritsTheSameUrlConfirmedFailureEvenWhenHashesOrCurrentRowsDiffer(String historyLocation) {
+        var film = brideWarsMovie();
+        var fresh = discovery(11810L, film.getId(), "QUARK", "新娘大作战 4K 新发现错误版本", "https://pan.quark.cn/s/reinserted-same-source");
+        var history = discovery(11773L, film.getId(), "QUARK", fresh.getTitle(), fresh.getOriginalUrl());
+        history.setOriginalUrlHash(null); history.setStatus("FAILED"); history.setFailureReason(movieYearConflict());
+        var correct = discovery(11811L, film.getId(), "QUARK", "Bride Wars (2009) 同名正确版本", "https://pan.quark.cn/s/unique-correct-version");
+        List<ResourceDiscoveryResult> initial = "CURRENT_AND_HISTORY".equals(historyLocation) ? List.of(fresh, history) : List.of(fresh);
+        arrangeMovieVariantSearch(film, List.of(initial, initial, List.of(fresh, correct)), List.of(history), List.of());
+        var client = installMovieDirectoryClient();
+
+        String reply = service.buildSearchReply(film.getTitleCn(), "qq:propagate-history-" + historyLocation);
+
+        assertFalse(reply.contains(fresh.getTitle()), reply);
+        assertTrue(reply.contains(correct.getTitle()), reply);
+        assertEquals(List.of("新娘大作战 2009", "新娘大作战", "Bride Wars 2009"), discoveryKeywords());
+        verify(discoveryResultService, org.mockito.Mockito.atLeastOnce()).listObjs(any(QueryWrapper.class));
+        verify(discoveryResultService, org.mockito.Mockito.atLeastOnce()).listByIds(any(java.util.Collection.class));
+        org.mockito.Mockito.verifyNoInteractions(client, quarkTransferRunnerService);
+    }
+
+    @Test
+    void aFreshRowCannotBypassAnOlderUnresolvedFailureForTheSameSource() {
+        var film = brideWarsMovie();
+        var fresh = discovery(11820L, film.getId(), "QUARK", "新娘大作战 4K 同来源新记录", "https://pan.quark.cn/s/reinserted-generic");
+        var old = failedMovieSource(11773L, film, fresh.getTitle(), "unused");
+        old.setOriginalUrl(fresh.getOriginalUrl()); old.setOriginalUrlHash(null);
+        var correct = discovery(11821L, film.getId(), "QUARK", "Bride Wars (2009) 后续正确来源", "https://pan.quark.cn/s/generic-replacement");
+        arrangeMovieVariantSearch(film, List.of(List.of(fresh), List.of(fresh), List.of(fresh, correct)), List.of(), List.of(old));
+        var client = installMovieDirectoryClient();
+        when(client.resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2009, old.getTitle()))
+                .thenThrow(new IllegalStateException(movieYearConflict()));
+
+        String reply = service.buildSearchReply(film.getTitleCn(), "qq:generic-history-before-fresh");
+
+        assertFalse(reply.contains(fresh.getTitle()), reply);
+        assertTrue(reply.contains(correct.getTitle()), reply);
+        verify(client, times(1)).resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2009, old.getTitle());
+        assertEquals(3, discoveryKeywords().size());
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService);
+    }
+
+    @Test
+    void positiveDiscoveryCountersWithNoRowsStillContinueUntilTheEnglishYearVariant() {
+        var film = brideWarsMovie();
+        var correct = discovery(11830L, film.getId(), "QUARK", "Bride Wars (2009) 英文搜索命中", "https://pan.quark.cn/s/empty-then-english");
+        arrangeMovieVariantSearch(film, List.of(List.of(), List.of(), List.of(correct)), List.of(), List.of());
+
+        String reply = service.buildSearchReply(film.getTitleCn(), "qq:positive-counts-empty-rows");
+
+        assertTrue(reply.contains(correct.getTitle()), reply);
+        assertEquals(List.of("新娘大作战 2009", "新娘大作战", "Bride Wars 2009"), discoveryKeywords());
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SOLE", "HAS_REMAINING"})
+    void aFreshConfirmedMovieFailureIsRemovedAndOnlyReplacementCandidatesAreSearched(String state) {
+        var film = brideWarsMovie();
+        var wrong = discovery(11840L, film.getId(), "QUARK", "新娘大作战 4K 待核验来源", "https://pan.quark.cn/s/fresh-selected-wrong");
+        var remaining = discovery(11841L, film.getId(), "QUARK", "Bride Wars (2009) 剩余正确候选", "https://pan.quark.cn/s/fresh-selected-other");
+        boolean sole = "SOLE".equals(state);
+        arrangeMovieVariantSearch(film, sole ? List.of(List.of(wrong), List.of(wrong, remaining)) : List.of(List.of(wrong, remaining)), List.of(), List.of());
+        when(discoveryResultService.getById(wrong.getId())).thenReturn(wrong);
+        var transfer = new QuarkTransferTask(); transfer.setId(26690L); transfer.setMovieId(film.getId());
+        transfer.setDiscoveryResultId(wrong.getId()); transfer.setStatus("PENDING");
+        when(quarkTransferTaskService.getOne(any(QueryWrapper.class), eq(false))).thenReturn(transfer);
+        when(quarkTransferTaskService.getById(transfer.getId())).thenReturn(transfer);
+        when(quarkTransferRunnerService.submitOne(transfer.getId())).thenAnswer(call -> {
+            transfer.setStatus("FAILED"); transfer.setLastError(movieYearConflict());
+            wrong.setStatus("FAILED"); wrong.setFailureReason(movieYearConflict());
+            var result = new QuarkTransferRunResult(); result.setFailed(1); result.setErrors(List.of(movieYearConflict())); return result;
+        });
+        String user = "qq:fresh-confirmed-" + state;
+        String prompt = service.buildSearchReply(film.getTitleCn(), user);
+        String selectedNumber = resourceNumber(prompt, wrong.getTitle());
+
+        String reply = service.buildSearchReply(selectedNumber, user);
+
+        assertTrue(reply.contains("2015") && reply.contains("2009"), reply);
+        assertTrue(reply.contains(remaining.getTitle()), reply);
+        assertFalse(reply.contains(". " + wrong.getTitle()), reply);
+        assertFalse(reply.contains("does not match"), reply);
+        verify(quarkTransferRunnerService, times(1)).submitOne(transfer.getId());
+        verify(resourceDiscoveryService, never()).ensureTransferTask(remaining.getId());
+        org.mockito.Mockito.verifyNoInteractions(resourceHubPublishService, quarkShareService);
+        if (sole) {
+            assertTrue(reply.contains("已继续搜索"), reply);
+            assertEquals(2, discoveryKeywords().size());
+        } else {
+            assertTrue(reply.contains("剩余候选编号保持不变"), reply);
+            assertEquals(resourceNumber(prompt, remaining.getTitle()), resourceNumber(reply, remaining.getTitle()));
+            assertEquals(1, discoveryKeywords().size());
+        }
+        if (!sole) {
+            org.mockito.Mockito.clearInvocations(quarkTransferRunnerService);
+            String rejectedNumber = service.buildSearchReply(selectedNumber, user);
+            assertTrue(rejectedNumber.contains("序号无效或已选择"), rejectedNumber);
+            org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"MISSING", "DELETED_STATUS", "DELETED_AT"})
+    void resourceSelectionStopsWhenTheSelectedMovieMetadataIsMissingOrDeleted(String state) {
+        var film = brideWarsMovie();
+        var choice = discovery(11850L, film.getId(), "QUARK", "Bride Wars (2009) 待选资源", "https://pan.quark.cn/s/removed-metadata");
+        arrangeMovieVariantSearch(film, List.of(List.of(choice)), List.of(), List.of());
+        String user = "qq:movie-metadata-retired-" + state;
+        assertTrue(service.buildSearchReply(film.getTitleCn(), user).contains(choice.getTitle()));
+        if ("MISSING".equals(state)) when(movieService.getById(film.getId())).thenReturn(null);
+        else if ("DELETED_STATUS".equals(state)) film.setStatus("DELETED");
+        else film.setDeletedAt(java.time.LocalDateTime.of(2026, 12, 12, 10, 0));
+        org.mockito.Mockito.clearInvocations(resourceDiscoveryService, quarkTransferRunnerService);
+
+        String reply = service.buildSearchReply("1", user);
+
+        assertTrue(reply.contains("目标影片信息已失效"), reply);
+        assertFalse(reply.contains("已提交"), reply);
+        verify(resourceDiscoveryService, never()).enqueue(any());
+        verify(resourceDiscoveryService, never()).ensureTransferTask(any());
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, xunleiTransferRunnerService, resourceHubPublishService);
+    }
+
+    private MovieMetadata vampireMovie() {
+        var film = movie("E4YG", "吸血鬼日记", 2007);
+        film.setTitleEn("Vampire Diary"); film.setCategory("mv"); film.setTmdbType("movie"); film.setSeason(1);
+        return film;
+    }
+
+    private MovieMetadata vampireSeason(int season, int year) {
+        var tv = movie("gying_tv_vampire_s" + season, "吸血鬼日记 第" + (season == 1 ? "一" : "二") + "季", year);
+        tv.setTitleEn("The Vampire Diaries Season " + season); tv.setCategory("tv"); tv.setTmdbType("tv"); tv.setSeason(season);
+        tv.setSeriesName(null); tv.setAliases(null);
+        return tv;
+    }
+
+    private MovieMetadata brideWarsMovie() {
+        var film = movie("tmdb_movie_10521", "新娘大作战", 2009);
+        film.setTitleEn("Bride Wars"); film.setCategory("mv"); film.setTmdbType("movie"); film.setSeason(1);
+        return film;
+    }
+
+    private ResourceDiscoveryResult failedMovieSource(long id, MovieMetadata film, String title, String shareId) {
+        var source = discovery(id, film.getId(), "QUARK", title, "https://pan.quark.cn/s/" + shareId);
+        source.setStatus("FAILED"); source.setFailureReason("Quark source target movie directory could not be identified");
+        return source;
+    }
+
+    private com.gying.movie.client.QuarkAutoSaveClient installMovieDirectoryClient() {
+        var client = mock(com.gying.movie.client.QuarkAutoSaveClient.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "quarkCollectionClient", client);
+        return client;
+    }
+
+    private void arrangeMovieVariantSearch(MovieMetadata movie, List<List<ResourceDiscoveryResult>> batches,
+            List<ResourceDiscoveryResult> confirmedHistory, List<ResourceDiscoveryResult> genericHistory) {
+        resourceHubProperties.setEnabled(true);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(movie));
+        var step = new java.util.concurrent.atomic.AtomicInteger(-1);
+        when(resourceDiscoveryService.enqueue(any())).thenReturn(task(41990L));
+        when(resourceDiscoveryService.runTask(41990L)).thenAnswer(call -> {
+            step.incrementAndGet();
+            var result = emptyDiscovery(41990L); result.setDuplicate(1); return result;
+        });
+        when(discoveryResultService.list(any(QueryWrapper.class))).thenAnswer(call -> {
+            QueryWrapper<?> query = call.getArgument(0);
+            if (query.getSqlSegment().contains("failure_reason")) return genericHistory;
+            return batches.get(Math.min(Math.max(step.get(), 0), batches.size() - 1));
+        });
+        when(discoveryResultService.listObjs(any(QueryWrapper.class))).thenReturn(
+                confirmedHistory.stream().map(row -> (Object) row.getId()).toList());
+        when(discoveryResultService.listByIds(any(java.util.Collection.class))).thenReturn(confirmedHistory);
+    }
+
+    private List<String> discoveryKeywords() {
+        var requests = ArgumentCaptor.forClass(ResourceDiscoveryRequest.class);
+        verify(resourceDiscoveryService, org.mockito.Mockito.atLeastOnce()).enqueue(requests.capture());
+        return requests.getAllValues().stream().map(ResourceDiscoveryRequest::getKeyword).toList();
+    }
+
+    private String candidateNumber(String prompt, String text) {
+        return resourceNumber(prompt, text);
+    }
+
+    private String resourceNumber(String prompt, String text) {
+        for (String line : prompt.split("\\R")) {
+            var matcher = java.util.regex.Pattern.compile("^([1-9][0-9]*)\\. .*" + java.util.regex.Pattern.quote(text) + ".*$").matcher(line);
+            if (matcher.matches()) return matcher.group(1);
+        }
+        throw new AssertionError("Missing numbered choice: " + text + " in " + prompt);
+    }
+
+    private String movieYearConflict() {
+        return "Quark source movie year does not match the target; observed=2015; target=2009; evidence=directory,video";
+    }
+
+    private String mediaTypeConflict() {
+        return "Quark source media type does not match the movie target; observedType=TV_SERIES; targetType=MOVIE; observed=2009; target=2007; evidence=source_title";
     }
 
 }

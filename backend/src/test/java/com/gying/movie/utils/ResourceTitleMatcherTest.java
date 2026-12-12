@@ -206,4 +206,43 @@ class ResourceTitleMatcherTest {
         assertFalse(ResourceTitleMatcher.isCompatibleSeasonResource(program, "后会友期 第二季 (2026)"));
     }
 
+    @Test
+    void movieCandidatesRejectTheReportedSameNamedSeriesAndWrongFilmVersion() {
+        var vampire = movie("吸血鬼日记", "Vampire Diary", "Vampire Diary / 吸血鬼日记");
+        vampire.setCategory("mv"); vampire.setTmdbType("movie"); vampire.setYear(2007); vampire.setSeason(1);
+        for (String title : java.util.List.of("吸血鬼日记 (2009) 1.8季 合集 1080p",
+                "吸血鬼日记 1-8季 The Vampire Diaries (2009-2016)", "吸血鬼日记 S01E01 (2007)",
+                "【剧集】吸血鬼日记 (2007)", "吸血鬼日记 全季 (2007)")) {
+            assertFalse(ResourceTitleMatcher.isCompatibleSeasonResource(vampire, title), title);
+            assertFalse(ResourceTitleMatcher.isRelevant(vampire, title, vampire.getTitleCn()), title);
+        }
+        assertTrue(ResourceTitleMatcher.isRelevant(vampire, "Vampire Diary (2007) 1080p", "吸血鬼日记"));
+        var bride = movie("结婚大作战", "Bride Wars", "新娘大作战 / Bride Wars");
+        bride.setCategory("mv"); bride.setTmdbType("movie"); bride.setYear(2009); bride.setSeason(1);
+        assertFalse(ResourceTitleMatcher.isCompatibleSeasonResource(bride, "新娘大作战 (2015) 4K 高码"));
+        assertFalse(ResourceTitleMatcher.isRelevant(bride, "Bride.Wars.2015.2160p.WEB-DL", "结婚大作战"));
+        assertTrue(ResourceTitleMatcher.isRelevant(bride, "结婚大作战 (2009)--------", "结婚大作战"));
+        assertTrue(ResourceTitleMatcher.isRelevant(bride, "Bride.Wars.2009.1080p.BluRay", "结婚大作战"));
+    }
+
+    @Test
+    void filmCollectionsAndNumericTitlesRemainEligibleForActualDirectoryVerification() {
+        var film = movie("未来2049", "Future 2049", null);
+        film.setCategory("mv"); film.setYear(2022); film.setSeason(1);
+        for (String title : java.util.List.of("未来2049 1920x1080", "未来2049 (2022) 3840x2160",
+                "未来2049 全三部 (2025)", "未来2049 1-3部合集 (2025)", "未来2049 系列合集 (2025)",
+                "未来2049 全集 (2025)", "未来2049 Collection (2025)")) {
+            assertTrue(ResourceTitleMatcher.isCompatibleSeasonResource(film, title), title);
+        }
+        assertFalse(ResourceTitleMatcher.isCompatibleSeasonResource(film, "未来2049 (2025) 1080p"));
+        assertFalse(ResourceTitleMatcher.isCompatibleSeasonResource(film, "未来2049 全3季 (2025)"));
+        var series = firstSeason("吸血鬼日记", 2009);
+        series.setTmdbType("tv");
+        assertTrue(ResourceTitleMatcher.isRelevant(series, "吸血鬼日记 (2009) 1-8季合集", "吸血鬼日记"));
+        var literalSeason = movie("第五季", "The Fifth Season", null);
+        literalSeason.setCategory("mv"); literalSeason.setYear(2012);
+        assertTrue(ResourceTitleMatcher.isRelevant(literalSeason, "第五季 (2012) 1080p", "第五季"));
+        assertFalse(ResourceTitleMatcher.isRelevant(literalSeason, "第五季 第一季 (2012)", "第五季"));
+    }
+
 }

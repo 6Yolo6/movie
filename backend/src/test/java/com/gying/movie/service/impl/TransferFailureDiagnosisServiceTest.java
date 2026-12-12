@@ -405,4 +405,95 @@ class TransferFailureDiagnosisServiceTest {
         verifyNoInteractions(client);
     }
 
+
+    @Test
+    void aConfirmedMovieTypeMismatchShowsObservedAndTargetYearsInChineseWithoutAi() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        var service = new TransferFailureDiagnosisService(client);
+        String error = "Quark source media type does not match the movie target; observedType=TV_SERIES; targetType=MOVIE; observed=2009; target=2007; evidence=source_title";
+        var result = service.diagnose(new TransferFailureDiagnosisService.FailureEvidence("QUARK",
+                Stage.TRANSFER_SUBMISSION, "409", List.of(error)));
+
+        assertEquals(Category.DIRECTORY_UNMATCHED, result.category());
+        assertEquals(Stage.SOURCE_DIRECTORY, result.stage());
+        assertEquals(Status.NOT_NEEDED, result.aiStatus());
+        assertFalse(result.aiAssisted());
+        assertTrue(result.userMessage().contains("剧集或多季合集"));
+        assertTrue(result.userMessage().contains("目标影片为电影"));
+        assertTrue(result.userMessage().contains("来源：2009年；目标：2007年"));
+        assertTrue(result.userMessage().contains("409"));
+        for (String raw : List.of("Quark", "observedType", "TV_SERIES", "source_title", "does not match", "AI"))
+            assertFalse(result.userMessage().contains(raw), raw);
+        assertTrue(service.isConfirmedSourceIdentityMismatch(error));
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void structuredMovieYearAndTitleConflictsOverrideTheOuterStageAndNeverCallAi() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        var service = new TransferFailureDiagnosisService(client);
+        for (String error : List.of(
+                "Quark source movie year does not match the target; observed=2015; target=2009; evidence=directory,video",
+                "Resource title does not match movie title")) {
+            var result = service.diagnose(new TransferFailureDiagnosisService.FailureEvidence("QUARK",
+                    Stage.TRANSFER_SUBMISSION, "409", List.of(error)));
+            assertEquals(Category.DIRECTORY_UNMATCHED, result.category(), error);
+            assertEquals(Stage.SOURCE_DIRECTORY, result.stage(), error);
+            assertEquals(Status.NOT_NEEDED, result.aiStatus(), error);
+            assertFalse(result.aiAssisted());
+            assertTrue(result.userMessage().contains("409"));
+            assertFalse(result.userMessage().contains("does not match"));
+            assertFalse(result.userMessage().contains("AI"));
+            assertTrue(service.isConfirmedSourceIdentityMismatch(error));
+            if (error.contains("source movie year")) {
+                assertTrue(result.userMessage().contains("年份与目标影片不一致"));
+                assertTrue(result.userMessage().contains("来源：2015年；目标：2009年"));
+            } else assertTrue(result.userMessage().contains("片名与目标影片不一致"));
+        }
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void observedMovieYearsAreKeptButPrivatePathsAndCredentialsAreNeverEchoed() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        var service = new TransferFailureDiagnosisService(client);
+        String error = "Quark source movie year does not match the target; observed=2015; target=2009; evidence=directory,video\n"
+                + "sourcePath=D:\\private\\account\\movie\nCookie: private-cookie\nAuthorization: Bearer private-token\n"
+                + "url=https://private.invalid/s/private-share";
+
+        var result = service.diagnose("QUARK", error);
+
+        assertEquals(Category.DIRECTORY_UNMATCHED, result.category());
+        assertEquals(Stage.SOURCE_DIRECTORY, result.stage());
+        assertEquals(Status.NOT_NEEDED, result.aiStatus());
+        assertTrue(result.userMessage().contains("来源：2015年；目标：2009年"));
+        for (String value : List.of("private", "D:\\", "Cookie", "Authorization", "https://")) {
+            assertFalse(result.userMessage().contains(value), value);
+            assertFalse(result.evidence().contains(value), value);
+        }
+        assertFalse(result.userMessage().contains("Quark"));
+        assertFalse(result.userMessage().contains("AI"));
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void anUnresolvedMovieDirectoryHasAChineseNoAiReasonButCannotBecomeAConfirmedIdentityConflict() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        var service = new TransferFailureDiagnosisService(client);
+        String unresolved = "Quark source target movie directory could not be identified";
+        var result = service.diagnose("QUARK", unresolved);
+
+        assertEquals(Category.DIRECTORY_UNMATCHED, result.category());
+        assertEquals(Stage.SOURCE_DIRECTORY, result.stage());
+        assertEquals(Status.NOT_NEEDED, result.aiStatus());
+        assertTrue(result.userMessage().contains("未能确认目标影片子目录或对应的视频范围"));
+        assertTrue(result.userMessage().contains("实际片名与年份"));
+        assertFalse(result.userMessage().contains("Quark"));
+        assertFalse(result.userMessage().contains("AI"));
+        assertFalse(service.isConfirmedSourceIdentityMismatch(unresolved));
+        assertFalse(service.isConfirmedSourceIdentityMismatch("response does not match the target"));
+        assertFalse(service.isConfirmedSourceIdentityMismatch("Quark source program video scope could not be verified"));
+        verifyNoInteractions(client);
+    }
+
 }

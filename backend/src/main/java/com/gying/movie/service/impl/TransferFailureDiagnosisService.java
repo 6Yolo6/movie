@@ -50,6 +50,9 @@ public class TransferFailureDiagnosisService {
     private static final Set<String> PROVIDERS = Set.of("QUARK", "XUNLEI", "BAIDU", "UNKNOWN");
     private static final Pattern UNVERIFIED_SEASON_SCOPE = Pattern.compile(
             "quark source has no explicit season ([1-9][0-9]?) directory(?: or verified episode scope)?");
+    private static final Pattern SOURCE_TARGET_YEARS = Pattern.compile(
+            "observed\\s*=\\s*((?:18|19|20)[0-9]{2}(?:\\s*,\\s*(?:18|19|20)[0-9]{2}){0,8})(?![0-9])"
+                    + "\\s*;\\s*target\\s*=\\s*((?:18|19|20)[0-9]{2})(?![0-9])");
 
     public enum Category {
         SOURCE_RESTRICTED, SOURCE_EXPIRED, LOGIN_EXPIRED, PASSCODE_REQUIRED, RATE_LIMITED, NETWORK_FAILURE,
@@ -67,6 +70,13 @@ public class TransferFailureDiagnosisService {
 
     public Diagnosis diagnose(String diagnostic) { return diagnose("UNKNOWN", diagnostic); }
 
+    /** A confirmed content conflict can remove a search candidate; an unresolved directory error cannot. */
+    public boolean isConfirmedSourceIdentityMismatch(String diagnostic) {
+        String bounded = diagnostic == null ? "" : diagnostic.substring(0, Math.min(diagnostic.length(), MAX_DIAGNOSTIC_CHARS));
+        String value = String.join("; ", sanitizedMessages(List.of(bounded))).toLowerCase(Locale.ROOT);
+        return sourceTargetMediaTypeMismatch(value) || sourceTargetYearMismatch(value) || sourceTargetTitleMismatch(value);
+    }
+
     public Diagnosis diagnose(String provider, String diagnostic) {
         String bounded = diagnostic == null ? "" : diagnostic.substring(0, Math.min(diagnostic.length(), MAX_DIAGNOSTIC_CHARS));
         return diagnose(new FailureEvidence(provider, inferStage(bounded), extractCode(bounded), extractMessages(bounded)));
@@ -80,13 +90,15 @@ public class TransferFailureDiagnosisService {
                 ? "UNKNOWN" : input.upstreamCode();
         List<String> fullFacts = sanitizedMessages(input == null ? null : input.upstreamMessages());
         String diagnostic = String.join("; ", fullFacts).toLowerCase(Locale.ROOT);
-        if (seriesCollectionScopeUnverified(diagnostic) || programScopeUnverified(diagnostic)
+        if (sourceTargetMediaTypeMismatch(diagnostic) || sourceTargetYearMismatch(diagnostic) || sourceTargetTitleMismatch(diagnostic)
+                || movieScopeUnidentified(diagnostic) || seriesCollectionScopeUnverified(diagnostic) || programScopeUnverified(diagnostic)
                 || UNVERIFIED_SEASON_SCOPE.matcher(diagnostic).find()) stage = Stage.SOURCE_DIRECTORY;
         List<String> facts = fullFacts.stream().map(fact -> fact.length() <= 240 ? fact
                 : fact.substring(fact.length() - 240)).toList();
         Category confirmed = ruleCategory(diagnostic, stage, code);
         if (confirmed != Category.UNKNOWN) {
             String suffix = sourceTargetYearMismatch(diagnostic) || sourceTargetTitleMismatch(diagnostic)
+                    || sourceTargetMediaTypeMismatch(diagnostic) || movieScopeUnidentified(diagnostic)
                     || seriesCollectionScopeUnverified(diagnostic)
                     || programScopeUnverified(diagnostic) || UNVERIFIED_SEASON_SCOPE.matcher(diagnostic).find()
                     ? "UNKNOWN".equals(code) ? "" : " 返回码：" + code + "。"
@@ -121,7 +133,7 @@ public class TransferFailureDiagnosisService {
     }
 
     private Category ruleCategory(String value, Stage stage, String code) {
-        if (sourceTargetYearMismatch(value) || sourceTargetTitleMismatch(value) || seriesCollectionScopeUnverified(value)
+        if (sourceTargetMediaTypeMismatch(value) || sourceTargetYearMismatch(value) || sourceTargetTitleMismatch(value) || seriesCollectionScopeUnverified(value)
                 || programScopeUnverified(value) || UNVERIFIED_SEASON_SCOPE.matcher(value).find())
             return Category.DIRECTORY_UNMATCHED;
         // The source owner/link restriction is a provider fact; it is never the destination account's login state.
@@ -208,10 +220,20 @@ public class TransferFailureDiagnosisService {
     }
 
     private String confirmedExplanation(Category category, String diagnostic) {
+        if (category == Category.DIRECTORY_UNMATCHED && sourceTargetMediaTypeMismatch(diagnostic)) {
+            Matcher years = SOURCE_TARGET_YEARS.matcher(diagnostic);
+            String detail = years.find() ? "（来源：" + years.group(1).replaceAll("\\s*,\\s*", "、")
+                    + "年；目标：" + years.group(2) + "年）" : "";
+            return "转存失败：所选来源标识为剧集或多季合集，目标影片为电影" + detail
+                    + "，已停止转存。请先确认要搜索电影还是剧集，再选择对应资源。";
+        }
         if (category == Category.DIRECTORY_UNMATCHED && sourceTargetYearMismatch(diagnostic)) {
             String target = diagnostic.contains("first-season source year") ? "目标第一季" : "目标影片";
+            Matcher years = SOURCE_TARGET_YEARS.matcher(diagnostic);
+            String detail = years.find() ? "（来源：" + years.group(1).replaceAll("\\s*,\\s*", "、")
+                    + "年；目标：" + years.group(2) + "年）" : "";
             return "转存失败：所选来源资源的年份与" + target
-                    + "不一致，已停止转存。请改选年份与季数匹配的资源，或请管理员核对影片绑定和年份。";
+                    + "不一致" + detail + "，已停止转存。请改选对应年份的资源，或请管理员核对影片绑定和年份。";
         }
         if (category == Category.DIRECTORY_UNMATCHED && sourceTargetTitleMismatch(diagnostic))
             return "转存失败：所选来源资源的片名与目标影片不一致，已停止转存。请改选对应影片的资源，或请管理员核对影片绑定。";
@@ -219,6 +241,8 @@ public class TransferFailureDiagnosisService {
             return "转存失败：未能确认所选合集包含目标季并符合目标年份，已停止转存。请改选包含目标季的合集，或请管理员核对合集目录、影片绑定和年份。";
         if (category == Category.DIRECTORY_UNMATCHED && programScopeUnverified(diagnostic))
             return "转存失败：未能确认所选分享包含与目标节目匹配的视频，已停止转存。节目按片名、年份和期数校验，请改选对应节目的视频资源，或请管理员核对分享内容。";
+        if (category == Category.DIRECTORY_UNMATCHED && movieScopeUnidentified(diagnostic))
+            return "转存失败：未能确认目标影片子目录或对应的视频范围，已停止转存。请核对来源的实际片名与年份，或改选其他资源。";
         Matcher seasonScope = UNVERIFIED_SEASON_SCOPE.matcher(diagnostic);
         if (category == Category.DIRECTORY_UNMATCHED && seasonScope.find())
             return "转存失败：未能确认所选分享的视频属于目标第" + seasonScope.group(1)
@@ -262,7 +286,7 @@ public class TransferFailureDiagnosisService {
 
     private Stage inferStage(String diagnostic) {
         String value = diagnostic.toLowerCase(Locale.ROOT);
-        if (sourceTargetYearMismatch(value) || sourceTargetTitleMismatch(value) || seriesCollectionScopeUnverified(value)
+        if (sourceTargetMediaTypeMismatch(value) || sourceTargetYearMismatch(value) || sourceTargetTitleMismatch(value) || seriesCollectionScopeUnverified(value)
                 || programScopeUnverified(value) || UNVERIFIED_SEASON_SCOPE.matcher(value).find())
             return Stage.SOURCE_DIRECTORY;
         Stage safeStage = safeCodeStage(diagnostic);
@@ -287,6 +311,14 @@ public class TransferFailureDiagnosisService {
         return contains(value, "source year does not match the target", "source year does not match target",
                 "source movie year does not match the target", "source movie year does not match target",
                 "source year does not match movie target year", "source year does not match the movie target year");
+    }
+
+    private boolean sourceTargetMediaTypeMismatch(String value) {
+        return value.contains("quark source media type does not match the movie target");
+    }
+
+    private boolean movieScopeUnidentified(String value) {
+        return value.contains("quark source target movie directory could not be identified");
     }
 
     private boolean sourceTargetTitleMismatch(String value) {

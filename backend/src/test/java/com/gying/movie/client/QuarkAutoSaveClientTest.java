@@ -11,6 +11,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -18,6 +19,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gying.movie.config.ResourceHubProperties;
 import com.gying.movie.utils.SeasonSearchUtils;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -520,6 +522,186 @@ class QuarkAutoSaveClientTest {
             assertFalse(failure.getMessage().contains("no video"));
             assertTrue(failure.getMessage().contains("error detail") || failure.getMessage().contains("no directory list"));
         }
+    }
+
+    private static final String MOVIE_IDENTITY_SHARE_URL = "https://pan.quark.cn/s/movie-identity-fixture";
+
+    @Test
+    void identifiesResource11773AsTheWrongYearMovieFromDirectoryAndVideoEvidenceWithoutAi() {
+        var f = movieIdentityTree(Map.of(
+                "root", movieIdentityList(movieIdentityDirectory("wrong", "新娘大作战(2015)4K高码")),
+                "wrong", movieIdentityList(movieIdentityVideo(
+                        "Bride.Wars.2015.2160p.WEB-DL.HQ.H.265.AAC-HiveWeb.mp4"))));
+        String message = movieIdentityFailure(f, "结婚大作战", "Bride Wars", 2009, "结婚大作战(2009)--------");
+        assertMovieYearMismatch(message, 2015, 2009);
+        assertTrue(f.reads().contains("wrong"));
+    }
+
+    @Test
+    void rejectsResource11767TelevisionCollectionBeforeAnyDirectoryOrAiRequest() {
+        var f = movieIdentityTree(Map.of());
+        String message = movieIdentityFailure(f, "吸血鬼日记", "Vampire Diary", 2007,
+                "吸血鬼日记(2009)1.8季合集1080pREMUX");
+        assertMovieMediaTypeMismatch(message, 2009, 2007);
+        verifyNoInteractions(f.rest());
+    }
+
+    @Test
+    void identifiesTelevisionVideosAndThe2009AncestorEvenWhenTheSourceClaimsA2007Movie() {
+        var f = movieIdentityTree(Map.of(
+                "root", movieIdentityList(movieIdentityDirectory("series", "吸血鬼日记(2009)")),
+                "series", movieIdentityList(movieIdentityDirectory("first", "第1季"),
+                        movieIdentityDirectory("second", "第2季")),
+                "first", movieIdentityList(movieIdentityVideo(
+                        "The Vampire Diaries S01E04 - 第4集 1080p.H.264.AAC.mkv")),
+                "second", movieIdentityList(movieIdentityVideo(
+                        "The Vampire Diaries S02E01 - 第1集 1080p.H.264.AAC.mkv"))));
+        String message = movieIdentityFailure(f, "吸血鬼日记", "Vampire Diary", 2007, "吸血鬼日记(2007)电影");
+        assertMovieMediaTypeMismatch(message, 2009, 2007);
+        assertTrue(f.reads().contains("series"));
+    }
+
+    @Test
+    void keepsThe2006FirstFilmSelectableFromAMovieCollectionAdvertisedWithThe2026SequelYear() {
+        var f = movieIdentityTree(Map.of(
+                "root", movieIdentityList(movieIdentityDirectory("collection", "穿普拉达的女王全2部(2026)")),
+                "collection", movieIdentityList(
+                        movieIdentityDirectory("first", "穿普拉达的女王 (2006)"),
+                        movieIdentityDirectory("second", "穿普拉达的女王2 (2026)")),
+                "first", movieIdentityList(movieIdentityVideo("The.Devil.Wears.Prada.2006.2160p.mkv")),
+                "second", movieIdentityList(movieIdentityVideo("The.Devil.Wears.Prada.2.2026.2160p.mkv"))));
+        var selected = f.client().resolveMovieShareUrl(MOVIE_IDENTITY_SHARE_URL,
+                "穿普拉达的女王", "The Devil Wears Prada", null, 2006, "穿普拉达的女王全2部(2026)");
+        assertEquals(MOVIE_IDENTITY_SHARE_URL + "#/list/share/first", selected.shareUrl());
+        assertTrue(selected.recursive());
+        verifyNoInteractions(f.ai());
+    }
+
+    @Test
+    void rejectsAnOrdinaryMovieSourceWithAnExplicitWrongYearBeforeReadingDirectories() {
+        var f = movieIdentityTree(Map.of());
+        String message = movieIdentityFailure(f, "结婚大作战", "Bride Wars", 2009, "结婚大作战(2015)高清");
+        assertMovieYearMismatch(message, 2015, 2009);
+        verifyNoInteractions(f.rest());
+    }
+
+    @Test
+    void rejectsAnExplicitFirstSeasonSourceEvenWhenItsYearMatchesTheMovie() {
+        var f = movieIdentityTree(Map.of());
+        String message = movieIdentityFailure(f, "结婚大作战", "Bride Wars", 2009, "结婚大作战 S01 (2009) 1080p");
+        assertMovieMediaTypeMismatch(message, 2009, 2009);
+        verifyNoInteractions(f.rest());
+    }
+
+    @Test
+    void keepsTheOriginalUnknownDirectoryErrorWhenAGenericVideoHasNoMovieIdentityEvidence() {
+        var f = movieIdentityTree(Map.of("root", movieIdentityList(movieIdentityVideo("movie.mkv"))));
+        String message = movieIdentityFailure(f, "结婚大作战", "Bride Wars", 2009, "电影资源2009");
+        assertEquals("Quark source target movie directory could not be identified", message);
+    }
+
+    @Test
+    void acceptsTheCorrect2009BrideWarsVideoAtTheOriginalShareRootWithoutAi() {
+        var f = movieIdentityTree(Map.of("root", movieIdentityList(
+                movieIdentityVideo("Bride.Wars.2009.2160p.WEB-DL.H.265.AAC.mkv"))));
+        var selected = f.client().resolveMovieShareUrl(MOVIE_IDENTITY_SHARE_URL,
+                "结婚大作战", "Bride Wars", null, 2009, "结婚大作战(2009)--------");
+        assertEquals(MOVIE_IDENTITY_SHARE_URL, selected.shareUrl());
+        assertFalse(selected.recursive());
+        verifyNoInteractions(f.ai());
+    }
+
+    @Test
+    void selectsTheCorrectMovieChildInsideAGenericWrapperWithADifferentYearWithoutAi() {
+        var f = movieIdentityTree(Map.of(
+                "root", movieIdentityList(movieIdentityDirectory("wrapper", "电影资源(2026)")),
+                "wrapper", movieIdentityList(movieIdentityDirectory("movie", "结婚大作战 (2009)")),
+                "movie", movieIdentityList(movieIdentityVideo("Bride.Wars.2009.2160p.WEB-DL.H.265.AAC.mp4"))));
+        var selected = f.client().resolveMovieShareUrl(MOVIE_IDENTITY_SHARE_URL,
+                "结婚大作战", "Bride Wars", null, 2009, "结婚大作战 (2009)");
+        assertEquals(MOVIE_IDENTITY_SHARE_URL + "#/list/share/movie", selected.shareUrl());
+        assertTrue(selected.recursive());
+        assertEquals(List.of("root", "wrapper", "movie"), f.reads());
+        verifyNoInteractions(f.ai());
+    }
+
+    @Test
+    void rejectsTheCorrectSecondMovieChildInsideADifferentInstallmentAncestorWithTheWrongYearWithoutAi() {
+        var f = movieIdentityTree(Map.of(
+                "root", movieIdentityList(movieIdentityDirectory("third", "穿普拉达的女王3(2006)")),
+                "third", movieIdentityList(movieIdentityDirectory("second", "穿普拉达的女王2 (2026)")),
+                "second", movieIdentityList(movieIdentityVideo("The.Devil.Wears.Prada.2.2026.2160p.mkv"))));
+        String message = movieIdentityFailure(f, "穿普拉达的女王2", "The Devil Wears Prada 2", 2026,
+                "穿普拉达的女王2 (2026)");
+        assertTrue(message.contains("target movie directory"), message);
+        assertEquals(List.of("root", "third", "second"), f.reads());
+    }
+
+    @Test
+    void rejectsAnExplicitTelevisionEpisodeInsideTheCorrectlyNamedMovieDirectoryWithoutAi() {
+        var f = movieIdentityTree(Map.of(
+                "root", movieIdentityList(movieIdentityDirectory("movie", "结婚大作战 (2009)")),
+                "movie", movieIdentityList(movieIdentityVideo("Bride.Wars.2009.S01E01.1080p.H.264.AAC.mp4"))));
+        String message = movieIdentityFailure(f, "结婚大作战", "Bride Wars", 2009, "结婚大作战 (2009)");
+        assertMovieMediaTypeMismatch(message, 2009, 2009);
+        assertTrue(f.reads().contains("movie"));
+    }
+
+    private record MovieIdentityFixture(QuarkAutoSaveClient client, QuarkMovieDirectoryAiClient ai,
+            RestTemplate rest, List<String> reads) { }
+
+    private MovieIdentityFixture movieIdentityTree(Map<String, String> directories) {
+        var properties = new ResourceHubProperties();
+        properties.getQuark().setToken("fixture-token");
+        var mapper = new ObjectMapper();
+        var rest = mock(RestTemplate.class);
+        var builder = mock(RestTemplateBuilder.class);
+        var reads = new ArrayList<String>();
+        when(builder.build()).thenReturn(rest);
+        when(rest.postForEntity(contains("/get_share_detail"), any(HttpEntity.class), eq(String.class)))
+                .thenAnswer(invocation -> {
+                    HttpEntity<?> request = invocation.getArgument(1);
+                    String url = String.valueOf(((Map<?, ?>) request.getBody()).get("shareurl"));
+                    String key = url.contains("#/list/share/") ? url.substring(url.lastIndexOf('/') + 1) : "root";
+                    reads.add(key);
+                    assertTrue(directories.containsKey(key), "Unexpected or out-of-scope directory: " + key);
+                    return ResponseEntity.ok("{\"success\":true,\"data\":{\"list\":" + directories.get(key) + "}}");
+                });
+        var ai = mock(QuarkMovieDirectoryAiClient.class);
+        return new MovieIdentityFixture(new QuarkAutoSaveClient(builder, mapper, properties, ai), ai, rest, reads);
+    }
+
+    private static String movieIdentityDirectory(String fid, String name) {
+        return new ObjectMapper().createObjectNode().put("fid", fid).put("file_name", name).put("dir", true).toString();
+    }
+
+    private static String movieIdentityVideo(String name) {
+        return new ObjectMapper().createObjectNode().put("fid", "v-" + Integer.toUnsignedString(name.hashCode()))
+                .put("file_name", name).put("dir", false).put("size", 1000).toString();
+    }
+
+    private static String movieIdentityList(String... entries) { return "[" + String.join(",", entries) + "]"; }
+
+    private String movieIdentityFailure(MovieIdentityFixture f, String titleCn, String titleEn,
+            int year, String sourceTitle) {
+        String message = assertThrows(IllegalStateException.class, () -> f.client().resolveMovieShareUrl(
+                MOVIE_IDENTITY_SHARE_URL, titleCn, titleEn, null, year, sourceTitle)).getMessage();
+        verifyNoInteractions(f.ai());
+        return message;
+    }
+
+    private void assertMovieYearMismatch(String message, int observed, int target) {
+        assertTrue(message.startsWith("Quark source movie year does not match the target"), message);
+        assertTrue(message.contains("observed=" + observed), message);
+        assertTrue(message.contains("target=" + target), message);
+    }
+
+    private void assertMovieMediaTypeMismatch(String message, int observed, int target) {
+        assertTrue(message.startsWith("Quark source media type does not match the movie target"), message);
+        assertTrue(message.contains("observedType=TV_SERIES"), message);
+        assertTrue(message.contains("targetType=MOVIE"), message);
+        assertTrue(message.contains("observed=" + observed), message);
+        assertTrue(message.contains("target=" + target), message);
     }
 
     private QuarkAutoSaveClient shareDetailClient(RestTemplate rest, String body) {

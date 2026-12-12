@@ -18,6 +18,11 @@ public final class ResourceTitleMatcher {
             Pattern.CASE_INSENSITIVE);
     private static final Pattern RESOURCE_YEAR = Pattern.compile(
             "(?<![a-zA-Z0-9])(?:18|19|20)[0-9]{2}(?![a-zA-Z0-9])");
+    private static final Pattern TELEVISION_RESOURCE = Pattern.compile(
+            "(?i)(?:[0-9零〇一二两三四五六七八九十]+\\s*季|全季|多季|"
+                    + "(?:^|[\\s\\[【#])(?:电视剧|剧集|美剧|英剧|韩剧|日剧|tv\\s*series|television\\s*series)"
+                    + "(?=$|[\\s\\]】：:]))");
+    private static final Pattern MOVIE_COLLECTION_RESOURCE = Pattern.compile("(?i)(?:合集|全集|\\bcollection\\b)");
 
     private ResourceTitleMatcher() {
     }
@@ -87,6 +92,7 @@ public final class ResourceTitleMatcher {
 
     /** Also checks cached QQ candidates, which were discovered before the current matching rules. */
     public static boolean isCompatibleSeasonResource(MovieMetadata movie, String resourceTitle) {
+        if (isMovieTarget(movie)) return isCompatibleMovieResource(movie, resourceTitle);
         if (SeasonSearchUtils.isUnseasonedProgram(movie)) {
             if (SeasonSearchUtils.hasSeasonMarker(resourceTitle)
                     || SeasonSearchUtils.requiresSeriesCollectionVerification(resourceTitle)) return false;
@@ -101,6 +107,7 @@ public final class ResourceTitleMatcher {
     }
 
     private static boolean isCompatibleSeasonResource(MovieMetadata movie, String resourceTitle, int season) {
+        if (isMovieTarget(movie)) return isCompatibleMovieResource(movie, resourceTitle);
         if (season > 0 && SeasonSearchUtils.hasSeasonMarker(resourceTitle)
                 && !SeasonSearchUtils.coversSeason(resourceTitle, season)) return false;
         if (season != 1 || movie.getYear() == null) return true;
@@ -111,6 +118,28 @@ public final class ResourceTitleMatcher {
                 || SeasonSearchUtils.seriesCollectionSeasons(resourceTitle).contains(season);
     }
 
+    /** A legacy season=1 does not make an explicitly identified movie a television series. */
+    public static boolean isMovieTarget(MovieMetadata movie) {
+        if (movie == null) return false;
+        if (hasText(movie.getTmdbType())) return "movie".equalsIgnoreCase(movie.getTmdbType());
+        return "mv".equalsIgnoreCase(movie.getCategory()) || "movie".equalsIgnoreCase(movie.getCategory())
+                || "film".equalsIgnoreCase(movie.getCategory());
+    }
+
+    private static boolean isCompatibleMovieResource(MovieMetadata movie, String resourceTitle) {
+        String headline = extractHeadline(resourceTitle);
+        Set<String> primaryTitles = new LinkedHashSet<>();
+        addCandidate(primaryTitles, normalizeTitle(movie.getTitleCn()));
+        addCandidate(primaryTitles, normalizeTitle(movie.getTitleEn()));
+        String metadata = stripResourceTitles(headline, primaryTitles);
+        if (SeasonSearchUtils.hasSeasonMarker(metadata) || TELEVISION_RESOURCE.matcher(metadata).find()) return false;
+        Integer sourceYear = resourceYear(movie, headline);
+        if (movie.getYear() == null || sourceYear == null || movie.getYear().equals(sourceYear)) return true;
+        // A film series can advertise its latest release year; the actual movie directory is still verified.
+        return SeasonSearchUtils.seriesCollectionSeasons(headline).size() >= 2
+                || MOVIE_COLLECTION_RESOURCE.matcher(headline).find();
+    }
+
     private static Integer resourceYear(MovieMetadata movie, String resourceTitle) {
         String remaining = extractHeadline(resourceTitle);
         Set<String> titles = new LinkedHashSet<>();
@@ -118,6 +147,19 @@ public final class ResourceTitleMatcher {
         addCandidate(titles, normalizeTitle(movie.getTitleEn()));
         addCandidate(titles, normalizeTitle(movie.getSeriesName()));
         for (String alias : splitAliases(movie.getAliases())) addCandidate(titles, normalizeTitle(alias));
+        remaining = stripResourceTitles(remaining, titles);
+        Matcher years = RESOURCE_YEAR.matcher(remaining);
+        while (years.find()) {
+            String before = remaining.substring(0, years.start()).stripTrailing();
+            String after = remaining.substring(years.end()).stripLeading();
+            if (after.startsWith("集") || after.matches("^[xX×*]\\s*[0-9]{3,4}.*")
+                    || before.matches("(?s).*(?:更新至|更至|第|[0-9]{3,4}\\s*[xX×*])$")) continue;
+            return Integer.valueOf(years.group());
+        }
+        return null;
+    }
+
+    private static String stripResourceTitles(String remaining, Set<String> titles) {
         for (String title : titles.stream().sorted(java.util.Comparator.comparingInt(String::length).reversed()).toList()) {
             StringBuilder expression = new StringBuilder();
             if (Character.isDigit(title.charAt(0))) expression.append("(?<![0-9])");
@@ -129,15 +171,7 @@ public final class ResourceTitleMatcher {
             remaining = Pattern.compile(expression.toString(), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE)
                     .matcher(remaining).replaceAll(" ");
         }
-        Matcher years = RESOURCE_YEAR.matcher(remaining);
-        while (years.find()) {
-            String before = remaining.substring(0, years.start()).stripTrailing();
-            String after = remaining.substring(years.end()).stripLeading();
-            if (after.startsWith("集") || after.matches("^[xX×*]\\s*[0-9]{3,4}.*")
-                    || before.matches("(?s).*(?:更新至|更至|第|[0-9]{3,4}\\s*[xX×*])$")) continue;
-            return Integer.valueOf(years.group());
-        }
-        return null;
+        return remaining;
     }
 
     private static boolean isSeasonAware(MovieMetadata movie) {
