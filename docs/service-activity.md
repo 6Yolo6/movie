@@ -100,6 +100,22 @@ publisher12例CPU比率0.500–1.983，多例CPU及P95失败；不按平均收�
 
 下一单元只沿自然维护保留前后代摘要、核对末端/重启覆盖及原账号/在途恢复责任，不为同代七日延后维护、不重复已失败解码/观测/Research矩阵。只有能保持运行态账号、PoW暖会话、调用者预算、并发和UNKNOWN恢复的新状态/唤醒机制才重开按需原型；长静默证据本身不授权停服务。
 
+## 12月13日常驻事件等待筛选
+
+新假设只删除空闲工作，保留source进程、运行态账号、PoW暖会话、连接池和全部业务入口：现役`serve_source`每0.5秒调用`handle_request`及`activity.poll`，即无请求时约120轮/分钟；这仅是循环次数，尚未测到可兑现的CPU净收益。两个原型都只改此函数及标准库导入，使用非阻塞socketpair让SIGTERM/SIGINT即时唤醒，并保持分钟摘要和先排空handler再清理runtime；业务候选仅存忽略目录/外部冻结证据，没有进入工作树或生产。
+
+首版`097b3d09…`以外层select等待，77项原回归和80项候选回归均无跳过通过，活跃请求排空、完整请求摘要和信号退出通过。但第二对请求矩阵整个fixture CPU比1.05369，受保护匿名401案例比1.21070，超过原1.05门槛；停止第三对及全部125秒空闲矩阵，不用首对收益抵消。
+
+随后只读核现役Python3.12.14的`socketserver.py`（SHA`ecbbe1a6…`）：标准`serve_forever`持有一个selector，就绪后调用`_handle_request_noblock`；`handle_request`则每次为新连接再创建selector并等待。首版外层等待加上该方法确有重复就绪检测，发生在新TCP连接分发，不是每个keep-alive HTTP请求；未证明它是已测CPU退化原因。
+
+第二版`d978c9e5…`因此采用与标准循环相同的持久Poll/Select和原dispatch，补部分socket/signal初始化、迟到deadline、同时就绪先停、满唤醒缓冲、异常/EOF退出与清理契约。77项原回归和86项候选回归无跳过通过；首对8,000请求/臂的四类完整响应摘要、分钟/起止摘要及约64ms候选信号退出一致。但匿名401案例整个fixture CPU比1.13716超门槛，虽然全组比1.01682及RSS/峰值在容差内，仍**否决第二版**；后两对与空闲矩阵未运行。私有dispatch方法的运行时升级兼容、原生Windows信号、额外FD长期稳定和更完整异常链也不能靠这些测试宣称已验。
+
+两版合计48,000次成功HTTP调用，只覆盖health/匿名401/合成recent/404。整个fixture CPU包括worker、请求线程和所有子进程，不扣观察器/GC成本、不平均抵消、不重跑同一失败版本；没有125秒空闲结果，不能宣称唤醒次数或CPU已经下降。两个原型不进入生产、真实上游/SQL/发布及按需停服务实验；10个相关隔离设施已清理。
+
+06:35只读账户摘要仍为ENV，账号/目标与环境一致、现存连接0；两线程只作点位，不代替完整在途/会话恢复证明。现役周维护Ready/启用，下一计划09:30:30，`StartWhenAvailable=false`；已安装维护脚本与仓库SHA完全一致。未改任务、配置、账号或触发重启；计划时间不是未来执行成功证据。
+
+原两版源码/77/80/86测试、完整响应摘要、原CPU与退出回执、标准库来源及维护/账户聚合冻结在`E:/gying-tools/releases/performance-m0-20261208/source-event-wait-final-20261213/`：113文件、922,013B原字节、压缩261,968B，ZIP SHA`2f1002f2…`；逐案例CPU比值、失败停止条件、应用AST变化边界和设施清理独立重算通过。可复现[worker](../tools/benchmarks/source_event_wait_worker.py)保留为诊断工具；`screenPassed=false`、`idleCpuOrWakeupSavingsProven=false`、`productionReady=false`。继续保留source常驻和原0.5秒循环，不重开相同等待策略；下一按自然维护取得跨代结果，M1恢复/引用门禁独立推进。
+
 ## publisher生命周期的源码边界
 
 12月11日07:34只读审计现役Node22.23.2，六个应用模块SHA与Git源码逐字节绑定，CRLF仅用于重建原字节，不以归一hash冒充精确相同。`index.mjs`与`weibo-sso-login.mjs`精确对应`a01a29f`；模块哈希、冻结源码及命令名进程清单在`publisher-contract-audit-20261211/`，未读取账号卷、Cookie或业务日志，也未请求登录/发布。
