@@ -33,7 +33,7 @@ public final class CatalogClassContractProfile {
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256", "SUN").digest(content));
     }
 
-    private static Map<String, Object> normalized(byte[] content) throws Exception {
+    static Map<String, Object> normalized(byte[] content) throws Exception {
         List<String> unknown = new ArrayList<>();
         ClassWriter writer = new ClassWriter(0);
         ClassVisitor visitor = new ClassVisitor(Opcodes.ASM9, writer) {

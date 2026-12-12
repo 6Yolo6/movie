@@ -128,3 +128,27 @@ Research紧凑表示随后修复两处真实契约缺口：非数组JSON保持�
 下一单元先选定唯一受管编译链和干净的现役兼容源树，保留调试/参数元数据，完成整树构建、可解释的class差异/遗留引用与相关回归；不能长期维护手工JAR补丁或双编译器。此后才决定本候选的足样本完整HTTP、任务/模型峰值、恢复和总资源验收。当前仅计数/缓存契约、离线筛选、真实SQL和现役兼容单元门禁通过；`singleMaintainableBuildGatePassed=false`、`headSourceRegressionPassed=false`、`fullHttpGatePassed=false`、`totalResourceGatePassed=false`、`productionReady=false`。
 
 源码、类池、编译器来源、原失败、反汇编与回执冻结于`E:/gying-tools/releases/performance-m0-20261208/catalog-production-source-audit-20261213/final-review.json`及`source-evidence.zip`，955文件、5,129,885B（约4.89MiB）；字节、480个匹配及5个缺口独立复核，三个源码夹具实际清理。类池去除相同字节重复，未复制96依赖或把临时编译器二进制收入归档；`completeSourceArtifactGatePassed=false`、统一构建/HTTP/总资源/恢复仍未放行，无部署或外发。
+
+## 12月13日唯一编译链与整树候选
+
+[CatalogClassTreeProfile.java](../tools/benchmarks/CatalogClassTreeProfile.java)复用原非调试规范化，逐类核已有17.0.20整树产物，不重编应用或重跑性能版本：484类中420原字节一致、4仅调试差异、60有非调试差异；60类均存在concat lowering变化，共63个方法。没有未知属性。`String.valueOf(Object)`转换和bootstrap配方变化仍标为需要行为回归，不能抹去转换后称为生产等价；4项新合成自测及原10项自测在同一JDK通过。结果见`catalog-class-tree-modern-20261213/results/result.json`，原四安全类/旧Posting边界保持。
+
+### 干净HEAD而不是拼接旧源码
+
+从`cea9db8`的Git对象逐字节导出全部487份生产源码、资源、POM及测试，不读dirty业务树、不用Git archive换行转换，不覆盖五份旧源码或排除七个未部署套件。使用既有固定17.0.20/Maven镜像、离线只读依赖缓存、单臂1GiB/2CPU和96MiB临时目录运行`mvn test jar:jar`；POM未改，编译保留Java17调试/参数元数据。完整2,145项（1,994通过/151环境跳过/0失败错误）、167份XML通过，包括原Research57项、Snapshot10项、TextIndexView3项及当前FilePoster套件。
+
+所有应用类实际从整树编译目录加载，501个class与生成薄JAR内容逐字节一致，薄JAR SHA`704709e7…`。构建CPU198.816803秒、峰值902,569,984B、162个资源样本全部计账；这是一次干净构建，不与旧tests-only回执相除报收益。`catalog-clean-head-build-20261213/`冻结685文件、14,422,229B原字节，压缩4,046,447B、ZIP SHA`7de754f5…`，Git对象/XML/JAR与生产身份独立复核通过。**干净HEAD的唯一编译链已证明可构建和回归，不等于它已经部署或与现役全部路径等价。**
+
+### 当前API整合与真正的整树对照
+
+将指纹memo机制接入当前HEAD共享接口：用`researchFilms()`、`researchText()`，共享分支返回`sharedCatalog.current().researchView()`并保持服务自身`cached`为空。两臂使用完整相同HEAD源树、JDK/Maven/依赖和相同真实RowMapper测试变体，业务源只差Research一文件；每臂都整树编译并生成JAR，**没有手工JAR overlay或永久双编译器**。原Research57项已在干净HEAD原样执行；两臂的mapper变体明确保留SQL NULL省略、导出全文指纹和夹具自动刷新差异，不能称为原样测试。另两项真实行快照契约不自动推进时钟，验证TTL前不变、显式到期后替换及返回值修改隔离；当前Snapshot/View套件直接使用其原夹具，未借自动刷新隐藏共享行为。
+
+新基线/候选薄JAR为`384a6fd1…`/`54f458cd…`，候选Research外类`962dda0e…`，不是前驱`7dc9a491…`/`d2e97278…`。两臂各2,147项（1,996通过/151环境跳过/0失败错误）、168份XML，保留全部原HEAD用例名和执行状态，仅增加上述两项；156完整响应逐项一致，规范摘要仍为`1ce7ea10…`。基线501类精确复现干净HEAD编译类；两臂JAR除Research四类外全部条目内容一致、无删除，测试class与各自JAR绑定通过。原型源码仍在忽略目录及外部证据，不合入dirty业务树。
+
+### 资源裁决仍然不准入
+
+整树构建测试CPU172.161837→182.824054秒（**+6.19%**），峰值999,718,912→896,618,496B（约-10.3%），147/152个样本；同成功工作量下CPU超过既有5%筛选容差，峰值下降不能抵消。只读重算原曲线，10,662,217µs增量中首次观测测试进程前区间为[554,406,1,780,384]µs，之后为[8,881,833,10,107,811]µs；后段仍含父Maven工作，不能直接归因具体测试、JIT/GC或诊断探针。没有扣除成本、延长预热、改门槛或同版重跑；前驱+4.96%/+5.64%警告不关闭，旧活对象收益不能移用到新SHA。
+
+`E:/gying-tools/releases/performance-m0-20261208/catalog-unified-memo-build-20261213/`冻结866文件、24,665,000B原字节，压缩6,829,874B、ZIP SHA`9e7c3e4e…`；完整源/测试变体/原响应/XML/两JAR/曲线独立复核通过，3个本轮构建和1个类诊断设施已清理，生产实例/镜像/启动/JAR未变。`resource-decision.json`明确停止本候选资源准入及完整HTTP矩阵，优先于`final-review.json`中未加资源条件的下一动作文本，原回执不覆盖。
+
+本轮闭环的是干净HEAD与新候选的**单编译器整树构建、当前API回归和源/JAR类归属**。`jar:jar`生成的普通薄JAR没有部署所需入口，尚未执行正常package/repackage及提取流程；现役兼容、当前SHA的筛选/真实SQL、完整HTTP、任务/模型峰值和恢复均不能借旧通过结果放行。当前`singleCompilerWholeSourceCandidateGatePassed=true`、`sourceArtifactClassGatePassed=true`，但`runnableProductionPackagingGatePassed=false`、`productionArtifactCompatibilityGatePassed=false`、`resourceAdmissionPassed=false`、`fullHttpMatrixAuthorized=false`、`productionReady=false`。后续仅在有新的成本机制或确证测量缺陷时重开不同候选；否则保留现役表示，将工程转到独立的M4自然生命周期/M1保护与恢复门禁，不为清CPU警告重复同版实验。
