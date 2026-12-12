@@ -11,7 +11,7 @@ import subprocess
 import time
 import uuid
 
-from catalog_loaded_profile import PACKAGE, check_loaded, class_manifest, execute
+from catalog_loaded_profile import PACKAGE, check_loaded, class_manifest, execute, library_manifest
 from catalog_compact_artifact import load_screen
 
 
@@ -114,6 +114,7 @@ def finish_report(output, report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--runtime', type=Path, required=True)
+    parser.add_argument('--libraries', type=Path, help='Existing dependency directory; defaults to <runtime>/lib')
     parser.add_argument('--classes', type=Path, required=True)
     parser.add_argument('--screen-root', type=Path, required=True)
     parser.add_argument('--gate', type=Path, required=True)
@@ -133,9 +134,7 @@ def main():
         raise ValueError('Use the frozen immutable image')
     execute(['docker', 'image', 'inspect', image, '--format', '{{.Id}}'])
     mysql_image = execute(['docker', 'image', 'inspect', 'mysql:8.0', '--format', '{{.Id}}']).decode().strip()
-    libraries = {path.name: digest(path) for path in (runtime / 'lib').glob('*.jar')}
-    if libraries != protocol['libraries']:
-        raise ValueError('SQL compiler dependency fingerprints differ')
+    library_directory, libraries = library_manifest(runtime, protocol['libraries'], args.libraries)
     print(json.dumps({'mode': 'run' if args.run else 'plan', 'image': image, 'mysqlImage': mysql_image,
                       'network': 'none; Java shares only fixture loopback', 'hostPorts': [],
                       'sourceJarSha256': screen['runtimeJarSha256'], 'candidateClassCount': len(manifest),
@@ -157,14 +156,15 @@ def main():
         if digest(destination) != expected:
             raise ValueError('SQL candidate changed while freezing')
     execute([str(java.with_name('javac.exe' if os.name == 'nt' else 'javac')), '--release', '17', '-encoding', 'UTF-8', '-g', '-parameters',
-             '-cp', os.pathsep.join((str(runtime / JAR), str(runtime / 'lib/*'))), '-d', str(probe),
+             '-cp', os.pathsep.join((str(runtime / JAR), str(library_directory / '*'))), '-d', str(probe),
              *(str(output / path.name) for path in sources)])
     run_id = uuid.uuid4().hex[:12]
     (output / 'context.json').write_text(json.dumps({'runId': run_id}) + '\n', encoding='utf-8')
     common = ['--pull', 'never', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
               '--label', 'com.gying.fixture=' + KIND, '--label', 'com.gying.fixture.run=' + run_id]
     report = {'sourceJarSha256': screen['runtimeJarSha256'], 'candidateClasses': manifest,
-              'image': image, 'mysqlImage': mysql_image, 'sources': fingerprints, 'runs': [], 'cleanup': [],
+              'image': image, 'mysqlImage': mysql_image, 'librarySource': str(library_directory),
+              'sources': fingerprints, 'runs': [], 'cleanup': [],
               'productionReady': False, 'complete': False, 'scope': 'Frozen-artifact SQL contracts; not current production performance'}
     created = []
     try:
@@ -224,7 +224,7 @@ def main():
             raise RuntimeError('The paired SQL versions differ')
         if (any(digest(path) != fingerprints[path.name] for path in [*sources, Path(__file__)])
                 or digest(runtime / JAR) != screen['runtimeJarSha256'] or class_manifest(classes, 'CatalogResearchService') != manifest
-                or {path.name: digest(path) for path in (runtime / 'lib').glob('*.jar')} != libraries
+                or library_manifest(runtime, libraries, library_directory) != (library_directory, libraries)
                 or load_screen(args.screen_root, args.gate) != screen
                 or json.loads((args.screen_root / 'protocol.json').read_text(encoding='utf-8')) != protocol):
             raise RuntimeError('SQL input/source artifacts changed')

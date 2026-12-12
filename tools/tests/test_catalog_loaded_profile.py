@@ -11,6 +11,67 @@ SPEC.loader.exec_module(PROFILE)
 
 
 class CatalogLoadedProfileTest(unittest.TestCase):
+    def test_default_dependency_directory_remains_runtime_lib(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            libraries = runtime / 'lib'
+            libraries.mkdir()
+            dependency = libraries / 'dependency.jar'
+            dependency.write_bytes(b'original dependency')
+            expected = {dependency.name: PROFILE.sha256(dependency)}
+            self.assertEqual((libraries.resolve(), expected), PROFILE.library_manifest(runtime, expected))
+
+    def test_explicit_dependencies_do_not_require_a_runtime_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = root / 'runtime'
+            runtime.mkdir()
+            libraries = root / 'existing-cache'
+            libraries.mkdir()
+            dependency = libraries / 'dependency.jar'
+            dependency.write_bytes(b'original dependency')
+            expected = {dependency.name: PROFILE.sha256(dependency)}
+            self.assertEqual((libraries.resolve(), expected), PROFILE.library_manifest(runtime, expected, libraries))
+            self.assertFalse((runtime / 'lib').exists())
+
+    def test_missing_or_file_dependency_source_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dependency = root / 'dependency.jar'
+            dependency.write_bytes(b'original dependency')
+            for source in (None, root / 'missing', dependency):
+                with self.subTest(source=source), self.assertRaises(ValueError):
+                    PROFILE.library_manifest(root, {}, source)
+
+    def test_dependency_content_and_exact_file_set_must_match(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dependency = root / 'dependency.jar'
+            dependency.write_bytes(b'original dependency')
+            expected = {dependency.name: PROFILE.sha256(dependency)}
+            for invalid in ({}, {dependency.name: 'a' * 64}, dict(expected, additional='b' * 64)):
+                with self.subTest(expected=invalid), self.assertRaises(ValueError):
+                    PROFILE.library_manifest(root, invalid, root)
+
+    def test_late_dependency_mutation_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dependency = root / 'dependency.jar'
+            dependency.write_bytes(b'original dependency')
+            source, expected = PROFILE.library_manifest(root, {dependency.name: PROFILE.sha256(dependency)}, root)
+            dependency.write_bytes(b'changed dependency')
+            with self.assertRaises(ValueError):
+                PROFILE.library_manifest(root, expected, source)
+
+    def test_dependency_count_remains_bounded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for index in range(257):
+                (root / f'dependency-{index}.jar').write_bytes(b'dependency')
+            expected = {path.name: PROFILE.sha256(path) for path in root.glob('*.jar')}
+            with self.assertRaises(ValueError):
+                PROFILE.library_manifest(root, expected, root)
+
     def test_package_directory_is_not_a_classpath_root(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

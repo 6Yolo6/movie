@@ -57,3 +57,15 @@ Research紧凑表示随后修复两处真实契约缺口：非数组JSON保持�
 完整编译/测试cgroup峰值776,400,896→903,458,816B（约+16.4%），这是构建测试而非生产RSS，但不能从总成本账扣除或用同配额证明资源不增加。`E:/gying-tools/releases/performance-m0-20261208/catalog-research-compact-full-regression-v3-20261212/final-review.json`与`evidence.zip`冻结892份原字节约16.65MiB、压缩约2.53MiB，ZIP/SHA/XML/响应/来源及夹具清理独立复核通过；没有复制依赖缓存或运行时。复核时另一业务已将生产换至`772d80a2…`，因此仅旧产物单元/回归门禁通过，`headSourceRegressionPassed=false`、`realSqlGatePassed=false`、`productionReady=false`。下一单元先绑定新产物与可维护源码，再评估当前SQL/性能/HTTP及任务峰值/恢复；不挪用`917e4d37…`筛选，不重跑旧失败矩阵，不部署或申报生产收益。
 
 同日现役源码复现：`772d80a2…`的27个片库类与`0bb8fbd2…`逐字节一致，差异限于另项QQ交付；首份发布目录的依赖缓存不完整，未将它当作实际classpath。复用与现役96个依赖逐SHA一致的既有缓存，以128MiB堆上限/2逻辑处理器/120秒超时Javac重编译409行冻结Research源，四类精确复现`ce66eeea…`家族，Java17及原调试/参数元数据保持；这些限制不是全进程RSS或CPU配额观测。`catalog-research-compact-current-artifact-20261212/preparation.json`与`final-review.json`的9文件约1.74MiB、源/类/依赖及前后生产身份独立核对通过；没有复制依赖、打包候选或启动SQL/HTTP/性能容器。只补齐原型源码与当前依赖绑定，不能移用旧测试/筛选，整树源产物差异、当前构建测试峰值及正式性能/SQL/任务恢复门禁仍未闭环，`productionReady=false`。
+
+### 12月13日现役验证与字段归因
+
+`156838d`的Research源在当前96依赖下精确重建现役三类，原型源精确重建四类；HEAD仍含未部署的共享视图API，不能整体构建dirty tree或用兼容夹具冒充整个HEAD回归。[加载驱动](../tools/maintenance/catalog_loaded_profile.py)与[SQL驱动](../tools/maintenance/catalog_research_sql_contract.py)新增显式`--libraries`，默认仍为`runtime/lib`，文件集合/SHA及运行后变化仍严格核对；复用既有96依赖而非复制或建立隐式目录链接。六项新增依赖边界及原相关产物/SQL回归共38项通过，SQL修改后26项相关检查复核通过。
+
+重新绑定`772d80a2…`，未沿用旧通过回执：独立/共享两分支契约、全部18,324文档与查询摘要一致；三对单消费者活对象比0.8599/0.8602/0.8603、分配比1.0407/1.0330/0.9804、CPU比0.8354/0.9061/0.8645，原门槛下筛选通过。完整预热单对活对象少约20.9MiB，仍不是生产RSS或P95；真实MySQL两臂各30项、摘要及来源/SHA一致。当前测试JAR`9225b04b…`仅变Research四类；12个profile与3个SQL夹具已清理。
+
+最新四个QQ业务测试文件纳入后，两臂现役兼容全套各2,096项（1,962通过、134环境跳过、0失败/错误），161类XML、逐testcase状态及156完整响应一致，独立摘要仍为`1ce7ea10…`。Snapshot/CatalogAi MySQL测试仍明确使用匹配的`156838d`版本，7个未部署套件及准备阶段0测试失败保留，不能宣称整个HEAD或全部SQL集成已过。每秒曲线记录父Maven/子测试RSS与cgroup：总峰值916,389,888→930,394,112B（约+1.53%），总CPU比0.9652；候选最终峰值在测试退出边界内首次观测到，不能据其事后RSS分配因果或扣除GC/JIT/编译成本。旧+16.4%原回执仍保留；当前总资源不增、完整HTTP、任务峰值与恢复门禁未闭环。
+
+字段审计在实际加载的原型中逐条验证18,324份文本可由已持有Film字段及原数组精确恢复，指纹全同；18,324份字符串值均不同，精确去重没有收益。HotSpot compact-string编码下的文本载荷估算18,792,264B（约17.9MiB），不含对象头且不是实测RSS收益。下一最小机制为只常驻指纹、独立分支按导出页生成文本，查询DTO不构造马上删除的索引字段；共享分支仍须保留原文本格式。尚未实施，新SHA必须重过相关门禁，不能复用当前通过回执或据此申报额外收益。
+
+`E:/gying-tools/releases/performance-m0-20261208/catalog-research-compact-current-verification-20261213/final-review.json`与`current-evidence.zip`冻结1,004份源/原始回执/XML/曲线及两份被测thin JAR，压缩约6.10MiB，ZIP/SHA/XML独立复核通过；依赖缓存及完整运行时未复制。两个全套夹具和字段审计夹具已清理，生产身份/配置/数据保持；本批只交付工具与证据，不部署或外发，`productionReady=false`。

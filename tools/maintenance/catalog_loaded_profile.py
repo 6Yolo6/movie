@@ -29,6 +29,20 @@ def execute(arguments, timeout=120):
     return result.stdout
 
 
+def library_manifest(runtime, expected, override=None):
+    directory = override if override is not None else runtime / 'lib'
+    try:
+        directory = directory.resolve(strict=True)
+    except OSError as error:
+        raise ValueError('Runtime dependency directory is missing') from error
+    if not directory.is_dir():
+        raise ValueError('Runtime dependency source must be a directory')
+    libraries = {path.name: sha256(path) for path in directory.glob('*.jar')}
+    if not 1 <= len(libraries) <= 256 or libraries != expected:
+        raise ValueError('Runtime dependencies differ from production')
+    return directory, libraries
+
+
 def class_manifest(root, family):
     if family not in ('CatalogResearchService', 'CatalogTextIndex'):
         raise ValueError('Only the selected catalog class family may be overlaid')
@@ -108,6 +122,7 @@ def main():
     parser.add_argument('--input', type=Path, required=True)
     parser.add_argument('--input-sha256', required=True)
     parser.add_argument('--runtime', type=Path, required=True)
+    parser.add_argument('--libraries', type=Path, help='Existing dependency directory; defaults to <runtime>/lib')
     parser.add_argument('--candidate-classes', type=Path, required=True)
     parser.add_argument('--probe-classes', type=Path, required=True)
     parser.add_argument('--java', type=Path, required=True)
@@ -133,9 +148,7 @@ def main():
         raise ValueError('Runtime JAR differs from production')
     live_libraries = execute(['docker', 'exec', production['id'], 'sh', '-ec', 'sha256sum /app/lib/*.jar']).decode().splitlines()
     expected_libraries = {line.split()[1].rsplit('/', 1)[-1]: line.split()[0] for line in live_libraries}
-    libraries = {path.name: sha256(path) for path in (runtime / 'lib').glob('*.jar')}
-    if not 1 <= len(libraries) <= 256 or libraries != expected_libraries:
-        raise ValueError('Runtime dependencies differ from production')
+    library_directory, libraries = library_manifest(runtime, expected_libraries, args.libraries)
     with zipfile.ZipFile(runtime_jar) as archive:
         baseline_hash = hashlib.sha256(archive.read(class_name)).hexdigest()
     profile_files = sorted((probes / PACKAGE).glob('CatalogSnapshotProfile*.class'))
@@ -144,7 +157,7 @@ def main():
     source = repo / 'tools/benchmarks/CatalogLoadedProfile.java'
     contract_source = repo / 'tools/benchmarks/CatalogResearchContractProfile.java' if args.mode.startswith('contract') else None
     protocol = {'production': production, 'runtimeJarSha256': live_hash, 'inputSha256': args.input_sha256,
-                'family': args.family, 'mode': args.mode, 'libraries': libraries,
+                'family': args.family, 'mode': args.mode, 'libraries': libraries, 'librarySource': str(library_directory),
                 'candidateClasses': candidate_manifest, 'baselineClassSha256': baseline_hash,
                 'profileClasses': {path.name: sha256(path) for path in profile_files},
                 'wrapperSourceSha256': sha256(source), 'driverSourceSha256': sha256(Path(__file__)),
@@ -179,7 +192,7 @@ def main():
     (output / 'protocol.json').write_text(json.dumps(protocol, indent=2) + '\n', encoding='utf-8')
     javac = java.with_name('javac.exe' if os.name == 'nt' else 'javac')
     execute([str(javac), '--release', '17', '-encoding', 'UTF-8', '-g', '-parameters', '-cp',
-             os.pathsep.join((str(runtime_jar), str(runtime / 'lib/*'))), '-d', str(probe), str(output / source.name),
+             os.pathsep.join((str(runtime_jar), str(library_directory / '*'))), '-d', str(probe), str(output / source.name),
              *([str(output / contract_source.name)] if contract_source else [])])
     report = {'productionReady': False, 'runs': [], 'cleanup': [], 'productionChanged': None}
     try:
@@ -233,7 +246,7 @@ def main():
         if (sha256(frozen) != args.input_sha256 or sha256(runtime_jar) != live_hash or sha256(source) != protocol['wrapperSourceSha256']
                 or sha256(Path(__file__)) != protocol['driverSourceSha256'] or class_manifest(candidates, args.family) != candidate_manifest
                 or class_manifest(selected, args.family) != candidate_manifest
-                or {path.name: sha256(path) for path in (runtime / 'lib').glob('*.jar')} != libraries
+                or library_manifest(runtime, libraries, library_directory) != (library_directory, libraries)
                 or {path.name: sha256(path) for path in profile_files} != protocol['profileClasses']
                 or {path.name: sha256(probe / PACKAGE / path.name) for path in profile_files} != protocol['profileClasses']
                 or contract_source and sha256(contract_source) != protocol['contractSourceSha256']):
