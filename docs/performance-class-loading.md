@@ -39,3 +39,11 @@ Research紧凑表示随后修复两处真实契约缺口：非数组JSON保持�
 新JAR/现役JRE下完整查询与18,324文档摘要一致，完整预热单对活对象340,706,224→318,956,320B（约少20.7MiB）；该单对热工作组墙钟反而增约11.5%，不能据局部内存收益推断加速。预先冻结的单消费者门槛为活对象至少降10%、CPU与分配各不增超5%；三对活对象比0.8596/0.8596/0.8582、分配比1.0269/1.0141/0.9587、CPU比0.9461/1.0178/0.8870，摘要全同，离线筛选通过。第二对CPU仍增约1.8%、第一对分配增约2.7%，5%只作筛选容差，未证明生产总资源不增加。
 
 回执`catalog-research-compact-full-current-20261212/`与`catalog-research-compact-screen-current-20261212/final-review.json`绑定前置gate文件、来源SHA和原始结果，12个本轮最终夹具清理、生产身份保持。**只准进入真实SQL/完整回归与HTTP/峰值/恢复验证，不准生产发布**；下一步特别验证分页文档按需组装是否增加请求分配和P95，不能以释放缓存后低内存替代相同预热与任务周期。原型源保留在忽略目录及外部冻结证据，未改跟踪业务源码，不组合失败tokenizer或重开失败共享/GC矩阵。
+
+## SQL与HTTP后续验证
+
+12月12日[紧凑产物工具](../tools/maintenance/catalog_compact_artifact.py)逐份重算原始契约/完整文档/三对筛选，只允许Research四个类变化，其余JAR条目及编译元数据保持。不能把旧JAR的筛选自动移到新生产版本。
+
+- [SQL驱动](../tools/maintenance/catalog_research_sql_contract.py)与[真实JDBC探针](../tools/benchmarks/CatalogResearchSqlProfile.java)默认仅计划；显式`--run`才创建断网、无宿主端口、标记隔离的MySQL。`catalog-research-compact-sql-v2-20261212/summary.json`两臂各30项通过，摘要`c4d32623…`一致，MySQL 8.0.46、实际类来源/SHA及冻结源复核通过，3个容器已清理。覆盖SQL null/JSON scalar/混合数组、审核/失效/软删除、零评分、指纹、调用者隔离、刷新复用、事务回滚及外部提交；仅证明冻结JAR`917e4d37…`的SQL/JDBC契约，不是现役性能或完整回归。
+- `catalog-research-compact-http-smoke-20261212/`真实Spring两臂11类各10次，响应及已列鉴权/lease/加密重启恢复一致、18项设施清理；样本不足，`fullFixtureGatePassed=false`。随后正式矩阵因另一业务发布使生产JAR变为`0bb8fbd2…`而停止，`catalog-research-compact-http-paired-20261212/`为`complete=false/productionChanged=true`，18项设施均清理；这是版本失效中止，不是候选性能失败，也不是三对66,000次已完成。
+- 现役JAR的31个相关片库/ICU类与冻结基线字节一致，只作结构兼容线索，不豁免现役产物/完整回归门禁。工具补齐精确挂载、标记父MySQL、30项/摘要/加载来源和失败清理非零退出，12项定向及产物/加载/HTTP边界合计51项通过；探针原字节未改，已通过SQL不重复运行。下一步先闭环原有测试的真实RowMapper输入及现役产物绑定，再决定新的完整HTTP矩阵；候选仍未发布，不申报生产RSS或百倍收益。

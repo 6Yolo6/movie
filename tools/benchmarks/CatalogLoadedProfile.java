@@ -42,6 +42,10 @@ public final class CatalogLoadedProfile {
             String[] contractArguments = {arguments[3].equals("contract") ? "standalone" : "shared", arguments[4], arguments[5]};
             profile.getMethod("main", String[].class).invoke(null, (Object) contractArguments);
             result = (ObjectNode) MAPPER.readTree(Path.of(arguments[5]).toFile());
+        } else if (arguments[3].equals("sql-contract")) {
+            Class<?> profile = Class.forName("com.gying.movie.service.impl.CatalogResearchSqlProfile");
+            profile.getMethod("main", String[].class).invoke(null, (Object) Arrays.copyOfRange(arguments, 3, 6));
+            result = (ObjectNode) MAPPER.readTree(Path.of(arguments[5]).toFile());
         } else {
             Class<?> profile = Class.forName("com.gying.movie.service.impl.CatalogSnapshotProfile");
             profile.getMethod("main", String[].class).invoke(null, (Object) Arrays.copyOfRange(arguments, 3, 6));
