@@ -90,4 +90,41 @@ Research紧凑表示随后修复两处真实契约缺口：非数组JSON保持�
 
 现代编译器下四个安全类的指令投影一致，但投影未覆盖全部属性；现役ApiSecurityFilter外部类没有LocalVariableTable，而完整编译有，另三内部类原字节也不同。该线索不等于完整类等价，更不解释新Research候选的CPU增加。下一步统一可维护的源码/产物构建及处理遗留类边界，不长期靠手工补丁、降低编译诊断信息或多轨业务实现完成准入。
 
+## 12月13日指纹复用与非调试契约
+
+先从前驱冻结回执归因，不重跑性能失败版本：构建测试CPU增量7,092,713µs，首次观测测试JVM前的增量区间为[-1,105,189,432,557]µs，之后为[6,660,156,8,197,902]µs。增量主要发生在测试JVM启动后；这排除了“仅前置编译增加”解释，但不定位到具体测试、JIT或GC，也不能扣除任何成本。原+5.64%警告不关闭；原ZIP/SHA与推导见`catalog-build-cpu-attribution-20261213/result.json`。
+
+[CatalogClassContractProfile.java](../tools/benchmarks/CatalogClassContractProfile.java)补查四个安全类：仅排除源文件/源调试扩展、行号及局部变量调试属性，保留代码、字段/描述符、方法参数名、注解、bootstrap及nest关系。四类非调试契约一致、未知属性为空；10项合成自测覆盖实际代码/参数/注解/nest/bootstrap变化不能被抹掉、未知属性、引用边界和modified UTF-8。这是诊断归属，不改变生产调试信息或授权替换安全类。旧`CatalogTextIndex$Posting`是无Serializable接口的私有static record，485个项目class的静态/字面量引用仅它自己，JAR资源无引用；任意动态反射未覆盖，仍不直接授权删除。原始结果在`catalog-class-contract-20261213/results/result.json`，统一可维护整树构建仍未闭环。
+
+### 真实重复工作与最小新机制
+
+[catalog_fingerprint_work.py](../tools/maintenance/catalog_fingerprint_work.py)默认只生成计划；`--run`仅在隔离fixture中以计数JCA provider委托原SUN SHA-256，核实际应用class来源/SHA，原class字节不变。计数不是延迟/CPU测试，不部署provider。现役`772d80a2…`与前驱`d2d83156…`的完整页和响应摘要一致，但前驱将初始化工作转移成重复热工作：
+
+| 工作量 | 现役SHA次数 | 前驱按需版本 | 新快照缓存版本 |
+| --- | --- | --- | --- |
+| 首次200条文档页 | 18,324 | 200 | 200 |
+| 32次同一热文档页 | 0 | 6,400 | 0 |
+| 32次dense查询 | 0 | 640 | 0 |
+| 32次重复dense候选查询 | 0 | 2,560 | 0 |
+
+首屏指纹计算次数约少91.6倍，不是端到端加速91.6倍；全部文档仍需要全部指纹。原helper清单裸class名/G1参数校正和首个失败回执保留，未把错误协议的结果并入比较。
+
+新外部原型`d2e97278…`让当前Dataset拥有有界IdentityHashMap指纹缓存，首次文档导出复用已构造的文本，后续读取不再算SHA；不把缓存放进ResearchEntry的record组件，否则会破坏未变更刷新时的equals复用。共享分支直接使用原指纹，TTL、筛选、排序、缺失态和公共响应保持。缓存最多等于当前docs数量；新Dataset替换时旧缓存一起释放，不另设全局缓存、过期放宽或ID跨代复用。
+
+两分支契约、18,324文档及完整legacy摘要一致；全缓存/刷新/8线程首次访问契约通过：全量缓存18,324项，未变更刷新复用原Dataset且0次SHA，变更刷新新Dataset只缓存首200项、指纹改变且拒绝旧dense，旧Dataset可回收；8线程首次访问总计200次SHA且响应一致。首个并发探针对FrozenJdbc独立changedSummary的generation遗漏已纠正，原失败保留，候选源码和门槛未改，已通过的其他契约/计数未重跑。
+
+三对原单消费者筛选通过：活对象比0.737020/0.737644/0.737759，分配比0.983151/0.978727/0.974340，CPU比0.971813/0.953757/0.874725。完整填满指纹缓存后的单消费者活对象124,257,808→79,869,608B（约-35.7%），只补足最坏缓存占用边界，不是生产RSS、完整HTTP或额外可叠加收益。17项计数/协议/刷新/并发/清理工具回归通过。
+
+### 新产物回归与仍未放行的门禁
+
+新测试JAR`7dc9a491…`仅变Research四类；真实MySQL两臂各30项、来源/SHA和摘要一致。首份全套中候选1失败/58错误均来自诊断探针反射旧私有`document(ObjectMapper)`签名，156响应未生成，因此该轮不能作等成功工作量性能比较。另建目录只让诊断序列化支持明确的新签名、使用单行临时map；业务源码/JAR、原测试名/断言、输入行、配置与限额不变，原XML/日志/曲线和失败保留，不改断言放行。
+
+纠正后两臂现役兼容全套各2,096项（1,962通过、134环境跳过、0失败/错误），161类XML、逐testcase状态和156完整响应一致，规范摘要`1ce7ea10…`。7个未部署套件和明确旧API测试继续保留，不声称整个HEAD或全部集成路径通过；未把134项跳过算通过。
+
+每秒曲线保留父Maven/子测试RSS及cgroup全成本：116/119个样本，构建测试CPU139.218412→146.122590秒（约+4.96%），cgroup峰值925,241,344→767,672,320B（约-17.0%）。未超过5%筛选容差不等于资源不增加，峰值下降不能抵消CPU增加；不扣诊断/JIT/GC成本，不重跑同版找更好的数字。前驱+5.64%和更早+16.4%峰值警告原样保留。
+
+`E:/gying-tools/releases/performance-m0-20261208/catalog-research-fingerprint-memo-20261213/`的`final-review.json`、`candidate-evidence.zip`和`independent-review.json`冻结1,105文件、39,551,294B原字节，压缩9,157,793B，ZIP SHA`182442f6…`；原XML、完整响应、曲线、源码/类、纠正记录及清理独立复核通过。仅去掉两份summary中重复嵌入的文档副本，保留每臂原始result及摘要指纹/清理回执，不复制96依赖缓存；没有扩1200文件/40MiB预算。生产实例/镜像/启动/JAR保持，无部署或真实外发。
+
+下一单元先选定唯一受管编译链和干净的现役兼容源树，保留调试/参数元数据，完成整树构建、可解释的class差异/遗留引用与相关回归；不能长期维护手工JAR补丁或双编译器。此后才决定本候选的足样本完整HTTP、任务/模型峰值、恢复和总资源验收。当前仅计数/缓存契约、离线筛选、真实SQL和现役兼容单元门禁通过；`singleMaintainableBuildGatePassed=false`、`headSourceRegressionPassed=false`、`fullHttpGatePassed=false`、`totalResourceGatePassed=false`、`productionReady=false`。
+
 源码、类池、编译器来源、原失败、反汇编与回执冻结于`E:/gying-tools/releases/performance-m0-20261208/catalog-production-source-audit-20261213/final-review.json`及`source-evidence.zip`，955文件、5,129,885B（约4.89MiB）；字节、480个匹配及5个缺口独立复核，三个源码夹具实际清理。类池去除相同字节重复，未复制96依赖或把临时编译器二进制收入归档；`completeSourceArtifactGatePassed=false`、统一构建/HTTP/总资源/恢复仍未放行，无部署或外发。
