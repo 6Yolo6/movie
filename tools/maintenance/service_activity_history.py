@@ -224,8 +224,8 @@ def check_endpoints(windows):
 
 
 def merge_generation(generation, windows):
-    if len({window['_identity'] for window in windows}) != 1:
-        raise ValueError('Container, image or start identity changed for a retained generation')
+    if len({window['_identity'][:2] for window in windows}) != 1:
+        raise ValueError('Container or image identity changed for a retained generation')
     check_endpoints(windows)
     windows.sort(key=lambda window: (window['_firstSeconds'], -window['latest']['uptimeNs']))
     segments, unknown = [], []
@@ -269,13 +269,18 @@ def merge_generation(generation, windows):
     if drift > Decimal('0.002'):
         unknown.append({'kind': 'wall_clock_and_monotonic_duration_differ', 'generation': generation,
                         'maxDifferenceSeconds': drift, 'businessWork': 'unknown'})
-    container, image, started = first['_identity']
-    return {'generation': generation, 'container': container, 'image': image, 'containerStartedAt': started,
-            'retainedWindows': len(windows), 'maxSnapshotsInOneReceipt': max(window['snapshots'] for window in windows),
-            'includesStart': first['includesStart'], 'includesStop': endpoint['phase'] == 'stop',
-            'activeAtEnd': endpoint['active'], 'connectionsAtEnd': endpoint['connections'],
-            'emitFailures': endpoint['emitFailures'], 'maxSummaryGapSeconds': max(window['maxSummaryGapSeconds'] for window in windows),
-            'accountingSegments': segments}, unknown
+    container, image = first['_identity'][:2]
+    contexts = sorted({window['_identity'][2] for window in windows}, key=timestamp)
+    result = {'generation': generation, 'container': container, 'image': image, 'containerStartedAt': contexts[0],
+              'retainedWindows': len(windows), 'maxSnapshotsInOneReceipt': max(window['snapshots'] for window in windows),
+              'includesStart': first['includesStart'], 'includesStop': endpoint['phase'] == 'stop',
+              'activeAtEnd': endpoint['active'], 'connectionsAtEnd': endpoint['connections'],
+              'emitFailures': endpoint['emitFailures'], 'maxSummaryGapSeconds': max(window['maxSummaryGapSeconds'] for window in windows),
+              'accountingSegments': segments}
+    if len(contexts) > 1:
+        result['containerStartedAtContexts'] = contexts
+        unknown.append({'kind': 'collection_restart_context_changed', 'generation': generation, 'businessWork': 'unknown'})
+    return result, unknown
 
 
 def merge_reports(reports):

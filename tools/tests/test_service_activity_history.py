@@ -179,13 +179,27 @@ class ActivityHistoryAccountingTest(unittest.TestCase):
             HISTORY.merge_reports([receipt(end=30, last_busy=0), receipt(end=40, last_busy=15)])
 
     def test_identity_changes_are_rejected_for_the_same_generation(self):
-        for name, value in (('container', 'c' * 64), ('image', 'sha256:' + 'd' * 64),
-                            ('startedAt', '2026-12-10T11:11:00+00:00')):
+        for name, value in (('container', 'c' * 64), ('image', 'sha256:' + 'd' * 64)):
             with self.subTest(field=name):
                 first, second = receipt(), receipt(end=240, last_busy=40, last_requests=7)
                 second[name] = value
                 with self.assertRaisesRegex(ValueError, 'identity changed'):
                     HISTORY.merge_reports([first, second])
+
+    def test_restart_collection_can_retain_both_old_and_new_generations(self):
+        first = receipt()
+        older = receipt(end=180, last_busy=30, last_requests=6, stop=True)
+        newer = receipt(end=60, last_busy=5, last_requests=1, generation='2' * 32, offset=180)
+        later = dict(older, startedAt=newer['startedAt'], windows=older['windows'] + newer['windows'])
+        result = HISTORY.merge_reports([first, later])
+        self.assertEqual(240, result['accounted']['observedSeconds'])
+        self.assertEqual(7, result['accounted']['requestStarts'])
+        self.assertEqual([first['startedAt'], later['startedAt']], result['generations'][0]['containerStartedAtContexts'])
+        self.assertIn('collection_restart_context_changed', {item['kind'] for item in result['unknownIntervals']})
+        self.assertFalse(result['canAuthorizeServiceStop'])
+        later['startedAt'] = 'fixture-invalid-time'
+        with self.assertRaisesRegex(ValueError, 'timestamps'):
+            HISTORY.merge_reports([first, later])
 
     def test_conflicting_origins_and_equal_time_endpoints_are_rejected(self):
         first = receipt()
