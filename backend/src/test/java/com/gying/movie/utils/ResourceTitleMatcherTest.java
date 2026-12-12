@@ -189,4 +189,21 @@ class ResourceTitleMatcherTest {
         return movie;
     }
 
+
+    @Test
+    void unseasonedRealityCandidatesMatchTheProgramWithoutDefaultFirstSeasonRequirements() {
+        var program = firstSeason("后会友期", 2026);
+        program.setGenres(java.util.List.of("真人秀")); program.setAliases("I Miss You");
+        for (String title : java.util.List.of("[综艺] 后会友期 (2026) 更新20261211期",
+                "后会友期（2026）芒臻 4K 更1211期", "后会友期 (2026) AAC 中字 更2026.12.11期")) {
+            assertTrue(ResourceTitleMatcher.isCompatibleSeasonResource(program, title), title);
+            assertTrue(ResourceTitleMatcher.isRelevant(program, title, "后会友期"), title);
+        }
+        assertFalse(ResourceTitleMatcher.isRelevant(program, "后会友期 (2025) 更新20251211期", "后会友期"));
+        assertFalse(ResourceTitleMatcher.isCompatibleSeasonResource(program, "后会友期 第二季 (2026)"));
+        assertFalse(ResourceTitleMatcher.isRelevant(program, "日落老友局 (2026) 更新20261211期", "后会友期"));
+        program.setTitleCn("后会友期 第一季");
+        assertFalse(ResourceTitleMatcher.isCompatibleSeasonResource(program, "后会友期 第二季 (2026)"));
+    }
+
 }

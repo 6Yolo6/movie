@@ -522,4 +522,64 @@ class QuarkTransferRunnerServiceImplTest {
         return new TemporarySeasonTransfer(service, client, task, hub);
     }
 
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"tv,真人秀,1,PROGRAM", "tv,剧情,1,SEASON", "tv,真人秀,4,SEASON", "ac,动画,1,SEASON", "mv,真人秀,1,MOVIE"})
+    void realityProgramsUseProgramScopeWhileMoviesAndExplicitSeasonsKeepTheirOwnResolvers(
+            String category, String genre, int season, String resolver) throws Exception {
+        var properties = new ResourceHubProperties(); properties.setEnabled(true); properties.getQuark().setRunImmediately(false);
+        var client = mock(QuarkAutoSaveClient.class);
+        var tasks = mock(IQuarkTransferTaskService.class);
+        var discoveries = mock(IResourceDiscoveryResultService.class);
+        var movies = mock(IMovieMetadataService.class);
+        var shares = mock(IQuarkShareService.class);
+        var hub = mock(IResourceHubTaskService.class);
+        var service = new QuarkTransferRunnerServiceImpl(properties, client, shares, tasks, discoveries, hub, movies, new ObjectMapper());
+        var task = new QuarkTransferTask(); task.setId(30001L); task.setMovieId("program-scope");
+        task.setDiscoveryResultId(11753L); task.setStatus("PENDING"); task.setOriginalUrl("https://pan.quark.cn/s/media-scope");
+        var movie = new MovieMetadata(); movie.setId(task.getMovieId()); movie.setTitleCn("后会友期");
+        movie.setSeriesName("后会友期"); movie.setCategory(category); movie.setGenres(List.of(genre)); movie.setSeason(season); movie.setYear(2026);
+        var discovery = new ResourceDiscoveryResult(); discovery.setId(11753L); discovery.setTitle("后会友期 (2026) 更新20261211期");
+        when(tasks.getById(task.getId())).thenReturn(task);
+        when(discoveries.getById(discovery.getId())).thenReturn(discovery);
+        when(movies.getById(movie.getId())).thenReturn(movie);
+        String selected = task.getOriginalUrl() + "#/list/share/video-scope";
+        when(client.resolveProgramShareUrl(task.getOriginalUrl(), discovery.getTitle(), "后会友期", "后会友期", null, null, 2026))
+                .thenReturn(new QuarkAutoSaveClient.MovieShareSelection(selected, false));
+        when(client.resolveMovieShareUrl(task.getOriginalUrl(), "后会友期", null, null, 2026, discovery.getTitle()))
+                .thenReturn(new QuarkAutoSaveClient.MovieShareSelection(selected, false));
+        when(client.resolveSeasonShareUrl(task.getOriginalUrl(), season, discovery.getTitle(), "后会友期", "后会友期", null, null, 2026))
+                .thenReturn(selected);
+        when(client.buildTaskPayload(anyString(), anyString(), anyString(), any())).thenAnswer(call -> {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("taskname", call.getArgument(0)); payload.put("shareurl", call.getArgument(1));
+            payload.put("savepath", call.getArgument(2)); payload.put("update_subdir", call.getArgument(3)); return payload;
+        });
+        when(client.addTask(any())).thenReturn(new ObjectMapper().createObjectNode().put("code", 200));
+        when(shares.ensureShareUrl(task)).thenReturn("https://pan.quark.cn/s/media-owned");
+
+        var result = service.submitOne(task.getId());
+
+        assertEquals(1, result.getSubmitted(), result.getErrors().toString());
+        var request = new ObjectMapper().readTree(task.getRequestPayload());
+        assertEquals(selected, request.path("shareurl").asText());
+        if ("PROGRAM".equals(resolver)) {
+            verify(client).resolveProgramShareUrl(task.getOriginalUrl(), discovery.getTitle(), "后会友期", "后会友期", null, null, 2026);
+            assertFalse(request.path("taskname").asText().contains("第1季"));
+            assertFalse(task.getSavedPath().contains("第1季"));
+            assertFalse(request.hasNonNull("update_subdir"));
+            verify(client, never()).resolveMovieShareUrl(any(), any(), any(), any(), any(), any());
+            verify(client, never()).resolveSeasonShareUrl(any(), anyInt(), any(), any(), any(), any(), any(), any());
+        } else if ("SEASON".equals(resolver)) {
+            verify(client).resolveSeasonShareUrl(task.getOriginalUrl(), season, discovery.getTitle(), "后会友期", "后会友期", null, null, 2026);
+            assertEquals(".*", request.path("update_subdir").asText());
+            verify(client, never()).resolveProgramShareUrl(any(), any(), any(), any(), any(), any(), any());
+        } else {
+            verify(client).resolveMovieShareUrl(task.getOriginalUrl(), "后会友期", null, null, 2026, discovery.getTitle());
+            assertFalse(task.getSavedPath().contains("第1季"));
+            verify(client, never()).resolveSeasonShareUrl(any(), anyInt(), any(), any(), any(), any(), any(), any());
+            verify(client, never()).resolveProgramShareUrl(any(), any(), any(), any(), any(), any(), any());
+        }
+    }
+
 }

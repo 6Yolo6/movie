@@ -366,4 +366,43 @@ class TransferFailureDiagnosisServiceTest {
         assertFalse(diagnosis.userMessage().contains("private-token"));
         assertFalse(diagnosis.userMessage().contains("private-person"));
     }
+
+    @Test
+    void missingSeasonScopeExplainsVideoEvidenceWithoutDemandingAFirstSeasonFolder() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        var service = new TransferFailureDiagnosisService(client);
+        for (int season : List.of(1, 4)) {
+            var result = service.diagnose("QUARK", "task 2650: Quark source has no explicit season "
+                    + season + " directory or verified episode scope");
+            assertEquals(Category.DIRECTORY_UNMATCHED, result.category());
+            assertEquals(Stage.SOURCE_DIRECTORY, result.stage());
+            assertEquals(Status.NOT_NEEDED, result.aiStatus());
+            assertTrue(result.userMessage().contains("视频属于目标第" + season + "季"));
+            assertTrue(result.userMessage().contains("视频标记或分享标题"));
+            assertFalse(result.userMessage().contains("Quark"));
+            assertFalse(result.userMessage().contains("explicit"));
+            assertFalse(result.userMessage().contains("AI"));
+            assertFalse(result.userMessage().contains("缺少第一季目录"));
+        }
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void anUnverifiedProgramHasAProgramReasonWithoutAiOrSeasonOne() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        var service = new TransferFailureDiagnosisService(client);
+        var result = service.diagnose(new TransferFailureDiagnosisService.FailureEvidence("QUARK",
+                Stage.TRANSFER_SUBMISSION, "409", List.of("Quark source program video scope could not be verified")));
+        assertEquals(Category.DIRECTORY_UNMATCHED, result.category());
+        assertEquals(Stage.SOURCE_DIRECTORY, result.stage());
+        assertEquals(Status.NOT_NEEDED, result.aiStatus());
+        assertTrue(result.userMessage().contains("与目标节目匹配的视频"));
+        assertTrue(result.userMessage().contains("片名、年份和期数"));
+        assertTrue(result.userMessage().contains("409"));
+        assertFalse(result.userMessage().contains("第一季"));
+        assertFalse(result.userMessage().contains("Quark"));
+        assertFalse(result.userMessage().contains("AI"));
+        verifyNoInteractions(client);
+    }
+
 }

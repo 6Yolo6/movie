@@ -48,6 +48,8 @@ public class TransferFailureDiagnosisService {
             + "UPLOAD_[A-Z_]{1,40}_HTTP_[1-5][0-9]{2}(?:_ERRNO_(?:NEG_)?[0-9]{1,10})?)");
     private static final Pattern RELATIVE_PATH = Pattern.compile("(?<![\\p{L}\\p{N}])(?:\\.{1,2}[\\\\/]|[A-Za-z0-9_.-]+[\\\\/])[^;\\r\\n]*");
     private static final Set<String> PROVIDERS = Set.of("QUARK", "XUNLEI", "BAIDU", "UNKNOWN");
+    private static final Pattern UNVERIFIED_SEASON_SCOPE = Pattern.compile(
+            "quark source has no explicit season ([1-9][0-9]?) directory(?: or verified episode scope)?");
 
     public enum Category {
         SOURCE_RESTRICTED, SOURCE_EXPIRED, LOGIN_EXPIRED, PASSCODE_REQUIRED, RATE_LIMITED, NETWORK_FAILURE,
@@ -78,13 +80,15 @@ public class TransferFailureDiagnosisService {
                 ? "UNKNOWN" : input.upstreamCode();
         List<String> fullFacts = sanitizedMessages(input == null ? null : input.upstreamMessages());
         String diagnostic = String.join("; ", fullFacts).toLowerCase(Locale.ROOT);
-        if (seriesCollectionScopeUnverified(diagnostic)) stage = Stage.SOURCE_DIRECTORY;
+        if (seriesCollectionScopeUnverified(diagnostic) || programScopeUnverified(diagnostic)
+                || UNVERIFIED_SEASON_SCOPE.matcher(diagnostic).find()) stage = Stage.SOURCE_DIRECTORY;
         List<String> facts = fullFacts.stream().map(fact -> fact.length() <= 240 ? fact
                 : fact.substring(fact.length() - 240)).toList();
         Category confirmed = ruleCategory(diagnostic, stage, code);
         if (confirmed != Category.UNKNOWN) {
             String suffix = sourceTargetYearMismatch(diagnostic) || sourceTargetTitleMismatch(diagnostic)
                     || seriesCollectionScopeUnverified(diagnostic)
+                    || programScopeUnverified(diagnostic) || UNVERIFIED_SEASON_SCOPE.matcher(diagnostic).find()
                     ? "UNKNOWN".equals(code) ? "" : " 返回码：" + code + "。"
                     : evidenceSuffix(facts, code);
             return new Diagnosis(confirmed, stage, false, firstFact(facts), confirmedExplanation(confirmed, diagnostic)
@@ -117,7 +121,8 @@ public class TransferFailureDiagnosisService {
     }
 
     private Category ruleCategory(String value, Stage stage, String code) {
-        if (sourceTargetYearMismatch(value) || sourceTargetTitleMismatch(value) || seriesCollectionScopeUnverified(value))
+        if (sourceTargetYearMismatch(value) || sourceTargetTitleMismatch(value) || seriesCollectionScopeUnverified(value)
+                || programScopeUnverified(value) || UNVERIFIED_SEASON_SCOPE.matcher(value).find())
             return Category.DIRECTORY_UNMATCHED;
         // The source owner/link restriction is a provider fact; it is never the destination account's login state.
         if (contains(value, "分享者用户封禁", "链接查看受限", "share owner banned", "source share restricted", "source_restricted")
@@ -212,6 +217,12 @@ public class TransferFailureDiagnosisService {
             return "转存失败：所选来源资源的片名与目标影片不一致，已停止转存。请改选对应影片的资源，或请管理员核对影片绑定。";
         if (category == Category.DIRECTORY_UNMATCHED && seriesCollectionScopeUnverified(diagnostic))
             return "转存失败：未能确认所选合集包含目标季并符合目标年份，已停止转存。请改选包含目标季的合集，或请管理员核对合集目录、影片绑定和年份。";
+        if (category == Category.DIRECTORY_UNMATCHED && programScopeUnverified(diagnostic))
+            return "转存失败：未能确认所选分享包含与目标节目匹配的视频，已停止转存。节目按片名、年份和期数校验，请改选对应节目的视频资源，或请管理员核对分享内容。";
+        Matcher seasonScope = UNVERIFIED_SEASON_SCOPE.matcher(diagnostic);
+        if (category == Category.DIRECTORY_UNMATCHED && seasonScope.find())
+            return "转存失败：未能确认所选分享的视频属于目标第" + seasonScope.group(1)
+                    + "季，已停止转存。目录名、视频标记或分享标题都可用于确认季数，请改选匹配的资源，或请管理员核对实际视频内容。";
         if (category == Category.LOGIN_EXPIRED && contains(diagnostic, "primary_and_backup", "登录均已失效"))
             return "转存失败：主夸克账号和备用夸克账号的登录均已失效。请管理员重新登录这两个账号后重试。";
         if (category == Category.LOGIN_EXPIRED && contains(diagnostic, "backup_verification_failed"))
@@ -251,7 +262,8 @@ public class TransferFailureDiagnosisService {
 
     private Stage inferStage(String diagnostic) {
         String value = diagnostic.toLowerCase(Locale.ROOT);
-        if (sourceTargetYearMismatch(value) || sourceTargetTitleMismatch(value) || seriesCollectionScopeUnverified(value))
+        if (sourceTargetYearMismatch(value) || sourceTargetTitleMismatch(value) || seriesCollectionScopeUnverified(value)
+                || programScopeUnverified(value) || UNVERIFIED_SEASON_SCOPE.matcher(value).find())
             return Stage.SOURCE_DIRECTORY;
         Stage safeStage = safeCodeStage(diagnostic);
         if (safeStage != Stage.UNKNOWN) return safeStage;
@@ -286,6 +298,10 @@ public class TransferFailureDiagnosisService {
     private boolean seriesCollectionScopeUnverified(String value) {
         return contains(value, "quark source has no verified direct video scope for requested season in series collection",
                 "quark source has no verified series collection scope for the target season and year");
+    }
+
+    private boolean programScopeUnverified(String value) {
+        return value.contains("quark source program video scope could not be verified");
     }
 
     private Stage safeCodeStage(String diagnostic) {

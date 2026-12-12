@@ -252,4 +252,84 @@ class QuarkSeasonDirectorySelectionTest {
         assertThrows(IllegalStateException.class, () -> resolve(f));
         verifyNoInteractions(f.ai());
     }
+
+    private String resolveFourthSeasonProgramme(Fixture f, String source) {
+        return f.client().resolveSeasonShareUrl(URL, 4, source, "现在就出发",
+                "现在就出发 第四季", null, null, 2026);
+    }
+
+    private void rejectedFourthSeasonProgramme(Fixture f, String source) {
+        assertThrows(IllegalStateException.class, () -> resolveFourthSeasonProgramme(f, source));
+        verifyNoInteractions(f.ai());
+    }
+
+    @Test void theRealFourthSeasonProgrammeLeafAcceptsDatesPeriodsAndExtrasWithoutSxxFilenames() {
+        var f = fixture(Map.of("root", list(directory("nowgo", "X现在JCF 第4季")), "nowgo", list(
+                video("2026.12.12.第10期上：音乐尖子震撼歌声邀您聆听.mkv"),
+                video("第1期下：出发团变落汤鸡，朋友被迫洗头.mkv"),
+                video("先导片上：沙滩上的旅行故事.mkv"),
+                video("第1期还有加更：伙伴猜词PK好上头.mkv"),
+                video("第4期超前彩蛋：朋友现场KTV欢唱.mkv"))));
+        assertEquals(URL + "#/list/share/nowgo", resolveFourthSeasonProgramme(f,
+                "现在就出发 第四季 (2026) 4K 臻彩MAX 中字 更至12.12 综艺"));
+        assertEquals(List.of("root", "nowgo", "nowgo", "root"), f.reads());
+        verifyNoInteractions(f.ai());
+    }
+
+    @Test void aKnownProgrammeDirectoryInheritsTheExplicitSingleSeasonFromItsSource() {
+        var f = fixture(Map.of("root", list(directory("nowgo", "现在就出发 (2026)")),
+                "nowgo", list(video("2026.12.11 第9期上.mkv"), video("第9期下：朋友聊旅行.mkv"))));
+        assertEquals(URL + "#/list/share/nowgo", resolveFourthSeasonProgramme(f, "现在就出发 第四季 (2026)"));
+        verifyNoInteractions(f.ai());
+    }
+
+    @Test void datePeriodFilesCannotInventAFourthSeasonInAnUnmarkedSourceAndDirectory() {
+        var f = fixture(Map.of("root", list(directory("nowgo", "现在就出发 (2026)")),
+                "nowgo", list(video("2026.12.11 第9期上.mkv"))));
+        rejectedFourthSeasonProgramme(f, "现在就出发 (2026) 4K");
+    }
+
+    @Test void theRealForeignProgrammeFolderCannotInheritTheRequestedFourthSeason() {
+        var f = fixture(Map.of("root", list(directory("foreign", "R日落十分AN(1)")),
+                "foreign", list(video("2026.12.07-第4期上.mp4"), video("2026.11.20-《日落老友局》第1期.mp4"))));
+        rejectedFourthSeasonProgramme(f, "现在就出发 第四季 (2026) 更新20261211期");
+    }
+
+    @Test void theRealPdfOnlyShareCannotBecomeAFourthSeasonFromItsSourceTitle() {
+        var f = fixture(Map.of("root", list(directory("course", "《方与圆的人生智慧课》：方圆处世智慧与人生哲学解析")),
+                "course", list(video("《方与圆的人生智慧课》.pdf"))));
+        rejectedFourthSeasonProgramme(f, "现在就出发 第四季 (2026) 更新20261211期");
+    }
+
+    @Test void aForeignVideoTitleBeforeItsPeriodMarkerRejectsTheProgrammeLeaf() {
+        var f = fixture(Map.of("root", list(directory("nowgo", "现在就出发 第4季")),
+                "nowgo", list(video("2026.12.11.Other.Show.第9期.mp4"))));
+        rejectedFourthSeasonProgramme(f, "现在就出发 第四季 (2026)");
+    }
+
+    @Test void aForeignVideoTitleAfterItsPeriodMarkerCannotHideBehindChineseSubtitleText() {
+        var f = fixture(Map.of("root", list(directory("nowgo", "现在就出发 第4季")),
+                "nowgo", list(video("2026.12.11.第9期：Other.Show.中字.mp4"))));
+        rejectedFourthSeasonProgramme(f, "现在就出发 第四季 (2026)");
+    }
+
+    @Test void wrongDateYearAndInvalidCalendarDatesNeverReachSeasonAi() {
+        for (String name : List.of("2025.12.11.第9期上.mkv", "2026.02.30.第9期上.mkv")) {
+            var f = fixture(Map.of("root", list(directory("nowgo", "现在就出发 第4季")), "nowgo", list(video(name))));
+            rejectedFourthSeasonProgramme(f, "现在就出发 第四季 (2026)");
+        }
+    }
+
+    @Test void ordinaryUnmarkedEpisodesSupportFiniteEncodingAndChineseEpisodeLabels() {
+        var f = fixture(Map.of("root", list(directory("moon", CN + " (2022)")), "moon", list(
+                video("01.1080p.H264.AAC2.0.国语中字.mkv"), video("第2集.2160p.HEVC.中字.mkv"))));
+        assertEquals(URL + "#/list/share/moon", resolve(f));
+        verifyNoInteractions(f.ai());
+    }
+
+    @Test void anExplicitFirstSeasonVideoWithAnotherYearIsRejectedBeforeAnyAiCall() {
+        var f = fixture(Map.of("root", list(directory("moon", CN + " (2022)")),
+                "moon", list(video("Moon.Knight.S01E01.2006.1080p.mkv"))));
+        rejectedWithoutAi(f);
+    }
 }

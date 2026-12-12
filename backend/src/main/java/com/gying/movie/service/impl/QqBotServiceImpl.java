@@ -822,7 +822,7 @@ public class QqBotServiceImpl implements IQqBotService {
     private boolean verifyPendingQuarkCollection(MovieMetadata movie, ResourceDiscoveryResult discovery) {
         if (!"QUARK".equalsIgnoreCase(discovery.getProvider())
                 || !SeasonSearchUtils.requiresSeriesCollectionVerification(discovery.getTitle())) return true;
-        if (quarkCollectionClient == null || movie.getSeason() == null || movie.getYear() == null) return false;
+        if (quarkCollectionClient == null || !SeasonSearchUtils.isSeasonScoped(movie) || movie.getYear() == null) return false;
         try {
             String original = discovery.getOriginalUrl();
             String verified = quarkCollectionClient.resolveSeasonShareUrl(original, movie.getSeason(),

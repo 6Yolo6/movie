@@ -145,6 +145,14 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
                         movie.getTitleEn(),
                         movie.getAliases(),
                         movie.getYear());
+            } else if (SeasonSearchUtils.isUnseasonedProgram(movie)) {
+                QuarkAutoSaveClient.MovieShareSelection selection = quarkAutoSaveClient.resolveProgramShareUrl(
+                        transferShareUrl,
+                        discovery == null ? null : discovery.getTitle(),
+                        firstText(movie.getSeriesName(), movie.getTitleCn(), movie.getTitleEn()),
+                        movie.getTitleCn(), movie.getTitleEn(), movie.getAliases(), movie.getYear());
+                transferShareUrl = selection.shareUrl();
+                recursiveTransfer = selection.recursive();
             } else if (movie != null && !seasonTransfer) {
                 QuarkAutoSaveClient.MovieShareSelection selection = quarkAutoSaveClient.resolveMovieShareUrl(
                         transferShareUrl,
@@ -550,11 +558,7 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
     }
 
     private boolean isSeasonTransfer(MovieMetadata movie) {
-        if (movie == null || movie.getSeason() == null || movie.getSeason() <= 0) {
-            return false;
-        }
-        return "tv".equalsIgnoreCase(movie.getCategory())
-                || "ac".equalsIgnoreCase(movie.getCategory());
+        return SeasonSearchUtils.isSeasonScoped(movie);
     }
 
     private String categoryDir(String category) {

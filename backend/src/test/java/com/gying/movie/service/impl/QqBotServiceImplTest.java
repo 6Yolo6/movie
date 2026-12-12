@@ -2262,4 +2262,36 @@ class QqBotServiceImplTest {
         when(discoveryResultService.list(any(QueryWrapper.class))).thenReturn(cached);
     }
 
+
+    @Test
+    void qqDoesNotRequireFirstSeasonCandidatesForARealityProgram() {
+        var program = movie("tmdb_tv_338938", "后会友期", 2026);
+        program.setCategory("tv"); program.setSeason(1); program.setGenres(List.of("真人秀"));
+        var correct = discovery(11753L, program.getId(), "QUARK", "[综艺] 后会友期 (2026) 更新20261211期", "https://pan.quark.cn/s/program-fixture");
+        var wrongYear = discovery(11759L, program.getId(), "QUARK", "后会友期 (2025) 更新20251211期", "https://pan.quark.cn/s/wrong-program-year");
+        arrangeReportedSeasonSearch(program, List.of(correct, wrongYear));
+        String reply = service.buildSearchReply(program.getTitleCn(), "qq:program-default-season");
+        assertTrue(reply.contains(correct.getTitle()), reply);
+        assertFalse(reply.contains(wrongYear.getTitle()), reply);
+        assertFalse(reply.contains("片名：后会友期 第一季"), reply);
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, xunleiTransferRunnerService);
+    }
+
+    @Test
+    void qqExplainsAnUnverifiedProgramAndLegacySeasonScopeInChineseWithoutAi() {
+        var ai = mock(TransferFailureDiagnosisClient.class);
+        service.configureTransferFailureDiagnosis(new TransferFailureDiagnosisService(ai));
+        String program = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service,
+                "userFacingTransferError", "QUARK", "Quark source program video scope could not be verified");
+        assertTrue(program.contains("与目标节目匹配的视频"));
+        assertFalse(program.contains("第一季"));
+        assertFalse(program.contains("Quark"));
+        String legacy = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service,
+                "userFacingTransferError", "QUARK", "Quark source has no explicit season 1 directory or verified episode scope");
+        assertTrue(legacy.contains("视频属于目标第1季"));
+        assertFalse(legacy.contains("explicit"));
+        assertFalse(legacy.contains("AI辅助"));
+        org.mockito.Mockito.verifyNoInteractions(ai);
+    }
+
 }

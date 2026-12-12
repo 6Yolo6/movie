@@ -1,5 +1,6 @@
 package com.gying.movie.utils;
 
+import com.gying.movie.entity.MovieMetadata;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -45,6 +46,23 @@ public final class SeasonSearchUtils {
             "(?<![0-9〇零一二两三四五六七八九十])(" + NUMBER_TOKEN + ")\\s*季");
 
     private SeasonSearchUtils() {
+    }
+
+    /** TMDB also classifies reality, talk and news programs as TV and often supplies a default season 1. */
+    public static boolean isUnseasonedProgram(MovieMetadata movie) {
+        if (movie == null || !"tv".equalsIgnoreCase(movie.getCategory())
+                || "movie".equalsIgnoreCase(movie.getTmdbType())
+                || movie.getSeason() != null && movie.getSeason() != 1
+                || hasSeasonMarker(movie.getTitleCn()) || hasSeasonMarker(movie.getTitleEn())) return false;
+        return movie.getGenres() != null && movie.getGenres().stream().anyMatch(genre -> genre != null
+                && genre.trim().matches("(?i)(?:真人秀|综艺|脱口秀|访谈|新闻|Reality|Talk|Talk Show|News)"));
+    }
+
+    public static boolean isSeasonScoped(MovieMetadata movie) {
+        return movie != null && movie.getSeason() != null && movie.getSeason() > 0
+                && !"movie".equalsIgnoreCase(movie.getTmdbType())
+                && ("tv".equalsIgnoreCase(movie.getCategory()) || "ac".equalsIgnoreCase(movie.getCategory()))
+                && !isUnseasonedProgram(movie);
     }
 
     public static SeasonQuery parse(String value) {

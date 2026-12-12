@@ -28,6 +28,8 @@ public final class ResourceTitleMatcher {
         if (!hasText(normalizedResourceTitle) || movie == null) {
             return false;
         }
+        if (SeasonSearchUtils.isUnseasonedProgram(movie)
+                && !isCompatibleSeasonResource(movie, resourceTitle)) return false;
 
         boolean seasonAware = isSeasonAware(movie);
         SeasonSearchUtils.SeasonQuery requestedSeason = seasonAware
@@ -85,6 +87,12 @@ public final class ResourceTitleMatcher {
 
     /** Also checks cached QQ candidates, which were discovered before the current matching rules. */
     public static boolean isCompatibleSeasonResource(MovieMetadata movie, String resourceTitle) {
+        if (SeasonSearchUtils.isUnseasonedProgram(movie)) {
+            if (SeasonSearchUtils.hasSeasonMarker(resourceTitle)
+                    || SeasonSearchUtils.requiresSeriesCollectionVerification(resourceTitle)) return false;
+            Integer sourceYear = resourceYear(movie, resourceTitle);
+            return movie.getYear() == null || sourceYear == null || movie.getYear().equals(sourceYear);
+        }
         if (!isSeasonAware(movie)) return true;
         SeasonSearchUtils.SeasonQuery titleSeason = SeasonSearchUtils.parse(movie.getTitleCn());
         int season = movie.getSeason() != null ? movie.getSeason()
@@ -134,7 +142,8 @@ public final class ResourceTitleMatcher {
 
     private static boolean isSeasonAware(MovieMetadata movie) {
         return movie != null && ("tv".equalsIgnoreCase(movie.getCategory())
-                || "ac".equalsIgnoreCase(movie.getCategory()));
+                || "ac".equalsIgnoreCase(movie.getCategory())) && !"movie".equalsIgnoreCase(movie.getTmdbType())
+                && !SeasonSearchUtils.isUnseasonedProgram(movie);
     }
 
     private static String extractResourceCoreTitle(String value) {

@@ -163,4 +163,43 @@ class SeasonSearchUtilsTest {
         assertFalse(SeasonSearchUtils.hasSeasonCollection(title));
         assertFalse(SeasonSearchUtils.isCollectionResource(title));
     }
+
+    @org.junit.jupiter.api.Test
+    void defaultTvSeasonDoesNotTurnAnUnseasonedRealityProgramIntoASeasonScope() {
+        var movie = new com.gying.movie.entity.MovieMetadata();
+        movie.setCategory("tv"); movie.setTitleCn("后会友期"); movie.setSeason(1);
+        movie.setGenres(java.util.List.of("真人秀"));
+        org.junit.jupiter.api.Assertions.assertTrue(SeasonSearchUtils.isUnseasonedProgram(movie));
+        org.junit.jupiter.api.Assertions.assertFalse(SeasonSearchUtils.isSeasonScoped(movie));
+        movie.setSeason(null);
+        org.junit.jupiter.api.Assertions.assertTrue(SeasonSearchUtils.isUnseasonedProgram(movie));
+        movie.setSeason(4);
+        org.junit.jupiter.api.Assertions.assertFalse(SeasonSearchUtils.isUnseasonedProgram(movie));
+        org.junit.jupiter.api.Assertions.assertTrue(SeasonSearchUtils.isSeasonScoped(movie));
+        movie.setSeason(1); movie.setTitleCn("后会友期 第一季");
+        org.junit.jupiter.api.Assertions.assertFalse(SeasonSearchUtils.isUnseasonedProgram(movie));
+        org.junit.jupiter.api.Assertions.assertTrue(SeasonSearchUtils.isSeasonScoped(movie));
+    }
+
+    @org.junit.jupiter.api.Test
+    void moviesAnimeAndScriptedTvKeepTheirOwnScopeRules() {
+        var movie = new com.gying.movie.entity.MovieMetadata();
+        movie.setTitleCn("月光骑士"); movie.setSeason(1); movie.setCategory("tv");
+        movie.setGenres(java.util.List.of("剧情"));
+        org.junit.jupiter.api.Assertions.assertTrue(SeasonSearchUtils.isSeasonScoped(movie));
+        movie.setCategory("ac"); movie.setGenres(java.util.List.of("真人秀"));
+        org.junit.jupiter.api.Assertions.assertTrue(SeasonSearchUtils.isSeasonScoped(movie));
+        org.junit.jupiter.api.Assertions.assertFalse(SeasonSearchUtils.isUnseasonedProgram(movie));
+        movie.setCategory("mv");
+        org.junit.jupiter.api.Assertions.assertFalse(SeasonSearchUtils.isSeasonScoped(movie));
+        org.junit.jupiter.api.Assertions.assertFalse(SeasonSearchUtils.isUnseasonedProgram(movie));
+        movie.setCategory("tv"); movie.setTmdbType("movie");
+        org.junit.jupiter.api.Assertions.assertFalse(SeasonSearchUtils.isSeasonScoped(movie));
+        org.junit.jupiter.api.Assertions.assertFalse(SeasonSearchUtils.isUnseasonedProgram(movie));
+        movie.setCategory(null);
+        org.junit.jupiter.api.Assertions.assertFalse(SeasonSearchUtils.isSeasonScoped(movie));
+        org.junit.jupiter.api.Assertions.assertFalse(SeasonSearchUtils.isUnseasonedProgram(movie));
+        org.junit.jupiter.api.Assertions.assertFalse(SeasonSearchUtils.isSeasonScoped(null));
+    }
+
 }
