@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新时间：2026-12-12（Asia/Shanghai；source自然调用窗口继续扩展、仍不足七日；指定发布调用类与默认传输已核，但原响应预算/恢复及按需净收益未闭环。publisher观测候选、Research/推荐/共享快照候选均未通过性能门禁；搜索资源计数式季合集、QQ指定账号替补与失败诊断、单季目录AI及资源全量分页监控已上线。各项运行事实保留各自观测日期，详见[发布台账](history/releases.md)）。
+更新时间：2026-12-12（Asia/Shanghai；source自然调用窗口继续扩展、仍不足七日；指定发布调用类与默认传输已核，但原响应预算/恢复及按需净收益未闭环。publisher观测候选、Research/推荐/共享快照候选均未通过性能门禁；搜索资源计数式季合集、QQ首季候选过滤与部合集核验、QQ指定账号替补与失败诊断、单季目录AI及资源全量分页监控已上线。各项运行事实保留各自观测日期，详见[发布台账](history/releases.md)）。
 
 [文档导航](README.md) · [部署与回退](deployment.md) · [发布台账](history/releases.md) · [问题台账](history/issues.md) · [模型配置](ai-model-providers.md)
 
@@ -63,6 +63,8 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 ## 当前部署与恢复基线
 
+12月12日 QQ 首季搜索与失败回复已修复：重新校验已发现/失败缓存的年份和季数，夸克“全三部”“1-3部”及裸“两季”先验证真实目标季视频，再按原分享整份转存；明确年份/片名冲突及合集核验失败直接中文说明，不调用诊断 AI。14 套件 409 项现役兼容回归、线上代码复核三条错误候选与完整三部正例、本机/公网入口和启动日志通过；仅更新 backend，群内新请求的真实转存仍待自然验证。
+
 12月11日单季目录与资源监控已上线，仅更新 backend/frontend，Baidu host PIN 已同步。单季按完整影片元数据及视频季集标记校验，目录 AI 可辅助辨认简称；同片季合集仍整份转存。后台新增全量资源状态统计、完整分页及 GYING 所选修复发布；最终验收见下表，兼容回退见本节。
 
 QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封禁，Cookie标识合法字符解析已修复。两夸克账号、百度INFO/TOKEN正常，目录模型真实单次诊断HTTP200且证据校验通过；527项Java（复用未变部分）、35项Python、本机/公网VPL8入口与启动日志通过。仅更新backend和Quark，群内新转存及异步回收/配额仍待自然验证。
@@ -77,7 +79,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:4c40941922912eda864f82cb743b00d0c7d3839d3083a4d856e3b08b9d46a94a | 2026-12-11 20:38:38；单季目录规则/AI、资源状态全量 SQL 与分页；QQ账号/失败诊断保持 |
+| backend | sha256:d7f2fe2a6ef32f722257f8d988aed988f9d09c7910224ca31981de3886aa13eb | 2026-12-12 17:52:29；QQ首季候选年份过滤、部合集真实视频核验及确定性中文失败说明；既有季目录/监控/账号流程保持 |
 | quark-auto-save | sha256:3f7943df2091432359ded021c0c3d5af12a18226b421f5a34be36a9931a87207 | 2026-12-11 01:21:28；指定账号QQ执行、合法Cookie标识及写入前回执 |
 | frontend | sha256:ce5188528fcb4e565da8dc508562cdd69e2323bcaff698e45d38dc511b7c9157 | 2026-12-11 20:09:15；资源状态看板、完整分页与所选 GYING 修复发布；首页聚合保持 |
 | gying-source | sha256:e2e0ddbbcfc2c80147da959413b2ec4964c383f5fd3902dee306cebe2cd2aad2 | 2026-12-10 19:11:51；分钟聚合调用/忙时观测，保持常驻及原存储 |
@@ -87,6 +89,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 回退对象 | 保留材料 |
 | --- | --- |
+| 本次QQ首季候选修复 | 保留 backend `4c409419…`；`python E:/gying-tools/releases/qq-season-year-20261212/delivery.py rollback` 只恢复后端和原 53 层 Compose 链，并同步 Baidu host PIN；前端/Quark、SQL、任务与账号状态保持 |
 | 本次季目录/资源监控 | 保留 backend `eac549d0…` / frontend `411e895a…`；`python E:/gying-tools/releases/season-monitor-20261211/delivery.py rollback` 仅恢复这两服务并同步 Baidu host PIN，沿用现役 Compose；SQL/任务、模型配置及 Quark 保持 |
 | 本次QQ网盘恢复 | 保留backend `1ebdf898…` / Quark `78a624a8…` 的账号绑定兼容组合；`python E:/gying-tools/releases/qq-uid-compat-20261211/delivery.py rollback`沿用原Compose并同步Baidu host PIN。更早 `22a7dbd3…` / `4d97439c…` 有新QQ账号/执行标记时禁止恢复，不覆盖任务或Cookie |
 | 12月10日 source调用观测 | 旧source镜像`3d799f289cab…`保留`:rollback-activity-20261210`；`python -X utf8 tools/maintenance/service_activity_release.py --output E:/gying-tools/releases/performance-m0-20261208/service-activity-release-20261210 --rollback`恢复原Compose链/观测false，SQL/对象/任务保持，先确认在途及账号ENV边界 |

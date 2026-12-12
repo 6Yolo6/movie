@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.gying.movie.client.NapCatClient;
 import com.gying.movie.client.PanSouClient;
+import com.gying.movie.client.QuarkAutoSaveClient;
 import com.gying.movie.client.PanSouClient.LinkCheckResult;
 import com.gying.movie.client.QqOfficialBotClient;
 import com.gying.movie.config.QqBotProperties;
@@ -73,6 +74,8 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class QqBotServiceImpl implements IQqBotService {
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private QuarkAutoSaveClient quarkCollectionClient;
 
     private static final Logger log = LoggerFactory.getLogger(QqBotServiceImpl.class);
     private static final int MAX_REPLY_RESOURCES = 5;
@@ -769,7 +772,9 @@ public class QqBotServiceImpl implements IQqBotService {
             List<String> searchNotes) {
         List<ResourceChoice> choices = new ArrayList<>();
         for (ResourceLink link : loadOwnedResourcesForReply(movie, OWNED_SHARE_PROVIDERS, MAX_SELECTABLE_RESOURCES)) {
-            choices.add(ResourceChoice.owned(link));
+            if (ResourceTitleMatcher.isCompatibleSeasonResource(movie, link.getName())) {
+                choices.add(ResourceChoice.owned(link));
+            }
         }
         if (resourceHubProperties.isEnabled()) {
             discoverResourceCandidates(movie, keyword, searchNotes);
@@ -787,15 +792,46 @@ public class QqBotServiceImpl implements IQqBotService {
             }
             Set<String> identities = new LinkedHashSet<>();
             choices.forEach(choice -> identities.add(choice.identity()));
+            int incompatible = 0;
+            int unverifiedCollections = 0;
             for (ResourceDiscoveryResult discovery : discoveries) {
                 if (discovery == null || BaiduTemporaryScope.isTemporaryDiscovery(discovery)) continue;
+                if (!ResourceTitleMatcher.isCompatibleSeasonResource(movie, discovery.getTitle())) {
+                    incompatible++;
+                    continue;
+                }
+                if (!verifyPendingQuarkCollection(movie, discovery)) {
+                    unverifiedCollections++;
+                    continue;
+                }
                 ResourceChoice choice = ResourceChoice.discovery(discovery);
                 if (hasText(choice.name()) && identities.add(choice.identity())) {
                     choices.add(choice);
                 }
             }
+            if (incompatible > 0) {
+                searchNotes.add("已跳过" + incompatible + "条与目标年份或季数不一致的资源；续作请使用完整片名搜索。");
+            }
+            if (unverifiedCollections > 0) {
+                searchNotes.add("已跳过" + unverifiedCollections + "条未通过目标季视频核验的合集；种子文件不计作视频。");
+            }
         }
         return prioritizeResourceChoices(choices.stream().filter(choice -> !blocked(choice.name())).toList());
+    }
+
+    private boolean verifyPendingQuarkCollection(MovieMetadata movie, ResourceDiscoveryResult discovery) {
+        if (!"QUARK".equalsIgnoreCase(discovery.getProvider())
+                || !SeasonSearchUtils.requiresSeriesCollectionVerification(discovery.getTitle())) return true;
+        if (quarkCollectionClient == null || movie.getSeason() == null || movie.getYear() == null) return false;
+        try {
+            String original = discovery.getOriginalUrl();
+            String verified = quarkCollectionClient.resolveSeasonShareUrl(original, movie.getSeason(),
+                    discovery.getTitle(), firstText(movie.getSeriesName(), movie.getTitleCn(), movie.getTitleEn()),
+                    movie.getTitleCn(), movie.getTitleEn(), movie.getAliases(), movie.getYear());
+            return hasText(original) && original.equals(verified);
+        } catch (RuntimeException unverified) {
+            return false;
+        }
     }
 
     private void discoverResourceCandidates(MovieMetadata movie, String keyword, List<String> searchNotes) {

@@ -78,12 +78,17 @@ public class TransferFailureDiagnosisService {
                 ? "UNKNOWN" : input.upstreamCode();
         List<String> fullFacts = sanitizedMessages(input == null ? null : input.upstreamMessages());
         String diagnostic = String.join("; ", fullFacts).toLowerCase(Locale.ROOT);
+        if (seriesCollectionScopeUnverified(diagnostic)) stage = Stage.SOURCE_DIRECTORY;
         List<String> facts = fullFacts.stream().map(fact -> fact.length() <= 240 ? fact
                 : fact.substring(fact.length() - 240)).toList();
         Category confirmed = ruleCategory(diagnostic, stage, code);
         if (confirmed != Category.UNKNOWN) {
+            String suffix = sourceTargetYearMismatch(diagnostic) || sourceTargetTitleMismatch(diagnostic)
+                    || seriesCollectionScopeUnverified(diagnostic)
+                    ? "UNKNOWN".equals(code) ? "" : " 返回码：" + code + "。"
+                    : evidenceSuffix(facts, code);
             return new Diagnosis(confirmed, stage, false, firstFact(facts), confirmedExplanation(confirmed, diagnostic)
-                    + evidenceSuffix(facts, code), TransferFailureDiagnosisClient.Status.NOT_NEEDED);
+                    + suffix, TransferFailureDiagnosisClient.Status.NOT_NEEDED);
         }
         TransferFailureDiagnosisClient.Result proposal = facts.isEmpty()
                 ? TransferFailureDiagnosisClient.Result.withoutProposal(TransferFailureDiagnosisClient.Status.REJECTED)
@@ -112,6 +117,8 @@ public class TransferFailureDiagnosisService {
     }
 
     private Category ruleCategory(String value, Stage stage, String code) {
+        if (sourceTargetYearMismatch(value) || sourceTargetTitleMismatch(value) || seriesCollectionScopeUnverified(value))
+            return Category.DIRECTORY_UNMATCHED;
         // The source owner/link restriction is a provider fact; it is never the destination account's login state.
         if (contains(value, "分享者用户封禁", "链接查看受限", "share owner banned", "source share restricted", "source_restricted")
                 || contains(value, "分享者", "原分享", "source owner") && contains(value, "封禁", "受限", "restricted", "banned"))
@@ -196,6 +203,15 @@ public class TransferFailureDiagnosisService {
     }
 
     private String confirmedExplanation(Category category, String diagnostic) {
+        if (category == Category.DIRECTORY_UNMATCHED && sourceTargetYearMismatch(diagnostic)) {
+            String target = diagnostic.contains("first-season source year") ? "目标第一季" : "目标影片";
+            return "转存失败：所选来源资源的年份与" + target
+                    + "不一致，已停止转存。请改选年份与季数匹配的资源，或请管理员核对影片绑定和年份。";
+        }
+        if (category == Category.DIRECTORY_UNMATCHED && sourceTargetTitleMismatch(diagnostic))
+            return "转存失败：所选来源资源的片名与目标影片不一致，已停止转存。请改选对应影片的资源，或请管理员核对影片绑定。";
+        if (category == Category.DIRECTORY_UNMATCHED && seriesCollectionScopeUnverified(diagnostic))
+            return "转存失败：未能确认所选合集包含目标季并符合目标年份，已停止转存。请改选包含目标季的合集，或请管理员核对合集目录、影片绑定和年份。";
         if (category == Category.LOGIN_EXPIRED && contains(diagnostic, "primary_and_backup", "登录均已失效"))
             return "转存失败：主夸克账号和备用夸克账号的登录均已失效。请管理员重新登录这两个账号后重试。";
         if (category == Category.LOGIN_EXPIRED && contains(diagnostic, "backup_verification_failed"))
@@ -234,9 +250,11 @@ public class TransferFailureDiagnosisService {
     }
 
     private Stage inferStage(String diagnostic) {
+        String value = diagnostic.toLowerCase(Locale.ROOT);
+        if (sourceTargetYearMismatch(value) || sourceTargetTitleMismatch(value) || seriesCollectionScopeUnverified(value))
+            return Stage.SOURCE_DIRECTORY;
         Stage safeStage = safeCodeStage(diagnostic);
         if (safeStage != Stage.UNKNOWN) return safeStage;
-        String value = diagnostic.toLowerCase(Locale.ROOT);
         if (contains(value, "quark_account_", "quark_backup_account_", "quark_primary_and_backup_login_expired", "quark_backup_verification_failed",
                 "login_required", "account_verification"))
             return Stage.ACCOUNT_VERIFICATION;
@@ -251,6 +269,23 @@ public class TransferFailureDiagnosisService {
         if (contains(value, "account login", "verify account", "cookie is not configured", "cookie无效", "账号登录")) return Stage.ACCOUNT_VERIFICATION;
         if (contains(value, "quark-auto-save run", "run task request", "transfer failed", "转存失败")) return Stage.TRANSFER_SUBMISSION;
         return Stage.UNKNOWN;
+    }
+
+    private boolean sourceTargetYearMismatch(String value) {
+        return contains(value, "source year does not match the target", "source year does not match target",
+                "source movie year does not match the target", "source movie year does not match target",
+                "source year does not match movie target year", "source year does not match the movie target year");
+    }
+
+    private boolean sourceTargetTitleMismatch(String value) {
+        return contains(value, "resource title does not match movie title", "resource title still does not match movie title",
+                "source title does not match the target", "source movie title does not match the target",
+                "source title does not match target movie title", "source movie title does not match target movie title");
+    }
+
+    private boolean seriesCollectionScopeUnverified(String value) {
+        return contains(value, "quark source has no verified direct video scope for requested season in series collection",
+                "quark source has no verified series collection scope for the target season and year");
     }
 
     private Stage safeCodeStage(String diagnostic) {

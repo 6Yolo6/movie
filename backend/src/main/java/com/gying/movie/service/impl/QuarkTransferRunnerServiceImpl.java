@@ -133,7 +133,8 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
             boolean seasonTransfer = isSeasonTransfer(movie);
             boolean recursiveTransfer = seasonTransfer;
             boolean collectionTransfer = seasonTransfer && discovery != null
-                    && SeasonSearchUtils.isCollectionResource(discovery.getTitle());
+                    && SeasonSearchUtils.isCollectionResource(discovery.getTitle())
+                    && !SeasonSearchUtils.requiresSeriesCollectionVerification(discovery.getTitle());
             if (seasonTransfer && !collectionTransfer) {
                 transferShareUrl = quarkAutoSaveClient.resolveSeasonShareUrl(
                         transferShareUrl,
@@ -492,7 +493,7 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
                 ? null
                 : discoveryResultService.getById(task.getDiscoveryResultId());
         if (isSeasonTransfer(movie)
-                && (discovery == null || !SeasonSearchUtils.isCollectionResource(discovery.getTitle()))) {
+                && (discovery == null || !isSeriesCollectionTitle(discovery.getTitle()))) {
             String title = SeasonSearchUtils.seasonQualifiedTitle(
                     firstText(movie.getTitleCn(), movie.getTitleEn(), movie.getSeriesName(), movie.getId()),
                     movie.getSeason());
@@ -536,10 +537,16 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
                 ? null
                 : discoveryResultService.getById(task.getDiscoveryResultId());
         if (isSeasonTransfer(movie)
-                && (discovery == null || !SeasonSearchUtils.isCollectionResource(discovery.getTitle()))) {
+                && (discovery == null || !isSeriesCollectionTitle(discovery.getTitle()))) {
             return path + "/" + sanitizePathSegment(SeasonSearchUtils.seasonLabel(movie.getSeason()));
         }
         return path;
+    }
+
+    // New series hints reach path/name construction only after resolveSeasonShareUrl verifies the full scope.
+    private boolean isSeriesCollectionTitle(String title) {
+        return SeasonSearchUtils.isCollectionResource(title)
+                || SeasonSearchUtils.requiresSeriesCollectionVerification(title);
     }
 
     private boolean isSeasonTransfer(MovieMetadata movie) {

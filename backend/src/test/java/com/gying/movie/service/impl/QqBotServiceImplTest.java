@@ -2132,4 +2132,134 @@ class QqBotServiceImplTest {
         verify(baidu, never()).validateOwnedResource(any());
     }
 
+
+    @Test
+    void qqSkipsWrongYearCachedSequelsBeforeResourceSelection() {
+        var first = reportedFirstSeason();
+        var valid = discovery(11711L, first.getId(), "QUARK", "唐朝诡事录 (2022) 全36集", "https://pan.quark.cn/s/valid-first");
+        var sequel = discovery(11709L, first.getId(), "QUARK", "唐朝诡事录之长安 (2025) 完结", "https://pan.quark.cn/s/wrong-year");
+        var twoSeasons = discovery(11710L, first.getId(), "QUARK", "唐朝诡事录之长安 (2025) 全40集 两季", "https://pan.quark.cn/s/ambiguous-two");
+        sequel.setStatus("FAILED");
+        twoSeasons.setStatus("FAILED");
+        arrangeReportedSeasonSearch(first, List.of(sequel, twoSeasons, valid));
+        var collectionClient = mock(com.gying.movie.client.QuarkAutoSaveClient.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "quarkCollectionClient", collectionClient);
+
+        String reply = service.buildSearchReply("唐朝诡事录", "qq:season-year-candidates");
+
+        assertTrue(reply.contains(valid.getTitle()), reply);
+        assertFalse(reply.contains(sequel.getTitle()), reply);
+        assertFalse(reply.contains(twoSeasons.getTitle()), reply);
+        assertTrue(reply.contains("已跳过2条与目标年份或季数不一致"), reply);
+        assertFalse(reply.contains("AI辅助"), reply);
+        org.mockito.Mockito.verifyNoInteractions(collectionClient, quarkTransferRunnerService, xunleiTransferRunnerService);
+        verify(resourceDiscoveryService, never()).ensureTransferTask(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"FULL", "NARROWED", "REJECTED"})
+    void qqOffersNewPartCollectionsOnlyAfterTheWholeOriginalShareIsVerified(String proof) {
+        var first = reportedFirstSeason();
+        var collection = discovery(11707L, first.getId(), "QUARK", "唐朝诡事录之长安 全三部 (2025)", "https://pan.quark.cn/s/three-part-proof");
+        collection.setStatus("FAILED");
+        var ordinary = discovery(11711L, first.getId(), "QUARK", "唐朝诡事录 (2022) 普通版本", "https://pan.quark.cn/s/ordinary-first");
+        arrangeReportedSeasonSearch(first, List.of(collection, ordinary));
+        var client = mock(com.gying.movie.client.QuarkAutoSaveClient.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "quarkCollectionClient", client);
+        var pending = when(client.resolveSeasonShareUrl(collection.getOriginalUrl(), 1, collection.getTitle(),
+                first.getSeriesName(), first.getTitleCn(), first.getTitleEn(), first.getAliases(), first.getYear()));
+        if ("REJECTED".equals(proof)) pending.thenThrow(new IllegalStateException(
+                "Quark source has no verified direct video scope for requested season in series collection"));
+        else pending.thenReturn(collection.getOriginalUrl() + ("NARROWED".equals(proof) ? "#/list/share/one-part" : ""));
+
+        String reply = service.buildSearchReply("唐朝诡事录", "qq:part-scope-" + proof);
+
+        assertTrue(reply.contains(ordinary.getTitle()), reply);
+        assertEquals("FULL".equals(proof), reply.contains(collection.getTitle()), reply);
+        if (!"FULL".equals(proof)) {
+            assertTrue(reply.contains("未通过目标季视频核验"), reply);
+            assertTrue(reply.contains("种子文件不计作视频"), reply);
+        }
+        verify(client).resolveSeasonShareUrl(collection.getOriginalUrl(), 1, collection.getTitle(),
+                first.getSeriesName(), first.getTitleCn(), first.getTitleEn(), first.getAliases(), first.getYear());
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, xunleiTransferRunnerService);
+        verify(resourceDiscoveryService, never()).ensureTransferTask(any());
+    }
+
+    @Test
+    void qqKeepsCorrect2025SequelCandidatesWhenTheFullSequelIsRequested() {
+        var sequelMovie = movie("x1KR", "唐朝诡事录之长安", 2025);
+        sequelMovie.setCategory("tv");
+        sequelMovie.setSeason(1);
+        sequelMovie.setSeriesName(sequelMovie.getTitleCn());
+        var source = discovery(11709L, sequelMovie.getId(), "QUARK", "唐朝诡事录之长安 (2025) 完结", "https://pan.quark.cn/s/correct-sequel");
+        arrangeReportedSeasonSearch(sequelMovie, List.of(source));
+
+        String reply = service.buildSearchReply(sequelMovie.getTitleCn(), "qq:full-sequel-search");
+
+        assertTrue(reply.contains(source.getTitle()), reply);
+        assertTrue(reply.contains("片名：唐朝诡事录之长安 (2025)"), reply);
+        assertFalse(reply.contains("已跳过"), reply);
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, xunleiTransferRunnerService);
+    }
+
+    @Test
+    void qqSelectedResourceYearFailureHasAChineseReasonEvenWhenAiIsUnavailable() {
+        var first = reportedFirstSeason();
+        var source = discovery(11712L, first.getId(), "QUARK", "唐朝诡事录 4K", "https://pan.quark.cn/s/year-in-directory");
+        arrangeReportedSeasonSearch(first, List.of(source));
+        when(discoveryResultService.getById(source.getId())).thenReturn(source);
+        var transfer = new QuarkTransferTask();
+        transfer.setId(2642L);
+        transfer.setMovieId(first.getId());
+        transfer.setDiscoveryResultId(source.getId());
+        transfer.setStatus("PENDING");
+        when(quarkTransferTaskService.getOne(any(QueryWrapper.class), eq(false))).thenReturn(transfer);
+        when(quarkTransferTaskService.getById(transfer.getId())).thenReturn(transfer);
+        when(quarkTransferRunnerService.submitOne(transfer.getId())).thenAnswer(call -> {
+            String error = "Quark first-season source year does not match the target";
+            transfer.setStatus("FAILED");
+            transfer.setLastError(error);
+            var failed = new QuarkTransferRunResult();
+            failed.setFailed(1);
+            failed.setErrors(List.of("task 2642: " + error));
+            return failed;
+        });
+        var ai = mock(TransferFailureDiagnosisClient.class);
+        when(ai.diagnose(any())).thenReturn(TransferFailureDiagnosisClient.Result.withoutProposal(
+                TransferFailureDiagnosisClient.Status.UNAVAILABLE));
+        service.configureTransferFailureDiagnosis(new TransferFailureDiagnosisService(ai));
+        assertTrue(service.buildSearchReply(first.getTitleCn(), "qq:known-year-failure").contains(source.getTitle()));
+
+        String reply = service.buildSearchReply("1", "qq:known-year-failure");
+
+        assertTrue(reply.contains("年份与目标第一季不一致"), reply);
+        assertTrue(reply.contains("请继续回复其他资源序号"), reply);
+        assertFalse(reply.contains("does not match"), reply);
+        assertFalse(reply.contains("AI辅助"), reply);
+        assertFalse(reply.contains("遇到异常"), reply);
+        org.mockito.Mockito.verifyNoInteractions(ai, resourceHubPublishService, quarkShareService);
+    }
+
+    private MovieMetadata reportedFirstSeason() {
+        var first = movie("EbRy", "唐朝诡事录", 2022);
+        first.setTitleEn("唐朝诡事录");
+        first.setSeriesName("唐朝诡事录");
+        first.setCategory("tv");
+        first.setSeason(1);
+        first.setAliases("唐朝诡事录 / 唐朝诡事录之长安 / 唐朝诡事录之西行 / 唐诡3");
+        return first;
+    }
+
+    private void arrangeReportedSeasonSearch(MovieMetadata movie, List<ResourceDiscoveryResult> cached) {
+        resourceHubProperties.setEnabled(true);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(movie));
+        when(movieService.getById(movie.getId())).thenReturn(movie);
+        when(resourceDiscoveryService.enqueue(any())).thenReturn(task(29991L));
+        var found = emptyDiscovery(29991L);
+        found.setDiscovered(cached.size());
+        when(resourceDiscoveryService.runTask(29991L)).thenReturn(found);
+        when(discoveryResultService.list(any(QueryWrapper.class))).thenReturn(cached);
+    }
+
 }

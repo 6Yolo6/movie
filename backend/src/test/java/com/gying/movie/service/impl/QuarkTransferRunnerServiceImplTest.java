@@ -435,4 +435,91 @@ class QuarkTransferRunnerServiceImplTest {
         org.mockito.Mockito.verifyNoInteractions(client, shares, tasks, discoveries, hub, movies);
     }
 
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"唐朝诡事录 全三部 (2025)", "唐朝诡事录 1-3部合集 (2025)", "唐朝诡事录 两季 (2022)"})
+    void verifiedPartCollectionKeepsTheOriginalShareAndSeriesSavePath(String title) throws Exception {
+        var fixture = firstSeasonPartTransfer(title);
+        when(fixture.client().resolveSeasonShareUrl(fixture.task().getOriginalUrl(), 1, title,
+                "唐朝诡事录", "唐朝诡事录", null, "唐朝诡事录之西行 / 唐朝诡事录之长安", 2022))
+                .thenReturn(fixture.task().getOriginalUrl());
+
+        var result = fixture.service().submitOne(fixture.task().getId());
+
+        assertEquals(1, result.getSubmitted(), result.getErrors().toString());
+        assertEquals(0, result.getFailed());
+        assertEquals("/GYing Resource Hub/tv/唐朝诡事录（EbRy）", fixture.task().getSavedPath());
+        var request = new ObjectMapper().readTree(fixture.task().getRequestPayload());
+        assertEquals(title, request.path("taskname").asText());
+        assertEquals(fixture.task().getOriginalUrl(), request.path("shareurl").asText());
+        assertEquals(".*", request.path("update_subdir").asText());
+        verify(fixture.client()).resolveSeasonShareUrl(fixture.task().getOriginalUrl(), 1, title,
+                "唐朝诡事录", "唐朝诡事录", null, "唐朝诡事录之西行 / 唐朝诡事录之长安", 2022);
+        verify(fixture.client(), times(1)).addTask(any());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"唐朝诡事录 全三部 (2025)", "唐朝诡事录 1-3部合集 (2025)", "唐朝诡事录 两季 (2022)"})
+    void rejectedPartCollectionNeverStartsRemoteTransfer(String title) {
+        var fixture = firstSeasonPartTransfer(title);
+        when(fixture.client().resolveSeasonShareUrl(fixture.task().getOriginalUrl(), 1, title,
+                "唐朝诡事录", "唐朝诡事录", null, "唐朝诡事录之西行 / 唐朝诡事录之长安", 2022))
+                .thenThrow(new IllegalStateException("Quark source has no verified direct video scope for requested season in series collection"));
+
+        var result = fixture.service().submitOne(fixture.task().getId());
+
+        assertEquals(1, result.getFailed());
+        assertEquals(0, result.getSubmitted());
+        assertEquals("FAILED", fixture.task().getStatus());
+        assertTrue(fixture.task().getLastError().contains("no verified direct video scope"));
+        verify(fixture.client(), never()).addTask(any());
+        verify(fixture.client(), never()).runTaskNow(any());
+        verify(fixture.client(), never()).buildTaskPayload(any(), any(), any(), any());
+        verify(fixture.hub(), never()).enqueue(any());
+    }
+
+    private TemporarySeasonTransfer firstSeasonPartTransfer(String title) {
+        var properties = new ResourceHubProperties();
+        properties.setEnabled(true);
+        properties.getQuark().setRunImmediately(false);
+        var client = mock(QuarkAutoSaveClient.class);
+        var tasks = mock(IQuarkTransferTaskService.class);
+        var discoveries = mock(IResourceDiscoveryResultService.class);
+        var movies = mock(IMovieMetadataService.class);
+        var shares = mock(IQuarkShareService.class);
+        var hub = mock(IResourceHubTaskService.class);
+        var service = new QuarkTransferRunnerServiceImpl(properties, client, shares, tasks, discoveries, hub, movies, new ObjectMapper());
+        var task = new QuarkTransferTask();
+        task.setId(29980L);
+        task.setMovieId("EbRy");
+        task.setDiscoveryResultId(11707L);
+        task.setOriginalUrl("https://pan.quark.cn/s/series-part-fixture");
+        task.setStatus("PENDING");
+        var movie = new MovieMetadata();
+        movie.setId("EbRy");
+        movie.setTitleCn("唐朝诡事录");
+        movie.setSeriesName("唐朝诡事录");
+        movie.setCategory("tv");
+        movie.setSeason(1);
+        movie.setYear(2022);
+        movie.setAliases("唐朝诡事录之西行 / 唐朝诡事录之长安");
+        var discovery = new ResourceDiscoveryResult();
+        discovery.setId(11707L);
+        discovery.setTitle(title);
+        when(tasks.getById(task.getId())).thenReturn(task);
+        when(discoveries.getById(discovery.getId())).thenReturn(discovery);
+        when(movies.getById(movie.getId())).thenReturn(movie);
+        when(client.buildTaskPayload(anyString(), anyString(), anyString(), any())).thenAnswer(call -> {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("taskname", call.getArgument(0));
+            payload.put("shareurl", call.getArgument(1));
+            payload.put("savepath", call.getArgument(2));
+            payload.put("update_subdir", call.getArgument(3));
+            return payload;
+        });
+        when(client.addTask(any())).thenReturn(new ObjectMapper().createObjectNode().put("code", 200));
+        when(shares.ensureShareUrl(task)).thenReturn("https://pan.quark.cn/s/series-owned-fixture");
+        return new TemporarySeasonTransfer(service, client, task, hub);
+    }
+
 }

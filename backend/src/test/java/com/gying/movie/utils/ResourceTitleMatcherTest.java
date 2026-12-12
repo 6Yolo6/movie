@@ -125,4 +125,68 @@ class ResourceTitleMatcherTest {
         movie.setAliases(aliases);
         return movie;
     }
+
+    @Test
+    void rejectsWrongYearSequelsEvenWhenTheyAreMetadataAliases() {
+        var first = firstSeason("唐朝诡事录", 2022);
+        first.setAliases("唐朝诡事录之长安 / 唐朝诡事录之西行 / 唐诡3");
+        for (String title : java.util.List.of("唐朝诡事录之长安 (2025) 完结",
+                "【唐朝诡事录之长安 (2025)】【全40集 两季】", "唐朝诡事录之西行 (2024)")) {
+            assertFalse(ResourceTitleMatcher.isCompatibleSeasonResource(first, title), title);
+            assertFalse(ResourceTitleMatcher.isRelevant(first, title, "唐朝诡事录"), title);
+        }
+        assertTrue(ResourceTitleMatcher.isRelevant(first, "唐朝诡事录 (2022) 全36集", "唐朝诡事录"));
+    }
+
+    @Test
+    void explicitPartCollectionsRemainCandidatesForDirectoryVerification() {
+        var first = firstSeason("唐朝诡事录", 2022);
+        first.setAliases("唐朝诡事录之长安 / 唐朝诡事录之西行");
+        for (String title : java.util.List.of("唐朝诡事录之长安 全三部 (2025)",
+                "唐朝诡事录之长安 1-3部 (2025)", "唐朝诡事录之长安 全三部合集 (2025)",
+                "唐朝诡事录 全3季 (2025)")) {
+            assertTrue(ResourceTitleMatcher.isCompatibleSeasonResource(first, title), title);
+            assertTrue(ResourceTitleMatcher.isRelevant(first, title, "唐朝诡事录"), title);
+        }
+        assertFalse(ResourceTitleMatcher.isCompatibleSeasonResource(first, "唐朝诡事录之长安 2-3部 (2025)"));
+    }
+
+    @Test
+    void fullSequelSearchKeepsItsCorrectYearAndIdentity() {
+        var sequel = firstSeason("唐朝诡事录之长安", 2025);
+        assertTrue(ResourceTitleMatcher.isRelevant(sequel, "唐朝诡事录之长安 (2025) 全40集", sequel.getTitleCn()));
+        assertFalse(ResourceTitleMatcher.isRelevant(sequel, "唐朝诡事录 (2022) 全36集", sequel.getTitleCn()));
+    }
+
+    @Test
+    void titleNumbersResolutionAndEpisodeCountsAreNotReleaseYears() {
+        var numbered = firstSeason("1883", 2021);
+        numbered.setAliases("黄石：1883");
+        assertTrue(ResourceTitleMatcher.isCompatibleSeasonResource(numbered, "1883 (2021) 1080P"));
+        assertFalse(ResourceTitleMatcher.isCompatibleSeasonResource(numbered, "1883 (2025) 1080P"));
+        assertTrue(ResourceTitleMatcher.isCompatibleSeasonResource(numbered, "黄石：1883 4K"));
+        var show = firstSeason("未来2049", 2022);
+        for (String title : java.util.List.of("未来2049 (2022) 3840x2160", "未来2049 1920x1080",
+                "未来2049 更新至2025集", "未来2049 第2025集", "未来2049 2025集全")) {
+            assertTrue(ResourceTitleMatcher.isCompatibleSeasonResource(show, title), title);
+        }
+        assertFalse(ResourceTitleMatcher.isCompatibleSeasonResource(show, "未来2049 (2025) 2160p"));
+    }
+
+    @Test
+    void laterSeasonDoesNotUseTheSeriesPremiereYearAsItsOwnReleaseYear() {
+        var show = firstSeason("唐朝诡事录", 2022);
+        show.setSeason(2);
+        assertTrue(ResourceTitleMatcher.isCompatibleSeasonResource(show, "唐朝诡事录 第二季 (2024)"));
+        assertFalse(ResourceTitleMatcher.isCompatibleSeasonResource(show, "唐朝诡事录 第三季 (2025)"));
+    }
+
+    private MovieMetadata firstSeason(String title, int year) {
+        var movie = movie(title, null, null);
+        movie.setCategory("tv");
+        movie.setSeason(1);
+        movie.setYear(year);
+        return movie;
+    }
+
 }

@@ -171,16 +171,20 @@ public class QuarkAutoSaveClient {
     public String resolveSeasonShareUrl(String shareUrl, int season, String sourceTitle, String seriesTitle,
             String titleCn, String titleEn, String aliases, Integer year) {
         if (season < 1 || season > 99) return shareUrl;
-        if (SeasonSearchUtils.isCollectionResource(sourceTitle)) return shareUrl;
+        if (SeasonSearchUtils.isCollectionResource(sourceTitle)
+                && !SeasonSearchUtils.requiresSeriesCollectionVerification(sourceTitle)) return shareUrl;
         if (shareUrl == null || shareUrl.isBlank()) {
             throw new IllegalStateException("Quark source season share URL is missing");
-        }
-        if (SeasonSearchUtils.hasSeasonMarker(sourceTitle) && !SeasonSearchUtils.coversSeason(sourceTitle, season)) {
-            throw new IllegalStateException("Quark source has no explicit season " + season + " directory: advertised season conflicts");
         }
         Set<String> titles = movieDirectoryTitles(SeasonSearchUtils.baseTitle(titleCn), SeasonSearchUtils.baseTitle(titleEn), aliases);
         addNormalizedTitle(titles, SeasonSearchUtils.baseTitle(seriesTitle));
         if (titles.isEmpty()) throw new IllegalStateException("Quark season target metadata is missing");
+        if (SeasonSearchUtils.requiresSeriesCollectionVerification(sourceTitle)) {
+            return verifySeriesCollection(shareUrl, season, sourceTitle, seriesTitle, titleCn, titleEn, aliases, year);
+        }
+        if (SeasonSearchUtils.hasSeasonMarker(sourceTitle) && !SeasonSearchUtils.coversSeason(sourceTitle, season)) {
+            throw new IllegalStateException("Quark source has no explicit season " + season + " directory: advertised season conflicts");
+        }
         Integer sourceYear = extractDirectoryYear(sourceTitle, titles);
         if (season == 1 && year != null && sourceYear != null && !year.equals(sourceYear)) {
             throw new IllegalStateException("Quark first-season source year does not match the target");
@@ -245,6 +249,201 @@ public class QuarkAutoSaveClient {
             }
         }
         throw new IllegalStateException("Quark source has no explicit season " + season + " directory or verified episode scope");
+    }
+
+    private String verifySeriesCollection(String shareUrl, int season, String sourceTitle, String seriesTitle,
+            String titleCn, String titleEn, String aliases, Integer year) {
+        Set<Integer> coverage = SeasonSearchUtils.seriesCollectionSeasons(sourceTitle);
+        if (year == null || !coverage.isEmpty() && !coverage.contains(season)) throw unverifiedSeriesCollection();
+        Set<String> primary = movieDirectoryTitles(SeasonSearchUtils.baseTitle(titleCn), SeasonSearchUtils.baseTitle(titleEn), null);
+        Set<String> family = movieDirectoryTitles(SeasonSearchUtils.baseTitle(titleCn), SeasonSearchUtils.baseTitle(titleEn), aliases);
+        addNormalizedTitle(family, SeasonSearchUtils.baseTitle(seriesTitle));
+        if (primary.isEmpty() || seriesIdentity(sourceTitle, family, primary) == null) throw unverifiedSeriesCollection();
+        requireConfigured();
+        SeasonDirectoryScan scan = new SeasonDirectoryScan();
+        scanSeasonDirectories(stripDirectoryFragment(shareUrl), shareUrl, "", "/", null, false, 0, new HashSet<>(), scan);
+        if (!scan.complete) throw unverifiedSeriesCollection();
+        Set<String> parts = new HashSet<>();
+        boolean target = false;
+        int videos = 0;
+        for (SeasonDirectorySnapshot snapshot : scan.directories) {
+            SeriesPathEvidence path = seriesPathEvidence(scan, snapshot, family, primary);
+            for (String video : directVideoNames(snapshot.list())) {
+                videos++;
+                Matcher episode = SEASON_VIDEO_MARKER.matcher(video);
+                boolean explicitEpisode = episode.find();
+                Integer videoSeason = SeasonSearchUtils.explicitVideoSeason(video);
+                if (explicitEpisode && videoSeason == null) throw unverifiedSeriesCollection();
+                String prefix = explicitEpisode ? video.substring(0, episode.start()) : seriesVideoPrefix(video);
+                boolean generic = prefix.isBlank() || isGenericEpisodeName(video);
+                SeriesIdentity identity = generic ? null : seriesIdentity(prefix, family, primary);
+                if (!generic && identity == null || identity == null && path.identity() == null) throw unverifiedSeriesCollection();
+                Integer videoYear = seriesEvidenceYear(video, family);
+                if (videoYear != null && path.year() != null && !videoYear.equals(path.year())) throw unverifiedSeriesCollection();
+                Integer observedYear = videoYear == null ? path.year() : videoYear;
+                Integer part = path.part() == null ? videoSeason : path.part();
+                if (path.part() != null && videoSeason != null && !path.part().equals(videoSeason)
+                        && !(videoSeason == 1 && path.identity() != null && !path.identity().primary())) throw unverifiedSeriesCollection();
+                boolean primaryIdentity = (identity == null || identity.primary())
+                        && (path.identity() == null || path.identity().primary());
+                if (part == null && primaryIdentity && year.equals(observedYear)) part = season;
+                if (part == null && observedYear == null) throw unverifiedSeriesCollection();
+                if (season == 1 && observedYear != null && observedYear < year) throw unverifiedSeriesCollection();
+                if (season == 1 && primaryIdentity && (part == null || part == 1)
+                        && observedYear != null && !year.equals(observedYear)) throw unverifiedSeriesCollection();
+                target |= primaryIdentity && Integer.valueOf(season).equals(part) && year.equals(observedYear);
+                if (part != null && (part > 1 || primaryIdentity)) {
+                    parts.add("season-" + part);
+                } else {
+                    if (observedYear == null) throw unverifiedSeriesCollection();
+                    parts.add("variant-year-" + observedYear);
+                }
+            }
+        }
+        if (!target || videos == 0 || parts.size() < 2) throw unverifiedSeriesCollection();
+        // The whole share is saved: every observed branch, including empty directories, must remain unchanged.
+        for (SeasonDirectorySnapshot snapshot : scan.directories) {
+            JsonNode fresh = getShareDetailData(snapshot.shareUrl()).path("list");
+            if (!directoryInventory(snapshot.list()).equals(directoryInventory(fresh))) throw unverifiedSeriesCollection();
+        }
+        return shareUrl;
+    }
+
+    private SeriesPathEvidence seriesPathEvidence(SeasonDirectoryScan scan, SeasonDirectorySnapshot leaf,
+            Set<String> family, Set<String> primary) {
+        SeriesIdentity identity = null;
+        Integer year = null;
+        Integer part = null;
+        SeasonDirectorySnapshot current = leaf;
+        while (current != null) {
+            if (!current.name().isBlank()) {
+                SeriesIdentity observed = seriesIdentity(current.name(), family, primary);
+                boolean container = isSeriesCollectionContainer(current, family);
+                if (observed == null && !isSeriesWrapper(current.name())) throw unverifiedSeriesCollection();
+                if (observed != null && !container && identity == null) identity = observed;
+                if (!container) {
+                    Integer observedYear = seriesEvidenceYear(current.name(), family);
+                    if (year != null && observedYear != null && !year.equals(observedYear)) throw unverifiedSeriesCollection();
+                    if (year == null) year = observedYear;
+                    Integer observedPart = seriesPartNumber(current.name());
+                    if (observedPart == null) {
+                        String numberedTitle = current.name();
+                        if (observedYear != null) numberedTitle = numberedTitle.replaceAll("(?<![0-9])" + observedYear + "(?![0-9])", " ");
+                        observedPart = numericTitleSeason(numberedTitle, family);
+                    }
+                    if (observedPart != null) {
+                        if (part != null && !part.equals(observedPart)) throw unverifiedSeriesCollection();
+                        part = observedPart;
+                    }
+                }
+            }
+            String parent = current.parentShareUrl();
+            current = parent == null ? null : scan.directories.stream()
+                    .filter(directory -> parent.equals(directory.shareUrl())).findFirst().orElseThrow(this::unverifiedSeriesCollection);
+        }
+        return new SeriesPathEvidence(identity, part, year);
+    }
+
+    private boolean isSeriesCollectionContainer(SeasonDirectorySnapshot snapshot, Set<String> family) {
+        if (!hasNestedDirectories(snapshot.list())) return false;
+        if (SeasonSearchUtils.requiresSeriesCollectionVerification(snapshot.name())
+                || SeasonSearchUtils.isCollectionResource(snapshot.name())) return true;
+        if (!directVideoNames(snapshot.list()).isEmpty()) return false;
+        Set<String> children = new HashSet<>();
+        for (JsonNode child : snapshot.list()) if (child.path("dir").asBoolean(false)) {
+            String name = child.path("file_name").asText("");
+            Integer part = seriesPartNumber(name);
+            Integer childYear = seriesEvidenceYear(name, family);
+            if (part != null || childYear != null) children.add(part + ":" + childYear);
+        }
+        return children.size() > 1;
+    }
+
+    private String seriesVideoPrefix(String video) {
+        String name = video.replaceFirst("(?i)\\.(?:mp4|mkv|avi|mov|wmv|flv|ts|m4v|webm|rmvb|iso)$", "");
+        Matcher episode = Pattern.compile("(?i)(?:^|[^a-z0-9])(?:episode|ep|e)[. _-]*[0-9]{1,3}(?![0-9])|第?\\s*[0-9]{1,3}\\s*集").matcher(name);
+        return episode.find() ? name.substring(0, episode.start()) : name;
+    }
+
+    private Integer seriesEvidenceYear(String value, Set<String> titles) {
+        String evidence = SEASON_VIDEO_MARKER.matcher(value).replaceAll(" ");
+        evidence = evidence.replaceAll("(?i)(?<![0-9])[0-9]{3,4}(?:\\s*[x×]\\s*[0-9]{3,4}|p\\b)", " ");
+        return extractDirectoryYear(evidence, titles);
+    }
+
+    private SeriesIdentity seriesIdentity(String value, Set<String> family, Set<String> primary) {
+        String name = stripSeriesDescriptionBlocks(value).replaceFirst("^[\\p{P}\\p{S}\\s]+", "")
+                .replaceFirst("^[0-9]{1,3}[.、 _-]+", "").replaceFirst("^[A-Za-z]\\s+", "");
+        Integer year = seriesEvidenceYear(name, family);
+        if (year != null) name = name.replaceAll("(?<![0-9])" + year + "(?![0-9])", " ");
+        name = name.replaceAll("全\\s*[0-9〇零一二两三四五六七八九十]+\\s*(?:部|季|集)", " ")
+                .replaceAll("(?:第\\s*)?[0-9〇零一二两三四五六七八九十]+\\s*[-~～至到]\\s*[0-9〇零一二两三四五六七八九十]+\\s*部", " ")
+                .replaceAll("第\\s*[0-9〇零一二两三四五六七八九十]+\\s*(?:季|部)", " ")
+                .replaceAll("[0-9〇零一二两三四五六七八九十]+\\s*季", " ")
+                .replaceAll("(?:合集|全集|全季|多季)", " ")
+                .replaceAll("(?i)(?<![a-z0-9])(?:season|s|part)\\s*0*[0-9]{1,2}(?![a-z0-9])", " ")
+                .replaceAll("(?i)(?<![a-z0-9])(?:4k|8k|1080p|2160p|720p|uhd|hdtv|web[. _-]*dl|bluray|remux|hevc|h26[45]|x26[45])(?![a-z0-9])", " ");
+        String normalized = normalizeDirectoryTitle(name).replaceAll("[\\p{S}]", "");
+        for (String title : family.stream().sorted(Comparator.comparingInt(String::length).reversed()).toList()) {
+            if (normalized.equals(title)) return new SeriesIdentity(title, isPrimarySeriesAlias(title, primary));
+            Matcher numbered = Pattern.compile(Pattern.quote(title) + "0*([1-9][0-9]?)").matcher(normalized);
+            if (numbered.matches()) return new SeriesIdentity(title,
+                    Integer.parseInt(numbered.group(1)) == 1 && isPrimarySeriesAlias(title, primary));
+        }
+        return null;
+    }
+
+    private String stripSeriesDescriptionBlocks(String value) {
+        Matcher blocks = Pattern.compile("[\\[【]([^\\]】]*)[\\]】]").matcher(value);
+        StringBuilder result = new StringBuilder();
+        while (blocks.find()) {
+            String description = blocks.group(1).replaceAll("(?i)(?:4k|8k|1080p|2160p|720p|uhd|hdtv|web[. _-]*dl"
+                    + "|bluray|remux|hevc|h26[45]|x26[45]|hdr10?|dolby[. _-]*vision|高码率|高码|高清|超清|蓝光"
+                    + "|国语|粤语|英语|韩语|日语|中字|中文字幕|中英双字|中英字幕|简体|繁体|双语|内封字幕|多音轨"
+                    + "|剧情|动作|奇幻|悬疑|古装|爱情|喜剧|犯罪|惊悚|冒险|科幻|历史|战争|纪录片)", "")
+                    .replaceAll("[\\s\\p{P}\\p{S}]+", "");
+            blocks.appendReplacement(result, Matcher.quoteReplacement(description.isBlank() ? " " : blocks.group()));
+        }
+        blocks.appendTail(result);
+        return result.toString();
+    }
+
+    private boolean isPrimarySeriesAlias(String title, Set<String> primary) {
+        if (primary.contains(title)) return true;
+        for (String name : primary) {
+            if (title.startsWith(name + "之") || title.matches(Pattern.quote(name) + "(?:[2-9][0-9]?|ii|iii|iv|vi|vii|viii|ix)")) return false;
+        }
+        return true;
+    }
+
+    private Integer seriesPartNumber(String value) {
+        Set<Integer> found = new HashSet<>();
+        for (int number = 1; number <= 99; number++) if (SeasonSearchUtils.explicitlyMatchesSeason(value, number)) found.add(number);
+        Matcher part = Pattern.compile("(?:第\\s*)([0-9〇零一二两三四五六七八九十]+)\\s*部").matcher(value);
+        while (part.find()) {
+            boolean matched = false;
+            for (int number = 1; number <= 99; number++) {
+                if (SeasonSearchUtils.explicitlyMatchesSeason("第" + part.group(1) + "季", number)) {
+                    found.add(number);
+                    matched = true;
+                }
+            }
+            if (!matched) throw unverifiedSeriesCollection();
+        }
+        if (found.size() > 1) throw unverifiedSeriesCollection();
+        return found.isEmpty() ? null : found.iterator().next();
+    }
+
+    private boolean isSeriesWrapper(String value) {
+        String name = value.trim();
+        return name.matches("(?i)(?:4k|8k|1080p|2160p|720p|uhd|字幕|subtitles?|s0*[1-9][0-9]?|season\\s*[1-9][0-9]?"
+                + "|第\\s*[0-9〇零一二两三四五六七八九十]+\\s*(?:季|部)|合集|全集|全季|多季"
+                + "|全\\s*[0-9〇零一二两三四五六七八九十]+\\s*部|[0-9〇零一二两三四五六七八九十]+\\s*季"
+                + "|(?:第\\s*)?[0-9〇零一二两三四五六七八九十]+\\s*[-~～至到]\\s*[0-9〇零一二两三四五六七八九十]+\\s*部)");
+    }
+
+    private IllegalStateException unverifiedSeriesCollection() {
+        return new IllegalStateException("Quark source has no verified direct video scope for requested season in series collection");
     }
 
     private void scanSeasonDirectories(String baseShareUrl, String currentShareUrl, String name, String path,
@@ -700,6 +899,10 @@ public class QuarkAutoSaveClient {
 
     private record SeasonDirectorySnapshot(String shareUrl, String parentShareUrl, String name,
             String path, JsonNode list, boolean collectionParent) { }
+
+    private record SeriesIdentity(String title, boolean primary) { }
+
+    private record SeriesPathEvidence(SeriesIdentity identity, Integer part, Integer year) { }
 
     private record MovieDirectorySnapshot(String shareUrl, String parentShareUrl, String name,
             String path, JsonNode list, boolean collectionParent) { }

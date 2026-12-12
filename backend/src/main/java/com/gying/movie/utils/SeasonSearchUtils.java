@@ -37,6 +37,12 @@ public final class SeasonSearchUtils {
             "(?:更(?:新)?至\\s*[0-9]+\\s*集|全\\s*[0-9]+\\s*集|[0-9]+\\s*集\\s*全"
                     + "|第?\\s*[0-9]+\\s*(?:[-~～至到])\\s*[0-9]+\\s*集)",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern COMPLETE_SERIES_PARTS = Pattern.compile("全\\s*(" + NUMBER_TOKEN + ")\\s*部");
+    private static final Pattern SERIES_PART_RANGE = Pattern.compile(
+            "(?<![0-9〇零一二两三四五六七八九十])(?:第\\s*)?(" + NUMBER_TOKEN
+                    + ")\\s*[-~～至到]\\s*(" + NUMBER_TOKEN + ")\\s*部");
+    private static final Pattern MULTIPLE_SEASONS_HINT = Pattern.compile(
+            "(?<![0-9〇零一二两三四五六七八九十])(" + NUMBER_TOKEN + ")\\s*季");
 
     private SeasonSearchUtils() {
     }
@@ -172,6 +178,38 @@ public final class SeasonSearchUtils {
         return hasText(value) && (hasSeasonCollection(value)
                 || Pattern.compile("(?:合集|全季|全集|多季|全\\s*[0-9]+\\s*季|[0-9]+\\s*[-~至到]\\s*[0-9]+\\s*季)", Pattern.CASE_INSENSITIVE)
                         .matcher(value).find());
+    }
+
+    /** New series wording requires a complete directory proof; it never enters the legacy collection bypass. */
+    public static boolean requiresSeriesCollectionVerification(String value) {
+        if (!hasText(value)) return false;
+        if (!seriesCollectionSeasons(value).isEmpty()) return true;
+        if (isCollectionResource(value)) return false;
+        Matcher matcher = MULTIPLE_SEASONS_HINT.matcher(value);
+        while (matcher.find()) {
+            Integer count = parseNumber(matcher.group(1));
+            if (count != null && count >= 2 && count <= 99
+                    && !ORDINAL_SEASON_PREFIX.matcher(value.substring(0, matcher.start())).find()) return true;
+        }
+        return false;
+    }
+
+    /** Only explicit complete part counts/ranges advertise coverage. A bare "两季" does not mean seasons 1-2. */
+    public static Set<Integer> seriesCollectionSeasons(String value) {
+        Set<Integer> seasons = new java.util.TreeSet<>();
+        if (!hasText(value)) return seasons;
+        Matcher complete = COMPLETE_SERIES_PARTS.matcher(value);
+        while (complete.find()) {
+            Integer count = parseNumber(complete.group(1));
+            if (count != null && count >= 2 && count <= 99) addSeasonRange(seasons, 1, count);
+        }
+        Matcher range = SERIES_PART_RANGE.matcher(value);
+        while (range.find()) {
+            Integer first = parseNumber(range.group(1));
+            Integer last = parseNumber(range.group(2));
+            if (first != null && last != null && last > first) addSeasonRange(seasons, first, last);
+        }
+        return seasons;
     }
 
     public static boolean canUseRootForFirstSeason(String value) {

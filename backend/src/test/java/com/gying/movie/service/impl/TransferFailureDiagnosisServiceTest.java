@@ -59,6 +59,145 @@ class TransferFailureDiagnosisServiceTest {
     }
 
     @Test
+    void firstSeasonSourceYearConflictHasAChineseReasonAndNeverCallsAnUnavailableModel() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        when(client.diagnose(any())).thenReturn(TransferFailureDiagnosisClient.Result.withoutProposal(Status.UNAVAILABLE));
+        var service = new TransferFailureDiagnosisService(client);
+
+        var diagnosis = service.diagnose("QUARK",
+                "task 2642: java.lang.IllegalStateException: Quark first-season source year does not match the target");
+
+        assertEquals(Category.DIRECTORY_UNMATCHED, diagnosis.category());
+        assertEquals(Stage.SOURCE_DIRECTORY, diagnosis.stage());
+        assertEquals(Status.NOT_NEEDED, diagnosis.aiStatus());
+        assertFalse(diagnosis.aiAssisted());
+        assertTrue(diagnosis.userMessage().contains("年份与目标第一季不一致"));
+        assertTrue(diagnosis.userMessage().contains("影片绑定和年份"));
+        assertFalse(diagnosis.userMessage().contains("does not match"));
+        assertFalse(diagnosis.userMessage().contains("AI"));
+        assertFalse(diagnosis.userMessage().contains("登录"));
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void explicitMovieYearAndTitleConflictsKeepTheirOwnReasonAndSkipAi() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        var service = new TransferFailureDiagnosisService(client);
+        for (String error : List.of("Quark source year does not match the target movie year",
+                "Quark source movie year does not match target year")) {
+            var diagnosis = service.diagnose("QUARK", error);
+            assertEquals(Category.DIRECTORY_UNMATCHED, diagnosis.category());
+            assertEquals(Stage.SOURCE_DIRECTORY, diagnosis.stage());
+            assertEquals(Status.NOT_NEEDED, diagnosis.aiStatus());
+            assertTrue(diagnosis.userMessage().contains("年份与目标影片不一致"));
+            assertFalse(diagnosis.userMessage().contains("AI"));
+        }
+        for (String error : List.of("Resource title does not match movie title",
+                "Resource title still does not match movie title", "Quark source title does not match the target")) {
+            var diagnosis = service.diagnose("QUARK", error);
+            assertEquals(Category.DIRECTORY_UNMATCHED, diagnosis.category());
+            assertEquals(Stage.SOURCE_DIRECTORY, diagnosis.stage());
+            assertEquals(Status.NOT_NEEDED, diagnosis.aiStatus());
+            assertTrue(diagnosis.userMessage().contains("片名与目标影片不一致"));
+            assertFalse(diagnosis.userMessage().contains("does not match"));
+            assertFalse(diagnosis.userMessage().contains("登录"));
+        }
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void aConfirmedSourceYearConflictCannotBeMaskedByAnAppendedAiFailureOrPrivateFields() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        var service = new TransferFailureDiagnosisService(client);
+        var diagnosis = service.diagnose("QUARK", "Quark first-season source year does not match the target; upstream code 500\n"
+                + "AI辅助诊断暂不可用。\nCookie: private-cookie\nAuthorization: private-token");
+
+        assertEquals(Category.DIRECTORY_UNMATCHED, diagnosis.category());
+        assertEquals(Stage.SOURCE_DIRECTORY, diagnosis.stage());
+        assertEquals(Status.NOT_NEEDED, diagnosis.aiStatus());
+        assertTrue(diagnosis.userMessage().contains("目标第一季不一致"));
+        assertTrue(diagnosis.userMessage().contains("500"));
+        assertFalse(diagnosis.userMessage().contains("AI"));
+        assertFalse(diagnosis.userMessage().contains("private"));
+        assertFalse(diagnosis.userMessage().contains("登录"));
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void structuredSourceYearConflictRetainsTheCodeWithoutEchoingRawEnglish() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        var service = new TransferFailureDiagnosisService(client);
+        var diagnosis = service.diagnose("QUARK", "{\"code\":409,\"data\":{\"error\":\"Quark first-season source year does not match the target\"},"
+                + "\"token\":\"private-token\"}");
+
+        assertEquals(Category.DIRECTORY_UNMATCHED, diagnosis.category());
+        assertEquals(Stage.SOURCE_DIRECTORY, diagnosis.stage());
+        assertEquals(Status.NOT_NEEDED, diagnosis.aiStatus());
+        assertTrue(diagnosis.userMessage().contains("年份与目标第一季不一致"));
+        assertTrue(diagnosis.userMessage().contains("409"));
+        assertFalse(diagnosis.userMessage().contains("Quark first-season"));
+        assertFalse(diagnosis.userMessage().contains("private-token"));
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void currentAndLegacyUnverifiedCollectionScopesHaveAChineseReasonAndNeverCallAi() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        when(client.diagnose(any())).thenReturn(TransferFailureDiagnosisClient.Result.withoutProposal(Status.UNAVAILABLE));
+        var service = new TransferFailureDiagnosisService(client);
+        for (String error : List.of(
+                "Quark source has no verified direct video scope for requested season in series collection",
+                "Quark source has no verified series collection scope for the target season and year")) {
+            var wrapped = service.diagnose("QUARK", "quark-auto-save run failed: " + error);
+            var explicitStage = service.diagnose(new TransferFailureDiagnosisService.FailureEvidence("QUARK",
+                    Stage.TRANSFER_SUBMISSION, "409", List.of(error, "connection refused; AI unavailable; token=private-token")));
+            for (var diagnosis : List.of(wrapped, explicitStage)) {
+                assertEquals(Category.DIRECTORY_UNMATCHED, diagnosis.category(), error);
+                assertEquals(Stage.SOURCE_DIRECTORY, diagnosis.stage(), error);
+                assertEquals(Status.NOT_NEEDED, diagnosis.aiStatus(), error);
+                assertFalse(diagnosis.aiAssisted());
+                assertTrue(diagnosis.userMessage().contains("未能确认所选合集包含目标季并符合目标年份"));
+                assertTrue(diagnosis.userMessage().contains("合集目录、影片绑定和年份"));
+                assertFalse(diagnosis.userMessage().contains("Quark source"));
+                assertFalse(diagnosis.userMessage().contains("AI"));
+                assertFalse(diagnosis.userMessage().contains("private-token"));
+                assertFalse(diagnosis.userMessage().contains("登录"));
+                assertTrue(diagnosis.evidence().contains("Quark source"));
+            }
+            assertTrue(explicitStage.userMessage().contains("409"));
+        }
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void anUnrelatedCollectionMismatchDoesNotBecomeAVerifiedScopeFailure() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        when(client.diagnose(any())).thenReturn(TransferFailureDiagnosisClient.Result.withoutProposal(Status.UNAVAILABLE));
+        var service = new TransferFailureDiagnosisService(client);
+        var diagnosis = service.diagnose("QUARK", "Quark source collection does not match requested settings");
+
+        assertEquals(Category.UNKNOWN, diagnosis.category());
+        assertEquals(Status.UNAVAILABLE, diagnosis.aiStatus());
+        assertFalse(diagnosis.userMessage().contains("未能确认所选合集"));
+        verify(client).diagnose(any());
+    }
+
+    @Test
+    void unrelatedTargetMismatchesAreNotGuessedAsYearOrTitleOrLoginFailures() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        when(client.diagnose(any())).thenReturn(TransferFailureDiagnosisClient.Result.withoutProposal(Status.UNAVAILABLE));
+        var service = new TransferFailureDiagnosisService(client);
+        var diagnosis = service.diagnose("QUARK", "response does not match the target");
+
+        assertEquals(Category.UNKNOWN, diagnosis.category());
+        assertEquals(Status.UNAVAILABLE, diagnosis.aiStatus());
+        assertFalse(diagnosis.userMessage().contains("年份"));
+        assertFalse(diagnosis.userMessage().contains("片名"));
+        assertFalse(diagnosis.userMessage().contains("登录会话"));
+        verify(client).diagnose(any());
+    }
+
+    @Test
     void aGroundedProposalIsMarkedAsAnInferenceAndPreservesTheConfirmedStageAndReturn() {
         var client = mock(TransferFailureDiagnosisClient.class);
         String fact = "directory response rejected the session as inactive";
