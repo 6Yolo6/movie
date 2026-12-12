@@ -71,6 +71,17 @@ class CatalogLoadedProfileTest(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 PROFILE.check_result(dict(result, **{field: value}), 'research-legacy')
 
+    def test_research_contract_requires_both_branches_and_old_generation_release(self):
+        result = {'digest': 'a' * 64, 'mode': 'standalone', 'contractPassed': True,
+                  'syntheticRows': 10, 'queryCases': 13, 'oldDatasetReleased': True}
+        PROFILE.check_result(result, 'contract')
+        with self.assertRaises(ValueError):
+            PROFILE.check_result(result, 'contract-shared')
+        PROFILE.check_result(dict(result, mode='shared'), 'contract-shared')
+        for field, value in [('contractPassed', False), ('syntheticRows', 1), ('queryCases', 2), ('oldDatasetReleased', False)]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                PROFILE.check_result(dict(result, **{field: value}), 'contract')
+
 
 if __name__ == '__main__':
     unittest.main()

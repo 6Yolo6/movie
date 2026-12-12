@@ -68,6 +68,13 @@ def check_result(result, mode):
                 or type(result.get('cases')) is not int or result['cases'] < 4000):
             raise ValueError('The complete Unicode reference corpus is required')
         return
+    if mode in ('contract', 'contract-shared'):
+        if (result.get('contractPassed') is not True or result.get('syntheticRows') != 10
+                or type(result.get('queryCases')) is not int or result['queryCases'] < 13
+                or result.get('oldDatasetReleased') is not True
+                or result.get('mode') != ('shared' if mode == 'contract-shared' else 'standalone')):
+            raise ValueError('The complete synthetic Research contract probe is required')
+        return
     if (result.get('mode') != mode or result.get('rows') != 18324 or result.get('processors') != 2
             or result.get('maxHeapBytes') != 512 * 1024 ** 2):
         raise ValueError('Profile workload or JVM resource settings differ')
@@ -97,7 +104,7 @@ def owned(identifier, run_id):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--family', choices=('CatalogResearchService', 'CatalogTextIndex'), required=True)
-    parser.add_argument('--mode', choices=('legacy', 'research-legacy', 'ai-legacy', 'search-legacy', 'unicode', 'audit'), required=True)
+    parser.add_argument('--mode', choices=('legacy', 'research-legacy', 'ai-legacy', 'search-legacy', 'unicode', 'audit', 'contract', 'contract-shared'), required=True)
     parser.add_argument('--input', type=Path, required=True)
     parser.add_argument('--input-sha256', required=True)
     parser.add_argument('--runtime', type=Path, required=True)
@@ -108,6 +115,8 @@ def main():
     parser.add_argument('--pairs', type=int, choices=(1, 3), default=1)
     parser.add_argument('--run', action='store_true')
     args = parser.parse_args()
+    if args.mode.startswith('contract') and args.family != 'CatalogResearchService':
+        parser.error('Research contracts require the Research class family')
     repo = Path(execute(['git', 'rev-parse', '--show-toplevel']).decode().strip()).resolve()
     frozen, runtime, candidates, probes, java = (path.resolve(strict=True) for path in
             (args.input, args.runtime, args.candidate_classes, args.probe_classes, args.java))
@@ -133,11 +142,13 @@ def main():
     if not 1 <= len(profile_files) <= 8 or not (probes / PACKAGE / 'CatalogSnapshotProfile.class').is_file():
         raise ValueError('Use the existing bounded catalog probe root')
     source = repo / 'tools/benchmarks/CatalogLoadedProfile.java'
+    contract_source = repo / 'tools/benchmarks/CatalogResearchContractProfile.java' if args.mode.startswith('contract') else None
     protocol = {'production': production, 'runtimeJarSha256': live_hash, 'inputSha256': args.input_sha256,
                 'family': args.family, 'mode': args.mode, 'libraries': libraries,
                 'candidateClasses': candidate_manifest, 'baselineClassSha256': baseline_hash,
                 'profileClasses': {path.name: sha256(path) for path in profile_files},
                 'wrapperSourceSha256': sha256(source), 'driverSourceSha256': sha256(Path(__file__)),
+                'contractSourceSha256': sha256(contract_source) if contract_source else None,
                 'heapBytes': 512 * 1024 ** 2, 'containerBytes': 1024 ** 3, 'cpuCount': 2,
                 'order': [['baseline', 'candidate'], ['candidate', 'baseline'], ['baseline', 'candidate']][:args.pairs],
                 'limitations': ['Frozen JDBC is not live SQL, HTTP, production RSS, or task-cycle evidence',
@@ -163,10 +174,13 @@ def main():
         shutil.copyfile(path, probe / PACKAGE / path.name)
     shutil.copyfile(source, output / source.name)
     shutil.copyfile(Path(__file__), output / Path(__file__).name)
+    if contract_source:
+        shutil.copyfile(contract_source, output / contract_source.name)
     (output / 'protocol.json').write_text(json.dumps(protocol, indent=2) + '\n', encoding='utf-8')
     javac = java.with_name('javac.exe' if os.name == 'nt' else 'javac')
     execute([str(javac), '--release', '17', '-encoding', 'UTF-8', '-g', '-parameters', '-cp',
-             os.pathsep.join((str(runtime_jar), str(runtime / 'lib/*'))), '-d', str(probe), str(output / source.name)])
+             os.pathsep.join((str(runtime_jar), str(runtime / 'lib/*'))), '-d', str(probe), str(output / source.name),
+             *([str(output / contract_source.name)] if contract_source else [])])
     report = {'productionReady': False, 'runs': [], 'cleanup': [], 'productionChanged': None}
     try:
         for pair, modes in enumerate(protocol['order'], 1):
@@ -221,7 +235,8 @@ def main():
                 or class_manifest(selected, args.family) != candidate_manifest
                 or {path.name: sha256(path) for path in (runtime / 'lib').glob('*.jar')} != libraries
                 or {path.name: sha256(path) for path in profile_files} != protocol['profileClasses']
-                or {path.name: sha256(probe / PACKAGE / path.name) for path in profile_files} != protocol['profileClasses']):
+                or {path.name: sha256(probe / PACKAGE / path.name) for path in profile_files} != protocol['profileClasses']
+                or contract_source and sha256(contract_source) != protocol['contractSourceSha256']):
             raise RuntimeError('A frozen input/source/artifact changed')
     finally:
         report['productionChanged'] = identity() != production

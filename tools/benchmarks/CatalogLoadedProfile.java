@@ -37,6 +37,11 @@ public final class CatalogLoadedProfile {
             result = unicode(target);
         } else if (arguments[3].equals("audit")) {
             result = MAPPER.createObjectNode().put("scope", "class-loading only");
+        } else if (arguments[3].equals("contract") || arguments[3].equals("contract-shared")) {
+            Class<?> profile = Class.forName("com.gying.movie.service.impl.CatalogResearchContractProfile");
+            String[] contractArguments = {arguments[3].equals("contract") ? "standalone" : "shared", arguments[4], arguments[5]};
+            profile.getMethod("main", String[].class).invoke(null, (Object) contractArguments);
+            result = (ObjectNode) MAPPER.readTree(Path.of(arguments[5]).toFile());
         } else {
             Class<?> profile = Class.forName("com.gying.movie.service.impl.CatalogSnapshotProfile");
             profile.getMethod("main", String[].class).invoke(null, (Object) Arrays.copyOfRange(arguments, 3, 6));

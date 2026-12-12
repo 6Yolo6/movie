@@ -15,6 +15,8 @@ JVM 候选实验必须同时证明输入、实际加载类及其来源一致。�
 
 参数为 `--family`、`--mode`、`--input`、`--input-sha256`、`--runtime`、`--candidate-classes`、`--probe-classes`、`--java`、`--output`；`--pairs 3` 固定 AB/BA/AB。目录均使用真实存在的根，输出必须是仓库外新目录；每臂 2 CPU、1GiB 内存且无 swap、Java 堆 128–512MiB、临时目录 64MiB。
 
+`contract`/`contract-shared`以[合成JDBC探针](../tools/benchmarks/CatalogResearchContractProfile.java)分别加载现役独立/共享分支，10条行覆盖五类JSON数组及缺失字段、截断/指纹、分页、调用者修改、15类查询、变更/删除刷新与旧代释放；只作行为等价检查，不能据其运行时间评估性能。两分支各与自己的基线比较，保留共享分支与独立分支原本不同的字段/评分语义。
+
 `unicode` 模式用旧 Stream 判定作参考，覆盖全部 Unicode 码点块、固定 UTF-16 随机串、孤立代理项、归一化、停用词/概念扩展及 6,000 字符截断；这是等价性检验，不是性能样本。`legacy` 覆盖完整消费者、查询与分页文档摘要；`research-legacy` 是单消费者离线分配/活对象观察，不代表 HTTP P95、生产 RSS 或容量。
 
 ## 12月12日证据与裁决
@@ -32,4 +34,8 @@ JVM 候选实验必须同时证明输入、实际加载类及其来源一致。�
 
 [tokenizer产物工具](../tools/maintenance/catalog_tokenizer_artifact.py)重算六份原始回执与加载来源/SHA，只允许替换现有外部类；现役残留的旧`Posting`内部类保持原字节，不删除/改动。旧基线生成的实验JAR只变一个条目，未部署；新基线被工具直接拒绝。7项产物边界及加载/HTTP协议合计40项回归通过，六个筛选容器清理；无本轮业务部署、SQL/模型/任务修改或外发。原始失败文件与`final-review.json`保留，不申报HTTP/P95/生产RSS或整机收益。
 
-下一B0工程回到已正确加载的Research紧凑表示：先补数组缺失态、混合JSON、共享分支及刷新契约，再判断其约20.5MiB单对对象线索是否有可重复净收益。该候选未被旧错误挂载结论否决，也未获生产准入；不同时组合tokenizer或重开失败共享/GC矩阵。
+Research紧凑表示随后修复两处真实契约缺口：非数组JSON保持字段缺失（SQL null与解析失败仍按原规则），共享分支仅使用现役存在的`films/text` API并保留原字段/评分，不调用未发布共享API。仅编译Research类家族，候选外部类SHA`ce66eeea…`，没有合并tokenizer或此前Research算法候选。五种数组、分页/修改隔离、15类查询、dense旧指纹拒绝、刷新及旧代释放在两分支分别与现役摘要一致；最终回执为`catalog-research-compact-contract-v2-20261212/`、`catalog-research-compact-contract-shared-v2-20261212/`，8项驱动回归通过。
+
+新JAR/现役JRE下完整查询与18,324文档摘要一致，完整预热单对活对象340,706,224→318,956,320B（约少20.7MiB）；该单对热工作组墙钟反而增约11.5%，不能据局部内存收益推断加速。预先冻结的单消费者门槛为活对象至少降10%、CPU与分配各不增超5%；三对活对象比0.8596/0.8596/0.8582、分配比1.0269/1.0141/0.9587、CPU比0.9461/1.0178/0.8870，摘要全同，离线筛选通过。第二对CPU仍增约1.8%、第一对分配增约2.7%，5%只作筛选容差，未证明生产总资源不增加。
+
+回执`catalog-research-compact-full-current-20261212/`与`catalog-research-compact-screen-current-20261212/final-review.json`绑定前置gate文件、来源SHA和原始结果，12个本轮最终夹具清理、生产身份保持。**只准进入真实SQL/完整回归与HTTP/峰值/恢复验证，不准生产发布**；下一步特别验证分页文档按需组装是否增加请求分配和P95，不能以释放缓存后低内存替代相同预热与任务周期。原型源保留在忽略目录及外部冻结证据，未改跟踪业务源码，不组合失败tokenizer或重开失败共享/GC矩阵。
