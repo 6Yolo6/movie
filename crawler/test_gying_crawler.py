@@ -627,6 +627,110 @@ class TorrentMetadataFileTest(unittest.TestCase):
         get.assert_not_called()
 
 
+class PosterIngestContractTest(unittest.TestCase):
+    def setUp(self):
+        from contextlib import ExitStack
+        from unittest.mock import MagicMock
+        from crawler import gying_crawler as source
+
+        self.source = source
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.db = MagicMock()
+        self.cursor = self.db.cursor.return_value.__enter__.return_value
+        self.cursor.fetchone.return_value = None
+        self.client = stack.enter_context(patch.object(source, 'get_minio_client')).return_value
+        self.client.list_objects.return_value = []
+        self.session = stack.enter_context(patch.object(source, 'get_image_session')).return_value
+        stack.enter_context(patch.object(source.time, 'sleep'))
+        self.metadata = stack.enter_context(patch.object(source, 'fetch_movie_metadata', return_value={'title': 'Fixture'}))
+        stack.enter_context(patch.object(source, '_BUCKET_READY', True))
+        stack.enter_context(patch.object(source, 'IMAGE_SIZES', ('384', '256')))
+        stack.enter_context(patch.object(source, 'IMAGE_MAX_ATTEMPTS', 3))
+        stack.enter_context(patch('builtins.print'))
+
+    def handler(self):
+        handler = Mock(path='/ingest')
+        handler.authorized.return_value = True
+        handler.read_json.return_value = {'typeCode': 'mv', 'mid': 'fixture', 'includeResources': False}
+        return handler
+
+    def test_last_variant_final_retry_can_still_store_the_original_bytes(self):
+        import io
+        import requests
+
+        body = b'\x89PNG\r\n\x1a\n' + b'fixture'
+        response = requests.Response()
+        response.status_code = 200
+        response.raw = io.BytesIO(body)
+        self.session.get.side_effect = [requests.exceptions.SSLError('EOF')] * 23 + [response]
+        result = self.source.ingest_movie(self.db, 'mv', 'fixture', include_resources=False)
+        expected = [f'{size}.{extension}' for size in ('384', '256')
+                    for extension in ('avif', 'webp', 'jpg', 'png') for attempt in range(3)]
+        self.assertEqual(expected, [call.args[0].rsplit('/', 1)[-1] for call in self.session.get.call_args_list])
+        self.assertEqual('mv/fixture/256.png', result['posterUrl'])
+        self.assertTrue(result['posterStored'])
+        self.client.put_object.assert_called_once()
+        written = self.client.put_object.call_args
+        self.assertEqual(result['posterUrl'], written.args[1])
+        self.assertEqual(body, written.args[2].read())
+        self.assertEqual('image/png', written.kwargs['content_type'])
+        self.db.commit.assert_called_once()
+
+    def test_timeout_keeps_existing_poster_and_still_commits_metadata(self):
+        import requests
+
+        self.cursor.fetchone.side_effect = [
+            {"id": "fixture", "status": "ACTIVE", "deleted_at": None},
+            None,
+        ]
+        self.session.get.side_effect = requests.Timeout('read timed out')
+        result = self.source.ingest_movie(self.db, 'mv', 'fixture', include_resources=False)
+        self.assertFalse(result['posterStored'])
+        self.assertIsNone(result['posterUrl'])
+        self.client.put_object.assert_not_called()
+        upsert, = [call for call in self.cursor.execute.call_args_list if 'INSERT INTO movie_metadata' in call.args[0]]
+        statement, values = upsert.args
+        self.assertIn('poster_url=COALESCE(VALUES(poster_url),poster_url)', ''.join(statement.split()))
+        columns = statement.split('(', 1)[1].split(')', 1)[0].replace('\n', '').split(',')
+        self.assertIsNone(values[[column.strip() for column in columns].index('poster_url')])
+        self.db.commit.assert_called_once()
+        self.db.rollback.assert_not_called()
+
+    def test_unavailable_database_has_no_upstream_or_storage_side_effects(self):
+        handler = self.handler()
+        with patch.object(self.source, '_DB_POOL', self.source.DbConnectionPool()), \
+             patch.object(self.source, 'get_db_connection', side_effect=RuntimeError('unavailable')):
+            self.source.GyingSourceApiHandler.do_POST(handler)
+        self.assertEqual(502, handler.send_json.call_args.args[0])
+        self.metadata.assert_not_called()
+        self.client.list_objects.assert_not_called()
+        self.session.get.assert_not_called()
+        self.client.put_object.assert_not_called()
+
+    def test_disconnected_client_after_commit_does_not_repeat_the_write(self):
+        from contextlib import suppress
+
+        handler = self.handler()
+        self.client.list_objects.return_value = [Mock(object_name='mv/fixture/384.avif')]
+        pool = self.source.DbConnectionPool()
+        self.addCleanup(pool.close_all)
+
+        def disconnect(status, payload):
+            self.db.commit.assert_called_once()
+            raise BrokenPipeError('client disconnected')
+
+        handler.send_json.side_effect = disconnect
+        with patch.object(self.source, '_DB_POOL', pool), patch.object(self.source, 'get_db_connection', return_value=self.db):
+            with suppress(BrokenPipeError):
+                self.source.GyingSourceApiHandler.do_POST(handler)
+        self.assertEqual(200, handler.send_json.call_args_list[0].args[0])
+        self.assertEqual(1, self.metadata.call_count)
+        self.session.get.assert_not_called()
+        self.db.commit.assert_called_once()
+        self.db.rollback.assert_not_called()
+
+
 class CrawlerOptimizationTest(unittest.TestCase):
     def test_minio_singleton_list_objects_and_cookie_free_image_session(self):
         import io
