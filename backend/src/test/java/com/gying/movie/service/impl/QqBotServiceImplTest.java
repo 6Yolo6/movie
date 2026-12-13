@@ -2229,6 +2229,24 @@ class QqBotServiceImplTest {
         verify(resourceDiscoveryService, never()).ensureTransferTask(any());
     }
 
+    @Test
+    void qqSkipsARecentlyRediscoveredShareWhoseExactUrlWasConfirmedExpired() {
+        var first = reportedFirstSeason();
+        String url = "https://pan.quark.cn/s/repeated-expired-source";
+        var rediscovered = discovery(11741L, first.getId(), "QUARK", "唐朝诡事录 (2022) 4K", url);
+        var expired = discovery(11742L, first.getId(), "QUARK", rediscovered.getTitle(), url);
+        expired.setStatus("FAILED");
+        expired.setFailureReason("read Quark share directory failed: 分享地址已失效");
+        arrangeReportedSeasonSearch(first, List.of(rediscovered, expired));
+
+        String reply = service.buildSearchReply(first.getTitleCn(), "qq:expired-source-history");
+
+        assertFalse(reply.contains(rediscovered.getTitle() + " [夸克]"), reply);
+        assertFalse(reply.contains(url), reply);
+        assertTrue(reply.contains("已跳过1条此前已确认失效或不可访问的分享"), reply);
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, xunleiTransferRunnerService, resourceHubPublishService);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"FULL", "NARROWED", "REJECTED"})
     void qqOffersNewPartCollectionsOnlyAfterTheWholeOriginalShareIsVerified(String proof) {

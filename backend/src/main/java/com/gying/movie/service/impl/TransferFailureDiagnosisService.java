@@ -78,6 +78,15 @@ public class TransferFailureDiagnosisService {
         return sourceTargetMediaTypeMismatch(value) || sourceTargetYearMismatch(value) || sourceTargetTitleMismatch(value);
     }
 
+    /** Direct, rule-backed upstream evidence that the exact source cannot be used again as-is. */
+    public boolean isConfirmedUnavailableSource(String provider, String diagnostic) {
+        if (!PROVIDERS.contains(normalizeProvider(provider)) || diagnostic == null || diagnostic.isBlank()) return false;
+        String bounded = diagnostic.substring(0, Math.min(diagnostic.length(), MAX_DIAGNOSTIC_CHARS));
+        String value = String.join("; ", sanitizedMessages(List.of(bounded))).toLowerCase(Locale.ROOT);
+        Category category = ruleCategory(value, inferStage(bounded), extractCode(bounded));
+        return category == Category.SOURCE_EXPIRED || category == Category.SOURCE_RESTRICTED;
+    }
+
     public Diagnosis diagnose(String provider, String diagnostic) {
         String bounded = diagnostic == null ? "" : diagnostic.substring(0, Math.min(diagnostic.length(), MAX_DIAGNOSTIC_CHARS));
         return diagnose(new FailureEvidence(provider, inferStage(bounded), extractCode(bounded), extractMessages(bounded)));

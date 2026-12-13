@@ -908,16 +908,23 @@ public class QqBotServiceImpl implements IQqBotService {
             Set<String> identities = new LinkedHashSet<>();
             choices.forEach(choice -> identities.add(choice.identity()));
             int incompatible = 0;
+            int unavailableSources = 0;
             int unverifiedCollections = 0;
             int unverifiedMovies = 0;
             Set<String> movieFailureNotes = new LinkedHashSet<>();
+            Set<String> unavailableSourceKeys = new LinkedHashSet<>();
             for (ResourceDiscoveryResult discovery : discoveries) {
                 if (discovery == null || BaiduTemporaryScope.isTemporaryDiscovery(discovery)) continue;
+                String identity = candidateSourceIdentity(discovery);
+                if (movieChecks.confirmedUnavailableSources.containsKey(identity)) {
+                    if (unavailableSourceKeys.add(identity)) unavailableSources++;
+                    continue;
+                }
                 if (!ResourceTitleMatcher.isCompatibleSeasonResource(movie, discovery.getTitle())
                         || isConfirmedFailedDiscovery(movie, discovery)
-                        || movieChecks.confirmedMismatches.containsKey(candidateSourceIdentity(discovery))) {
+                        || movieChecks.confirmedMismatches.containsKey(identity)) {
                     incompatible++;
-                    String mismatch = movieChecks.confirmedMismatches.get(candidateSourceIdentity(discovery));
+                    String mismatch = movieChecks.confirmedMismatches.get(identity);
                     if (hasText(mismatch)) movieFailureNotes.add(userFacingTransferError(discovery.getProvider(), mismatch));
                     continue;
                 }
@@ -940,6 +947,9 @@ public class QqBotServiceImpl implements IQqBotService {
                 searchNotes.add("已跳过" + incompatible + "条与目标年份或"
                         + (ResourceTitleMatcher.isMovieTarget(movie) ? "类型" : "季数")
                         + "不一致的资源；请确认影片年份和类型。");
+            }
+            if (unavailableSources > 0) {
+                searchNotes.add("已跳过" + unavailableSources + "条此前已确认失效或不可访问的分享，避免重复处理。");
             }
             if (unverifiedCollections > 0) {
                 searchNotes.add("已跳过" + unverifiedCollections + "条未通过目标季视频核验的合集；种子文件不计作视频。");
@@ -1027,11 +1037,24 @@ public class QqBotServiceImpl implements IQqBotService {
                             .or().like("failure_reason", "source has no explicit season"))
                     .orderByDesc("updated_at").last("LIMIT " + MAX_DISCOVERED_RESOURCE_CANDIDATES));
             if (unresolved != null) history.addAll(unresolved);
+            List<ResourceDiscoveryResult> unavailable = discoveryResultService.list(failedSourceHistoryQuery(movie, hashes, urls)
+                    .and(q -> q.like("failure_reason", "好友已取消")
+                            .or().like("failure_reason", "分享已取消")
+                            .or().like("failure_reason", "分享地址已失效")
+                            .or().like("failure_reason", "分享已失效")
+                            .or().like("failure_reason", "分享不存在")
+                            .or().like("failure_reason", "分享已过期")
+                            .or().like("failure_reason", "share expired")
+                            .or().like("failure_reason", "invalid share"))
+                    .orderByDesc("updated_at").last("LIMIT " + MAX_DISCOVERED_RESOURCE_CANDIDATES));
+            if (unavailable != null) history.addAll(unavailable);
         }
         unexamined.forEach(candidate -> checks.historyChecked.add(candidateSourceIdentity(candidate)));
         // A newly inserted DISCOVERED row must inherit a confirmed failure of the same source.
         for (ResourceDiscoveryResult failed : history) {
             if (failed == null || !"FAILED".equalsIgnoreCase(failed.getStatus())) continue;
+            if (transferFailureDiagnosis.isConfirmedUnavailableSource(failed.getProvider(), failed.getFailureReason()))
+                checks.confirmedUnavailableSources.put(candidateSourceIdentity(failed), failed.getFailureReason());
             if (transferFailureDiagnosis.isConfirmedSourceIdentityMismatch(failed.getFailureReason())
                     && current.stream().filter(java.util.Objects::nonNull)
                         .filter(candidate -> candidateSourceIdentity(candidate).equals(candidateSourceIdentity(failed)))
@@ -1080,7 +1103,8 @@ public class QqBotServiceImpl implements IQqBotService {
 
     private boolean isConfirmedFailedDiscovery(MovieMetadata movie, ResourceDiscoveryResult discovery) {
         return "FAILED".equalsIgnoreCase(discovery.getStatus())
-                && transferFailureDiagnosis.isConfirmedSourceIdentityMismatch(discovery.getFailureReason())
+                && (transferFailureDiagnosis.isConfirmedSourceIdentityMismatch(discovery.getFailureReason())
+                        || transferFailureDiagnosis.isConfirmedUnavailableSource(discovery.getProvider(), discovery.getFailureReason()))
                 && !mayReverifyLegacyHeaderFailure(movie, discovery, discovery.getFailureReason())
                 && !mayReverifyVideoOnlyMovieTypeFailure(movie, discovery, discovery.getFailureReason());
     }
@@ -1138,6 +1162,7 @@ public class QqBotServiceImpl implements IQqBotService {
                         && discoveries.stream().filter(java.util.Objects::nonNull)
                         .filter(candidate -> !BaiduTemporaryScope.isTemporaryDiscovery(candidate))
                         .filter(candidate -> ResourceTitleMatcher.isCompatibleSeasonResource(movie, candidate.getTitle()))
+                        .filter(candidate -> !movieChecks.confirmedUnavailableSources.containsKey(candidateSourceIdentity(candidate)))
                         .filter(candidate -> !isConfirmedFailedDiscovery(movie, candidate))
                         .anyMatch(candidate -> checkFailedQuarkMovieCandidate(movie, candidate, movieChecks).allowed()
                                 && checkPendingQuarkCollection(movie, candidate, movieChecks)))
@@ -3108,6 +3133,7 @@ public class QqBotServiceImpl implements IQqBotService {
         private final Map<String, MovieCandidateCheck> movies = new LinkedHashMap<>();
         private final Map<String, Boolean> collections = new LinkedHashMap<>();
         private final Map<String, String> confirmedMismatches = new LinkedHashMap<>();
+        private final Map<String, String> confirmedUnavailableSources = new LinkedHashMap<>();
         private final Set<String> historyChecked = new LinkedHashSet<>();
     }
 
