@@ -119,6 +119,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 | 自然元数据轮次 | TVmaze真实6小时间隔、版本变化/积压，以及TMDB→GYING新资源上传仍待自然观测；11月19日22:37最后回读仍是18190，不能据预计时间补记次轮成功 |
 | 百度 | 当前专用账号INFO/TOKEN已验证正常；自动采集仅种子；临时搜索视频在清理开启时允许，成功后10分钟清理。22日QQ7/8仍CHALLENGE_REQUIRED需官方验证；来源格式误报已修。17584/17606/17622等deferred UNKNOWN保留 |
 | 重复影片 | 11月11日66组、11月17日新增6组已成功；7组运行态/清理/身份阻塞及排除理由保留，候选不等于已确认重复 |
+| M1恢复预检 | 12月13日08:45独立空dockerd运行、私有API及限额/清理的语义回执经独立审查接纳：0镜像/0容器、6GiB文件上的ext4容量约6.249GB，0.5CPU/384MiB/swap0、峰值约87.93MiB/无OOM，四服务身份保持；cgroup/loop/native目录与原Windows磁盘对象已移除。原JSON的进程ID与PID namespace键重名，原`scopePassed=false`与自动预检未放行保持；字段修正仅为未执行的后续源，不重跑追认。官方支持的regular-cache排除过滤仍失败在同一qz记录/1254，不能绕过或记零。没有镜像导入/展开/应用恢复、生产部署或清理授权；[范围与后续门禁](performance-execution.md#近期可执行工作单) |
 | 主机/依赖 | 11月13日入口已恢复；内存压力、Quark2262远端结果及APP_TRUSTED_PROXIES精确地址失配未解决，MinIO/backend本进程完整业务链仍有验收边界 |
 | AI | 电影身份/核心主题与联网相关性仍缺证；11月4日7轮为部署前开发观测，模型满足3/部分1/缺证2/未满足1、真人0，第一阶段未完成；下一步见[质量诊断与实验设计](ai-evaluation.md#learning-evaluation) |
 | 性能后续 | M0-A/B已交付；M0-C刷新成本未达标而关闭。M2文件无稳态读优势；全量18,359对象原生/9P隔离均核验、均捕获后台扫描，尚无迁移净收益，生产MinIO/挂载保持。B0有30分钟61点：MinIO无网卡增量耗82.78CPU秒、backend约780.60MiB平坦；自然周期/进程归因未闭环。OpenClaw为QQ网关/扩展、Next有动态详情SSR/404，均保留；迅雷需SDK而非本机MinIO。M3暂不改SQL；M1见下行，仍未清理/压缩。证据/门禁见[执行台账](performance-execution.md#8-阶段交付与下一执行单元)、[能力清单](performance-capability-inventory.md)与[存储契约](poster-files.md) |
