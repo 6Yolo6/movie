@@ -1,5 +1,6 @@
 """Safety-focused orchestration tests: no production signals or Windows reboot."""
 import contextlib
+import copy
 import datetime as dt
 import importlib.util
 import json
@@ -451,6 +452,377 @@ class MaintenanceSafety(unittest.TestCase):
             with self.assertRaises(w.Blocked):
                 with w.lock(self.cfg):
                     self.fail("second lock acquired")
+
+
+class OpenClawPortRepairSafety(unittest.TestCase):
+    """Explicit same-image replacement receipts; every Docker operation is mocked."""
+
+    def setUp(self):
+        self.cfg = {"docker": "docker", "backendHostPort": 18880}
+        self.original = {"id": "a" * 64, "image": "sha256:" + "c" * 64,
+                         "running": True, "health": "healthy", "exitCode": 0}
+        self.replacement = "b" * 64
+        self.rollback_name = w.OPENCLAW + "-port-rollback-" + self.original["id"][:12]
+        self.old = {
+            "Id": self.original["id"], "Image": self.original["image"],
+            "Name": "/" + self.rollback_name,
+            "State": {"Running": False, "Paused": False, "Restarting": False, "Status": "exited"},
+            "Config": {"Image": "ghcr.io/openclaw/openclaw:fixture", "Hostname": "original-host",
+                       "Env": ["TZ=Asia/Shanghai", "QQ_TOKEN=private-cookie-value"],
+                       "Cmd": ["node", "gateway.mjs"], "Entrypoint": ["entrypoint.sh"],
+                       "User": "node", "WorkingDir": "/app",
+                       "ExposedPorts": {"18789/tcp": {}, "18790/tcp": {}, "3978/tcp": {}},
+                       "Labels": {"com.docker.compose.project": "openclaw"}},
+            "HostConfig": {
+                "PortBindings": {"18789/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18789"}],
+                                 "18790/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18790"}],
+                                 "3978/tcp": [{"HostIp": "127.0.0.1", "HostPort": "3978"}]},
+                "Binds": ["E:/fixture/auth:/home/node/.config/openclaw:ro"],
+                "RestartPolicy": {"Name": "unless-stopped", "MaximumRetryCount": 0},
+                "ReadonlyRootfs": False, "CapAdd": ["SYS_NICE"],
+                "SecurityOpt": ["no-new-privileges"], "NetworkMode": "openclaw_default"},
+            "Mounts": [
+                {"Type": "volume", "Name": "openclaw_home", "Source": "/volumes/home/_data",
+                 "Destination": "/home/node", "Mode": "z", "RW": True, "Propagation": ""},
+                {"Type": "bind", "Name": "", "Source": "E:/fixture/auth",
+                 "Destination": "/home/node/.config/openclaw", "Mode": "ro", "RW": False,
+                 "Propagation": "rprivate"}],
+            "NetworkSettings": {"Networks": {"openclaw_default": {
+                "IPAMConfig": {"IPv4Address": "172.20.0.20"}, "Links": None,
+                "Aliases": ["gateway", "openclaw-gateway"], "DriverOpts": {"fixture": "same"},
+                "GwPriority": 0,
+                "EndpointID": "old-volatile-endpoint", "IPAddress": "172.20.0.20"}}}}
+        self.new = copy.deepcopy(self.old)
+        self.new.update(Id=self.replacement, Name="/" + w.OPENCLAW)
+        self.new["Config"]["Image"] = self.original["image"]
+        self.new["HostConfig"]["PortBindings"]["3978/tcp"][0]["HostPort"] = "23978"
+        self.new["State"]["Status"] = "created"
+        self.new["NetworkSettings"]["Networks"]["openclaw_default"]["EndpointID"] = "new-volatile-endpoint"
+        self.state = {
+            "phase": "recovery_failed", "stopped": [w.OPENCLAW],
+            "baseline": {"boot": "old-boot", "containers": {w.OPENCLAW: self.original}},
+            "backup": {"status": "complete", "verified": "SHA-256 and authenticated age decryption to null",
+                       "directory": "G:/fixture/backup"},
+            "openclawPortRepair": {
+                "originalId": self.original["id"], "replacementId": self.replacement,
+                "image": self.original["image"], "oldPort": 3978, "newPort": 23978,
+                "containerPort": "3978/tcp", "hostIp": "127.0.0.1",
+                "rollbackName": self.rollback_name, "boot": "new-boot",
+                "resourceReadyValidated": True, "resourceReadySha256": "d" * 64,
+                "backupDirectory": "G:/fixture/backup", "preservedHashes": w.port_repair_hashes(self.old)}}
+
+    def adopt(self, new_boot=True):
+        def inspect(cfg, operation, container_id):
+            self.assertEqual(cfg, self.cfg)
+            self.assertEqual(operation, "inspect")
+            self.assertIn(container_id, (self.original["id"], self.replacement))
+            return json.dumps([self.old if container_id == self.original["id"] else self.new])
+        with patch.object(w, "boot", return_value="new-boot"), \
+             patch.object(w, "docker", side_effect=inspect) as docker:
+            result = w.recovery_container(self.cfg, self.state, w.OPENCLAW, new_boot)
+        return result, docker
+
+    def assert_receipt_blocked_without_inspect(self, state=None, new_boot=True):
+        with patch.object(w, "boot", return_value="new-boot"), patch.object(w, "docker") as docker:
+            with self.assertRaises(w.Blocked) as error:
+                w.recovery_container(self.cfg, self.state if state is None else state, w.OPENCLAW, new_boot)
+        self.assertNotIn("private-cookie-value", str(error.exception))
+        docker.assert_not_called()
+
+    def test_valid_receipt_adopts_only_replacement_identity_without_mutating_baseline(self):
+        before = copy.deepcopy(self.state)
+        result, docker = self.adopt()
+        self.assertEqual(result, {**self.original, "id": self.replacement})
+        self.assertEqual(self.state, before)
+        self.assertEqual([call.args[1:] for call in docker.call_args_list],
+                         [("inspect", self.original["id"]), ("inspect", self.replacement)])
+        self.assertEqual(self.old["HostConfig"]["PortBindings"]["3978/tcp"][0]["HostPort"], "3978")
+
+    def test_null_oom_default_matches_false_without_mutating_receipt_or_original(self):
+        self.old["HostConfig"]["OomKillDisable"] = None
+        self.new["HostConfig"]["OomKillDisable"] = False
+        self.state["openclawPortRepair"]["preservedHashes"] = w.port_repair_hashes(self.old)
+        before_state, before_old, before_new = copy.deepcopy((self.state, self.old, self.new))
+        result, _ = self.adopt()
+        self.assertEqual(result, {**self.original, "id": self.replacement})
+        self.assertEqual(self.state, before_state)
+        self.assertEqual(self.old, before_old)
+        self.assertEqual(self.new, before_new)
+        self.assertIsNone(self.old["HostConfig"]["OomKillDisable"])
+        self.assertIs(self.new["HostConfig"]["OomKillDisable"], False)
+
+    def test_true_oom_setting_is_preserved_and_real_boolean_changes_are_rejected(self):
+        old_fixture, new_fixture = copy.deepcopy((self.old, self.new))
+        for old_value, new_value, allowed in ((None, True, False), (False, True, False),
+                                              (True, False, False), (True, None, False),
+                                              (True, True, True)):
+            with self.subTest(old=old_value, new=new_value):
+                self.old, self.new = copy.deepcopy((old_fixture, new_fixture))
+                self.old["HostConfig"]["OomKillDisable"] = old_value
+                self.new["HostConfig"]["OomKillDisable"] = new_value
+                self.state["openclawPortRepair"]["preservedHashes"] = w.port_repair_hashes(self.old)
+                if allowed:
+                    result, _ = self.adopt()
+                    self.assertEqual(result["id"], self.replacement)
+                    self.assertIs(self.old["HostConfig"]["OomKillDisable"], True)
+                else:
+                    with self.assertRaises(w.Blocked):
+                        self.adopt()
+
+    def test_oom_default_rejects_strings_numbers_and_other_non_boolean_types(self):
+        self.old["HostConfig"]["OomKillDisable"] = None
+        self.new["HostConfig"]["OomKillDisable"] = False
+        self.state["openclawPortRepair"]["preservedHashes"] = w.port_repair_hashes(self.old)
+        old_fixture, new_fixture = copy.deepcopy((self.old, self.new))
+        for which in ("old", "new"):
+            for invalid in ("false", "true", "private-cookie-value", 0, 1, 0.0, 1.0, [], {}):
+                with self.subTest(which=which, value=invalid):
+                    self.old, self.new = copy.deepcopy((old_fixture, new_fixture))
+                    getattr(self, which)["HostConfig"]["OomKillDisable"] = invalid
+                    with self.assertRaises(w.Blocked) as error:
+                        self.adopt()
+                    self.assertNotIn("private-cookie-value", str(error.exception))
+
+    def test_oom_default_normalization_does_not_default_a_missing_key(self):
+        old_fixture, new_fixture = copy.deepcopy((self.old, self.new))
+        for old_present, new_present, old_value, new_value in (
+                (False, True, None, False), (True, False, None, None),
+                (True, False, False, None)):
+            with self.subTest(old_present=old_present, new_present=new_present, old_value=old_value):
+                self.old, self.new = copy.deepcopy((old_fixture, new_fixture))
+                if old_present:
+                    self.old["HostConfig"]["OomKillDisable"] = old_value
+                if new_present:
+                    self.new["HostConfig"]["OomKillDisable"] = new_value
+                self.state["openclawPortRepair"]["preservedHashes"] = w.port_repair_hashes(self.old)
+                with self.assertRaises(w.Blocked):
+                    self.adopt()
+
+    def test_oom_default_does_not_hide_changes_to_any_other_host_setting(self):
+        old_fixture, new_fixture = copy.deepcopy((self.old, self.new))
+        for key, old_value, new_value in (("ReadonlyRootfs", None, False), ("Privileged", None, False),
+                                          ("MemorySwappiness", None, 0),
+                                          ("FutureHostSetting", None, False),
+                                          ("RestartPolicy", {"Name": "unless-stopped"}, {"Name": "always"})):
+            with self.subTest(key=key):
+                self.old, self.new = copy.deepcopy((old_fixture, new_fixture))
+                self.old["HostConfig"].update(OomKillDisable=None)
+                self.new["HostConfig"].update(OomKillDisable=False)
+                self.old["HostConfig"][key] = old_value
+                self.new["HostConfig"][key] = new_value
+                self.state["openclawPortRepair"]["preservedHashes"] = w.port_repair_hashes(self.old)
+                with self.assertRaises(w.Blocked):
+                    self.adopt()
+
+    def test_missing_repair_keeps_original_without_docker_inspection(self):
+        del self.state["openclawPortRepair"]
+        with patch.object(w, "docker") as docker:
+            self.assertIs(w.recovery_container(self.cfg, self.state, w.OPENCLAW, True), self.original)
+        docker.assert_not_called()
+
+    def test_repair_requires_a_new_boot_and_bound_running_baseline(self):
+        self.assert_receipt_blocked_without_inspect(new_boot=False)
+        for change in ({"running": False}, {"id": "e" * 64}, {"image": "sha256:" + "f" * 64}):
+            with self.subTest(change=change):
+                state = copy.deepcopy(self.state)
+                state["baseline"]["containers"][w.OPENCLAW].update(change)
+                self.assert_receipt_blocked_without_inspect(state)
+        state = copy.deepcopy(self.state)
+        del state["baseline"]["containers"][w.OPENCLAW]
+        self.assert_receipt_blocked_without_inspect(state)
+        state = copy.deepcopy(self.state)
+        state["stopped"] = []
+        self.assert_receipt_blocked_without_inspect(state)
+
+    def test_receipt_identity_port_boot_and_resource_proof_are_bound_before_inspect(self):
+        for key, invalid in (
+                ("originalId", "e" * 64), ("image", "sha256:" + "f" * 64),
+                ("replacementId", self.original["id"]), ("replacementId", "x" * 64),
+                ("replacementId", None), ("oldPort", 23978), ("newPort", 3978),
+                ("containerPort", "18789/tcp"), ("hostIp", "0.0.0.0"),
+                ("rollbackName", "unrelated-retained-container"), ("boot", "old-boot"),
+                ("resourceReadyValidated", False), ("resourceReadyValidated", 1),
+                ("resourceReadySha256", "private-cookie-value"), ("resourceReadySha256", "D" * 64),
+                ("resourceReadySha256", int("1" * 64)),
+                ("backupDirectory", "G:/fixture/other-backup")):
+            with self.subTest(key=key, value=invalid):
+                state = copy.deepcopy(self.state)
+                state["openclawPortRepair"][key] = invalid
+                self.assert_receipt_blocked_without_inspect(state)
+        for key in ("resourceReadyValidated", "resourceReadySha256", "backupDirectory"):
+            with self.subTest(missing=key):
+                state = copy.deepcopy(self.state)
+                del state["openclawPortRepair"][key]
+                self.assert_receipt_blocked_without_inspect(state)
+
+    def test_backup_must_be_complete_authenticated_and_have_a_real_directory(self):
+        for backup in ({}, {"status": "failed"}, {"status": "complete", "verified": "unauthenticated"},
+                       {"status": "complete", "verified": "SHA-256 only"},
+                       {"status": "complete", "verified": "SHA-256 and authenticated age decryption to null"}):
+            with self.subTest(backup=backup):
+                state = copy.deepcopy(self.state)
+                state["backup"] = {**self.state["backup"], **backup} if backup else {}
+                if "directory" not in backup and backup.get("verified") == self.state["backup"]["verified"]:
+                    state["backup"].pop("directory", None)
+                    state["openclawPortRepair"].pop("backupDirectory", None)
+                self.assert_receipt_blocked_without_inspect(state)
+        for directory in (None, "", "   ", [], 0):
+            with self.subTest(directory=directory):
+                state = copy.deepcopy(self.state)
+                state["backup"]["directory"] = directory
+                state["openclawPortRepair"]["backupDirectory"] = directory
+                self.assert_receipt_blocked_without_inspect(state)
+
+    def test_malformed_receipt_backup_and_stopped_shapes_fail_closed(self):
+        for key in ("openclawPortRepair", "backup", "stopped"):
+            for invalid in (None, "private-cookie-value", 5, [] if key != "stopped" else {}):
+                with self.subTest(key=key, value=invalid):
+                    state = copy.deepcopy(self.state)
+                    state[key] = invalid
+                    self.assert_receipt_blocked_without_inspect(state)
+        for invalid in (None, "private-cookie-value", [], {}):
+            with self.subTest(original=invalid):
+                state = copy.deepcopy(self.state)
+                state["baseline"]["containers"][w.OPENCLAW] = invalid
+                self.assert_receipt_blocked_without_inspect(state)
+
+    def test_actual_images_ids_and_retained_names_must_match_receipt(self):
+        for which, key, value in (
+                ("old", "Id", "e" * 64), ("new", "Id", "e" * 64),
+                ("old", "Image", "sha256:" + "f" * 64), ("new", "Image", "sha256:" + "f" * 64),
+                ("old", "Name", "/" + w.OPENCLAW), ("new", "Name", "/candidate-unreviewed")):
+            with self.subTest(which=which, key=key):
+                original_raw = copy.deepcopy(getattr(self, which))
+                getattr(self, which)[key] = value
+                with self.assertRaises(w.Blocked):
+                    self.adopt()
+                setattr(self, which, original_raw)
+
+    def test_retained_original_must_remain_stopped_unpaused_and_not_restarting(self):
+        for flag in ("Running", "Paused", "Restarting"):
+            with self.subTest(flag=flag):
+                self.old["State"][flag] = True
+                with self.assertRaises(w.Blocked):
+                    self.adopt()
+                self.old["State"][flag] = False
+        for status in (None, "running", "paused", "restarting", "dead"):
+            with self.subTest(status=status):
+                self.old["State"]["Status"] = status
+                with self.assertRaises(w.Blocked):
+                    self.adopt()
+        self.old["State"]["Status"] = "exited"
+
+    def test_only_single_loopback_3978_binding_may_change(self):
+        for which, port, bindings in (
+                ("old", "3978/tcp", None),
+                ("old", "3978/tcp", [{"HostIp": "0.0.0.0", "HostPort": "3978"}]),
+                ("old", "3978/tcp", [{"HostIp": "127.0.0.1", "HostPort": "23978"}]),
+                ("old", "3978/tcp", [{"HostIp": "127.0.0.1", "HostPort": "3978"}] * 2),
+                ("new", "3978/tcp", [{"HostIp": "0.0.0.0", "HostPort": "23978"}]),
+                ("new", "3978/tcp", [{"HostIp": "127.0.0.1", "HostPort": "3978"}]),
+                ("new", "18789/tcp", [{"HostIp": "127.0.0.1", "HostPort": "28789"}]),
+                ("new", "18790/tcp", [{"HostIp": "127.0.0.1", "HostPort": "28790"}])):
+            with self.subTest(which=which, port=port, bindings=bindings):
+                original_raw = copy.deepcopy(getattr(self, which))
+                getattr(self, which)["HostConfig"]["PortBindings"][port] = bindings
+                with self.assertRaises(w.Blocked):
+                    self.adopt()
+                setattr(self, which, original_raw)
+        self.new["HostConfig"]["PortBindings"]["9999/tcp"] = [{"HostIp": "127.0.0.1", "HostPort": "9999"}]
+        with self.assertRaises(w.Blocked):
+            self.adopt()
+
+    def test_environment_mount_network_and_host_settings_are_preserved(self):
+        variants = []
+        changed = copy.deepcopy(self.new)
+        changed["Config"]["Env"][1] = "QQ_TOKEN=changed"
+        variants.append(changed)
+        changed = copy.deepcopy(self.new)
+        changed["HostConfig"]["RestartPolicy"]["Name"] = "always"
+        variants.append(changed)
+        for key, value in (("Source", "E:/fixture/other-auth"), ("RW", True), ("Mode", "rw"),
+                           ("Destination", "/home/node/.config/unrelated"), ("Propagation", "rshared")):
+            changed = copy.deepcopy(self.new)
+            changed["Mounts"][1][key] = value
+            variants.append(changed)
+        for key, value in (("Aliases", ["unrelated"]), ("IPAMConfig", {"IPv4Address": "172.20.0.21"}),
+                           ("DriverOpts", {"fixture": "changed"}), ("Links", ["another:link"]),
+                           ("GwPriority", 1)):
+            changed = copy.deepcopy(self.new)
+            changed["NetworkSettings"]["Networks"]["openclaw_default"][key] = value
+            variants.append(changed)
+        for index, changed in enumerate(variants):
+            with self.subTest(index=index):
+                self.new = changed
+                with self.assertRaises(w.Blocked):
+                    self.adopt()
+
+    def test_forged_hashes_cannot_authorize_changed_parameters(self):
+        self.state["openclawPortRepair"]["preservedHashes"]["config"] = "0" * 64
+        with self.assertRaises(w.Blocked):
+            self.adopt()
+        self.state["openclawPortRepair"]["preservedHashes"] = w.port_repair_hashes(self.old)
+        self.old["Config"]["Env"][1] = "QQ_TOKEN=private-cookie-value-tampered"
+        self.new["Config"]["Env"][1] = self.old["Config"]["Env"][1]
+        with self.assertRaises(w.Blocked):
+            self.adopt()
+        self.new["Config"]["Env"][1] = "QQ_TOKEN=another-changed-value"
+        self.state["openclawPortRepair"]["preservedHashes"] = w.port_repair_hashes(self.new)
+        with self.assertRaises(w.Blocked):
+            self.adopt()
+
+    def test_mount_alias_order_and_volatile_network_fields_do_not_change_preservation(self):
+        self.new["Mounts"].reverse()
+        self.new["NetworkSettings"]["Networks"]["openclaw_default"]["Aliases"].reverse()
+        self.new["NetworkSettings"]["Networks"]["openclaw_default"]["IPAddress"] = "172.20.0.99"
+        result, _ = self.adopt()
+        self.assertEqual(result["id"], self.replacement)
+        hashes = w.port_repair_hashes(self.old)
+        self.assertEqual(set(hashes), {"config", "host", "mounts", "networks"})
+        self.assertTrue(all(__import__("re").fullmatch("[0-9a-f]{64}", value) for value in hashes.values()))
+        self.assertNotIn("private-cookie-value", json.dumps(hashes))
+
+    def test_malformed_docker_inspect_is_a_sanitized_blocker(self):
+        for body in ("private-cookie-value", "[]", "{}", "null", '["private-cookie-value"]', "[null]"):
+            with self.subTest(body=body):
+                with patch.object(w, "boot", return_value="new-boot"), patch.object(w, "docker", return_value=body):
+                    with self.assertRaises(w.Blocked) as error:
+                        w.recovery_container(self.cfg, self.state, w.OPENCLAW, True)
+                self.assertNotIn("private-cookie-value", str(error.exception))
+        for key, invalid in (("Config", None), ("Config", []), ("HostConfig", None), ("HostConfig", []),
+                             ("Mounts", {}), ("Mounts", [None]), ("NetworkSettings", None),
+                             ("State", None), ("State", []),
+                             ("NetworkSettings", {"Networks": []}),
+                             ("NetworkSettings", {"Networks": {"private-cookie-value": None}}),
+                             ("NetworkSettings", {"Networks": {"fixture": {"Aliases": "invalid"}}}),
+                             ("NetworkSettings", {"Networks": {"fixture": {"Aliases": [1]}}})):
+            with self.subTest(key=key, invalid=invalid):
+                original_raw = copy.deepcopy(self.new)
+                self.new[key] = invalid
+                with self.assertRaises(w.Blocked) as error:
+                    self.adopt()
+                self.assertNotIn("private-cookie-value", str(error.exception))
+                self.new = original_raw
+        for bindings in (None, [], "private-cookie-value", 5):
+            with self.subTest(bindings=bindings):
+                original_raw = copy.deepcopy(self.old)
+                self.old["HostConfig"]["PortBindings"] = bindings
+                with self.assertRaises(w.Blocked) as error:
+                    self.adopt()
+                self.assertNotIn("private-cookie-value", str(error.exception))
+                self.old = original_raw
+
+    def test_openclaw_receipt_does_not_change_backend_adoption_behavior(self):
+        backend = {**self.original, "id": "e" * 64}
+        self.state["baseline"]["containers"][w.BACKEND] = backend
+        self.state["stopped"].append(w.BACKEND)
+        self.state["backendPortRepair"] = {
+            "originalId": backend["id"], "replacementId": "f" * 64, "image": backend["image"],
+            "oldPort": 8880, "newPort": 18880}
+        with patch.object(w, "docker") as docker:
+            result = w.recovery_container(self.cfg, self.state, w.BACKEND, True)
+        self.assertEqual(result, {**backend, "id": "f" * 64})
+        docker.assert_not_called()
 
 
 if __name__ == "__main__":

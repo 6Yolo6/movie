@@ -4,6 +4,7 @@ import base64
 import contextlib
 import ctypes
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -560,8 +561,108 @@ def start_original(c, name, original):
     wait_container(c, name, original)
 
 
+def port_repair_parts(raw):
+    """Hash-only comparison of create-time settings; never return them to logs."""
+    if (not isinstance(raw, dict) or not isinstance(raw.get("Config"), dict)
+            or not isinstance(raw.get("HostConfig"), dict)
+            or not isinstance(raw["HostConfig"].get("PortBindings"), dict)
+            or not isinstance(raw.get("Mounts"), list)
+            or not isinstance(raw.get("NetworkSettings"), dict)
+            or not isinstance(raw["NetworkSettings"].get("Networks"), dict)):
+        raise Blocked("Invalid OpenClaw inspect settings")
+    if (any(not isinstance(mount, dict) for mount in raw["Mounts"])
+            or any(not isinstance(value, dict) or
+                   (value.get("Aliases") is not None and
+                    (not isinstance(value["Aliases"], list) or
+                     any(not isinstance(alias, str) for alias in value["Aliases"])))
+                   for value in raw["NetworkSettings"]["Networks"].values())):
+        raise Blocked("Invalid OpenClaw inspect settings")
+    config = dict(raw["Config"])
+    config.pop("Image", None)  # The immutable image ID is checked separately.
+    host = dict(raw["HostConfig"])
+    host.pop("PortBindings", None)
+    if "OomKillDisable" in host:
+        if host["OomKillDisable"] is None:
+            host["OomKillDisable"] = False
+        elif type(host["OomKillDisable"]) is not bool:
+            raise Blocked("Invalid OpenClaw OOM setting")
+    mounts = [{key: mount.get(key) for key in
+               ("Type", "Name", "Source", "Destination", "Mode", "RW", "Propagation")}
+              for mount in raw.get("Mounts", [])]
+    mounts.sort(key=lambda item: (str(item["Destination"]), str(item["Source"])))
+    networks = {name: {"IPAMConfig": value.get("IPAMConfig"), "Links": value.get("Links"),
+                      "Aliases": sorted(value.get("Aliases") or []), "DriverOpts": value.get("DriverOpts"),
+                      "GwPriority": value.get("GwPriority")}
+                for name, value in raw.get("NetworkSettings", {}).get("Networks", {}).items()}
+    return {"config": config, "host": host, "mounts": mounts, "networks": networks}
+
+
+def port_repair_hashes(raw):
+    return {key: hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+                                          separators=(",", ":")).encode("utf-8")).hexdigest()
+            for key, value in port_repair_parts(raw).items()}
+
+
+def openclaw_repair_container(c, state, original, new_boot):
+    repair = state["openclawPortRepair"]
+    if (not isinstance(repair, dict) or not isinstance(original, dict)
+            or not isinstance(state.get("backup"), dict) or not isinstance(state.get("stopped"), list)):
+        raise Blocked("Invalid OpenClaw port repair receipt")
+    replacement = repair.get("replacementId", "")
+    backup = state["backup"]
+    expected_name = OPENCLAW + "-port-rollback-" + str(repair.get("originalId", ""))[:12]
+    if (not new_boot or original.get("running") is not True or OPENCLAW not in state["stopped"]
+            or repair.get("originalId") != original.get("id") or repair.get("image") != original.get("image")
+            or repair.get("oldPort") != 3978 or repair.get("newPort") != 23978
+            or repair.get("containerPort") != "3978/tcp" or repair.get("hostIp") != "127.0.0.1"
+            or repair.get("rollbackName") != expected_name or repair.get("boot") != boot()
+            or repair.get("resourceReadyValidated") is not True
+            or not isinstance(repair.get("resourceReadySha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", repair["resourceReadySha256"])
+            or backup.get("status") != "complete"
+            or backup.get("verified") != "SHA-256 and authenticated age decryption to null"
+            or not isinstance(backup.get("directory"), str) or not backup["directory"].strip()
+            or repair.get("backupDirectory") != backup.get("directory")
+            or not isinstance(replacement, str) or not re.fullmatch(r"[0-9a-f]{64}", replacement)
+            or replacement == original.get("id")):
+        raise Blocked("Invalid OpenClaw port repair receipt")
+    # The original stopped container remains available. Compare actual settings,
+    # including credentials in memory, before allowing the replacement to start.
+    def inspected(container_id):
+        try:
+            rows = json.loads(docker(c, "inspect", container_id))
+            if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+                raise ValueError()
+            port_repair_parts(rows[0])
+            if not isinstance(rows[0].get("State"), dict):
+                raise ValueError()
+            return rows[0]
+        except (ValueError, TypeError, KeyError, IndexError):
+            raise Blocked("Invalid OpenClaw inspect response") from None
+
+    raw_old = inspected(original["id"])
+    raw_new = inspected(replacement)
+    bindings = json.loads(json.dumps(raw_old.get("HostConfig", {}).get("PortBindings", {})))
+    if (raw_old.get("Id") != original["id"] or raw_new.get("Id") != replacement
+            or raw_old.get("Image") != original["image"] or raw_new.get("Image") != original["image"]
+            or raw_old["State"].get("Running") or raw_old["State"].get("Restarting")
+            or raw_old["State"].get("Paused") or raw_old["State"].get("Status") not in {"created", "exited"}
+            or raw_old.get("Name") != "/" + expected_name
+            or raw_new.get("Name") != "/" + OPENCLAW
+            or bindings.get("3978/tcp") != [{"HostIp": "127.0.0.1", "HostPort": "3978"}]):
+        raise Blocked("OpenClaw port repair identity mismatch")
+    bindings["3978/tcp"][0]["HostPort"] = "23978"
+    if (raw_new.get("HostConfig", {}).get("PortBindings", {}) != bindings
+            or port_repair_parts(raw_old) != port_repair_parts(raw_new)
+            or repair.get("preservedHashes") != port_repair_hashes(raw_old)):
+        raise Blocked("OpenClaw port repair parameter mismatch")
+    return {**original, "id": replacement}
+
+
 def recovery_container(c, state, name, new_boot):
     original = state["baseline"]["containers"].get(name)
+    if name == OPENCLAW and "openclawPortRepair" in state:
+        return openclaw_repair_container(c, state, original, new_boot)
     if name != BACKEND or "backendPortRepair" not in state:
         return original
     # Explicit operator receipt for a stopped backend recreated with the same

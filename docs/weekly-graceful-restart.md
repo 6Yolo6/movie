@@ -22,7 +22,7 @@
 
 ## 恢复与失败
 
-OS锁协调控制器/watchdog/登录恢复，保可重试日志；未完Docker停止保守等待。ASUS登录90秒后启MySQL/Desktop，等引擎响应，按依赖恢复基线原运行且同ID/镜像容器。Docker启动短时出错有界重试，每次重查身份；只有已重启、同镜像且原容器已完成关停的显式后端端口维修回执，可绑定一次人工替换。例行恢复不重建容器、不启动NapCat、不重置队列。
+OS锁协调控制器/watchdog/登录恢复，保可重试日志；未完Docker停止保守等待。ASUS登录90秒后启MySQL/Desktop，等引擎响应，按依赖恢复基线原运行且同ID/镜像容器。Docker启动短时出错有界重试，每次重查身份；只有已重启、同镜像且原容器已完成关停的显式后端或OpenClaw端口维修回执，可绑定一次人工替换。例行恢复不重建容器、不启动NapCat、不重置队列。
 
 每步写 `recoverySteps`，失败保留具体组件、原因及受阻依赖，独立步骤继续执行。先确认本机首页与影片API，再恢复原任务开关，按原状态启动Tunnel；OpenClaw或本机AI单项失败不阻止Tunnel启动。QQ频道和迅雷只恢复调度；最终核对原服务、本机及公网入口和Tunnel ready。系统自身Auto行为另记，不设自动登录。
 
@@ -47,6 +47,14 @@ python -X utf8 -m unittest discover -s tools/maintenance/tests -v
 ```
 
 不以当前生产--execute/--rehearse补测试；完整安装/撤销及身份/预算证明从原文核验。
+
+## 2026-12-13 OpenClaw 登录恢复
+
+09:36:52 Windows启动后，宿主3978被TCP排除范围3952–4051覆盖；09:38登录恢复仅OpenClaw启动失败，其他依赖与入口已恢复。现以原3814fb1f…镜像及全部环境/卷/插件/网络配置，仅将回环3978改23978，容器内3978和原18789/18790保持，原退出容器留作回退。
+
+QQ官方连接已进入READY，原 `GYing Maintenance Recovery` 补跑于12:53:48完成连续600秒稳定复检并返回0；恢复脚本62项、端口工具53项和入口锁5项通过。先保原后端身份完成恢复，随后单独上线目录识别后端。回执保留历史baseline，并重读原/新容器身份、同镜像和全部配置，仅将Docker默认OOM布尔值null/false等价归一；其余变化拒绝。下次自然重启12月20日09:30:30，仍需ASUS手动登录。
+
+恢复日志 `G:/gying-tools/restart-20261018/state/20261213-093015/state.json`；沿用晨间认证备份 `G:/gying-backups/20261213T013057.524010Z`，本次原容器/创建请求另有age认证密文。端口工具及原脚本副本在 `E:/gying-tools/releases/qq-directory-recognition-20261213/openclaw-port-repair/`；3978仍受排除时不得恢复原端口，不恢复NapCat、不重放任务。
 
 ## 2026-12-06 恢复后的数据库崩溃
 

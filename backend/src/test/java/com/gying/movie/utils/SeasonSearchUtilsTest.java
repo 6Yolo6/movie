@@ -89,6 +89,48 @@ class SeasonSearchUtilsTest {
         assertEquals(null, SeasonSearchUtils.explicitVideoSeason("Show.S01E02.S02E03.mkv"));
         assertEquals(null, SeasonSearchUtils.explicitVideoSeason("Show.2160p.mkv"));
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "Mr.&.Mrs.Pardon.2026.2160p.HQ.HDR10.60FPS.WEB-DL.H265.DTS5.1.mkv",
+            "Movie.2026.DTS5.1.mkv", "Movie.2026.DTS7.1.mkv",
+            "Movie.2026.DTS-HD.MA.7.1.mkv", "Movie.2026.DTS-HD.HRA.5.1.mkv",
+            "Movie.2026.DTS.X.5.1.4ch.mkv"
+    })
+    void movieAudioChannelCountsNeverInventSeasonCoverage(String name) {
+        assertFalse(SeasonSearchUtils.hasSeasonMarker(name));
+        for (int season : List.of(1, 5, 7)) {
+            assertFalse(SeasonSearchUtils.explicitlyMatchesSeason(name, season));
+            assertFalse(SeasonSearchUtils.coversSeason(name, season));
+        }
+        assertEquals(null, SeasonSearchUtils.explicitVideoSeason(name));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "Show.DTS5.1-S02E05.mkv", "ShowS02.DTS-HD.MA.7.1.mkv"
+    })
+    void audioMetadataKeepsARealSecondSeasonIncludingAnAttachedTitleMarker(String name) {
+        assertTrue(SeasonSearchUtils.hasSeasonMarker(name));
+        assertTrue(SeasonSearchUtils.explicitlyMatchesSeason(name, 2));
+        assertTrue(SeasonSearchUtils.coversSeason(name, 2));
+        assertFalse(SeasonSearchUtils.explicitlyMatchesSeason(name, 5));
+        assertFalse(SeasonSearchUtils.coversSeason(name, 5));
+        assertFalse(SeasonSearchUtils.coversSeason(name, 7));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "Show.S05E01.DTS-HD.MA.7.1.mkv", "ShowS05.DTS5.1.mkv", "节目 第五季 DTS5.1"
+    })
+    void audioMetadataDoesNotHideAnExplicitFifthSeason(String name) {
+        assertTrue(SeasonSearchUtils.hasSeasonMarker(name));
+        assertTrue(SeasonSearchUtils.explicitlyMatchesSeason(name, 5));
+        assertTrue(SeasonSearchUtils.coversSeason(name, 5));
+        assertFalse(SeasonSearchUtils.coversSeason(name, 1));
+        assertFalse(SeasonSearchUtils.coversSeason(name, 7));
+    }
+
     @Test
     void parsesExplicitCollectionRangesWithoutConfusingEpisodesOrResolution() {
         assertEquals(java.util.Set.of(1, 2, 3, 4, 5, 6), SeasonSearchUtils.collectionSeasons("破产姐妹 全六季 1080P"));

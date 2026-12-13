@@ -378,6 +378,270 @@ class QuarkMovieDirectoryAiClientTest {
         assertEquals("d0", first.get(3, TimeUnit.SECONDS));
     }
 
+    private static final String ANNUAL_TITLE = "牧神记";
+    private static final String ANNUAL_ENGLISH = "Tales of Qin Mu";
+    private static final List<QuarkMovieDirectoryAiClient.SeasonCandidate> ANNUAL_CANDIDATES = List.of(
+            new QuarkMovieDirectoryAiClient.SeasonCandidate("a0", "/M牧神J 全集",
+                    List.of("001-4K-高码率.mp4", "105-4K-高码率.mp4", "112-4K-高码率.mp4")));
+
+    @Test
+    void annualAnimeUsesTheActualEpisodeRangeAndOnlyAsksForTheSeriesName() throws Exception {
+        HttpClient http = mock(HttpClient.class);
+        var client = fixture(http, new ResourceHubProperties(), seasonOutput("MATCH", "a0", ANNUAL_TITLE, 3));
+        assertEquals("a0", selectAnnual(client));
+        var requests = ArgumentCaptor.forClass(HttpRequest.class);
+        verify(http).sendAsync(requests.capture(), any());
+        HttpRequest request = requests.getValue();
+        assertEquals("http://host.docker.internal:21434/api/chat", request.uri().toString());
+        assertEquals(20, request.timeout().orElseThrow().toSeconds());
+        JsonNode payload = mapper.readTree(body(request));
+        String system = payload.path("messages").get(0).path("content").asText();
+        assertTrue(system.contains("程序已核验候选视频的绝对集号及目标元数据集号区间"));
+        assertTrue(system.contains("旧集"));
+        assertTrue(system.contains("主片名"));
+        assertTrue(system.contains("谐音"));
+        assertFalse(system.contains("Sxx"));
+        assertFalse(system.contains("SxxEyy"));
+        JsonNode evidence = mapper.readTree(payload.path("messages").get(1).path("content").asText());
+        assertEquals(2026, evidence.path("target").path("year").asInt());
+        assertEquals(3, evidence.path("target").path("season").asInt());
+        assertEquals(105, evidence.path("target").path("episodeRange").path("firstEpisode").asInt());
+        assertEquals(156, evidence.path("target").path("episodeRange").path("lastEpisode").asInt());
+        assertEquals("001-4K-高码率.mp4", evidence.path("candidates").get(0).path("videoNames").get(0).asText());
+        assertEquals(4096, payload.path("options").path("num_ctx").asInt());
+        assertEquals(256, payload.path("options").path("num_predict").asInt());
+        assertEquals(List.of("decision", "directoryId", "expandedTitle", "season"),
+                mapper.convertValue(payload.path("format").path("required"), List.class));
+        assertEquals(4, payload.path("format").path("properties").size());
+        assertFalse(payload.path("format").path("additionalProperties").asBoolean(true));
+    }
+
+    @Test
+    void annualAnimeAcceptsOnlyTheGivenEnglishTitleOrAlias() throws Exception {
+        for (String expanded : List.of(ANNUAL_ENGLISH, "秦牧传奇")) {
+            HttpClient http = mock(HttpClient.class);
+            var client = fixture(http, new ResourceHubProperties(), seasonOutput("MATCH", "a0", expanded, 3));
+            assertEquals("a0", client.selectAnnualAnimeSeries(ANNUAL_TITLE, ANNUAL_ENGLISH, "秦牧传奇",
+                    2026, 3, 105, 156, ANNUAL_CANDIDATES));
+            verify(http).sendAsync(any(), any());
+        }
+    }
+
+    @Test
+    void annualAnimeRejectsUnknownInventedOrIncorrectModelIdentity() throws Exception {
+        for (String content : List.of(
+                seasonOutput("UNKNOWN", "", "", 3),
+                seasonOutput("MATCH", "not-observed", ANNUAL_TITLE, 3),
+                seasonOutput("MATCH", "a0", "牧神记续作", 3),
+                seasonOutput("MATCH", "a0", ANNUAL_TITLE, 1),
+                seasonOutput("MATCH", "a0", ANNUAL_TITLE, 3).replace("\"season\":3", "\"season\":\"3\""),
+                seasonOutput("MATCH", "a0", ANNUAL_TITLE, 3).replace("\"season\":3", "\"season\":3.0"),
+                seasonOutput("MATCH", "a0", ANNUAL_TITLE, 3).replace("}", ",\"year\":2026}"),
+                seasonOutput("MATCH", "a0", ANNUAL_TITLE, 3) + " {}",
+                "```json\n" + seasonOutput("MATCH", "a0", ANNUAL_TITLE, 3) + "\n```")) {
+            HttpClient http = mock(HttpClient.class);
+            assertNull(selectAnnual(fixture(http, new ResourceHubProperties(), content)), content);
+            verify(http).sendAsync(any(), any());
+        }
+    }
+
+    @Test
+    void annualAnimeRejectsInvalidMetadataAndEpisodeRangesBeforeHttp() {
+        HttpClient http = mock(HttpClient.class);
+        var client = new QuarkMovieDirectoryAiClient(mapper, new ResourceHubProperties(), http);
+        for (int[] range : List.of(new int[] {0, 156}, new int[] {-1, 156}, new int[] {157, 156},
+                new int[] {1, 201}, new int[] {1, 10000}, new int[] {10000, 10000})) {
+            assertNull(client.selectAnnualAnimeSeries(ANNUAL_TITLE, ANNUAL_ENGLISH, null, 2026, 3,
+                    range[0], range[1], ANNUAL_CANDIDATES));
+        }
+        assertNull(client.selectAnnualAnimeSeries(ANNUAL_TITLE, ANNUAL_ENGLISH, null, null, 3, 105, 156, ANNUAL_CANDIDATES));
+        for (int year : List.of(1799, 2101)) {
+            assertNull(client.selectAnnualAnimeSeries(ANNUAL_TITLE, ANNUAL_ENGLISH, null, year, 3, 105, 156, ANNUAL_CANDIDATES));
+        }
+        assertNull(client.selectAnnualAnimeSeries(ANNUAL_TITLE, ANNUAL_ENGLISH, null, 2026, 0, 105, 156, ANNUAL_CANDIDATES));
+        assertNull(client.selectAnnualAnimeSeries(null, null, null, 2026, 3, 105, 156, ANNUAL_CANDIDATES));
+        assertNull(client.selectAnnualAnimeSeries(ANNUAL_TITLE, ANNUAL_ENGLISH, "x".repeat(2001), 2026, 3, 105, 156, ANNUAL_CANDIDATES));
+        verifyNoInteractions(http);
+    }
+
+    @Test
+    void annualAnimeAcceptsTheInclusiveTwoHundredEpisodeBoundary() throws Exception {
+        HttpClient http = mock(HttpClient.class);
+        var client = fixture(http, new ResourceHubProperties(), seasonOutput("MATCH", "a0", ANNUAL_TITLE, 3));
+        var boundary = List.of(new QuarkMovieDirectoryAiClient.SeasonCandidate("a0", "/M牧神J",
+                List.of("9800-4K.mp4", "9999-4K.mp4")));
+        assertEquals("a0", client.selectAnnualAnimeSeries(ANNUAL_TITLE, ANNUAL_ENGLISH, null,
+                2100, 3, 9800, 9999, boundary));
+        verify(http).sendAsync(any(), any());
+    }
+
+    @Test
+    void annualAnimeRejectsNonNumericOutOfRangeAndSeasonEncodedSamplesBeforeHttp() {
+        HttpClient http = mock(HttpClient.class);
+        var client = new QuarkMovieDirectoryAiClient(mapper, new ResourceHubProperties(), http);
+        for (String name : List.of("0-4K.mp4", "157-4K.mp4", "10000-4K.mp4", "105abc.mp4", "第105集.mp4",
+                "2026.01.mp4", "105.txt", "牧神记.S03E105.mkv", "105-S03E01.mkv", "105-S03.mp4", "105 第3季.mp4")) {
+            var candidate = List.of(new QuarkMovieDirectoryAiClient.SeasonCandidate("a0", "/M牧神J", List.of(name)));
+            assertNull(client.selectAnnualAnimeSeries(ANNUAL_TITLE, ANNUAL_ENGLISH, null, 2026, 3, 105, 156, candidate), name);
+        }
+        verifyNoInteractions(http);
+    }
+
+    @Test
+    void annualAnimeRequiresTargetRangeEvidenceInEveryCandidate() {
+        HttpClient http = mock(HttpClient.class);
+        var client = new QuarkMovieDirectoryAiClient(mapper, new ResourceHubProperties(), http);
+        var oldOnly = new QuarkMovieDirectoryAiClient.SeasonCandidate("a1", "/旧集目录",
+                List.of("001-4K.mp4", "104-4K.mp4"));
+        assertNull(client.selectAnnualAnimeSeries(ANNUAL_TITLE, ANNUAL_ENGLISH, null, 2026, 3, 105, 156, List.of(oldOnly)));
+        assertNull(client.selectAnnualAnimeSeries(ANNUAL_TITLE, ANNUAL_ENGLISH, null, 2026, 3, 105, 156,
+                List.of(ANNUAL_CANDIDATES.get(0), oldOnly)));
+        verifyNoInteractions(http);
+    }
+
+    @Test
+    void annualAnimeKeepsEightCandidateSampleAndContextBudgets() throws Exception {
+        HttpClient http = mock(HttpClient.class);
+        var client = fixture(http, new ResourceHubProperties(), seasonOutput("MATCH", "a0", ANNUAL_TITLE, 3));
+        List<String> samples = java.util.stream.IntStream.range(105, 113).mapToObj(i -> i + "-4K.mp4").toList();
+        var eight = java.util.stream.IntStream.range(0, 8).mapToObj(i ->
+                new QuarkMovieDirectoryAiClient.SeasonCandidate("a" + i, "/M牧神J/" + i, samples)).toList();
+        assertEquals("a0", client.selectAnnualAnimeSeries(ANNUAL_TITLE, ANNUAL_ENGLISH, null, 2026, 3, 105, 156, eight));
+        verify(http).sendAsync(any(), any());
+        clearInvocations(http);
+        assertNull(client.selectAnnualAnimeSeries(ANNUAL_TITLE, ANNUAL_ENGLISH, null, 2026, 3, 105, 156,
+                java.util.Collections.nCopies(9, ANNUAL_CANDIDATES.get(0))));
+        assertNull(client.selectAnnualAnimeSeries(ANNUAL_TITLE, ANNUAL_ENGLISH, null, 2026, 3, 105, 156,
+                List.of(new QuarkMovieDirectoryAiClient.SeasonCandidate("a0", "/M牧神J",
+                        java.util.Collections.nCopies(9, "105-4K.mp4")))));
+        assertNull(client.selectAnnualAnimeSeries(ANNUAL_TITLE, ANNUAL_ENGLISH, null, 2026, 3, 105, 156,
+                List.of(ANNUAL_CANDIDATES.get(0), ANNUAL_CANDIDATES.get(0))));
+        var oversized = java.util.stream.IntStream.range(0, 8).mapToObj(i ->
+                new QuarkMovieDirectoryAiClient.SeasonCandidate("a" + i, "/" + "p".repeat(580) + i,
+                        java.util.Collections.nCopies(8, "105 " + "x".repeat(210) + ".mp4"))).toList();
+        assertNull(client.selectAnnualAnimeSeries(ANNUAL_TITLE, ANNUAL_ENGLISH, null, 2026, 3, 105, 156, oversized));
+        verifyNoInteractions(http);
+    }
+
+    @Test
+    void annualAnimeKeepsIndependentFallbackModelsAndBothResponseProtocols() throws Exception {
+        for (String format : List.of("CHAT_COMPLETIONS", "RESPONSES")) {
+            HttpClient http = mock(HttpClient.class);
+            var properties = new ResourceHubProperties();
+            var settings = properties.getQuark().getDirectoryAi();
+            settings.setProvider("OPENAI"); settings.setBaseUrl("https://primary.example/v1");
+            settings.setModel("primary-model"); settings.setApiKey("primary-key");
+            var fallback = new ResourceHubProperties.ApiFallback();
+            fallback.setBaseUrl("https://backup.example/v1"); fallback.setApiKey("backup-key");
+            fallback.setModel("vendor/backup-model"); fallback.setApiFormat(format); settings.setFallbacks(List.of(fallback));
+            var envelope = mapper.createObjectNode();
+            if ("RESPONSES".equals(format)) {
+                envelope.put("status", "completed").putArray("output").addObject().put("type", "message")
+                        .put("role", "assistant").putArray("content").addObject().put("type", "output_text")
+                        .put("text", seasonOutput("MATCH", "a0", ANNUAL_TITLE, 3));
+            } else envelope.putArray("choices").addObject().put("finish_reason", "stop")
+                    .putObject("message").put("role", "assistant").put("content", seasonOutput("MATCH", "a0", ANNUAL_TITLE, 3));
+            HttpResponse<byte[]> unavailableResponse = response(503, "{}");
+            HttpResponse<byte[]> successfulResponse = response(200, envelope.toString());
+            var unavailable = java.util.concurrent.CompletableFuture.completedFuture(unavailableResponse);
+            var successful = java.util.concurrent.CompletableFuture.completedFuture(successfulResponse);
+            when(http.sendAsync(any(), any(HttpResponse.BodyHandler.class))).thenReturn(unavailable, successful);
+            assertEquals("a0", selectAnnual(new QuarkMovieDirectoryAiClient(mapper, properties, http)));
+            var requests = ArgumentCaptor.forClass(HttpRequest.class);
+            verify(http, times(2)).sendAsync(requests.capture(), any());
+            HttpRequest backup = requests.getAllValues().get(1);
+            assertEquals("backup.example", backup.uri().getHost());
+            assertEquals("Bearer backup-key", backup.headers().firstValue("Authorization").orElseThrow());
+            JsonNode payload = mapper.readTree(body(backup));
+            assertEquals("vendor/backup-model", payload.path("model").asText());
+            assertTrue(body(backup).contains("episodeRange"));
+            assertFalse(body(backup).contains("Sxx"));
+            assertFalse(body(backup).contains("primary-key"));
+            if ("RESPONSES".equals(format)) {
+                assertTrue(backup.uri().getPath().endsWith("/responses"));
+                assertFalse(payload.path("store").asBoolean(true));
+                assertEquals(4, payload.path("text").path("format").path("schema").path("properties").size());
+            } else assertEquals(4, payload.path("response_format").path("json_schema").path("schema").path("properties").size());
+            assertTrue(backup.timeout().orElseThrow().toMillis() > 0);
+            assertTrue(backup.timeout().orElseThrow().toMillis() <= 20000);
+            assertEquals("primary-model", settings.getModel());
+        }
+    }
+
+    @Test
+    void annualAnimeKeepsResponseBoundsTimeoutCancellationAndIndependentRetries() throws Exception {
+        HttpClient http = mock(HttpClient.class);
+        var properties = new ResourceHubProperties(); properties.getQuark().getDirectoryAi().setTimeoutSeconds(1);
+        var pending = new java.util.concurrent.CompletableFuture<HttpResponse<byte[]>>();
+        HttpResponse<byte[]> retryResponse = response(200, wrapper(seasonOutput("MATCH", "a0", ANNUAL_TITLE, 3)));
+        var completedRetry = java.util.concurrent.CompletableFuture.completedFuture(retryResponse);
+        when(http.sendAsync(any(), any(HttpResponse.BodyHandler.class))).thenReturn(pending, completedRetry);
+        var client = new QuarkMovieDirectoryAiClient(mapper, properties, http);
+        assertNull(selectAnnual(client)); assertTrue(pending.isCancelled());
+        assertEquals("a0", selectAnnual(client));
+        verify(http, times(2)).sendAsync(any(), any());
+        for (String content : List.of(" ".repeat(16 * 1024 + 1), wrapper("x".repeat(4097)))) {
+            HttpClient oversized = mock(HttpClient.class);
+            HttpResponse<byte[]> oversizedResponse = response(200, content);
+            var completedOversized = java.util.concurrent.CompletableFuture.completedFuture(oversizedResponse);
+            when(oversized.sendAsync(any(), any(HttpResponse.BodyHandler.class))).thenReturn(completedOversized);
+            assertNull(selectAnnual(new QuarkMovieDirectoryAiClient(mapper, new ResourceHubProperties(), oversized)));
+        }
+    }
+
+    @Test
+    void annualAnimeUsesTheSameInferenceLockAsMovieSelection() throws Exception {
+        HttpClient http = mock(HttpClient.class);
+        CountDownLatch entered = new CountDownLatch(1);
+        var pending = new java.util.concurrent.CompletableFuture<HttpResponse<byte[]>>();
+        when(http.sendAsync(any(), any(HttpResponse.BodyHandler.class))).thenAnswer(invocation -> { entered.countDown(); return pending; });
+        var client = new QuarkMovieDirectoryAiClient(mapper, new ResourceHubProperties(), http);
+        var annual = java.util.concurrent.CompletableFuture.supplyAsync(() -> selectAnnual(client));
+        try {
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            assertNull(select(client));
+            verify(http).sendAsync(any(), any());
+        } finally { pending.complete(response(200, wrapper(seasonOutput("MATCH", "a0", ANNUAL_TITLE, 3)))); }
+        assertEquals("a0", annual.get(3, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void legacySeasonStillRequiresItsExplicitSeasonVideoMarkers() throws Exception {
+        HttpClient http = mock(HttpClient.class);
+        var client = fixture(http, new ResourceHubProperties(), seasonOutput("MATCH", "s0", ANNUAL_TITLE, 3));
+        var encoded = List.of(new QuarkMovieDirectoryAiClient.SeasonCandidate("s0", "/牧神记 第3季", List.of("牧神记.S03E01.mkv")));
+        assertEquals("s0", client.selectSeason(ANNUAL_TITLE, ANNUAL_ENGLISH, null, 2026, 3, encoded));
+        assertNull(client.selectSeason(ANNUAL_TITLE, ANNUAL_ENGLISH, null, 2026, 3, ANNUAL_CANDIDATES));
+        assertNull(client.selectAnnualAnimeSeries(ANNUAL_TITLE, ANNUAL_ENGLISH, null, 2026, 3, 105, 156, encoded));
+        var requests = ArgumentCaptor.forClass(HttpRequest.class);
+        verify(http).sendAsync(requests.capture(), any());
+        JsonNode payload = mapper.readTree(body(requests.getValue()));
+        assertTrue(payload.path("messages").get(0).path("content").asText().contains("SxxEyy"));
+        JsonNode evidence = mapper.readTree(payload.path("messages").get(1).path("content").asText());
+        assertFalse(evidence.path("target").has("episodeRange"));
+    }
+
+    @Test
+    void moviePromptMentionsHomophonesWithoutChangingItsResponseIdentity() throws Exception {
+        HttpClient http = mock(HttpClient.class);
+        var client = fixture(http, new ResourceHubProperties(), output("MATCH", "d0", "什么意思夫妇", 2026, 1));
+        assertEquals("d0", client.select("什么意思夫妇", "Mr. & Mrs. Pardon", null, 2026, 1,
+                List.of(new QuarkMovieDirectoryAiClient.Candidate("d0", "/S 什庅億偲芙妇", List.of("2026.4K.mkv")))));
+        var requests = ArgumentCaptor.forClass(HttpRequest.class);
+        verify(http).sendAsync(requests.capture(), any());
+        JsonNode payload = mapper.readTree(body(requests.getValue()));
+        assertTrue(payload.path("messages").get(0).path("content").asText().contains("谐音字"));
+        assertEquals(5, payload.path("format").path("properties").size());
+    }
+
+    private String seasonOutput(String decision, String id, String title, int season) {
+        return mapper.createObjectNode().put("decision", decision).put("directoryId", id).put("expandedTitle", title)
+                .put("season", season).toString();
+    }
+    private String selectAnnual(QuarkMovieDirectoryAiClient client) {
+        return client.selectAnnualAnimeSeries(ANNUAL_TITLE, ANNUAL_ENGLISH, null, 2026, 3, 105, 156, ANNUAL_CANDIDATES);
+    }
+
     private QuarkMovieDirectoryAiClient fixture(HttpClient http, ResourceHubProperties properties, String content) throws Exception {
         var reply = java.util.concurrent.CompletableFuture.completedFuture(response(200, wrapper(content)));
         when(http.sendAsync(any(), any(HttpResponse.BodyHandler.class))).thenReturn(reply);

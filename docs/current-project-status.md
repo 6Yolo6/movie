@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新时间：2026-12-13（Asia/Shanghai；B0单编译器整树源/JAR类归属闭环，新候选构建CPU增6.19%，停止资源准入及完整HTTP，未部署。source自然调用窗口仍不足七日，指定发布调用类与默认传输已核，但原响应预算/恢复及按需净收益未闭环。publisher观测、Research请求算法/推荐/全字段共享候选未通过正式性能门禁；搜索资源计数式季合集、QQ节目范围与日期期数、首季候选过滤及部合集核验、QQ指定账号替补与失败诊断、单季目录AI及资源全量分页监控已上线。各项运行事实保留各自观测日期，详见[发布台账](history/releases.md)）。
+更新时间：2026-12-13（Asia/Shanghai；QQ年番/电影目录识别与12月13日机器人登录恢复已完成；B0单编译器整树源/JAR类归属闭环，新候选构建CPU增6.19%，停止资源准入及完整HTTP，未部署。source自然调用窗口仍不足七日，指定发布调用类与默认传输已核，但原响应预算/恢复及按需净收益未闭环。publisher观测、Research请求算法/推荐/全字段共享候选未通过正式性能门禁；搜索资源计数式季合集、QQ节目范围与日期期数、首季候选过滤及部合集核验、QQ指定账号替补与失败诊断、单季目录AI及资源全量分页监控已上线。各项运行事实保留各自观测日期，详见[发布台账](history/releases.md)）。
 
 [文档导航](README.md) · [部署与回退](deployment.md) · [发布台账](history/releases.md) · [问题台账](history/issues.md) · [模型配置](ai-model-providers.md)
 
@@ -19,7 +19,7 @@
 | 主机 | 仓库 D:/gying-movie/movie；Agent D:/ai/local-ai-agent；Docker数据 G:/dockerdesktop/wsl/DockerDesktopWSL |
 | 部署 | 显式 -p gying-movie -f docker-compose.prod.yml，加各服务现役覆盖；私有配置在仓库外 |
 
-- **QQ / 频道**：QQBot每日推荐、原腾讯频道CLI（独立安装于 `LOCALAPPDATA/GYing/tools/tencent-channel-cli` 1.0.10，每日09:00/3篇/间隔300秒）、social-publisher分开维护；NapCat停用，旧secondary/qq-v3为 `enabled=0`。11月27日重启OpenClaw恢复READY，群内新消息与下次频道发帖待自然验证。
+- **QQ / 频道**：QQBot每日推荐、原腾讯频道CLI（独立安装于 `LOCALAPPDATA/GYing/tools/tencent-channel-cli` 1.0.10，每日09:00/3篇/间隔300秒）、social-publisher分开维护；NapCat停用，旧secondary/qq-v3为 `enabled=0`。12月13日同镜像修复OpenClaw端口冲突后QQ READY，原登录恢复连续600秒稳定通过；群内新消息与下次频道发帖待自然验证。
 - **隧道与网络**：cloudflared 2026.11.1（`E:/gying-tools/cloudflared/config.yml`，产物 `E:/gying-tools/releases/tunnel-stability-20261123/`），规则模式独立固定美国V6666（30秒健康检查），仅此一条已验出站，有效备用线路待补；BrightData服务已停用并改为手动启动，11月28日13:04复核隧道4/4且公网首页/API均200。
 - **网盘主账号**：夸克仍以原第二账号为主、原第一账号为QQ临时转存替补，本次两号和百度专用会话均通过官方只读验证；根配图保留，1,364条旧追更保持停用。迅雷与百度各具备3个加密备用栏位。
 
@@ -36,7 +36,7 @@
 | 重复治理 | 全库扫描、预览审核、分批合并、永久旧ID别名和关联历史 | [合并规则](duplicate-movie-merge.md) |
 | 主机维护 | 独立后台启动、迅雷会话续期、百度无控制台扫码、优雅重启/登录恢复 | [迅雷](xunlei-token-sync.md)、[重启](weekly-graceful-restart.md) |
 
-- **每周优雅重启现态**：宿主后端已固定回环端口 `18880`（规避 Windows `8880` 端口排除）；现役登录恢复已加入 10 分钟连续复检及 MySQL 30/60 秒有界崩溃重启，12月6日连续600秒稳定复检通过（144项回归通过），底层 MySQL Windows I/O 995 触发原因待定位，下次自然重启 `12月13日 09:30:30`。详见[重启故障与回退](weekly-graceful-restart.md#2026-12-06-恢复后的数据库崩溃)与[端口迁移](weekly-graceful-restart.md#2026-11-29-登录恢复故障)。
+- **每周优雅重启现态**：12月13日重启后OpenClaw宿主3978落入Windows TCP排除范围3952–4051，现已同镜像/原登录与插件迁至回环23978（容器内3978、18789/18790不变），QQ READY；原登录恢复在12:53:48连续600秒稳定通过，随后单独更新本次后端。后端仍用18880，MySQL 30/60秒有界恢复策略保持，底层I/O995取消源仍待定位；下次自然重启12月20日09:30:30，仍需ASUS手动登录。详见[本次恢复与回退](weekly-graceful-restart.md#2026-12-13-openclaw-登录恢复)。
 
 ## 配置与安全
 
@@ -63,6 +63,8 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 ## 当前部署与恢复基线
 
+12月13日 QQ 年番与电影目录识别已上线：`76pD`《牧神记 年番3》按元数据第105–156集与同系列视频证明识别，已有105–112集即可接受，并保留原合集的86个视频整份递归转存；不要求第一季或等到全集更新完。`tmdb_movie_1563608`《什么意思夫妇》的加密/谐音目录、具名电影与4K/HDR/SDR/DV画质版本可有限AI辅助辨认，DTS5.1不再误判为第5季，旧错误类型缓存按共享两来源预算复核。593项兼容回归、两次现役名称AI和五来源范围验收通过；线上JAR绑定、六影片入口、QQ health及有界启动日志通过，群内真实新转存待自然验证。
+
 12月12日 QQ 同名作品与电影来源识别已修复：先确认电影/剧集及年份，电影不强加首季目录；按完整来源关联历史失败并有限复核，确证错误改为中文具体原因并继续寻找替代候选。17 套件 510 项现役兼容回归、部署代码复核两条实际来源冲突与同剧八季 171 视频原分享范围、本机/公网六影片入口、QQ 健康与启动日志通过；仅更新 backend，群内新转存待自然验证。
 
 12月12日 QQ 节目范围识别已修复：电影不因历史 season=1 进入季目录；无显式季数的真人秀等节目使用独立片名/年份/期数范围校验，不创建“第1季”名称或目录。支持日期、上下期、先导、加更与有限编码标签，明确第四季保留季约束；失败提示直接说明节目或视频范围，无裸英文。15 套件 466 项现役兼容回归、部署代码对两份真实目录证据的四接受/两拒绝、本机/公网及启动检查通过；只更新 backend，真实新转存仍待自然验证。
@@ -83,7 +85,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:e9571d1929059650d5ea2212178d3b752208c46fa96e6dbb556830d375038f57 | 2026-12-12 22:54:53；同名电影/剧集确认、电影类型年份核验、错误来源历史过滤及中文具体诊断；既有节目/合集/监控/账号保持 |
+| backend | sha256:26c8a6d5ef0fbabf4bc2caedcb3d91a708804cde805abb14ef3d8564eb8f1464 | 2026-12-13 12:57:10；年番绝对集号/整合集、电影画质版本目录与旧误判复核；现役账号/监控保持 |
 | quark-auto-save | sha256:3f7943df2091432359ded021c0c3d5af12a18226b421f5a34be36a9931a87207 | 2026-12-11 01:21:28；指定账号QQ执行、合法Cookie标识及写入前回执 |
 | frontend | sha256:ce5188528fcb4e565da8dc508562cdd69e2323bcaff698e45d38dc511b7c9157 | 2026-12-11 20:09:15；资源状态看板、完整分页与所选 GYING 修复发布；首页聚合保持 |
 | gying-source | sha256:e2e0ddbbcfc2c80147da959413b2ec4964c383f5fd3902dee306cebe2cd2aad2 | 2026-12-10 19:11:51；分钟聚合调用/忙时观测，保持常驻及原存储 |
@@ -93,6 +95,8 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 回退对象 | 保留材料 |
 | --- | --- |
+| 本次QQ年番与电影目录 | 保留backend `e9571d192905…`；`python -X utf8 E:/gying-tools/releases/qq-directory-recognition-20261213/delivery.py rollback` 仅恢复后端和原56层Compose链并同步Baidu host PIN，保留任务、账号和原分享状态 |
+| 本次OpenClaw端口恢复 | 原退出容器 `openclaw-openclaw-gateway-1-port-rollback-552c8ca45d60` 与原镜像3814fb1f…保留；脚本回退在 `E:/gying-tools/releases/qq-directory-recognition-20261213/openclaw-port-repair/previous-runtime/`；3978仍受排除时不得切回原端口，原10分钟恢复日志与认证备份保留 |
 | 本次QQ电影来源修复 | 保留 backend `cff0680576…`；`python E:/gying-tools/releases/qq-movie-directory-20261212/delivery.py rollback` 只恢复后端和原 55 层 Compose 链并同步 Baidu host PIN；影片、任务、账号与原分享状态保持 |
 | 本次QQ节目范围修复 | 保留 backend `d7f2fe2a…`；`python E:/gying-tools/releases/qq-media-scope-20261212/delivery.py rollback` 只恢复后端和原 54 层 Compose 链并同步 Baidu host PIN；影片、任务、账号与原分享状态保持 |
 | 本次QQ首季候选修复 | 保留 backend `4c409419…`；`python E:/gying-tools/releases/qq-season-year-20261212/delivery.py rollback` 只恢复后端和原 53 层 Compose 链，并同步 Baidu host PIN；前端/Quark、SQL、任务与账号状态保持 |

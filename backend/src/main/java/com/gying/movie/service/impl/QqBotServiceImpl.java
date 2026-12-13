@@ -83,6 +83,8 @@ public class QqBotServiceImpl implements IQqBotService {
     private static final int MAX_SELECTABLE_RESOURCES = 30;
     private static final int MAX_DISCOVERED_RESOURCE_CANDIDATES = 30;
     private static final int MAX_FAILED_MOVIE_DIRECTORY_CHECKS = 2;
+    private static final java.util.regex.Pattern VIDEO_ONLY_TYPE_EVIDENCE = java.util.regex.Pattern.compile(
+            "(?:^|[;\\s])evidence=video(?=$|[;\\s\"}])");
     private static final int PREFERRED_QUARK_RESOURCE_COUNT = 7;
     private static final int MAX_CANDIDATE_SUGGESTIONS = 10;
     private static final int MAX_GYING_CANDIDATE_SUGGESTIONS = 4;
@@ -926,7 +928,8 @@ public class QqBotServiceImpl implements IQqBotService {
             if (transferFailureDiagnosis.isConfirmedSourceIdentityMismatch(failed.getFailureReason())
                     && current.stream().filter(java.util.Objects::nonNull)
                         .filter(candidate -> candidateSourceIdentity(candidate).equals(candidateSourceIdentity(failed)))
-                        .noneMatch(candidate -> mayReverifyLegacyHeaderFailure(movie, candidate, failed.getFailureReason())))
+                        .noneMatch(candidate -> mayReverifyLegacyHeaderFailure(movie, candidate, failed.getFailureReason())
+                                || mayReverifyVideoOnlyMovieTypeFailure(movie, candidate, failed.getFailureReason())))
                 checks.confirmedMismatches.put(candidateSourceIdentity(failed), failed.getFailureReason());
         }
         // Read an old unresolved movie failure before allowing a fresh row with the same URL.
@@ -955,10 +958,24 @@ public class QqBotServiceImpl implements IQqBotService {
                     && SeasonSearchUtils.requiresSeriesCollectionVerification(candidate.getTitle()));
     }
 
+    private boolean mayReverifyVideoOnlyMovieTypeFailure(MovieMetadata movie, ResourceDiscoveryResult candidate, String diagnostic) {
+        if (!ResourceTitleMatcher.isMovieTarget(movie) || movie.getYear() == null
+                || !"QUARK".equalsIgnoreCase(candidate.getProvider())
+                || !ResourceTitleMatcher.isCompatibleSeasonResource(movie, candidate.getTitle())) return false;
+        String value = java.util.Objects.toString(diagnostic, "").toLowerCase(Locale.ROOT);
+        // Older readers treated audio metadata such as DTS5.1 as a TV season. A video-only
+        // conflict without a contradictory content year needs the current bounded directory check.
+        return value.contains("quark source media type does not match the movie target")
+                && (value.contains("observed=" + movie.getYear() + ";") || value.contains("observed=unknown;"))
+                && value.contains("target=" + movie.getYear() + ";")
+                && VIDEO_ONLY_TYPE_EVIDENCE.matcher(value).find();
+    }
+
     private boolean isConfirmedFailedDiscovery(MovieMetadata movie, ResourceDiscoveryResult discovery) {
         return "FAILED".equalsIgnoreCase(discovery.getStatus())
                 && transferFailureDiagnosis.isConfirmedSourceIdentityMismatch(discovery.getFailureReason())
-                && !mayReverifyLegacyHeaderFailure(movie, discovery, discovery.getFailureReason());
+                && !mayReverifyLegacyHeaderFailure(movie, discovery, discovery.getFailureReason())
+                && !mayReverifyVideoOnlyMovieTypeFailure(movie, discovery, discovery.getFailureReason());
     }
 
     private MovieCandidateCheck checkFailedQuarkMovieCandidate(MovieMetadata movie, ResourceDiscoveryResult discovery,
@@ -971,7 +988,8 @@ public class QqBotServiceImpl implements IQqBotService {
         if (!ResourceTitleMatcher.isMovieTarget(movie) || !"QUARK".equalsIgnoreCase(discovery.getProvider())
                 || !"FAILED".equalsIgnoreCase(discovery.getStatus())
                 || !(error.contains("quark source target movie directory could not be identified")
-                        || error.contains("quark source has no explicit season") || legacyFirstSeasonHeaderFailure(error)))
+                        || error.contains("quark source has no explicit season") || legacyFirstSeasonHeaderFailure(error)
+                        || mayReverifyVideoOnlyMovieTypeFailure(movie, discovery, error)))
             return new MovieCandidateCheck(true, null);
         if (checks.movies.size() >= MAX_FAILED_MOVIE_DIRECTORY_CHECKS) {
             MovieCandidateCheck limited = new MovieCandidateCheck(false, "历史失败候选的目录核验已达本次上限，请稍后重试或改选其他资源。");

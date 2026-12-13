@@ -20,6 +20,9 @@ public final class SeasonSearchUtils {
     private static final Pattern VIDEO_EPISODE_SEASON = Pattern.compile(
             "(?i)(?:^|[^a-z0-9])(?:season\\s*0*|s\\s*0*)([0-9]{1,2})"
                     + "(?:[. _-]*e(?:p)?[. _-]*0*[0-9]{1,3})(?![0-9])(?=$|[^a-z0-9])");
+    private static final Pattern AUDIO_CHANNEL_METADATA = Pattern.compile(
+            "(?i)(?<![a-z0-9])dts(?:[-. _]*(?:hd|ma|hra|es|x))*[-. _]*"
+                    + "[0-9]{1,2}(?:\\.[0-9]{1,2}){1,2}(?:ch)?(?=$|[^a-z0-9])");
     private static final Pattern SEASON_RANGE = Pattern.compile(
             "(?:第\\s*)?(" + NUMBER_TOKEN + ")\\s*(?:[-~～至到])\\s*(" + NUMBER_TOKEN + ")\\s*季",
             Pattern.CASE_INSENSITIVE);
@@ -119,7 +122,7 @@ public final class SeasonSearchUtils {
         if (!hasText(value) || season < 1 || season > 99) {
             return false;
         }
-        Matcher matcher = EXPLICIT_SEASON.matcher(value);
+        Matcher matcher = EXPLICIT_SEASON.matcher(explicitSeasonEvidence(value));
         while (matcher.find()) {
             Integer candidate = parseNumber(firstText(matcher.group(1), matcher.group(2)));
             if (candidate != null && candidate == season) {
@@ -306,7 +309,7 @@ public final class SeasonSearchUtils {
             }
         }
 
-        Matcher seasonMatcher = EXPLICIT_SEASON.matcher(resourceTitle);
+        Matcher seasonMatcher = EXPLICIT_SEASON.matcher(explicitSeasonEvidence(resourceTitle));
         while (seasonMatcher.find()) {
             Integer candidate = parseNumber(firstText(seasonMatcher.group(1), seasonMatcher.group(2)));
             if (candidate != null && candidate == season) {
@@ -338,7 +341,11 @@ public final class SeasonSearchUtils {
         if (!hasText(value)) {
             return false;
         }
-        return hasSeasonCollection(value) || EXPLICIT_SEASON.matcher(value).find();
+        return hasSeasonCollection(value) || EXPLICIT_SEASON.matcher(explicitSeasonEvidence(value)).find();
+    }
+
+    private static String explicitSeasonEvidence(String value) {
+        return AUDIO_CHANNEL_METADATA.matcher(value).replaceAll(" ");
     }
 
     private static String chineseNumber(int value) {

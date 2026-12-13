@@ -179,6 +179,10 @@ public class QuarkAutoSaveClient {
         Set<String> titles = movieDirectoryTitles(SeasonSearchUtils.baseTitle(titleCn), SeasonSearchUtils.baseTitle(titleEn), aliases);
         addNormalizedTitle(titles, SeasonSearchUtils.baseTitle(seriesTitle));
         if (titles.isEmpty()) throw new IllegalStateException("Quark season target metadata is missing");
+        AnnualEpisodeRange annualRange = annualEpisodeRange(seriesTitle, titleCn, titleEn, aliases, season);
+        if (annualRange != null) {
+            return resolveAnnualAnimeCollection(shareUrl, sourceTitle, aliases, year, season, annualRange);
+        }
         if (SeasonSearchUtils.requiresSeriesCollectionVerification(sourceTitle)) {
             return verifySeriesCollection(shareUrl, season, sourceTitle, seriesTitle, titleCn, titleEn, aliases, year);
         }
@@ -253,6 +257,215 @@ public class QuarkAutoSaveClient {
             }
         }
         throw new IllegalStateException("Quark source has no explicit season " + season + " directory or verified episode scope");
+    }
+
+    private record AnnualEpisodeRange(int firstEpisode, int lastEpisode, String titleCn,
+            String titleEn, Set<String> titles) { }
+
+    private record AnnualEpisodeEvidence(String shareUrl, int episode, String name) { }
+
+    private AnnualEpisodeRange annualEpisodeRange(String seriesTitle, String titleCn, String titleEn,
+            String aliases, int season) {
+        Pattern annual = Pattern.compile("年番\\s*(?:第\\s*)?([0-9〇零一二两三四五六七八九十]{1,3})(?:年|季)?");
+        boolean annualLabel = false;
+        for (String value : new String[] {titleCn, titleEn, seriesTitle}) {
+            if (value == null) continue;
+            Matcher marker = annual.matcher(mediaText(value));
+            while (marker.find()) {
+                if (!SeasonSearchUtils.explicitlyMatchesSeason("第" + marker.group(1) + "季", season)) {
+                    throw unverifiedAnnualSeason(season);
+                }
+                annualLabel = true;
+            }
+        }
+        if (!annualLabel) return null;
+        Pattern range = Pattern.compile("(?:第\\s*)?([0-9]{1,4})\\s*[-~～至到]\\s*([0-9]{1,4})\\s*集");
+        Set<String> ranges = new LinkedHashSet<>();
+        for (String value : new String[] {titleCn, titleEn}) {
+            if (value == null) continue;
+            Matcher marker = range.matcher(mediaText(value));
+            while (marker.find()) ranges.add(marker.group(1) + ":" + marker.group(2));
+        }
+        if (ranges.isEmpty()) return null;
+        if (ranges.size() != 1) throw unverifiedAnnualSeason(season);
+        String[] numbers = ranges.iterator().next().split(":");
+        int first = Integer.parseInt(numbers[0]);
+        int last = Integer.parseInt(numbers[1]);
+        if (first < 1 || last < first || last > 9999) throw unverifiedAnnualSeason(season);
+        String baseCn = annualBaseTitle(titleCn, season);
+        String baseEn = null;
+        if (titleEn != null) {
+            for (String part : titleEn.split("[/|]+")) {
+                String candidate = annualBaseTitle(part, season);
+                if (candidate != null && candidate.matches("(?s).*[a-zA-Z].*")) baseEn = candidate;
+            }
+        }
+        Set<String> titles = movieDirectoryTitles(baseCn, baseEn, aliases);
+        addNormalizedTitle(titles, annualBaseTitle(seriesTitle, season));
+        if (titles.isEmpty()) throw unverifiedAnnualSeason(season);
+        return new AnnualEpisodeRange(first, last, baseCn, baseEn, Set.copyOf(titles));
+    }
+
+    private String annualBaseTitle(String value, int season) {
+        if (value == null) return null;
+        return mediaText(value)
+                .replaceAll("(?:第\\s*)?[0-9]{1,4}\\s*[-~～至到]\\s*[0-9]{1,4}\\s*集", " ")
+                .replaceAll("\\s*年番\\s*(?:第\\s*)?[0-9〇零一二两三四五六七八九十]*(?:年|季)?\\s*$", "")
+                .replaceFirst("(?i)\\s+(?:season\\s*)?0*" + season + "\\s*$", "")
+                .replaceAll("^[\\s\\p{P}\\p{S}]+|[\\s\\p{P}\\p{S}]+$", "").trim();
+    }
+
+    private String resolveAnnualAnimeCollection(String shareUrl, String sourceTitle, String aliases, Integer year,
+            int season, AnnualEpisodeRange target) {
+        if (year == null || sourceTitle == null || !hasTargetTitle(sourceTitle, target.titles())
+                || SeasonSearchUtils.hasSeasonMarker(sourceTitle) && !SeasonSearchUtils.coversSeason(sourceTitle, season)) {
+            throw unverifiedAnnualSeason(season);
+        }
+        Integer sourceYear = extractDirectoryYear(sourceTitle, target.titles());
+        if (sourceYear != null && sourceYear > year) throw unverifiedAnnualSeason(season);
+        requireConfigured();
+        SeasonDirectoryScan scan = new SeasonDirectoryScan();
+        scanAnnualDirectoryTree(stripDirectoryFragment(shareUrl), shareUrl, "", "/", null,
+                0, new HashSet<>(), scan);
+        if (!scan.complete) throw unverifiedAnnualSeason(season);
+        List<AnnualEpisodeEvidence> episodes = new ArrayList<>();
+        List<SeasonDirectorySnapshot> encrypted = new ArrayList<>();
+        for (SeasonDirectorySnapshot directory : scan.directories) {
+            if (!directory.name().isBlank()) {
+                if (SeasonSearchUtils.hasSeasonMarker(directory.name())
+                        && !SeasonSearchUtils.coversSeason(directory.name(), season)) throw unverifiedAnnualSeason(season);
+                Integer directoryYear = extractDirectoryYear(directory.name(), target.titles());
+                if (directoryYear != null && directoryYear > year) throw unverifiedAnnualSeason(season);
+                if (!isAnnualEpisodeDirectory(directory.name(), target.lastEpisode(), year)) {
+                    if (!hasTargetTitle(directory.name(), target.titles())) {
+                        if (!hasPlausibleEncryptedLabel(directory.name(), target.titleCn())) throw unverifiedAnnualSeason(season);
+                        encrypted.add(directory);
+                    }
+                }
+            }
+            for (JsonNode item : directory.list()) {
+                if (item.path("dir").asBoolean(false)) continue;
+                String name = item.path("file_name").asText("");
+                if (!isVideoFile(name)) continue;
+                Integer episode = annualEpisodeNumber(name, target, year, season);
+                if (episode == null || episode < 1 || episode > target.lastEpisode()) throw unverifiedAnnualSeason(season);
+                episodes.add(new AnnualEpisodeEvidence(directory.shareUrl(), episode, name));
+            }
+        }
+        if (episodes.isEmpty() || episodes.stream().noneMatch(video -> video.episode() >= target.firstEpisode())) {
+            throw unverifiedAnnualSeason(season);
+        }
+        // The original scope is retained only after every archive branch has been accounted for.
+        if (encrypted.size() > 1) throw unverifiedAnnualSeason(season);
+        if (!encrypted.isEmpty()) {
+            SeasonDirectorySnapshot candidate = encrypted.get(0);
+            if (directoryAi == null || candidate.path().length() > 600) throw unverifiedAnnualSeason(season);
+            List<String> samples = episodes.stream()
+                    .filter(video -> video.episode() >= target.firstEpisode())
+                    .filter(video -> annualScopeContains(scan, candidate.shareUrl(), video.shareUrl()))
+                    .sorted(Comparator.comparingInt(AnnualEpisodeEvidence::episode).thenComparing(AnnualEpisodeEvidence::name))
+                    .map(AnnualEpisodeEvidence::name).distinct().limit(8).toList();
+            if (samples.isEmpty()) throw unverifiedAnnualSeason(season);
+            String selected = directoryAi.selectAnnualAnimeSeries(target.titleCn(), target.titleEn(), aliases, year,
+                    season, target.firstEpisode(), target.lastEpisode(), List.of(
+                            new QuarkMovieDirectoryAiClient.SeasonCandidate("a0", candidate.path(), samples)));
+            if (!"a0".equals(selected)) throw unverifiedAnnualSeason(season);
+        }
+        for (SeasonDirectorySnapshot observed : scan.directories) {
+            JsonNode fresh = getShareDetailData(observed.shareUrl()).path("list");
+            if (!fresh.isArray() || !directoryInventory(observed.list()).equals(directoryInventory(fresh))) {
+                throw unverifiedAnnualSeason(season);
+            }
+        }
+        return shareUrl;
+    }
+
+    private void scanAnnualDirectoryTree(String baseShareUrl, String currentShareUrl, String name, String path,
+            String parentShareUrl, int depth, Set<String> visited, SeasonDirectoryScan scan) {
+        if (!visited.add(currentShareUrl) || visited.size() > SEASON_DIRECTORY_MAX_COUNT) {
+            scan.complete = false;
+            return;
+        }
+        JsonNode list = getShareDetailData(currentShareUrl).path("list");
+        if (!list.isArray() || list.size() > 256 || scan.annualItems + list.size() > 2048) {
+            scan.complete = false;
+            return;
+        }
+        scan.annualItems += list.size();
+        scan.directories.add(new SeasonDirectorySnapshot(currentShareUrl, parentShareUrl, name, path,
+                list.deepCopy(), false));
+        for (JsonNode item : list) {
+            if (!item.path("dir").asBoolean(false)) continue;
+            String fid = item.path("fid").asText("");
+            if (depth >= SEASON_DIRECTORY_MAX_DEPTH || !fid.matches("[A-Za-z0-9_-]{1,128}")) {
+                scan.complete = false;
+                return;
+            }
+            String childName = item.path("file_name").asText("");
+            scanAnnualDirectoryTree(baseShareUrl, baseShareUrl + "#/list/share/" + fid, childName,
+                    "/".equals(path) ? path + childName : path + "/" + childName,
+                    currentShareUrl, depth + 1, visited, scan);
+            if (!scan.complete) return;
+        }
+    }
+
+    private boolean isAnnualEpisodeDirectory(String name, int lastEpisode, int year) {
+        String text = mediaText(name).replaceAll("^[\\s\\p{P}\\p{S}]+|[\\s\\p{P}\\p{S}]+$", "");
+        Matcher range = Pattern.compile("^([0-9]{1,4})\\s*[-~～至到]\\s*([0-9]{1,4})(?:\\s*集)?(.*)$").matcher(text);
+        if (range.matches()) {
+            int first = Integer.parseInt(range.group(1));
+            int last = Integer.parseInt(range.group(2));
+            return first >= 1 && first <= last && last <= lastEpisode && isQualityDescription(range.group(3));
+        }
+        if (text.matches("[0-9]{1,4}")) {
+            int episode = Integer.parseInt(text);
+            return episode >= 1 && episode <= lastEpisode;
+        }
+        return isPureQualityMovieVideo(text + ".mkv", year);
+    }
+
+    private Integer annualEpisodeNumber(String name, AnnualEpisodeRange target, int year, int season) {
+        if (name == null || name.length() > 220 || !isVideoFile(name)) return null;
+        String text = mediaText(name).replaceFirst("(?i)\\.(?:mp4|mkv|avi|mov|wmv|flv|ts|m4v|webm|rmvb|iso)$", "");
+        if (text.matches("(?s).*[\\r\\n/\\\\].*")
+                || SeasonSearchUtils.hasSeasonMarker(text) && !SeasonSearchUtils.coversSeason(text, season)) return null;
+        Integer videoSeason = SeasonSearchUtils.explicitVideoSeason(text);
+        if (SEASON_VIDEO_MARKER.matcher(text).find() && (videoSeason == null || videoSeason != season)) return null;
+        text = stripMediaTitles(text, target.titles()).replaceFirst("^[\\s\\p{P}\\p{S}]+", "");
+        Matcher episode = Pattern.compile("(?i)^(?:(?:s|season)\\s*0*[0-9]{1,2}[. _-]*e(?:p)?[. _-]*"
+                + "|(?:episode|ep|e)[. _-]*|第\\s*)?0*([0-9]{1,4})(?![0-9])(?:\\s*集)?(.*)$").matcher(text);
+        if (!episode.matches()) return null;
+        int number = Integer.parseInt(episode.group(1));
+        String tail = episode.group(2).replaceFirst("\\s*[（(][0-9]{1,2}[）)]\\s*$", "");
+        Matcher years = DIRECTORY_YEAR_PATTERN.matcher(tail);
+        while (years.find()) {
+            int observed = Integer.parseInt(years.group());
+            if (observed > year || number >= target.firstEpisode() && observed != year) return null;
+        }
+        tail = DIRECTORY_YEAR_PATTERN.matcher(tail).replaceAll(" ");
+        return isQualityDescription(tail) ? number : null;
+    }
+
+    private boolean annualScopeContains(SeasonDirectoryScan scan, String scope, String leaf) {
+        String current = leaf;
+        while (current != null) {
+            if (scope.equals(current)) return true;
+            String value = current;
+            SeasonDirectorySnapshot directory = scan.directories.stream()
+                    .filter(snapshot -> value.equals(snapshot.shareUrl())).findFirst().orElse(null);
+            current = directory == null ? null : directory.parentShareUrl();
+        }
+        return false;
+    }
+
+    private boolean isQualityDescription(String value) {
+        return stripMediaTechnicalTokens(value)
+                .replaceAll("(?i)(?<![a-z])(?:dv|dolby[. _-]*vision|hq|[0-9]{1,3}fps)(?![a-z])", " ")
+                .replaceAll("[\\s\\p{P}\\p{S}]+", "").isBlank();
+    }
+
+    private IllegalStateException unverifiedAnnualSeason(int season) {
+        return new IllegalStateException("Quark source has no explicit season " + season + " directory or verified episode scope");
     }
 
     public MovieShareSelection resolveProgramShareUrl(String shareUrl, String sourceTitle, String seriesTitle,
@@ -1162,6 +1375,8 @@ public class QuarkAutoSaveClient {
                 && (trustedParent || scoreMovieDirectory(directoryName, expectedTitles, year) >= MOVIE_DIRECTORY_MIN_SCORE);
         int videos = 0;
         int matchedVideos = 0;
+        int qualityVersions = 0;
+        boolean namedMovieVideo = false;
         boolean conflictingVideo = false;
         List<JsonNode> directories = new ArrayList<>();
         for (JsonNode item : list) {
@@ -1192,11 +1407,15 @@ public class QuarkAutoSaveClient {
                     }
                 }
                 boolean conflict = televisionScope || televisionVideo || year != null && fileYear != null && !year.equals(fileYear)
-                        || hasConflictingMovieSequence(name, expectedTitles);
+                        || hasConflictingMovieSequence(name, expectedTitles)
+                        || hasUnmatchedMovieVideoTitle(name, targetVideo, fileYear, year, directoryName, trustedTitle);
                 conflictingVideo |= conflict;
                 if (!conflict && scoreMovieDirectory(name, expectedTitles, year) >= MOVIE_DIRECTORY_MIN_SCORE
                         && (year == null || year.equals(fileYear) || trustedTitle)) {
                     matchedVideos++;
+                    namedMovieVideo |= targetVideo && year != null && year.equals(fileYear);
+                } else if (!conflict && isPureQualityMovieVideo(name, year)) {
+                    qualityVersions++;
                 }
             }
         }
@@ -1206,8 +1425,11 @@ public class QuarkAutoSaveClient {
             if (directoryYear != null) scan.televisionYears.add(directoryYear);
         }
         boolean yearAnchoredDirectory = year != null && year.equals(directoryYear);
+        boolean verifiedMovieVersions = namedMovieVideo && matchedVideos + qualityVersions == videos;
         if (videos > 0 && !collection && !wrongDirectory && !conflictingVideo
-                && (trustedTitle || matchedVideos > 0 && (matchedVideos == videos || yearAnchoredDirectory))) {
+                && (trustedTitle || matchedVideos > 0 && (matchedVideos == videos || yearAnchoredDirectory)
+                        || verifiedMovieVersions)) {
+            if (verifiedMovieVersions && qualityVersions > 0) verifyMoviePathUnchanged(scan, snapshot);
             // If unverified subdirectories remain, copy only the proven direct videos.
             // In particular, never recursively save a parent containing another film.
             return new MovieShareSelection(currentShareUrl,
@@ -1246,6 +1468,43 @@ public class QuarkAutoSaveClient {
         return null;
     }
 
+    private boolean isPureQualityMovieVideo(String name, Integer year) {
+        if (name == null || name.length() > 220 || !isVideoFile(name)) return false;
+        String text = mediaText(name).replaceFirst("(?i)\\.(?:mp4|mkv|avi|mov|wmv|flv|ts|m4v|webm|rmvb|iso)$", "");
+        if (SeasonSearchUtils.hasSeasonMarker(text)
+                || !Pattern.compile("(?i)(?:4k|8k|[0-9]{3,4}p|hdr|sdr|dv|杜比视界|高码率|蓝光|remux|uhd)")
+                        .matcher(text).find()) return false;
+        Matcher years = DIRECTORY_YEAR_PATTERN.matcher(text);
+        while (years.find()) if (year == null || Integer.parseInt(years.group()) != year) return false;
+        text = DIRECTORY_YEAR_PATTERN.matcher(text).replaceAll(" ");
+        text = stripMediaTechnicalTokens(text)
+                .replaceAll("(?i)(?<![a-z])(?:dv|dolby[. _-]*vision|hq|[0-9]{1,3}fps)(?![a-z])", " ")
+                .replaceAll("[\\s\\p{P}\\p{S}]+", "");
+        return text.isBlank();
+    }
+
+    private boolean hasUnmatchedMovieVideoTitle(String name, boolean targetVideo, Integer fileYear,
+            Integer year, String directoryName, boolean trustedTitle) {
+        if (targetVideo || fileYear == null || year == null || isPureQualityMovieVideo(name, year)
+                || isEncodingOnlyVideo(name, year, directoryName, trustedTitle)) return false;
+        String title = mediaText(name).replaceFirst("(?i)\\.(?:mp4|mkv|avi|mov|wmv|flv|ts|m4v|webm|rmvb|iso)$", "");
+        title = stripMediaTechnicalTokens(DIRECTORY_YEAR_PATTERN.matcher(title).replaceAll(" "))
+                .replaceAll("(?i)(?<![a-z])(?:dv|dolby[. _-]*vision|hq|[0-9]{1,3}fps)(?![a-z])", " ")
+                .replaceAll("[\\s\\p{P}\\p{S}]+", "");
+        if (title.matches("(?i)(?:[0-9]{1,3}|movie|video)?")) return false;
+        return title.length() >= 3 || title.codePoints()
+                .filter(character -> Character.UnicodeScript.of(character) == Character.UnicodeScript.HAN).count() >= 2;
+    }
+
+    private void verifyMoviePathUnchanged(MovieDirectoryScan scan, MovieDirectorySnapshot selected) {
+        for (MovieDirectorySnapshot observed : observedMoviePath(scan, selected)) {
+            JsonNode fresh = getShareDetailData(observed.shareUrl()).path("list");
+            if (!fresh.isArray() || !directoryInventory(observed.list()).equals(directoryInventory(fresh))) {
+                throw new IllegalStateException("Quark source target movie directory could not be identified");
+            }
+        }
+    }
+
 
     private static final class MovieDirectoryScan {
         private final List<MovieDirectorySnapshot> directories = new ArrayList<>();
@@ -1259,6 +1518,7 @@ public class QuarkAutoSaveClient {
 
     private static final class SeasonDirectoryScan {
         private final List<SeasonDirectorySnapshot> directories = new ArrayList<>();
+        private int annualItems;
         private boolean complete = true;
     }
 
@@ -1284,8 +1544,54 @@ public class QuarkAutoSaveClient {
         return scan.directories.stream()
                 .filter(snapshot -> verifiedSource || snapshot.collectionParent())
                 .filter(snapshot -> observedMoviePath(scan, snapshot).stream().noneMatch(parent -> conflictsWithMovie(parent.name(), titles, year)))
-                .filter(snapshot -> isSafeAbbreviatedMovieDirectory(snapshot, titleCn, titleEn, year, installment))
+                .filter(snapshot -> isSafeAbbreviatedMovieDirectory(snapshot, titleCn, titleEn, year, installment)
+                        || isSafeEncryptedQualityMovieDirectory(snapshot, titleCn, titleEn, year, installment, sourceTitle))
                 .toList();
+    }
+
+    private boolean isSafeEncryptedQualityMovieDirectory(MovieDirectorySnapshot snapshot, String titleCn,
+            String titleEn, int year, int installment, String sourceTitle) {
+        Set<String> titles = movieDirectoryTitles(titleCn, titleEn, null);
+        if (snapshot.parentShareUrl() == null || sourceTitle == null
+                || MOVIE_COLLECTION_PATTERN.matcher(sourceTitle).find()
+                || !Integer.valueOf(year).equals(extractDirectoryYear(sourceTitle, titles))
+                || !namesMovieTarget(sourceTitle, titles)
+                || MOVIE_COLLECTION_PATTERN.matcher(snapshot.name()).find()
+                || !hasPlausibleEncryptedLabel(snapshot.name(), titleCn)) return false;
+        Integer directoryYear = extractDirectoryYear(snapshot.name(), titles);
+        if (directoryYear != null && directoryYear != year) return false;
+        String heading = stripMediaTechnicalTokens(DIRECTORY_YEAR_PATTERN.matcher(mediaText(snapshot.name())).replaceAll(" "))
+                .replaceAll("[\\s\\p{P}\\p{S}]+", "");
+        Matcher suffix = Pattern.compile("(?<![0-9])([0-9]{1,2})$").matcher(heading);
+        if (suffix.find() && Integer.parseInt(suffix.group(1)) != installment) return false;
+        int videos = 0;
+        for (JsonNode item : snapshot.list()) {
+            String name = item.path("file_name").asText("");
+            if (item.path("dir").asBoolean(false) || !isPureQualityMovieVideo(name, year)) return false;
+            videos++;
+        }
+        return videos > 0 && videos <= 8;
+    }
+
+    private boolean hasPlausibleEncryptedLabel(String value, String titleCn) {
+        if (value == null || titleCn == null || value.length() > 120) return false;
+        String text = mediaText(value);
+        if (!text.matches("[\\p{IsHan}a-zA-Z0-9\\s\\p{P}\\p{S}]+")) return false;
+        String latin = text.replaceAll("[^a-zA-Z]", "");
+        if (latin.length() > 12 || !latin.matches("[A-Z]*")) return false;
+        String target = IcuPool.toSimplified(mediaText(titleCn)).replaceAll("[^\\p{IsHan}]", "");
+        String candidate = IcuPool.toSimplified(text).replaceAll("[^\\p{IsHan}]", "");
+        if (target.length() < 3 || candidate.length() < 2 || candidate.length() > target.length() + 3) return false;
+        int cursor = 0;
+        int shared = 0;
+        for (int index = 0; index < candidate.length(); index++) {
+            int position = target.indexOf(candidate.charAt(index), cursor);
+            if (position >= 0) {
+                shared++;
+                cursor = position + 1;
+            }
+        }
+        return shared >= 2;
     }
 
     private MovieShareSelection selectMovieDirectoryWithAi(MovieDirectoryScan scan, String titleCn,
@@ -1402,12 +1708,18 @@ public class QuarkAutoSaveClient {
     }
 
     private boolean isEncodingOnlyVideo(String name, int year, String directoryName) {
+        return isEncodingOnlyVideo(name, year, directoryName, false);
+    }
+
+    private boolean isEncodingOnlyVideo(String name, int year, String directoryName, boolean trustedTitle) {
         String base = name.replaceFirst("(?i)\\.(?:mp4|mkv|avi|mov|wmv|flv|ts|m4v|webm|rmvb|iso)$", "");
         if (!base.matches("^" + year + "[._ -].+")) return false;
         base = base.substring(5);
         Matcher uploader = Pattern.compile("-([\\p{IsHan}A-Za-z0-9_]{1,30})$").matcher(base);
-        if (uploader.find() && Pattern.compile(Pattern.quote(uploader.group(1)) + "(?:独家)?封装")
-                .matcher(directoryName).find()) base = base.substring(0, uploader.start());
+        if (uploader.find() && (Pattern.compile(Pattern.quote(uploader.group(1)) + "(?:独家)?封装")
+                .matcher(directoryName).find() || trustedTitle && Pattern.compile(
+                        "(?i)(?:2160p|1080p|720p|4k|8k|remux|uhd|bluray|hdr|sdr|dv)")
+                        .matcher(base.substring(0, uploader.start())).find())) base = base.substring(0, uploader.start());
         for (String token : base.split("[. _-]+")) {
             if (!token.matches("(?i)(?:2160p|1080p|720p|4k|8k|uhd|bluray|bd|remux|hevc|avc|h26[45]|x26[45]|dv|hdr|hdr10|hdr10\\+|truehd|ddp?|aac|ac3|dts|hd|ma[0-9]?|atmos|web|dl|webrip|hdrip|proper|repack|imax|[0-9]{1,2}bit|[0-9]{1,2})")) return false;
         }

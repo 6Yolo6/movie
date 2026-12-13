@@ -5,8 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -20,9 +22,16 @@ import com.gying.movie.config.ResourceHubProperties;
 import com.gying.movie.utils.SeasonSearchUtils;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.web.client.RestTemplateBuilder;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.ResponseEntity;
@@ -648,9 +657,13 @@ class QuarkAutoSaveClientTest {
     }
 
     private record MovieIdentityFixture(QuarkAutoSaveClient client, QuarkMovieDirectoryAiClient ai,
-            RestTemplate rest, List<String> reads) { }
+            RestTemplate rest, List<String> reads, Map<String, String> tree,
+            Map<String, String> changedOnReread) { }
 
-    private MovieIdentityFixture movieIdentityTree(Map<String, String> directories) {
+    private MovieIdentityFixture movieIdentityTree(Map<String, String> input) {
+        var directories = new HashMap<>(input);
+        var changedOnReread = new HashMap<String, String>();
+        var readCounts = new HashMap<String, Integer>();
         var properties = new ResourceHubProperties();
         properties.getQuark().setToken("fixture-token");
         var mapper = new ObjectMapper();
@@ -665,10 +678,13 @@ class QuarkAutoSaveClientTest {
                     String key = url.contains("#/list/share/") ? url.substring(url.lastIndexOf('/') + 1) : "root";
                     reads.add(key);
                     assertTrue(directories.containsKey(key), "Unexpected or out-of-scope directory: " + key);
-                    return ResponseEntity.ok("{\"success\":true,\"data\":{\"list\":" + directories.get(key) + "}}");
+                    int count = readCounts.merge(key, 1, Integer::sum);
+                    String entries = count > 1 ? changedOnReread.getOrDefault(key, directories.get(key)) : directories.get(key);
+                    return ResponseEntity.ok("{\"success\":true,\"data\":{\"list\":" + entries + "}}");
                 });
         var ai = mock(QuarkMovieDirectoryAiClient.class);
-        return new MovieIdentityFixture(new QuarkAutoSaveClient(builder, mapper, properties, ai), ai, rest, reads);
+        return new MovieIdentityFixture(new QuarkAutoSaveClient(builder, mapper, properties, ai), ai,
+                rest, reads, directories, changedOnReread);
     }
 
     private static String movieIdentityDirectory(String fid, String name) {
@@ -730,4 +746,410 @@ class QuarkAutoSaveClientTest {
                 });
         return new QuarkAutoSaveClient(builder, new ObjectMapper(), properties);
     }
+
+    private static final String PARDON_CN = "什么意思夫妇";
+    private static final String PARDON_EN = "Mr. & Mrs. Pardon";
+    private static final String PARDON_SOURCE_11788 = "什么意思夫妇 (2026) 【4K HDR】【优化版】🍊🍊🍊";
+    private static final String PARDON_SOURCE_11787 = "🔥【什么意思夫妇 (2026)】【多版本：4K/SDR/HDR/DV】【国语中字】纯净分享";
+    private static final String PARDON_IDENTITY_VIDEO = "Mr.&.Mrs.Pardon.2026.2160p.HQ.HDR10.60FPS.WEB-DL.H265.DTS5.1.mkv";
+    private static final List<String> PARDON_QUALITY_VIDEOS = List.of(
+            "4K DV杜比视界 高码率.mkv", "4K HDR 高码率.mkv", "4K SDR 高码率.mkv");
+
+    @Test
+    void acceptsResource11788WithItsDtsMovieIdentityAndAllThreeQualityVersionsWithoutAi() {
+        var f = movieIdentityTree(actualPardonTree("迈耶F妇", true));
+        var selected = resolvePardon(f, MOVIE_IDENTITY_SHARE_URL, PARDON_SOURCE_11788);
+        assertEquals(MOVIE_IDENTITY_SHARE_URL + "#/list/share/movie", selected.shareUrl());
+        assertTrue(selected.recursive());
+        verifyNoInteractions(f.ai());
+    }
+
+    @Test
+    void acceptsResource11787OnlyAfterTheBoundedAiConfirmsItsObfuscatedMovieName() {
+        var f = movieIdentityTree(actualPardonTree("S 什庅億偲芙妇", false));
+        confirmsPardonName(f);
+        var selected = resolvePardon(f, MOVIE_IDENTITY_SHARE_URL, PARDON_SOURCE_11787);
+        assertEquals(MOVIE_IDENTITY_SHARE_URL + "#/list/share/movie", selected.shareUrl());
+        assertTrue(selected.recursive());
+        verify(f.ai()).select(eq(PARDON_CN), eq(PARDON_EN), isNull(), eq(2026), eq(1),
+                argThat(candidates -> candidates.size() == 1
+                        && candidates.get(0).path().endsWith("/S 什庅億偲芙妇")
+                        && candidates.get(0).videoNames().size() == 3
+                        && candidates.get(0).videoNames().containsAll(PARDON_QUALITY_VIDEOS)));
+        verify(f.ai(), never()).selectSeason(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UNKNOWN", "unoffered-directory"})
+    void anUnconfirmedMovieNameNeverAuthorizesItsQualityOnlyVideos(String decision) {
+        var f = movieIdentityTree(actualPardonTree("S 什庅億偲芙妇", false));
+        when(f.ai().select(eq(PARDON_CN), eq(PARDON_EN), isNull(), eq(2026), eq(1), any()))
+                .thenReturn("UNKNOWN".equals(decision) ? null : decision);
+        assertThrows(IllegalStateException.class,
+                () -> resolvePardon(f, MOVIE_IDENTITY_SHARE_URL, PARDON_SOURCE_11787));
+        verify(f.ai()).select(eq(PARDON_CN), eq(PARDON_EN), isNull(), eq(2026), eq(1), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Other.Movie.2026.mkv", "4K.Other.Movie.2026.HDR.mkv",
+            "Mr.&.Mrs.Pardon.2026.S02E01.2160p.mkv"})
+    void aMovieIdentityDoesNotAuthorizeAnotherWorkOrAnExplicitTvEpisodeAmongItsVersions(String foreignVideo) {
+        var tree = new HashMap<>(actualPardonTree("迈耶F妇", true));
+        var videos = new ArrayList<>(PARDON_QUALITY_VIDEOS);
+        videos.add(PARDON_IDENTITY_VIDEO);
+        videos.add(foreignVideo);
+        tree.put("movie", movieVideoList(videos));
+        var f = movieIdentityTree(tree);
+        assertThrows(IllegalStateException.class,
+                () -> resolvePardon(f, MOVIE_IDENTITY_SHARE_URL, PARDON_SOURCE_11788));
+        verifyNoInteractions(f.ai());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Other.Movie.2026.mkv", "2026.4K.Other.Movie-年糕.mkv"})
+    void evenAnExactMovieDirectoryNameCannotAuthorizeAnUnrelatedSameYearMovieVideo(String foreignVideo) {
+        var tree = new HashMap<>(actualPardonTree("什么意思夫妇 (2026)", true));
+        var videos = new ArrayList<>(PARDON_QUALITY_VIDEOS);
+        videos.add(PARDON_IDENTITY_VIDEO);
+        videos.add(foreignVideo);
+        tree.put("movie", movieVideoList(videos));
+        var f = movieIdentityTree(tree);
+        assertThrows(IllegalStateException.class,
+                () -> resolvePardon(f, MOVIE_IDENTITY_SHARE_URL, PARDON_SOURCE_11788));
+        verifyNoInteractions(f.ai());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"什么意思夫妇 (2025) 4K", "什么意思夫妇 S02 (2026) 4K"})
+    void anExplicitWrongMovieSourceYearOrSeasonFailsBeforeDirectoryOrAiRequests(String source) {
+        var f = movieIdentityTree(actualPardonTree("S 什庅億偲芙妇", false));
+        assertThrows(IllegalStateException.class,
+                () -> resolvePardon(f, MOVIE_IDENTITY_SHARE_URL, source));
+        verifyNoInteractions(f.rest(), f.ai());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"其他影片 (2026)", "电影资源 (2026)"})
+    void pureQualityVideosCannotAcquireMovieIdentityFromAnUnverifiedSource(String source) {
+        var f = movieIdentityTree(actualPardonTree("S 什庅億偲芙妇", false));
+        assertThrows(IllegalStateException.class,
+                () -> resolvePardon(f, MOVIE_IDENTITY_SHARE_URL, source));
+        verifyNoInteractions(f.ai());
+    }
+
+    @Test
+    void qualityOnlyVideosAtTheRootHaveNoObfuscatedDirectoryIdentityForAiToConfirm() {
+        var f = movieIdentityTree(Map.of("root", movieVideoList(PARDON_QUALITY_VIDEOS)));
+        assertThrows(IllegalStateException.class,
+                () -> resolvePardon(f, MOVIE_IDENTITY_SHARE_URL, PARDON_SOURCE_11787));
+        verifyNoInteractions(f.ai());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"root", "movie"})
+    void aChangedMovieLeafOrAncestorDuringNameInferenceCannotBeSaved(String changedDirectory) {
+        var f = movieIdentityTree(actualPardonTree("S 什庅億偲芙妇", false));
+        when(f.ai().select(eq(PARDON_CN), eq(PARDON_EN), isNull(), eq(2026), eq(1), any()))
+                .thenAnswer(call -> {
+                    f.tree().put(changedDirectory, "root".equals(changedDirectory)
+                            ? movieIdentityList(movieIdentityDirectory("movie", "Other Movie (2026)"))
+                            : movieVideoList(List.of("Other.Movie.2026.mkv")));
+                    return "d0";
+                });
+        assertThrows(IllegalStateException.class,
+                () -> resolvePardon(f, MOVIE_IDENTITY_SHARE_URL, PARDON_SOURCE_11787));
+        verify(f.ai()).select(eq(PARDON_CN), eq(PARDON_EN), isNull(), eq(2026), eq(1), any());
+    }
+
+    @Test
+    void preservesTheExplicitMovieScopeWithAllVerifiedQualityVersionsWithoutReadingTheShareRoot() {
+        var tree = actualPardonTree("迈耶F妇", true);
+        var f = movieIdentityTree(Map.of("movie", tree.get("movie")));
+        String scoped = MOVIE_IDENTITY_SHARE_URL + "#/list/share/movie";
+        var selected = resolvePardon(f, scoped, PARDON_SOURCE_11788);
+        assertEquals(scoped, selected.shareUrl());
+        assertTrue(selected.recursive());
+        assertFalse(f.reads().contains("root"));
+        verifyNoInteractions(f.ai());
+    }
+
+    private static Map<String, String> actualPardonTree(String directoryName, boolean hasNamedVideo) {
+        var videos = new ArrayList<>(PARDON_QUALITY_VIDEOS);
+        if (hasNamedVideo) videos.add(PARDON_IDENTITY_VIDEO);
+        return Map.of("root", movieIdentityList(movieIdentityDirectory("movie", directoryName)),
+                "movie", movieVideoList(videos));
+    }
+
+    private static String movieVideoList(List<String> names) {
+        return movieIdentityList(names.stream().map(QuarkAutoSaveClientTest::movieIdentityVideo).toArray(String[]::new));
+    }
+
+    private QuarkAutoSaveClient.MovieShareSelection resolvePardon(MovieIdentityFixture f, String shareUrl, String source) {
+        return f.client().resolveMovieShareUrl(shareUrl, PARDON_CN, PARDON_EN, null, 2026, source);
+    }
+
+    private void confirmsPardonName(MovieIdentityFixture f) {
+        when(f.ai().select(eq(PARDON_CN), eq(PARDON_EN), isNull(), eq(2026), eq(1), any())).thenReturn("d0");
+    }
+
+
+    private static final String ANNUAL_CN = "牧神记";
+    private static final String ANNUAL_EN = "Tales of Qin Mu";
+    private static final String ANNUAL_METADATA_EN = "牧神记 第105-156集 / Tales of Qin Mu 3";
+    // Frozen complete video inventories from resources 11792, 11791 and 11790; only entry order differs.
+    private static final List<String> ANNUAL_CURRENT_VIDEOS = List.of(
+            "112-4K-高码率.mp4", "111 4K.mp4", "110 4K.mp4", "109-4K-高码率.mp4",
+            "108 4K.mp4", "107 4K.mp4", "106 4K.mp4", "105-4K-高码率.mp4",
+            "104-4K.mp4", "103-4K.高码率.mp4", "102 4K.mp4", "101-4K.mp4",
+            "100 4K.mp4");
+    private static final List<String> ANNUAL_EARLIER_VIDEOS = List.of(
+            "99 4K.mp4", "98 4K.mp4", "97 4K.mp4", "96 4K.mp4",
+            "95 4K.mp4", "94 4K.mp4", "93 4K.mp4", "92 4K.mp4",
+            "91 4K.mp4", "90 4K.mp4", "89 4K.mp4", "88 4K.mp4",
+            "87 4K.mp4", "86 4K.mp4", "85 4K.mp4", "84 4K.mp4",
+            "83 4K.mp4", "82.mp4", "77 4K.mp4", "76 4K.mp4",
+            "75 4K.mp4", "74 4K.mp4", "73 4K.mp4", "71 4K.mp4",
+            "69 4K.mp4", "68 4K.mp4", "67 4K.mp4", "66 4K.mp4",
+            "65 4K.mp4", "60 4k.mp4", "58 4K.mp4", "56 4K.mp4",
+            "53 4K.mp4", "51 4K.mp4", "50 4K.mp4", "49 4K(1).mp4",
+            "47 4K.mp4", "45 4K.mp4", "44 4K.mp4", "43 4K.mp4",
+            "42 4K.mp4", "41 4K.mp4", "38 4K.mp4", "37 4K.mp4",
+            "36 4K.mp4", "35 4K.mp4", "34 4K.mp4", "31_4K.mp4",
+            "30 4K.mp4", "28 4K.mp4", "27_4K.mp4", "24 4K.mp4",
+            "23 4K.mp4", "22 4K.mp4", "21 4K.mp4", "20 4K.mp4",
+            "19 4K.mp4", "18 4K.mp4", "17 4K.mp4", "16 4K.mp4",
+            "15 4K.mp4", "14 4K.mp4", "12 4K.mp4", "11 4K.mp4",
+            "10 4K.mp4", "09 4K.mp4", "08 4K.mp4", "07 4K.mp4",
+            "06 4K.mp4", "05 4K.mp4", "04 4K.mp4", "02 4K.mp4",
+            "01 4K.mp4");
+
+    private static Stream<Arguments> actualAnnualSources() {
+        return Stream.of(
+                Arguments.of(11792, "牧神记 年番3 🔥🔥🔥【更新112集】【牧神记 (2024)】【4K】【国语】【中文硬字幕】【纯净分享】", "牧#S生#记"),
+                Arguments.of(11791, "牧神记 年番3 🔥 牧神记 年番（2025）🔥【更 112 集】［4K 臻彩］［单集/2.5G］［原声中文字幕］类型：战斗/热血", "牧#S生#记"),
+                Arguments.of(11790, "牧神记 年番3 ✅《牧神记（2024）》【更新至 112 集】【4K/臻彩】【国语中字】【单集2.5G】", "牧#S生#记(1)"));
+    }
+
+    @ParameterizedTest(name = "resource {0}")
+    @MethodSource("actualAnnualSources")
+    void actualThirdAnnualSourcesKeepAllEightySixVideosAtTheOriginalShareScope(
+            int resourceId, String source, String directoryName) {
+        var f = movieIdentityTree(actualAnnualTree(directoryName));
+        confirmsAnnualName(f);
+        assertEquals(MOVIE_IDENTITY_SHARE_URL, resolveAnnual(f, MOVIE_IDENTITY_SHARE_URL, source));
+        assertEquals(Set.of("root", "annual", "earlier"), Set.copyOf(f.reads()));
+        for (String key : Set.of("root", "annual", "earlier")) {
+            assertTrue(java.util.Collections.frequency(f.reads(), key) >= 2,
+                    "Every recursively saved directory must be rechecked: " + key);
+        }
+        verify(f.ai()).selectAnnualAnimeSeries(eq(ANNUAL_CN), eq(ANNUAL_EN), isNull(), eq(2026),
+                eq(3), eq(105), eq(156), argThat(candidates -> candidates.size() == 1
+                        && candidates.get(0).path().contains(directoryName)
+                        && !candidates.get(0).videoNames().isEmpty()
+                        && candidates.get(0).videoNames().size() <= 8
+                        && candidates.get(0).videoNames().stream().allMatch(QuarkAutoSaveClientTest::isActualTargetAnnualVideo)));
+        verify(f.ai(), never()).select(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt(), any());
+        verify(f.ai(), never()).selectSeason(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt(), any());
+    }
+
+    @Test
+    void theOfficialAnnualRangeDoesNotRequireTheFutureEpisodesToHaveAlreadyBeenReleased() {
+        var tree = new HashMap<>(actualAnnualTree("牧神记"));
+        tree.put("annual", annualDirectoryContents(List.of("105-4K-高码率.mp4")));
+        var f = movieIdentityTree(tree);
+        assertEquals(MOVIE_IDENTITY_SHARE_URL, resolveAnnual(f, MOVIE_IDENTITY_SHARE_URL, "牧神记 年番3 更新105集"));
+        verifyNoInteractions(f.ai());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"157-4K-高码率.mp4", "0 4K.mp4", "9999 4K.mp4"})
+    void absoluteEpisodesOutsideTheVerifiedAnnualSeriesRangeRejectTheWholeShare(String invalidVideo) {
+        var tree = new HashMap<>(actualAnnualTree("牧#S生#记"));
+        var videos = new ArrayList<>(ANNUAL_CURRENT_VIDEOS);
+        videos.add(invalidVideo);
+        tree.put("annual", annualDirectoryContents(videos));
+        var f = movieIdentityTree(tree);
+        assertThrows(IllegalStateException.class,
+                () -> resolveAnnual(f, MOVIE_IDENTITY_SHARE_URL, "牧神记 年番3 更新112集"));
+        verifyNoInteractions(f.ai());
+    }
+
+    @Test
+    void anAnnualCollectionContainingOnlyEpisodesBefore105CannotSatisfyTheThirdAnnualTarget() {
+        var tree = new HashMap<>(actualAnnualTree("牧#S生#记"));
+        tree.put("annual", annualDirectoryContents(List.of("100 4K.mp4", "104-4K.mp4")));
+        var f = movieIdentityTree(tree);
+        assertThrows(IllegalStateException.class,
+                () -> resolveAnnual(f, MOVIE_IDENTITY_SHARE_URL, "牧神记 年番3 更新104集"));
+        verifyNoInteractions(f.ai());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"105.Other.Show.4K.mp4", "105.S02E01.4K.mp4", "牧神记.S04E105.mp4"})
+    void absoluteNumbersCannotHideAnUnrelatedWorkOrExplicitConflictingSeason(String invalidVideo) {
+        var tree = new HashMap<>(actualAnnualTree("牧#S生#记"));
+        var videos = new ArrayList<>(ANNUAL_CURRENT_VIDEOS);
+        videos.add(invalidVideo);
+        tree.put("annual", annualDirectoryContents(videos));
+        var f = movieIdentityTree(tree);
+        assertThrows(IllegalStateException.class,
+                () -> resolveAnnual(f, MOVIE_IDENTITY_SHARE_URL, "牧神记 年番3 更新112集"));
+        verifyNoInteractions(f.ai());
+    }
+
+    @Test
+    void aForeignVideoInTheEarlierEpisodeBranchRejectsTheEntireRecursiveAnnualScope() {
+        var tree = new HashMap<>(actualAnnualTree("牧#S生#记"));
+        var earlier = new ArrayList<>(ANNUAL_EARLIER_VIDEOS);
+        earlier.add("Other.Show.S01E01.mp4");
+        tree.put("earlier", movieVideoList(earlier));
+        var f = movieIdentityTree(tree);
+        assertThrows(IllegalStateException.class,
+                () -> resolveAnnual(f, MOVIE_IDENTITY_SHARE_URL, "牧神记 年番3 更新112集"));
+        verifyNoInteractions(f.ai());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"牧神记 S02", "牧神记 第二季", "牧神记 第四季", "其他动漫", "Other Show"})
+    void anExplicitOtherSeasonOrUnrelatedDirectoryCannotAcquireIdentityFromCorrectAbsoluteEpisodeNumbers(String directoryName) {
+        var f = movieIdentityTree(actualAnnualTree(directoryName));
+        assertThrows(IllegalStateException.class,
+                () -> resolveAnnual(f, MOVIE_IDENTITY_SHARE_URL, "牧神记 年番3 更新112集"));
+        verifyNoInteractions(f.ai());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"牧神记 S02 (2026)", "牧神记 第二季 (2026)", "其他动漫 年番3 更新112集"})
+    void aConflictingSeasonOrAnotherSeriesInTheSourceCannotUseTheOfficialTargetEpisodeRange(String source) {
+        var f = movieIdentityTree(actualAnnualTree("牧#S生#记"));
+        assertThrows(IllegalStateException.class, () -> resolveAnnual(f, MOVIE_IDENTITY_SHARE_URL, source));
+        verifyNoInteractions(f.ai());
+    }
+
+    @Test
+    void anEpisodeRangeMustComeFromOfficialMetadataRatherThanTheResourceTitle() {
+        var f = movieIdentityTree(actualAnnualTree("牧#S生#记"));
+        assertThrows(IllegalStateException.class, () -> f.client().resolveSeasonShareUrl(MOVIE_IDENTITY_SHARE_URL,
+                3, "牧神记 年番3 第105-156集", "牧神记 年番", "牧神记 年番3", "Tales of Qin Mu 3", null, 2026));
+        verifyNoInteractions(f.ai());
+    }
+
+    @Test
+    void aThirdAnnualMetadataRangeCannotBeUsedForASecondSeasonRequest() {
+        var f = movieIdentityTree(actualAnnualTree("牧#S生#记"));
+        assertThrows(IllegalStateException.class, () -> f.client().resolveSeasonShareUrl(MOVIE_IDENTITY_SHARE_URL,
+                2, "牧神记 年番3 更新112集", "牧神记 年番", "牧神记 年番3", ANNUAL_METADATA_EN, null, 2026));
+        verifyNoInteractions(f.ai());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UNKNOWN", "unoffered-directory"})
+    void anUnconfirmedAnnualDirectoryNameCannotAuthorizeTheNumberedCollection(String decision) {
+        var f = movieIdentityTree(actualAnnualTree("牧#S生#记"));
+        when(f.ai().selectAnnualAnimeSeries(eq(ANNUAL_CN), eq(ANNUAL_EN), isNull(), eq(2026),
+                eq(3), eq(105), eq(156), any())).thenReturn("UNKNOWN".equals(decision) ? null : decision);
+        assertThrows(IllegalStateException.class,
+                () -> resolveAnnual(f, MOVIE_IDENTITY_SHARE_URL, "牧神记 年番3 更新112集"));
+        verify(f.ai()).selectAnnualAnimeSeries(eq(ANNUAL_CN), eq(ANNUAL_EN), isNull(), eq(2026),
+                eq(3), eq(105), eq(156), any());
+    }
+
+    @Test
+    void confirmingOneOfTwoObfuscatedAnnualNamesCannotAuthorizeBothDirectoryTrees() {
+        var tree = new HashMap<>(actualAnnualTree("牧#S生#记"));
+        tree.put("root", movieIdentityList(movieIdentityDirectory("annual", "牧#S生#记"),
+                movieIdentityDirectory("second", "牧#S生#记(1)")));
+        tree.put("second", movieVideoList(ANNUAL_CURRENT_VIDEOS));
+        var f = movieIdentityTree(tree);
+        confirmsAnnualName(f);
+        assertThrows(IllegalStateException.class,
+                () -> resolveAnnual(f, MOVIE_IDENTITY_SHARE_URL, "牧神记 年番3 更新112集"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"root", "annual", "earlier"})
+    void aChangedAnnualRootParentOrOldEpisodeInventoryDuringInferenceRejectsTheWholeShare(String changedDirectory) {
+        var f = movieIdentityTree(actualAnnualTree("牧#S生#记"));
+        when(f.ai().selectAnnualAnimeSeries(eq(ANNUAL_CN), eq(ANNUAL_EN), isNull(), eq(2026),
+                eq(3), eq(105), eq(156), any())).thenAnswer(call -> {
+                    String changed = switch (changedDirectory) {
+                        case "root" -> movieIdentityList(movieIdentityDirectory("annual", "Other Show"));
+                        case "annual" -> movieIdentityList(movieIdentityDirectory("earlier", "Other Show"),
+                                movieIdentityVideo("105-4K-高码率.mp4"));
+                        default -> f.tree().get("earlier").replace("\"size\":1000", "\"size\":1001");
+                    };
+                    f.tree().put(changedDirectory, changed);
+                    return "a0";
+                });
+        assertThrows(IllegalStateException.class,
+                () -> resolveAnnual(f, MOVIE_IDENTITY_SHARE_URL, "牧神记 年番3 更新112集"));
+        verify(f.ai()).selectAnnualAnimeSeries(eq(ANNUAL_CN), eq(ANNUAL_EN), isNull(), eq(2026),
+                eq(3), eq(105), eq(156), any());
+    }
+
+    @Test
+    void anExplicitAnnualSourceFragmentIsVerifiedAndPreservedWithoutReadingItsShareRoot() {
+        var tree = new HashMap<>(actualAnnualTree("牧#S生#记"));
+        tree.remove("root");
+        var f = movieIdentityTree(tree);
+        confirmsAnnualName(f);
+        String scoped = MOVIE_IDENTITY_SHARE_URL + "#/list/share/annual";
+        assertEquals(scoped, resolveAnnual(f, scoped, "牧神记 年番3 更新112集"));
+        assertFalse(f.reads().contains("root"));
+        assertEquals(Set.of("annual", "earlier"), Set.copyOf(f.reads()));
+    }
+
+    @Test
+    void anExplicitOldEpisodeFragmentCannotWidenBackToTheCollectionToFindTheThirdAnnualEpisodes() {
+        var f = movieIdentityTree(Map.of("earlier", movieVideoList(ANNUAL_EARLIER_VIDEOS)));
+        String scoped = MOVIE_IDENTITY_SHARE_URL + "#/list/share/earlier";
+        assertThrows(IllegalStateException.class, () -> resolveAnnual(f, scoped, "牧神记 年番3 更新112集"));
+        assertEquals(Set.of("earlier"), Set.copyOf(f.reads()));
+        verifyNoInteractions(f.ai());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"poster.jpg", "牧神记.nfo", "字幕.srt"})
+    void annualCollectionSidecarFilesDoNotBecomeEpisodesOrAiVideoSamples(String sidecarName) throws Exception {
+        var tree = new HashMap<>(actualAnnualTree("牧#S生#记"));
+        var mapper = new ObjectMapper();
+        var earlier = (com.fasterxml.jackson.databind.node.ArrayNode) mapper.readTree(tree.get("earlier"));
+        earlier.add(mapper.createObjectNode().put("fid", "sidecar").put("file_name", sidecarName).put("dir", false));
+        tree.put("earlier", earlier.toString());
+        var f = movieIdentityTree(tree);
+        confirmsAnnualName(f);
+
+        assertEquals(MOVIE_IDENTITY_SHARE_URL, resolveAnnual(f, MOVIE_IDENTITY_SHARE_URL, "牧神记 年番3 更新112集"));
+        verify(f.ai()).selectAnnualAnimeSeries(eq(ANNUAL_CN), eq(ANNUAL_EN), isNull(), eq(2026),
+                eq(3), eq(105), eq(156), argThat(candidates -> candidates.stream()
+                        .flatMap(candidate -> candidate.videoNames().stream()).noneMatch(sidecarName::equals)));
+    }
+
+    private static boolean isActualTargetAnnualVideo(String name) {
+        return ANNUAL_CURRENT_VIDEOS.contains(name) && Integer.parseInt(name.substring(0, 3)) >= 105;
+    }
+
+    private static Map<String, String> actualAnnualTree(String directoryName) {
+        return Map.of("root", movieIdentityList(movieIdentityDirectory("annual", directoryName)),
+                "annual", annualDirectoryContents(ANNUAL_CURRENT_VIDEOS),
+                "earlier", movieVideoList(ANNUAL_EARLIER_VIDEOS));
+    }
+
+    private static String annualDirectoryContents(List<String> videos) {
+        var entries = new ArrayList<String>();
+        entries.add(movieIdentityDirectory("earlier", "1-99"));
+        videos.stream().map(QuarkAutoSaveClientTest::movieIdentityVideo).forEach(entries::add);
+        return movieIdentityList(entries.toArray(String[]::new));
+    }
+
+    private String resolveAnnual(MovieIdentityFixture f, String shareUrl, String source) {
+        return f.client().resolveSeasonShareUrl(shareUrl, 3, source, "牧神记 年番", "牧神记 年番3",
+                ANNUAL_METADATA_EN, null, 2026);
+    }
+
+    private void confirmsAnnualName(MovieIdentityFixture f) {
+        when(f.ai().selectAnnualAnimeSeries(eq(ANNUAL_CN), eq(ANNUAL_EN), isNull(), eq(2026),
+                eq(3), eq(105), eq(156), any())).thenReturn("a0");
+    }
+
 }

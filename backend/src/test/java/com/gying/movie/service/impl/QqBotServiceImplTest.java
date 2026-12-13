@@ -2457,6 +2457,117 @@ class QqBotServiceImplTest {
         org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, resourceHubPublishService);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"CURRENT_AND_HISTORY", "OUTSIDE_CURRENT_THIRTY", "OUTSIDE_CURRENT_WITH_UNKNOWN_YEAR"})
+    void aSameYearVideoOnlyTypeFailureCanRecoverAfterOneCurrentDirectoryCheck(String historyLocation) {
+        var film = pardonMovie();
+        var fresh = discovery(11880L, film.getId(), "QUARK", "什么意思夫妇 (2026) 新收录来源", "https://pan.quark.cn/s/audio-history-recovered");
+        var old = failedMovieSource(11788L, film, "什么意思夫妇 (2026) 原画质版本", "audio-history-recovered");
+        old.setOriginalUrlHash(null);
+        String previousError = sameYearVideoTypeFailure(film);
+        if (historyLocation.endsWith("UNKNOWN_YEAR")) previousError = previousError.replace("observed=2026", "observed=unknown");
+        old.setFailureReason(previousError);
+        var initial = "CURRENT_AND_HISTORY".equals(historyLocation) ? List.of(fresh, old) : List.of(fresh);
+        arrangeMovieVariantSearch(film, List.of(initial), List.of(old), List.of());
+        var client = installMovieDirectoryClient();
+        when(client.resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2026, old.getTitle()))
+                .thenReturn(new com.gying.movie.client.QuarkAutoSaveClient.MovieShareSelection(old.getOriginalUrl() + "#/list/share/verified-quality-versions", true));
+
+        String reply = service.buildSearchReply(film.getTitleCn(), "qq:audio-recovered-" + historyLocation);
+
+        assertTrue(reply.contains(fresh.getTitle()), reply);
+        assertEquals("FAILED", old.getStatus());
+        assertEquals(previousError, old.getFailureReason());
+        verify(client, times(1)).resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2026, old.getTitle());
+        assertEquals(1, discoveryKeywords().size());
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, resourceHubPublishService);
+        verify(resourceDiscoveryService, never()).ensureTransferTask(any());
+    }
+
+    @Test
+    void aRecheckedSameYearTvSourceStillStaysRejectedAndTheSearchFindsAnotherMovie() {
+        var film = pardonMovie();
+        var old = failedMovieSource(11788L, film, "什么意思夫妇 (2026) 重新核验的剧集来源", "same-year-tv-after-check");
+        old.setFailureReason(sameYearVideoTypeFailure(film));
+        var replacement = discovery(11881L, film.getId(), "QUARK", "Mr. & Mrs. Pardon (2026) 正确电影替代", "https://pan.quark.cn/s/verified-movie-replacement");
+        arrangeMovieVariantSearch(film, List.of(List.of(old), List.of(old), List.of(old, replacement)), List.of(old), List.of());
+        var client = installMovieDirectoryClient();
+        when(client.resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2026, old.getTitle()))
+                .thenThrow(new IllegalStateException(sameYearVideoTypeFailure(film)));
+
+        String reply = service.buildSearchReply(film.getTitleCn(), "qq:audio-history-still-tv");
+
+        assertTrue(reply.contains(replacement.getTitle()), reply);
+        assertFalse(reply.contains(old.getTitle()), reply);
+        verify(client, times(1)).resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2026, old.getTitle());
+        assertEquals(3, discoveryKeywords().size());
+        assertEquals("FAILED", old.getStatus());
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, resourceHubPublishService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "Quark source media type does not match the movie target; observedType=TV_SERIES; targetType=MOVIE; observed=2026; target=2026; evidence=source_title",
+            "Quark source media type does not match the movie target; observedType=TV_SERIES; targetType=MOVIE; observed=2026; target=2026; evidence=video,directory",
+            "Quark source media type does not match the movie target; observedType=TV_SERIES; targetType=MOVIE; observed=2025; target=2026; evidence=video"
+    })
+    void sourceDirectoryAndDifferentYearTypeConflictsRemainConfirmedWithoutNewReads(String diagnostic) {
+        var film = pardonMovie();
+        var old = failedMovieSource(11785L, film, "什么意思夫妇 (2026) 已确认冲突来源", "confirmed-with-independent-evidence");
+        old.setFailureReason(diagnostic);
+        var valid = discovery(11882L, film.getId(), "QUARK", "什么意思夫妇 (2026) 普通电影来源", "https://pan.quark.cn/s/unrelated-valid-source");
+        arrangeMovieVariantSearch(film, List.of(List.of(old, valid)), List.of(old), List.of());
+        var client = installMovieDirectoryClient();
+
+        String reply = service.buildSearchReply(film.getTitleCn(), "qq:keep-independent-conflict-" + diagnostic);
+
+        assertTrue(reply.contains(valid.getTitle()), reply);
+        assertFalse(reply.contains(old.getTitle()), reply);
+        org.mockito.Mockito.verifyNoInteractions(client, quarkTransferRunnerService);
+    }
+
+    @Test
+    void videoOnlyTypeAndUnresolvedMovieHistoriesShareTheSameTwoSourceBudget() {
+        var film = pardonMovie();
+        var first = failedMovieSource(11883L, film, "什么意思夫妇 (2026) 第一旧来源", "audio-budget-first");
+        first.setFailureReason(sameYearVideoTypeFailure(film));
+        var second = failedMovieSource(11884L, film, "什么意思夫妇 (2026) 第二旧来源", "generic-budget-second");
+        var third = failedMovieSource(11885L, film, "什么意思夫妇 (2026) 第三旧来源", "audio-budget-third");
+        third.setFailureReason(sameYearVideoTypeFailure(film));
+        arrangeMovieVariantSearch(film, List.of(List.of(first, second, third)), List.of(first, third), List.of(second));
+        var client = installMovieDirectoryClient();
+        when(client.resolveMovieShareUrl(anyString(), eq(film.getTitleCn()), eq(film.getTitleEn()), any(), eq(2026), anyString()))
+                .thenAnswer(call -> new com.gying.movie.client.QuarkAutoSaveClient.MovieShareSelection((String) call.getArgument(0), true));
+
+        String reply = service.buildSearchReply(film.getTitleCn(), "qq:shared-audio-history-budget");
+
+        assertTrue(reply.contains(first.getTitle()), reply);
+        assertTrue(reply.contains(second.getTitle()), reply);
+        assertFalse(reply.contains(third.getTitle()), reply);
+        verify(client, times(2)).resolveMovieShareUrl(anyString(), eq(film.getTitleCn()), eq(film.getTitleEn()), any(), eq(2026), anyString());
+        verify(client, never()).resolveMovieShareUrl(eq(third.getOriginalUrl()), any(), any(), any(), any(), any());
+        assertEquals("FAILED", third.getStatus());
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService);
+    }
+
+    @Test
+    void annualAnimeMetadataKeepsAnUnresolvedNumberedCollectionAvailableForSelection() {
+        var anime = movie("76pD", "牧神记 年番3", 2026);
+        anime.setCategory("ac"); anime.setTmdbType(null); anime.setSeason(3);
+        anime.setTitleEn("牧神记 第105-156集 / Tales of Qin Mu 3");
+        var old = failedMovieSource(11792L, anime, "牧神记 年番3 【更新112集】【牧神记 (2024)】", "annual-numbered-source");
+        old.setFailureReason("Quark source has no explicit season 3 directory or verified episode scope");
+        arrangeMovieVariantSearch(anime, List.of(List.of(old)), List.of(), List.of(old));
+        var client = installMovieDirectoryClient();
+
+        String reply = service.buildSearchReply(anime.getTitleCn(), "qq:annual-numbered-choice");
+
+        assertTrue(reply.contains(old.getTitle()), reply);
+        assertFalse(reply.contains("第一季") || reply.contains("第1季"), reply);
+        org.mockito.Mockito.verifyNoInteractions(client, quarkTransferRunnerService);
+        verify(resourceDiscoveryService, never()).ensureTransferTask(any());
+    }
+
     @Test
     void historicalMovieDirectoryChecksAreBoundedToTwoUniqueSourcesPerSearch() {
         var film = brideWarsMovie();
@@ -2613,6 +2724,18 @@ class QqBotServiceImplTest {
         tv.setTitleEn("The Vampire Diaries Season " + season); tv.setCategory("tv"); tv.setTmdbType("tv"); tv.setSeason(season);
         tv.setSeriesName(null); tv.setAliases(null);
         return tv;
+    }
+
+    private MovieMetadata pardonMovie() {
+        var film = movie("tmdb_movie_1563608", "什么意思夫妇", 2026);
+        film.setTitleEn("Mr. & Mrs. Pardon"); film.setCategory("mv"); film.setTmdbType("movie"); film.setSeason(1);
+        film.setAliases(null);
+        return film;
+    }
+
+    private String sameYearVideoTypeFailure(MovieMetadata movie) {
+        return "Quark source media type does not match the movie target; observedType=TV_SERIES; targetType=MOVIE; observed="
+                + movie.getYear() + "; target=" + movie.getYear() + "; evidence=video";
     }
 
     private MovieMetadata brideWarsMovie() {
