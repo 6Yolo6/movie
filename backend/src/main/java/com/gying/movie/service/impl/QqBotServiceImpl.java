@@ -434,7 +434,8 @@ public class QqBotServiceImpl implements IQqBotService {
                     .max(Comparator.comparingInt(candidate -> scoreMovie(candidate, safeKeyword)))
                     .orElse(null);
             if (exactLocalMovie != null) {
-                List<MovieSearchCandidate> candidates = findSearchCandidates(safeKeyword, localCandidates);
+                List<MovieSearchCandidate> candidates = expandRelatedCandidates(safeKeyword,
+                        findSearchCandidates(safeKeyword, localCandidates));
                 if (hasDistinctExactCandidate(exactLocalMovie, safeKeyword, candidates)) {
                     rememberSuggestedCandidates(userKey, candidates);
                     return finishSearch(userKey, safeKeyword, "AMBIGUOUS", null, 0,
@@ -446,7 +447,8 @@ public class QqBotServiceImpl implements IQqBotService {
         }
         if (movie == null && selectedCandidate == null && SeasonSearchUtils.parse(safeKeyword) == null) {
             // A candidate prompt needs names and identities, not ten full metadata imports.
-            List<MovieSearchCandidate> candidates = findSearchCandidates(safeKeyword, localCandidates);
+            List<MovieSearchCandidate> candidates = expandRelatedCandidates(safeKeyword,
+                    findSearchCandidates(safeKeyword, localCandidates));
             if (!candidates.isEmpty()) {
                 rememberSuggestedCandidates(userKey, candidates);
                 return finishSearch(userKey, safeKeyword, "AMBIGUOUS", null, 0,
@@ -526,6 +528,19 @@ public class QqBotServiceImpl implements IQqBotService {
         matches = matches.stream().filter(movie -> "ACTIVE".equalsIgnoreCase(movie.getStatus())
                 && movie.getDeletedAt() == null && !blockedMovie(movie)).toList();
         if (matches.isEmpty()) return null;
+        if (selected == null && isUnqualifiedFranchiseKeyword(keyword)
+                && matches.stream().anyMatch(movie -> isSubtitleStemMatch(movie, keyword)
+                        || isUnqualifiedSeriesTitleMatch(movie, keyword))) {
+            List<MovieSearchCandidate> initialCandidates = findSearchCandidates(keyword, localCandidates);
+            List<MovieSearchCandidate> expandedCandidates = expandRelatedCandidates(keyword, initialCandidates);
+            if (expandedCandidates.size() > 1) {
+                rememberSuggestedCandidates(userKey, expandedCandidates);
+                return finishSearch(userKey, keyword, "AMBIGUOUS", null, 0,
+                        "检索到多个相关影片，请先选择：\n"
+                                + MovieSearchCandidateUtils.formatReply(keyword, expandedCandidates),
+                        "related candidate expansion");
+            }
+        }
         if (selected == null) {
             // A sequel can share the original film's series name or alias. An
             // exact primary title wins; genuine same-title/year variants still
@@ -606,6 +621,98 @@ public class QqBotServiceImpl implements IQqBotService {
             if (compactTitle(stem).length() >= 2 && MovieTitleMatcher.normalizedEquals(stem, keyword)) return true;
         }
         return false;
+    }
+
+    /**
+     * Enrich unqualified franchise candidates with season-level GYING results.
+     * This runs for both the local subtitle fast path and the generic candidate
+     * path, so the result does not depend on a local library match.
+     */
+    private List<MovieSearchCandidate> expandRelatedCandidates(
+            String keyword,
+            List<MovieSearchCandidate> initialCandidates) {
+        if (!isUnqualifiedFranchiseKeyword(keyword) || initialCandidates == null || initialCandidates.isEmpty()) {
+            return initialCandidates == null ? List.of() : initialCandidates;
+        }
+        List<MovieSearchCandidate> relatedCandidates = initialCandidates.stream()
+                .filter(candidate -> isRelatedCandidate(candidate, keyword))
+                .toList();
+        if (relatedCandidates.isEmpty()) {
+            return initialCandidates;
+        }
+
+        LinkedHashSet<String> seriesTitles = new LinkedHashSet<>();
+        for (MovieSearchCandidate candidate : relatedCandidates) {
+            if (!"tv".equals(normalizeCandidateMediaType(candidate.getMediaType()))
+                    || SeasonSearchUtils.parse(candidate.getTitle()) != null) {
+                continue;
+            }
+            String seriesTitle = firstText(candidate.getTitle(), candidate.getOriginalTitle());
+            if (hasText(seriesTitle) && compactTitle(seriesTitle).length() > compactTitle(keyword).length()) {
+                seriesTitles.add(seriesTitle);
+            }
+            if (seriesTitles.size() >= 3) {
+                break;
+            }
+        }
+        List<MovieSearchCandidate> expandedSeriesCandidates = new ArrayList<>();
+        for (String seriesTitle : seriesTitles) {
+            try {
+                expandedSeriesCandidates.addAll(gyingSourceWorkflowService.suggestCandidates(
+                        seriesTitle, MAX_CANDIDATE_SUGGESTIONS));
+            } catch (Exception e) {
+                log.warn("GYING related series candidate search failed for QQ keyword {}", keyword, e);
+            }
+        }
+
+        Map<String, MovieSearchCandidate> prioritizedCandidates = new LinkedHashMap<>();
+        expandedSeriesCandidates.stream()
+                .filter(candidate -> isRelatedCandidate(candidate, keyword))
+                .forEach(candidate -> addPrioritizedCandidate(prioritizedCandidates, candidate));
+        initialCandidates.forEach(candidate -> addPrioritizedCandidate(prioritizedCandidates, candidate));
+        return prioritizedCandidates.values().stream()
+                .filter(candidate -> isRelatedCandidate(candidate, keyword))
+                .filter(candidate -> !blocked(candidate.getTitle()) && !blocked(candidate.getOriginalTitle()))
+                .limit(MAX_CANDIDATE_SUGGESTIONS)
+                .toList();
+    }
+
+    private void addPrioritizedCandidate(
+            Map<String, MovieSearchCandidate> candidates,
+            MovieSearchCandidate candidate) {
+        if (candidate == null || !hasText(firstText(candidate.getTitle(), candidate.getOriginalTitle()))) {
+            return;
+        }
+        String title = compactTitle(firstText(candidate.getTitle(), candidate.getOriginalTitle()));
+        String identity = title + "|" + candidate.getYear() + "|" + normalizeCandidateMediaType(candidate.getMediaType());
+        MovieSearchCandidate existing = candidates.get(identity);
+        if (existing == null
+                || "GYING".equalsIgnoreCase(candidate.getSource())
+                && !"GYING".equalsIgnoreCase(existing.getSource())
+                || candidate.getScore() > existing.getScore()
+                && java.util.Objects.equals(candidate.getSource(), existing.getSource())) {
+            candidates.put(identity, candidate);
+        }
+    }
+
+    private boolean isUnqualifiedFranchiseKeyword(String keyword) {
+        if (!hasText(keyword) || SeasonSearchUtils.parse(keyword) != null) {
+            return false;
+        }
+        String compact = compactTitle(keyword);
+        return compact.length() >= 3 && compact.codePoints().noneMatch(Character::isDigit);
+    }
+
+    private boolean isRelatedCandidate(MovieSearchCandidate candidate, String keyword) {
+        if (candidate == null || !hasText(keyword)) {
+            return false;
+        }
+        String normalizedKeyword = compactTitle(SeasonSearchUtils.baseTitle(keyword));
+        if (normalizedKeyword.length() < 3) {
+            return false;
+        }
+        return compactTitle(candidate.getTitle()).contains(normalizedKeyword)
+                || compactTitle(candidate.getOriginalTitle()).contains(normalizedKeyword);
     }
 
     private String localCandidateConfirmation(String userKey, String keyword, List<MovieMetadata> matches,

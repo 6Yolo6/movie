@@ -1955,6 +1955,64 @@ class QqBotServiceImplTest {
     }
 
     @Test
+    void qqFranchiseStemExpandsLocalSubtitleMatchWithAllRelatedSeriesCandidates() {
+        MovieMetadata localMovie = movie("lotr-film", "指环王：护戒使者", 2001);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(localMovie));
+        ResourceLink localResource = link("QUARK", "护戒使者", "https://pan.quark.cn/s/lotr-fellowship");
+        localResource.setMovieId(localMovie.getId());
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(List.of(localResource));
+
+        MovieSearchCandidate series = new MovieSearchCandidate(
+                1001L, "tv", "指环王：力量之戒", "The Lord of the Rings: The Rings of Power", 2022, 160);
+        when(tmdbMetadataSyncService.searchCandidatesByKeyword("指环王", 10)).thenReturn(List.of(series));
+        when(gyingSourceWorkflowService.suggestCandidates("指环王", 10)).thenReturn(List.of());
+        when(gyingSourceWorkflowService.suggestCandidates("指环王：力量之戒", 10)).thenReturn(List.of(
+                new MovieSearchCandidate(null, "tv", "指环王：力量之戒 第一季", null, 2022, 160,
+                        "GYING", "tv", "lotr-s1", null),
+                new MovieSearchCandidate(null, "tv", "指环王：力量之戒 第二季", null, 2024, 155,
+                        "GYING", "tv", "lotr-s2", null),
+                new MovieSearchCandidate(null, "tv", "指环王：力量之戒 第三季", null, 2026, 150,
+                        "GYING", "tv", "lotr-s3", null)));
+
+        String reply = service.buildSearchReply("指环王", "qq:lotr-franchise");
+
+        assertTrue(reply.contains("检索到多个相关影片，请先选择"));
+        assertTrue(reply.contains("指环王：护戒使者"));
+        assertTrue(reply.contains("指环王：力量之戒 第一季 (2022)"));
+        assertTrue(reply.contains("指环王：力量之戒 第二季 (2024)"));
+        assertTrue(reply.contains("指环王：力量之戒 第三季 (2026)"));
+        assertFalse(reply.contains(localResource.getUrl()));
+        verify(tmdbMetadataSyncService).searchCandidatesByKeyword("指环王", 10);
+        verify(gyingSourceWorkflowService).suggestCandidates("指环王：力量之戒", 10);
+    }
+
+    @Test
+    void qqFranchiseStemExpandsSeriesCandidatesWithoutLocalLibraryMatch() {
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of());
+
+        MovieSearchCandidate series = new MovieSearchCandidate(
+                1001L, "tv", "指环王：力量之戒", "The Lord of the Rings: The Rings of Power", 2022, 160);
+        when(tmdbMetadataSyncService.searchCandidatesByKeyword("指环王", 10)).thenReturn(List.of(series));
+        when(gyingSourceWorkflowService.suggestCandidates("指环王", 10)).thenReturn(List.of());
+        when(gyingSourceWorkflowService.suggestCandidates("指环王：力量之戒", 10)).thenReturn(List.of(
+                new MovieSearchCandidate(null, "tv", "指环王：力量之戒 第一季", null, 2022, 160,
+                        "GYING", "tv", "lotr-s1", null),
+                new MovieSearchCandidate(null, "tv", "指环王：力量之戒 第二季", null, 2024, 155,
+                        "GYING", "tv", "lotr-s2", null),
+                new MovieSearchCandidate(null, "tv", "指环王：力量之戒 第三季", null, 2026, 150,
+                        "GYING", "tv", "lotr-s3", null)));
+
+        String reply = service.buildSearchReply("指环王", "qq:lotr-franchise-no-library");
+
+        assertTrue(reply.contains("请选择要搜索的影片："), reply);
+        assertTrue(reply.contains("指环王：力量之戒 第一季 (2022)"));
+        assertTrue(reply.contains("指环王：力量之戒 第二季 (2024)"));
+        assertTrue(reply.contains("指环王：力量之戒 第三季 (2026)"));
+        verify(tmdbMetadataSyncService).searchCandidatesByKeyword("指环王", 10);
+        verify(gyingSourceWorkflowService).suggestCandidates("指环王：力量之戒", 10);
+    }
+
+    @Test
     void qqSubtitleStemKeepsSequelDigitsAndDoesNotUseSharedSeriesOrSubstrings() {
         MovieMetadata twenty = movie("avengers-twenty", "复仇者联盟20：未来篇", 2030);
         twenty.setSeriesName("复仇者联盟");

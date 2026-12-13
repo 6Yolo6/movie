@@ -63,6 +63,8 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 ## 当前部署与恢复基线
 
+12月13日 QQ 首轮候选召回已修复：无数字裸系列名在通用候选搜索中也会按完整剧名补查 GYING 分季，不再依赖先命中本地片库；副标题快捷命中同样列出相关电影与剧集候选，明确季号/数字仍按原选择路径处理。QQ 定向 130 项、全后端 2,286 项（191 项环境跳过）通过；受认证的本机 `search-reply` 对“指环王”首轮返回《力量之戒》三季及相关电影。仅更新 backend，OpenClaw 健康状态保持；回退镜像 `efc38fbae25c676125d6b6a89855bdbbf9e333b23da6e4c2f8f43cab245ba34d` 与原 pin 副本保留，未发群消息或触发转存。
+
 12月13日 QQ 年番与电影目录识别已上线：`76pD`《牧神记 年番3》按元数据第105–156集与同系列视频证明识别，已有105–112集即可接受，并保留原合集的86个视频整份递归转存；不要求第一季或等到全集更新完。`tmdb_movie_1563608`《什么意思夫妇》的加密/谐音目录、具名电影与4K/HDR/SDR/DV画质版本可有限AI辅助辨认，DTS5.1不再误判为第5季，旧错误类型缓存按共享两来源预算复核。593项兼容回归、两次现役名称AI和五来源范围验收通过；线上JAR绑定、六影片入口、QQ health及有界启动日志通过，群内真实新转存待自然验证。
 
 12月12日 QQ 同名作品与电影来源识别已修复：先确认电影/剧集及年份，电影不强加首季目录；按完整来源关联历史失败并有限复核，确证错误改为中文具体原因并继续寻找替代候选。17 套件 510 项现役兼容回归、部署代码复核两条实际来源冲突与同剧八季 171 视频原分享范围、本机/公网六影片入口、QQ 健康与启动日志通过；仅更新 backend，群内新转存待自然验证。
@@ -85,7 +87,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:26c8a6d5ef0fbabf4bc2caedcb3d91a708804cde805abb14ef3d8564eb8f1464 | 2026-12-13 12:57:10；年番绝对集号/整合集、电影画质版本目录与旧误判复核；现役账号/监控保持 |
+| backend | sha256:48a098971ed40e174694cbc88892123e2ceecbc1a405bb1961b09417546045a4 | 2026-12-13 15:26:58；裸系列短名首轮召回含《力量之戒》分季与相关电影；基于 HEAD 加 QQ 改动隔离构建 |
 | quark-auto-save | sha256:3f7943df2091432359ded021c0c3d5af12a18226b421f5a34be36a9931a87207 | 2026-12-11 01:21:28；指定账号QQ执行、合法Cookie标识及写入前回执 |
 | frontend | sha256:ce5188528fcb4e565da8dc508562cdd69e2323bcaff698e45d38dc511b7c9157 | 2026-12-11 20:09:15；资源状态看板、完整分页与所选 GYING 修复发布；首页聚合保持 |
 | gying-source | sha256:e2e0ddbbcfc2c80147da959413b2ec4964c383f5fd3902dee306cebe2cd2aad2 | 2026-12-10 19:11:51；分钟聚合调用/忙时观测，保持常驻及原存储 |
@@ -95,6 +97,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 回退对象 | 保留材料 |
 | --- | --- |
+| 本次QQ首轮候选召回 | 保留backend `efc38fbae25c676125d6b6a89855bdbbf9e333b23da6e4c2f8f43cab245ba34d`；恢复外部pin `E:/gying-tools/releases/qq-candidate-recall-20261213/backend-overlay-before-first-round-candidates-20261213.json` 后沿现役Compose链仅替换backend；无SQL、账号或任务迁移 |
 | 本次QQ年番与电影目录 | 保留backend `e9571d192905…`；`python -X utf8 E:/gying-tools/releases/qq-directory-recognition-20261213/delivery.py rollback` 仅恢复后端和原56层Compose链并同步Baidu host PIN，保留任务、账号和原分享状态 |
 | 本次OpenClaw端口恢复 | 原退出容器 `openclaw-openclaw-gateway-1-port-rollback-552c8ca45d60` 与原镜像3814fb1f…保留；脚本回退在 `E:/gying-tools/releases/qq-directory-recognition-20261213/openclaw-port-repair/previous-runtime/`；3978仍受排除时不得切回原端口，原10分钟恢复日志与认证备份保留 |
 | 本次QQ电影来源修复 | 保留 backend `cff0680576…`；`python E:/gying-tools/releases/qq-movie-directory-20261212/delivery.py rollback` 只恢复后端和原 55 层 Compose 链并同步 Baidu host PIN；影片、任务、账号与原分享状态保持 |
