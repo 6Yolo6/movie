@@ -2,6 +2,7 @@ package com.gying.movie.service.impl;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.gying.movie.client.BaiduWebClient;
 import com.gying.movie.client.TransferFailureDiagnosisClient;
 import java.text.Normalizer;
 import java.util.ArrayList;
@@ -89,6 +90,9 @@ public class TransferFailureDiagnosisService {
         String code = input == null || input.upstreamCode() == null || !input.upstreamCode().matches("-?[0-9]{1,10}")
                 ? "UNKNOWN" : input.upstreamCode();
         List<String> fullFacts = sanitizedMessages(input == null ? null : input.upstreamMessages());
+        String onlyFact = fullFacts.size() == 1 ? fullFacts.get(0) : "";
+        boolean baiduCode = ("BAIDU".equals(provider) || "UNKNOWN".equals(provider)) && BaiduWebClient.isSafeDiagnosticCode(onlyFact);
+        if (baiduCode && onlyFact.startsWith("BAIDU_API_")) return baiduApiFailure(onlyFact);
         String diagnostic = String.join("; ", fullFacts).toLowerCase(Locale.ROOT);
         if (sourceTargetMediaTypeMismatch(diagnostic) || sourceTargetYearMismatch(diagnostic) || sourceTargetTitleMismatch(diagnostic)
                 || movieScopeUnidentified(diagnostic) || seriesCollectionScopeUnverified(diagnostic) || programScopeUnverified(diagnostic)
@@ -105,6 +109,10 @@ public class TransferFailureDiagnosisService {
                     : evidenceSuffix(facts, code);
             return new Diagnosis(confirmed, stage, false, firstFact(facts), confirmedExplanation(confirmed, diagnostic)
                     + suffix, TransferFailureDiagnosisClient.Status.NOT_NEEDED);
+        }
+        if (baiduCode) {
+            return new Diagnosis(Category.UNKNOWN, stage, false, onlyFact, confirmedStage(stage)
+                    + evidenceSuffix(facts, code) + " 请管理员核对百度官方页面的提示。", TransferFailureDiagnosisClient.Status.NOT_NEEDED);
         }
         TransferFailureDiagnosisClient.Result proposal = facts.isEmpty()
                 ? TransferFailureDiagnosisClient.Result.withoutProposal(TransferFailureDiagnosisClient.Status.REJECTED)
@@ -132,6 +140,38 @@ public class TransferFailureDiagnosisService {
                 + evidenceSuffix(facts, code) + aiResult + " 请稍后重试或改选其他资源；管理员可根据该阶段和网盘提示继续排查。", status);
     }
 
+    private Diagnosis baiduApiFailure(String fact) {
+        Matcher api = BAIDU_API_CODE.matcher(fact);
+        if (!api.matches()) throw new IllegalArgumentException("Invalid Baidu API diagnostic");
+        String errno = (api.group(1) == null ? "" : "-") + api.group(2);
+        String operation = switch (api.group(3)) {
+            case "SOURCE_VERIFICATION" -> "校验原分享提取码";
+            case "SOURCE_PAGE" -> "打开原分享页面";
+            case "SOURCE_DIRECTORY" -> "读取原分享目录";
+            case "ACCOUNT_INFO" -> "验证转存账号信息";
+            case "ACCOUNT_TOKEN" -> "验证转存账号登录状态";
+            case "DESTINATION_LIST" -> "读取保存目录";
+            case "DESTINATION_CREATE" -> "创建保存目录";
+            case "TRANSFER_SUBMISSION" -> "提交转存";
+            case "OWN_SHARE_RECORD" -> "查询转存后的分享记录";
+            case "OWN_SHARE_CREATE" -> "创建转存后的分享";
+            case "OWN_SHARE_DETAILS" -> "查询转存后的分享详情";
+            case "FILE_OPERATION" -> "处理文件";
+            case "RECYCLE_LIST" -> "读取回收站";
+            case "CLEANUP_PURGE" -> "清理临时文件";
+            default -> "处理请求";
+        };
+        Stage stage = safeCodeStage(fact);
+        String advice = switch (stage) {
+            case SOURCE_DIRECTORY -> "请管理员在百度官方原分享页面核对提取码和页面提示，或改选其他资源。";
+            case ACCOUNT_VERIFICATION -> "请管理员在百度官方页面检查转存账号状态。";
+            case OWN_SHARE, TRANSFER_SUBMISSION -> "请管理员在百度网盘核对转存和分享结果，避免重复提交。";
+            default -> "请管理员核对百度官方页面的提示。";
+        };
+        return new Diagnosis(Category.UNKNOWN, stage, false, fact, "百度网盘" + operation + "失败（返回码：" + errno + "）。"
+                + advice, TransferFailureDiagnosisClient.Status.NOT_NEEDED);
+    }
+
     private Category ruleCategory(String value, Stage stage, String code) {
         if (sourceTargetMediaTypeMismatch(value) || sourceTargetYearMismatch(value) || sourceTargetTitleMismatch(value) || seriesCollectionScopeUnverified(value)
                 || programScopeUnverified(value) || UNVERIFIED_SEASON_SCOPE.matcher(value).find())
@@ -140,7 +180,7 @@ public class TransferFailureDiagnosisService {
         if (contains(value, "分享者用户封禁", "链接查看受限", "share owner banned", "source share restricted", "source_restricted")
                 || contains(value, "分享者", "原分享", "source owner") && contains(value, "封禁", "受限", "restricted", "banned"))
             return Category.SOURCE_RESTRICTED;
-        if (contains(value, "好友已取消", "分享已取消", "分享已失效", "链接已失效", "分享已被删除", "分享不存在", "share expired", "source_expired"))
+        if (contains(value, "好友已取消", "分享已取消", "分享已失效", "分享地址已失效", "链接已失效", "分享已被删除", "分享不存在", "share expired", "source_expired"))
             return Category.SOURCE_EXPIRED;
         if (contains(value, "提取码错误", "提取码不正确", "请输入提取码", "需要提取码", "passcode required", "invalid passcode", "missing passcode"))
             return Category.PASSCODE_REQUIRED;

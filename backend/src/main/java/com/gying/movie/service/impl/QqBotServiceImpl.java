@@ -1288,7 +1288,7 @@ public class QqBotServiceImpl implements IQqBotService {
             case "SOURCE_FORMAT_INVALID", "EXTRACTION_CODE_INVALID" ->
                     "所选百度分享链接或提取码格式不正确，请选择其他资源。";
             case "INVALID_RESOURCE", "SOURCE_INVALID" -> invalidResourceSelectionReply(candidates);
-            case "CHALLENGE_REQUIRED" -> "百度要求验证账号或分享页面，请管理员在百度官方页面完成验证后再查询。";
+            case "CHALLENGE_REQUIRED" -> "百度返回了需要进一步检查的错误，但历史记录未保留具体环节和返回码，目前无法确认是账号还是原分享问题。请管理员先检查百度官方页面提示，再决定是否需要重新登录。";
             case "SOURCE_NO_ALLOWED_FILES" -> "所选百度分享没有当前允许转存的文件，请选择其他资源；临时视频转存需要开启自动清理。";
             case "SHARE_EXPIRED" -> "所选百度分享已失效或已过期，请选择其他资源。";
             case "CAPACITY_OR_QUOTA" -> "百度网盘空间或配额不足，请管理员处理后重试。";

@@ -77,6 +77,35 @@ class BaiduWebClientTest {
         assertEquals(0, transport.count("GET", "/s/1source"));
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"-12,NEG_12", "-20,NEG_20", "-21,NEG_21", "112,112", "115,115"})
+    void shareVerificationFailureRetainsOnlyItsStageAndErrno(int errno, String code) {
+        transport.overrides.put("/share/verify", ok("{\"errno\":" + errno + ",\"message\":\"private detail\"}"));
+
+        var error = assertThrows(BaiduActionException.class,
+                () -> client.planTransfer("https://pan.baidu.com/s/1source", "abcd", "/target"));
+
+        assertEquals("BAIDU_API_" + code + "_SOURCE_VERIFICATION", error.code());
+        assertTrue(BaiduWebClient.isSafeDiagnosticCode(error.code()));
+        assertTrue(error.actionRequired());
+        assertFalse(error.retryable());
+        assertFalse(error.uncertain());
+        assertEquals(1, transport.count("POST", "/share/verify"));
+        assertEquals(0, transport.count("GET", "/share/list"));
+        assertEquals(0, transport.count("POST", "/share/transfer"));
+    }
+
+    @Test void theSameErrnoAtSubmissionRemainsADefiniteRejection() {
+        var plan = client.planTransfer("https://pan.baidu.com/s/1source", null, "/target");
+        transport.overrides.put("/share/transfer", ok("{\"errno\":-12}"));
+        var error = assertThrows(BaiduActionException.class, () -> client.transfer(plan));
+        assertEquals("BAIDU_API_NEG_12_TRANSFER_SUBMISSION", error.code());
+        assertTrue(error.actionRequired());
+        assertFalse(error.retryable());
+        assertFalse(error.uncertain());
+        assertEquals(1, transport.count("POST", "/share/transfer"));
+    }
+
     @Test void aSourceReadHttpErrorKeepsTheFailureStageAndIsNeverAnUncertainWrite() {
         transport.overrides.put("/share/list", new BaiduWebClient.WebResponse(
                 503, Map.of(), "{\"errno\":-2}".getBytes(StandardCharsets.UTF_8)));

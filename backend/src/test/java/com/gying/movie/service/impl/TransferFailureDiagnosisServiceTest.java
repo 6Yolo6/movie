@@ -43,6 +43,7 @@ class TransferFailureDiagnosisServiceTest {
         var service = new TransferFailureDiagnosisService(client);
         Map<String, Category> cases = Map.ofEntries(
                 Map.entry("原分享已失效", Category.SOURCE_EXPIRED),
+                Map.entry("read Quark share directory failed: 分享地址已失效", Category.SOURCE_EXPIRED),
                 Map.entry("invalid cookie", Category.LOGIN_EXPIRED),
                 Map.entry("提取码错误", Category.PASSCODE_REQUIRED),
                 Map.entry("too many requests", Category.RATE_LIMITED),
@@ -319,6 +320,41 @@ class TransferFailureDiagnosisServiceTest {
         verifyNoInteractions(client);
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"NEG_12,-12", "NEG_20,-20", "NEG_21,-21", "112,112", "115,115", "9987,9987"})
+    void baiduSourceVerificationReportsOnlyKnownFacts(String encoded, String errno) {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        var service = new TransferFailureDiagnosisService(client);
+        var result = service.diagnose("BAIDU", "BAIDU_API_" + encoded + "_SOURCE_VERIFICATION");
+        assertEquals(Stage.SOURCE_DIRECTORY, result.stage());
+        assertEquals(Category.UNKNOWN, result.category());
+        assertEquals(Status.NOT_NEEDED, result.aiStatus());
+        String reply = result.userMessage();
+        assertTrue(reply.contains("校验原分享提取码失败"));
+        assertTrue(reply.contains("返回码：" + errno));
+        assertTrue(reply.contains("百度官方原分享页面"));
+        assertTrue(reply.contains("改选其他资源"));
+        for (String unsupported : List.of("验证码", "失效", "扫码", "提取码错误", "BAIDU_", "AI")) {
+            assertFalse(reply.contains(unsupported));
+        }
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void baiduErrnoDoesNotOverrideTheOperationThatFailed() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        var service = new TransferFailureDiagnosisService(client);
+        for (var operation : Map.of("ACCOUNT_INFO", "验证转存账号信息", "ACCOUNT_TOKEN", "验证转存账号登录状态",
+                "SOURCE_DIRECTORY", "读取原分享目录", "TRANSFER_SUBMISSION", "提交转存", "OWN_SHARE_CREATE", "创建转存后的分享").entrySet()) {
+            var result = service.diagnose("BAIDU", "BAIDU_API_NEG_12_" + operation.getKey());
+            assertTrue(result.userMessage().contains(operation.getValue()));
+            assertTrue(result.userMessage().contains("-12"));
+            assertFalse(result.userMessage().contains("登录已失效"));
+            assertFalse(result.userMessage().contains("验证码"));
+        }
+        verifyNoInteractions(client);
+    }
+
     @Test
     void anAccountErrnoCannotBeReusedAsEvidenceThatTheSourceExpired() {
         var client = mock(TransferFailureDiagnosisClient.class);
@@ -331,6 +367,7 @@ class TransferFailureDiagnosisServiceTest {
         assertTrue(account.userMessage().contains(accountCode));
         assertTrue(account.userMessage().contains("400"));
         assertFalse(account.userMessage().contains("原分享已失效"));
+        verifyNoInteractions(client);
         var source = service.diagnose("QUARK", "read Quark share directory failed: auth_error; upstream code 50051");
         assertEquals(Stage.SOURCE_DIRECTORY, source.stage());
         assertEquals(Category.UNKNOWN, source.category());

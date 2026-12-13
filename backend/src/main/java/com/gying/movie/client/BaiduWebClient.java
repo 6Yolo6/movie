@@ -980,9 +980,9 @@ public class BaiduWebClient {
             int errno = json.path("errno").asInt();
             if (errno != 0) {
                 BaiduActionException failure = apiError(errno, write);
-                // Generic API errors need their integer and operation. An account endpoint's
-                // errno 2 is not evidence that the requested source share has expired.
-                if ("API_REJECTED".equals(failure.code())
+                // A rejection at /share/verify does not establish an account challenge.
+                // Retain the endpoint and errno without changing retry or write semantics.
+                if ("API_REJECTED".equals(failure.code()) || "CHALLENGE_REQUIRED".equals(failure.code())
                         || (stage.startsWith("ACCOUNT_") && "SHARE_EXPIRED".equals(failure.code()))) {
                     throw action("BAIDU_API_" + integerCode(errno) + "_" + stage,
                             failure.retryable(), failure.actionRequired(), failure.uncertain());

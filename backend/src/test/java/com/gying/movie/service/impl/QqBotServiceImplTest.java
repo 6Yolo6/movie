@@ -2164,6 +2164,10 @@ class QqBotServiceImplTest {
         for (int i = 0; i < 2; i++) {
             String reply = service.buildSearchReply("1", "qq:baidu-failure");
             assertTrue(reply.contains(expected)); assertFalse(reply.contains("百度转存暂不可用")); assertFalse(reply.contains(original.getOriginalUrl()));
+            if ("CHALLENGE_REQUIRED".equals(status)) {
+                assertTrue(reply.contains("历史记录未保留具体环节和返回码"));
+                assertFalse(reply.contains("百度要求验证"));
+            }
         }
         verify(baidu, times(2)).select(original.getId(), "qq:baidu-failure");
         verify(resourceHubPublishService, never()).publishDiscovery(any());
