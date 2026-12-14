@@ -40,8 +40,11 @@ public class TransferFailureDiagnosisService {
     private static final Pattern BAIDU_STATUS_CODE = Pattern.compile("BAIDU_" + "HTTP_([1-5][0-9]{2})_(" + BAIDU_STAGES
             + ")(?:_ERRNO_(?:NEG_)?[0-9]{1,10})?(?![A-Z0-9_])");
     private static final Pattern BAIDU_API_CODE = Pattern.compile("BAIDU_API_(NEG_)?([0-9]{1,10})_(" + BAIDU_STAGES + ")(?![A-Z0-9_])");
+    private static final Pattern FILE_PLAN_CODE = Pattern.compile(
+            "(?<![A-Z0-9_])QUARK_FILE_PLAN_(CHANGED|INVALID|DESTINATION|SAVE_FAILED|SOURCE|FILTERED|LIMIT)(?![A-Z0-9_])");
     private static final Pattern SAFE_CODE = Pattern.compile("(?:BAIDU_" + "HTTP_[1-5][0-9]{2}_(?:" + BAIDU_STAGES
             + ")(?:_ERRNO_(?:NEG_)?[0-9]{1,10})?|BAIDU_API_(?:NEG_)?[0-9]{1,10}_(?:" + BAIDU_STAGES + ")|"
+            + FILE_PLAN_CODE.pattern() + "|"
             + "QUARK_(?:BACKUP_)?ACCOUNT_LOGIN_EXPIRED|QUARK_PRIMARY_AND_BACKUP_LOGIN_EXPIRED|QUARK_BACKUP_VERIFICATION_FAILED|"
             + "QUARK_(?:TRANSFER|SHARE)_RESULT_UNCONFIRMED|QQ_QUARK_PROGRESS_NOT_PERSISTED|"
             + "QUARK_ACCOUNT_(?:UNAVAILABLE|OWNER_MISMATCH|OWNER_MISSING|NOT_CONFIGURED|ID_UNAVAILABLE|ID_AMBIGUOUS|ROUTING_UNAVAILABLE|VERIFICATION_FAILED|NOT_READY|NOT_FOUND|AMBIGUOUS|VALIDATION_UNAVAILABLE)|"
@@ -65,6 +68,33 @@ public class TransferFailureDiagnosisService {
     public record FailureEvidence(String provider, Stage stage, String upstreamCode, List<String> upstreamMessages) { }
     public record Diagnosis(Category category, Stage stage, boolean aiAssisted, String evidence, String userMessage,
             TransferFailureDiagnosisClient.Status aiStatus) { }
+
+    private enum FilePlanFailure {
+        CHANGED(Category.DIRECTORY_UNMATCHED, Stage.SOURCE_DIRECTORY,
+                "原分享目录在核验后发生了变化，请重新选择资源以获取最新文件清单。"),
+        INVALID(Category.TEMPORARY_CONTEXT_INVALID, Stage.SOURCE_DIRECTORY,
+                "夸克转存文件清单或目录路径未通过校验，请重新搜索资源后再试。"),
+        DESTINATION(Category.DESTINATION_UNAVAILABLE, Stage.DESTINATION_CHECK,
+                "无法核实夸克保存目录或其中的文件是否与转存清单一致，请管理员检查保存目录。"),
+        SAVE_FAILED(Category.TRANSFER_UNCONFIRMED, Stage.TRANSFER_SUBMISSION,
+                "夸克未能确认清单中的文件全部转存成功，请管理员核对已保存文件后再试。"),
+        SOURCE(Category.SERVICE_UNAVAILABLE, Stage.SOURCE_DIRECTORY,
+                "无法完整读取夸克原分享的文件信息，请稍后重试或改选其他资源。"),
+        FILTERED(Category.NO_ALLOWED_MEDIA, Stage.SOURCE_DIRECTORY,
+                "过滤敏感或不支持的文件后没有可转存的视频，请改选其他资源。"),
+        LIMIT(Category.DIRECTORY_UNMATCHED, Stage.SOURCE_DIRECTORY,
+                "原分享的目录层级或文件数量超出单次核验上限，请改选范围较小的资源。");
+
+        final Category category;
+        final Stage stage;
+        final String message;
+
+        FilePlanFailure(Category category, Stage stage, String message) {
+            this.category = category;
+            this.stage = stage;
+            this.message = message;
+        }
+    }
 
     private final TransferFailureDiagnosisClient client;
     public TransferFailureDiagnosisService(TransferFailureDiagnosisClient client) { this.client = client; }
@@ -102,15 +132,24 @@ public class TransferFailureDiagnosisService {
         String onlyFact = fullFacts.size() == 1 ? fullFacts.get(0) : "";
         boolean baiduCode = ("BAIDU".equals(provider) || "UNKNOWN".equals(provider)) && BaiduWebClient.isSafeDiagnosticCode(onlyFact);
         if (baiduCode && onlyFact.startsWith("BAIDU_API_")) return baiduApiFailure(onlyFact);
-        String diagnostic = String.join("; ", fullFacts).toLowerCase(Locale.ROOT);
+        String joined = String.join("; ", fullFacts);
+        Matcher planCode = FILE_PLAN_CODE.matcher(joined);
+        FilePlanFailure planFailure = planCode.find() ? FilePlanFailure.valueOf(planCode.group(1)) : null;
+        if (planFailure != null) stage = planFailure.stage;
+        String diagnostic = joined.toLowerCase(Locale.ROOT);
         if (sourceTargetMediaTypeMismatch(diagnostic) || sourceTargetYearMismatch(diagnostic) || sourceTargetTitleMismatch(diagnostic)
                 || movieScopeUnidentified(diagnostic) || seriesCollectionScopeUnverified(diagnostic) || programScopeUnverified(diagnostic)
                 || UNVERIFIED_SEASON_SCOPE.matcher(diagnostic).find()) stage = Stage.SOURCE_DIRECTORY;
         List<String> facts = fullFacts.stream().map(fact -> fact.length() <= 240 ? fact
                 : fact.substring(fact.length() - 240)).toList();
         Category confirmed = ruleCategory(diagnostic, stage, code);
+        // Keep specific provider facts (expired link, quota, login, etc.) ahead of the generic execution phase.
+        if (planFailure != null && confirmed == Category.UNKNOWN) {
+            return new Diagnosis(planFailure.category, stage, false, planCode.group(), "转存失败：" + planFailure.message
+                    + ("UNKNOWN".equals(code) ? "" : " 返回码：" + code + "。"), TransferFailureDiagnosisClient.Status.NOT_NEEDED);
+        }
         if (confirmed != Category.UNKNOWN) {
-            String suffix = sourceTargetYearMismatch(diagnostic) || sourceTargetTitleMismatch(diagnostic)
+            String suffix = planFailure != null || sourceTargetYearMismatch(diagnostic) || sourceTargetTitleMismatch(diagnostic)
                     || sourceTargetMediaTypeMismatch(diagnostic) || movieScopeUnidentified(diagnostic)
                     || seriesCollectionScopeUnverified(diagnostic)
                     || programScopeUnverified(diagnostic) || UNVERIFIED_SEASON_SCOPE.matcher(diagnostic).find()
@@ -284,6 +323,9 @@ public class TransferFailureDiagnosisService {
             return "转存失败：所选来源资源的年份与" + target
                     + "不一致" + detail + "，已停止转存。请改选对应年份的资源，或请管理员核对影片绑定和年份。";
         }
+        if (category == Category.DIRECTORY_UNMATCHED && sourceTargetTitleMismatch(diagnostic)
+                && diagnostic.contains("evidence=movie_collection"))
+            return "转存失败：原分享实际为电影合集，目标为剧集。请改选对应的剧集资源。";
         if (category == Category.DIRECTORY_UNMATCHED && sourceTargetTitleMismatch(diagnostic))
             return "转存失败：所选来源资源的片名与目标影片不一致，已停止转存。请改选对应影片的资源，或请管理员核对影片绑定。";
         if (category == Category.DIRECTORY_UNMATCHED && seriesCollectionScopeUnverified(diagnostic))

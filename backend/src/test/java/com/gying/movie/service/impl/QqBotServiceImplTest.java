@@ -2258,6 +2258,7 @@ class QqBotServiceImplTest {
         arrangeReportedSeasonSearch(first, List.of(collection, ordinary));
         var client = mock(com.gying.movie.client.QuarkAutoSaveClient.class);
         org.springframework.test.util.ReflectionTestUtils.setField(service, "quarkCollectionClient", client);
+        when(client.forQqTransfer(any())).thenReturn(client);
         var pending = when(client.resolveSeasonShareUrl(collection.getOriginalUrl(), 1, collection.getTitle(),
                 first.getSeriesName(), first.getTitleCn(), first.getTitleEn(), first.getAliases(), first.getYear()));
         if ("REJECTED".equals(proof)) pending.thenThrow(new IllegalStateException(
@@ -2272,6 +2273,7 @@ class QqBotServiceImplTest {
             assertTrue(reply.contains("未通过目标季视频核验"), reply);
             assertTrue(reply.contains("种子文件不计作视频"), reply);
         }
+        verify(client).forQqTransfer(any());
         verify(client).resolveSeasonShareUrl(collection.getOriginalUrl(), 1, collection.getTitle(),
                 first.getSeriesName(), first.getTitleCn(), first.getTitleEn(), first.getAliases(), first.getYear());
         org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, xunleiTransferRunnerService);
@@ -2631,6 +2633,59 @@ class QqBotServiceImplTest {
     }
 
     @Test
+    void repeatedFirstSeasonFailuresGetOneProbeAndOnlyTheConfirmedMovieUrlIsHidden() {
+        var tv = movie("tmdb_tv_92782", "惊奇少女", 2022);
+        tv.setCategory("tv"); tv.setTmdbType("tv"); tv.setSeason(1);
+        var valid = failedMovieSource(11848L, tv, "惊奇少女 4K 全6集", "real-episodes");
+        var first = failedMovieSource(11847L, tv, "惊奇少女 旧版", "wrong-films");
+        var second = failedMovieSource(11851L, tv, "惊奇少女 特效字幕版", "wrong-films");
+        var fresh = discovery(11859L, tv.getId(), "QUARK", "惊奇少女 新收录错片", first.getOriginalUrl());
+        String oldFailure = "Quark source has no explicit season 1 directory or verified episode scope";
+        for (var source : List.of(valid, first, second)) source.setFailureReason(oldFailure);
+        arrangeMovieVariantSearch(tv, List.of(List.of(valid, fresh, second)), List.of(), List.of(valid, first, second));
+        var client = installMovieDirectoryClient();
+        when(client.isUnrelatedMovieCollection(first.getOriginalUrl(), tv.getYear())).thenReturn(true);
+
+        String reply = service.buildSearchReply(tv.getTitleCn(), "qq:recheck-repeated-episodes");
+
+        assertTrue(reply.contains(valid.getTitle()), reply);
+        assertFalse(reply.contains(fresh.getTitle()), reply);
+        assertFalse(reply.contains(second.getTitle()), reply);
+        assertTrue(reply.contains("已跳过1条实际为电影合集"), reply);
+        assertEquals(oldFailure, second.getFailureReason());
+        verify(client).isUnrelatedMovieCollection(first.getOriginalUrl(), tv.getYear());
+        org.mockito.Mockito.verifyNoMoreInteractions(client);
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, resourceHubPublishService);
+        verify(resourceDiscoveryService, never()).ensureTransferTask(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"NO_CONFLICT", "READ_FAILED", "KNOWN_CONFLICT"})
+    void historicalSeasonScopeErrorOnlyHidesTheSourceWhenThereIsAProvenConflict(String state) {
+        var tv = movie("916Q", "三十九", 2022);
+        tv.setCategory("tv"); tv.setTmdbType("tv"); tv.setSeason(1);
+        var old = failedMovieSource(11857L, tv, "三十九 全12集", "episode-scope");
+        boolean confirmed = "KNOWN_CONFLICT".equals(state);
+        old.setFailureReason(confirmed ? "Quark source title does not match the target; evidence=movie_collection"
+                : "Quark source has no explicit season 1 directory or verified episode scope");
+        var fresh = discovery(11860L, tv.getId(), "QUARK", "三十九 更新高清版", old.getOriginalUrl());
+        var other = discovery(11861L, tv.getId(), "QUARK", "三十九 其他版本", "https://pan.quark.cn/s/another-show-source");
+        arrangeMovieVariantSearch(tv, List.of(List.of(fresh, other)), confirmed ? List.of(old) : List.of(),
+                confirmed ? List.of() : List.of(old));
+        var client = installMovieDirectoryClient();
+        if ("READ_FAILED".equals(state))
+            when(client.isUnrelatedMovieCollection(old.getOriginalUrl(), tv.getYear())).thenThrow(new IllegalStateException("timeout"));
+
+        String reply = service.buildSearchReply(tv.getTitleCn(), "qq:unresolved-episode-" + state);
+
+        assertEquals(!confirmed, reply.contains(fresh.getTitle()), reply);
+        assertTrue(reply.contains(other.getTitle()), reply);
+        if (!confirmed) verify(client).isUnrelatedMovieCollection(old.getOriginalUrl(), tv.getYear());
+        org.mockito.Mockito.verifyNoMoreInteractions(client);
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, resourceHubPublishService);
+    }
+
+    @Test
     void annualAnimeMetadataKeepsAnUnresolvedNumberedCollectionAvailableForSelection() {
         var anime = movie("76pD", "牧神记 年番3", 2026);
         anime.setCategory("ac"); anime.setTmdbType(null); anime.setSeason(3);
@@ -2833,6 +2888,7 @@ class QqBotServiceImplTest {
     private com.gying.movie.client.QuarkAutoSaveClient installMovieDirectoryClient() {
         var client = mock(com.gying.movie.client.QuarkAutoSaveClient.class);
         org.springframework.test.util.ReflectionTestUtils.setField(service, "quarkCollectionClient", client);
+        org.mockito.Mockito.lenient().when(client.forQqTransfer(any())).thenReturn(client);
         return client;
     }
 

@@ -332,4 +332,93 @@ class QuarkSeasonDirectorySelectionTest {
                 "moon", list(video("Moon.Knight.S01E01.2006.1080p.mkv"))));
         rejectedWithoutAi(f);
     }
+
+    @Test void qqUsesTheCompleteEnglishReleaseUnderALocalizedKoreanSeriesFolder() {
+        var f = fixture(Map.of("root", list(directory("season", "[三十九][2022][全2集]")),
+                "season", list(video("ThirtyNine.2022.S01E02.1080p.mkv"), video("ThirtyNine.2022.S01E01.1080p.mkv"),
+                        video("广告.mp4"), video("字幕.ass"), directory("ad", "广告"))));
+        var qq = f.client().forQqTransfer("广告");
+        String scope = qq.resolveSeasonShareUrl(URL, 1, "[三十九][2022][全2集]", "三十九", "三十九", "서른，아홉", null, 2022);
+        assertEquals(URL + "#/list/share/season", scope);
+        var plan = qq.buildQqFilePlan(scope, true);
+        assertEquals(1, plan.size());
+        assertEquals(3, plan.get("season").substring(65).chars().filter(bit -> bit == '1').count());
+        assertFalse(f.reads().contains("ad"));
+        verifyNoInteractions(f.ai());
+    }
+
+    @Test void qqUsesTheSameReleaseUnderAnObfuscatedAncestorAndTechnicalFolder() {
+        var f = fixture(Map.of("root", list(directory("show", "W 我丨白勺丨荒🍬恋爱")),
+                "show", list(directory("uhd", "4K 内封字幕")), "uhd", list(
+                        video("Our.Sticky.Love.S01E01.2026.2160p.mkv"), video("Our.Sticky.Love.S01E02.2026.2160p.mkv"))));
+        var qq = f.client().forQqTransfer("");
+        assertEquals(URL + "#/list/share/uhd", qq.resolveSeasonShareUrl(URL, 1, "【我的荒糖恋爱】(2026)【2集全】",
+                "我的荒糖恋爱", "我的荒糖恋爱", "이런 엿같은 사랑", null, 2026));
+        verifyNoInteractions(f.ai());
+    }
+
+    @Test void qqAcceptsALocalizedAliasAndNumberedEpisodesWithTheirOwnExtras() {
+        var f = fixture(Map.of("root", list(directory("show", "J惊奇女士.惊奇少女.全2集")),
+                "show", list(video("惊奇女士01.国英双音轨.mkv"), video("惊奇女士02.国英双音轨.mkv"),
+                        directory("bonus", "纪录片《惊奇女士粉丝指南》")),
+                "bonus", list(video("【特效双语】惊奇女士粉丝指南.mp4"))));
+        var qq = f.client().forQqTransfer("");
+        String scope = qq.resolveSeasonShareUrl(URL, 1, "《惊奇少女》[2022]【全2集】",
+                "Ms. Marvel", "Ms. Marvel", "Ms. Marvel", "惊奇少女 / Ms Marvel", 2022);
+        assertEquals(URL + "#/list/share/show", scope);
+        var plan = qq.buildQqFilePlan(scope, true);
+        assertTrue(plan.get("show").endsWith(":111"));
+        assertTrue(plan.get("bonus").endsWith(":1"));
+        verifyNoInteractions(f.ai());
+    }
+
+    @Test void qqRejectsMixedSeasonsDifferentReleasesGapsAndForeignExtras() {
+        for (String wrong : List.of("ThirtyNine.2022.S02E02.mkv", "Other.Show.2022.S01E02.mkv",
+                "ThirtyNine.2022.S01E03.mkv", "ThirtyNine.2019.S01E02.mkv")) {
+            var f = fixture(Map.of("root", list(directory("show", "三十九")),
+                    "show", list(video("ThirtyNine.2022.S01E01.mkv"), video(wrong))));
+            assertThrows(IllegalStateException.class, () -> f.client().forQqTransfer("").resolveSeasonShareUrl(URL,
+                    1, "[三十九][2022][全2集]", "三十九", "三十九", "서른，아홉", null, 2022));
+        }
+        var f = fixture(Map.of("root", list(directory("show", CN)), "show", list(video("Moon.Knight.S01E01.mkv"),
+                directory("other", "花絮")), "other", list(video("Other.Show.2022.S01E01.mkv"))));
+        assertThrows(IllegalStateException.class, () -> f.client().forQqTransfer("").resolveSeasonShareUrl(URL,
+                1, "月光骑士 4K", CN, CN, EN, null, 2022));
+    }
+
+    @Test void aMoviePairWithTwoForeignReleaseYearsIsNotTheSixEpisodeShow() {
+        var f = fixture(Map.of("root", list(directory("movies", "惊奇队长 全两部 4K")),
+                "movies", list(directory("a", "惊奇队长1"), directory("b", "惊奇队长2")),
+                "a", list(video("Captain.Marvel.2019.2160p.mkv")), "b", list(video("The.Marvels.2023.UHD.mkv"))));
+        assertTrue(f.client().isUnrelatedMovieCollection(URL, 2022));
+        assertFalse(f.client().isUnrelatedMovieCollection(URL, 2023));
+        var error = assertThrows(IllegalStateException.class, () -> f.client().forQqTransfer("").resolveSeasonShareUrl(
+                URL, 1, "惊奇少女 全6集", "Ms. Marvel", "Ms. Marvel", "Ms. Marvel", "惊奇少女", 2022));
+        assertEquals(QuarkAutoSaveClient.MOVIE_COLLECTION_MISMATCH, error.getMessage());
+        verifyNoInteractions(f.ai());
+    }
+
+    @Test void qqKeepsEveryVerifiedQualityVersionAndSubtitleWithinTheRequestedFolder() {
+        var f = fixture(Map.of("show", list(directory("hd", "1080P"), directory("uhd", "4K"),
+                        directory("sub", "字幕"), directory("hidden", "广告")),
+                "hd", list(video("Moon.Knight.S01E01.1080p.mkv")), "uhd", list(video("Moon.Knight.S01E01.2160p.mkv")),
+                "sub", list(video("双语字幕.srt"))));
+        var qq = f.client().forQqTransfer("广告");
+        String requested = URL + "#/list/share/show";
+        String result = qq.resolveSeasonShareUrl(requested, 1, CN + " 4K+1080P", CN, CN, EN, null, 2022);
+        assertEquals(requested, result);
+        var plan = qq.buildQqFilePlan(result, true);
+        assertEquals(java.util.Set.of("show", "hd", "uhd", "sub"), plan.keySet());
+        assertTrue(plan.get("show").endsWith(":1011"));
+        verifyNoInteractions(f.ai());
+    }
+
+    @Test void qqCannotBroadenASelectedFolderToIncludeAnotherSeriesBesideTheSubtitles() {
+        var f = fixture(Map.of("root", list(directory("hd", "1080P"), directory("other", "其他剧"), video("字幕.srt")),
+                "hd", list(video("Moon.Knight.S01E01.1080p.mkv")), "other", list(video("Other.Show.S01E01.mkv"))));
+        var qq = f.client().forQqTransfer("");
+        String result = qq.resolveSeasonShareUrl(URL, 1, CN, CN, CN, EN, null, 2022);
+        assertEquals(URL + "#/list/share/hd", result);
+        assertEquals(java.util.Set.of("hd"), qq.buildQqFilePlan(result, true).keySet());
+    }
 }

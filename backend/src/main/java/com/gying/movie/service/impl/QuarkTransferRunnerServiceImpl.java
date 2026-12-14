@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.gying.movie.client.QuarkAutoSaveClient;
+import com.gying.movie.config.QqBotProperties;
 import com.gying.movie.config.ResourceHubProperties;
 import com.gying.movie.dto.QuarkTransferRunResult;
 import com.gying.movie.entity.MovieMetadata;
@@ -18,12 +19,15 @@ import com.gying.movie.service.IQuarkTransferRunnerService;
 import com.gying.movie.service.IQuarkTransferTaskService;
 import com.gying.movie.service.IResourceDiscoveryResultService;
 import com.gying.movie.service.IResourceHubTaskService;
+import com.gying.movie.service.ISysConfigService;
 import com.gying.movie.utils.SeasonSearchUtils;
 import com.gying.movie.utils.QqTransferMarker;
 import java.time.LocalDateTime;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -42,6 +46,19 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
     private final IResourceHubTaskService resourceHubTaskService;
     private final IMovieMetadataService movieService;
     private final ObjectMapper objectMapper;
+    private ISysConfigService sysConfig;
+    private String defaultBlockedKeywords = "";
+
+    @Autowired
+    void configureQqFilePolicy(ISysConfigService config, QqBotProperties qqBot) {
+        this.sysConfig = config;
+        this.defaultBlockedKeywords = java.util.Objects.toString(qqBot.getBlockedKeywords(), "");
+    }
+
+    private String blockedKeywords() {
+        return sysConfig == null ? defaultBlockedKeywords
+                : sysConfig.getConfigValue("qq.bot.blocked_keywords", defaultBlockedKeywords);
+    }
 
     public QuarkTransferRunnerServiceImpl(
             ResourceHubProperties resourceHubProperties,
@@ -129,6 +146,8 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
             ResourceDiscoveryResult discovery = task.getDiscoveryResultId() == null
                     ? null
                     : discoveryResultService.getById(task.getDiscoveryResultId());
+            boolean accountBoundQq = qqTemporary && (initialOwner != null || !previousExecution || initialState != null);
+            QuarkAutoSaveClient source = accountBoundQq ? quarkAutoSaveClient.forQqTransfer(blockedKeywords()) : quarkAutoSaveClient;
             String transferShareUrl = task.getOriginalUrl();
             boolean seasonTransfer = isSeasonTransfer(movie);
             boolean recursiveTransfer = seasonTransfer;
@@ -136,7 +155,7 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
                     && SeasonSearchUtils.isCollectionResource(discovery.getTitle())
                     && !SeasonSearchUtils.requiresSeriesCollectionVerification(discovery.getTitle());
             if (seasonTransfer && !collectionTransfer) {
-                transferShareUrl = quarkAutoSaveClient.resolveSeasonShareUrl(
+                transferShareUrl = source.resolveSeasonShareUrl(
                         transferShareUrl,
                         movie.getSeason(),
                         discovery == null ? null : discovery.getTitle(),
@@ -146,7 +165,7 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
                         movie.getAliases(),
                         movie.getYear());
             } else if (SeasonSearchUtils.isUnseasonedProgram(movie)) {
-                QuarkAutoSaveClient.MovieShareSelection selection = quarkAutoSaveClient.resolveProgramShareUrl(
+                QuarkAutoSaveClient.MovieShareSelection selection = source.resolveProgramShareUrl(
                         transferShareUrl,
                         discovery == null ? null : discovery.getTitle(),
                         firstText(movie.getSeriesName(), movie.getTitleCn(), movie.getTitleEn()),
@@ -154,7 +173,7 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
                 transferShareUrl = selection.shareUrl();
                 recursiveTransfer = selection.recursive();
             } else if (movie != null && !seasonTransfer) {
-                QuarkAutoSaveClient.MovieShareSelection selection = quarkAutoSaveClient.resolveMovieShareUrl(
+                QuarkAutoSaveClient.MovieShareSelection selection = source.resolveMovieShareUrl(
                         transferShareUrl,
                         movie.getTitleCn(),
                         movie.getTitleEn(),
@@ -195,8 +214,8 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
             if (resourceHubProperties.getQuark().isRunImmediately()) {
                 String owner = QqTransferMarker.quarkAccountId(task.getRequestPayload());
                 boolean[] backupSelected = {false};
-                if (qqTemporary && (owner != null || !previousExecution
-                        || QqTransferMarker.quarkExecutionState(task.getRequestPayload()) != null)) {
+                Map<String, String> filePlan = null;
+                if (accountBoundQq) {
                     if (!savePath.equals(QqTransferMarker.targetPath(task.getRequestPayload()))
                             || task.getId() == null
                             || !savePath.endsWith("/quark-" + task.getId())
@@ -204,6 +223,8 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
                             || savePath.contains("..") || savePath.contains("//")) {
                         throw new IllegalStateException("QQ Quark execution target does not match temporary marker");
                     }
+                    filePlan = source.buildQqFilePlan(transferShareUrl, recursiveTransfer);
+                    if (filePlan == null || filePlan.isEmpty()) throw new IllegalStateException("QUARK_FILE_PLAN_FILTERED");
                     owner = prepareQqExecutionAccount(task, requestPayload, backupSelected);
                     requestPayload.put(QqTransferMarker.QUARK_EXECUTION_STATE, "TRANSFER_STARTED");
                     persistQqExecution(task, requestPayload);
@@ -211,8 +232,9 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
                     // Existing ownerless tasks stay with the primary account they historically used.
                     quarkAutoSaveClient.requireAccountReady();
                 }
-                String runOutput = owner == null ? quarkAutoSaveClient.runTaskNow(requestPayload)
-                        : qqTemporary ? runQqAccountTask(task, requestPayload, owner, !mayHaveWrittenPreviously, !backupSelected[0])
+                String runOutput = accountBoundQq
+                        ? runQqAccountTask(task, requestPayload, filePlan, owner, !mayHaveWrittenPreviously, !backupSelected[0])
+                        : owner == null ? quarkAutoSaveClient.runTaskNow(requestPayload)
                         : quarkAutoSaveClient.runTaskNow(requestPayload, owner);
                 if (qqTemporary && owner != null) owner = QqTransferMarker.quarkAccountId(task.getRequestPayload());
                 task.setResponsePayload(writeResponsePayload(response, runOutput));
@@ -288,10 +310,17 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
         }
     }
 
+    // A fresh plan belongs to this attempt only. Never persist it in the task or reuse it on a later retry.
+    private String runPlannedTransfer(Map<String, Object> payload, Map<String, String> filePlan, String owner) {
+        Map<String, Object> execution = new LinkedHashMap<>(payload);
+        execution.put("qq_file_plan", filePlan);
+        return quarkAutoSaveClient.runTaskNow(execution, owner);
+    }
+
     /** At most two executions; only a complete, write-free account refusal can reopen verification. */
-    private String runQqAccountTask(QuarkTransferTask task, Map<String, Object> payload, String owner,
-            boolean allowPrewriteRecovery, boolean allowAccountSwitch) {
-        String output = quarkAutoSaveClient.runTaskNow(payload, owner);
+    private String runQqAccountTask(QuarkTransferTask task, Map<String, Object> payload, Map<String, String> filePlan,
+            String owner, boolean allowPrewriteRecovery, boolean allowAccountSwitch) {
+        String output = runPlannedTransfer(payload, filePlan, owner);
         if (!allowPrewriteRecovery || !hasQqPrewriteAccountRefusal(output)) return output;
 
         task.setResponsePayload(writeResponsePayload(null, output));
@@ -320,7 +349,7 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
             }
             payload.put(QqTransferMarker.QUARK_EXECUTION_STATE, "TRANSFER_STARTED");
             persistQqExecution(task, payload);
-            String backupOutput = quarkAutoSaveClient.runTaskNow(payload, backup);
+            String backupOutput = runPlannedTransfer(payload, filePlan, backup);
             if (hasQqPrewriteAccountRefusal(backupOutput)) {
                 task.setResponsePayload(writeResponsePayload(null, backupOutput));
                 payload.put(QqTransferMarker.QUARK_EXECUTION_STATE, "VERIFICATION");
@@ -459,6 +488,7 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
                     payload.put("savepath", savePath);
                     payload.put("update_subdir",
                             updateSubdir == null ? "" : updateSubdir.trim());
+                    payload.remove("qq_file_plan");
                     removeEmptyRunWeek(payload);
                     return payload;
                 }

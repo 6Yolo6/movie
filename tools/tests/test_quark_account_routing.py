@@ -274,6 +274,22 @@ class ExecutionLaneTests(unittest.TestCase):
             ROUTING.execute_qq_lane(self.path, OWNER_B, json.dumps([task()]), self.namespace)
         return output.getvalue()
 
+    def test_planned_save_never_enters_do_save_and_suppresses_private_provider_output(self):
+        drive = DriveFixture()
+        def create(cookie, index):
+            self.assertEqual((cookie, index), (COOKIE_B, 1))
+            drive.cookie = cookie
+            return drive
+        self.namespace["Quark"] = create
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            ROUTING.execute_qq_lane(self.path, OWNER_B, json.dumps([drive.task]), self.namespace)
+        self.assertEqual(output.getvalue(), "GYING_QQ_TRANSFER_START account_bound=true\n"
+                         "GYING_QQ_TRANSFER_COMPLETE account_bound=true\n")
+        self.assertEqual(drive.saved, [["image"], ["caption", "video"]])
+        self.assertEqual(self.calls, [("verify", COOKIE_B)])
+        self.assertEqual(self.path.read_bytes(), self.original_bytes)
+
     def test_only_selected_account_runs_without_persisting_notifying_or_loading_plugins(self):
         output = self.run_lane()
         self.assertIn("GYING_QQ_TRANSFER_COMPLETE", output)
@@ -369,6 +385,185 @@ class ExecutionLaneTests(unittest.TestCase):
                 self.run_lane()
             self.assertEqual(self.path.read_bytes(), self.original_bytes)
             self.assertFalse(any(call[0].startswith("forbidden") for call in self.calls))
+
+
+def leaf(fid, name, folder=False):
+    return {"fid": fid, "file_name": name, "dir": folder, "size": 0 if folder else 123,
+            "share_fid_token": "private-" + fid}
+
+
+def binding(items, selected):
+    ordered = sorted(items, key=lambda item: item["fid"])
+    inventory = "".join("{}\0{}\0{}\0{}\n".format(item["fid"], "D" if item["dir"] else "F",
+                       item["size"], item["file_name"]) for item in ordered)
+    return hashlib.sha256(inventory.encode()).hexdigest() + ":" + "".join(
+        "1" if item["fid"] in selected else "0" for item in ordered)
+
+
+class DriveFixture:
+    def __init__(self):
+        self.source = {"scope": [leaf("sub", "4K 内封字幕", True), leaf("other", "other", True),
+                                 leaf("image", "poster.jpg")],
+                       "sub": [leaf("video", " 惊奇女士-S01E02.mp4"), leaf("skip", "敏感.mp4"),
+                               leaf("caption", "02.srt")]}
+        self.plan = {"scope": binding(self.source["scope"], {"sub", "image"}),
+                     "sub": binding(self.source["sub"], {"video", "caption"})}
+        self.task = {**task(), "shareurl": "https://pan.quark.cn/s/fixture?pwd=demo#/list/share/scope",
+                     "qq_file_plan": self.plan}
+        self.root = self.task["savepath"]
+        self.paths = {}
+        self.existing = {}
+        self.saved = []
+        self.reads = []
+        self.batches = {}
+
+    def get_stoken(self, share, code):
+        print("private upstream output")
+        assert (share, code) == ("fixture", "demo")
+        return {"status": 200, "data": {"stoken": "token"}}
+
+    def get_detail(self, share, stoken, folder):
+        self.reads.append(folder)
+        return {"code": 0, "data": {"list": self.source[folder].copy()}}
+
+    def get_fids(self, paths):
+        return [{"fid": self.paths[path], "file_path": path} for path in paths if path in self.paths]
+
+    def mkdir(self, path):
+        assert path not in self.paths
+        fid = "folder" + str(len(self.paths))
+        if path != self.root:
+            parent, name = path.rsplit("/", 1)
+            self.existing[self.paths[parent]].append(leaf(fid, name, True))
+        self.paths[path] = fid
+        self.existing[fid] = []
+        return {"code": 0, "data": {"fid": fid}}
+
+    def ls_dir(self, fid):
+        return {"code": 0, "data": {"list": self.existing[fid]}}
+
+    def save_file(self, ids, tokens, target, share, stoken):
+        assert (share, stoken) == ("fixture", "token")
+        assert 1 <= len(ids) <= 100 and tokens == ["private-" + fid for fid in ids]
+        self.saved.append(ids)
+        batch = str(len(self.saved))
+        self.batches[batch] = []
+        for fid in ids:
+            item = next(file for items in self.source.values() for file in items if file["fid"] == fid)
+            assert not item["dir"]
+            self.existing[target].append(leaf("new-" + fid, item["file_name"]))
+            self.batches[batch].append("new-" + fid)
+        return {"code": 0, "data": {"task_id": batch}}
+
+    def query_task(self, batch):
+        return {"code": 0, "data": {"status": 2, "save_as": {"save_as_top_fids": self.batches[batch]}}}
+
+
+class FilePlanTests(unittest.TestCase):
+    def setUp(self):
+        self.drive = DriveFixture()
+        self.task = self.drive.task
+
+    def execute(self):
+        ROUTING.validate_tasklist([self.task], OWNER_B)
+        with contextlib.redirect_stdout(io.StringIO()):
+            ROUTING._execute_file_plan(self.drive, self.task)
+
+    def test_only_selected_leaves_are_copied_under_the_exact_original_scope(self):
+        self.execute()
+        self.assertEqual(self.drive.reads, ["scope", "sub"])
+        self.assertEqual(self.drive.saved, [["image"], ["caption", "video"]])
+        self.assertEqual(set(self.drive.paths), {self.drive.root, self.drive.root + "/4K 内封字幕"})
+        self.execute()
+        self.assertEqual(len(self.drive.saved), 2, "complete retry must be read-only")
+
+    def test_changed_nested_entry_missing_token_and_unreachable_folders_fail_before_first_write(self):
+        for alter in (lambda d: d.source["sub"][1].update(file_name="changed.mp4"),
+                      lambda d: d.source["sub"][0].update(size=999),
+                      lambda d: d.source["sub"][0].pop("share_fid_token"),
+                      lambda d: d.plan.update(other=d.plan["sub"]), lambda d: d.plan.pop("sub")):
+            self.setUp()
+            alter(self.drive)
+            with self.assertRaises(ROUTING.RoutingError):
+                self.execute()
+            self.assertFalse(self.drive.paths)
+            self.assertFalse(self.drive.saved)
+
+    def test_scope_mismatch_malformed_digest_missing_owner_and_excessive_selection_are_refused(self):
+        good = self.drive.plan["scope"]
+        for plan in (None, {}, {"0": good}, {"scope": good[:-1] + "2"}, {"scope": "a" * 64 + ":0"},
+                     {"scope": "a" * 64 + ":" + "1" * 513}, {"scope": good, "../bad": good},
+                     {"scope": good, **{str(i): good for i in range(64)}},
+                     {"scope": good, **{str(i): "a" * 64 + ":" + "1" * 512 for i in range(4)}}):
+            with self.subTest(plan=plan), self.assertRaisesRegex(ROUTING.RoutingError, ROUTING.PLAN_INVALID):
+                ROUTING.validate_tasklist([{**self.task, "qq_file_plan": plan}], OWNER_B)
+        with self.assertRaises(ROUTING.RoutingError):
+            ROUTING.parse_qq_request({"tasklist": [{"qq_file_plan": self.drive.plan}]}, {})
+
+    def test_valid_digest_cannot_authorize_invalid_path_segments_or_duplicate_fids(self):
+        for name in ("..", " .. ", "．．", "../out", "name\\outside", "%2f", "\x00", "a/b"):
+            self.drive.source["scope"][0]["file_name"] = name
+            self.drive.plan["scope"] = binding(self.drive.source["scope"], {"sub"})
+            with self.subTest(name=name), self.assertRaises(ROUTING.RoutingError):
+                self.execute()
+        self.drive.source["scope"][0]["file_name"] = "nested"
+        self.drive.source["scope"][1]["fid"] = "sub"
+        self.drive.plan["scope"] = binding(self.drive.source["scope"], {"sub"})
+        with self.assertRaises(ROUTING.RoutingError):
+            self.execute()
+        self.assertFalse(self.drive.paths)
+
+    def test_retry_after_ambiguous_batch_checks_existing_files_and_only_submits_the_remaining_batch(self):
+        items = [leaf(f"v{i:03}", f"{i}.mp4") for i in range(123)]
+        self.drive.source = {"0": items}
+        self.task["shareurl"] = self.task["shareurl"].partition("#")[0]
+        self.task["qq_file_plan"] = {"0": binding(items, {i["fid"] for i in items})}
+        with patch.object(self.drive, "query_task", side_effect=RuntimeError("private provider response")):
+            with self.assertRaisesRegex(ROUTING.RoutingError, "^QUARK_FILE_PLAN_SAVE_FAILED$"):
+                self.execute()
+        self.execute()
+        self.assertEqual([len(batch) for batch in self.drive.saved], [100, 23])
+        self.assertEqual(self.drive.saved[0] + self.drive.saved[1], [i["fid"] for i in items])
+
+    def test_existing_unrelated_files_and_size_changes_stop_retries(self):
+        self.execute()
+        nested = self.drive.existing[self.drive.paths[self.drive.root + "/4K 内封字幕"]]
+        nested.append(leaf("rogue", "old.mp4"))
+        with self.assertRaisesRegex(ROUTING.RoutingError, ROUTING.PLAN_DESTINATION):
+            self.execute()
+        nested.pop()
+        nested[0]["size"] += 1
+        with self.assertRaisesRegex(ROUTING.RoutingError, ROUTING.PLAN_DESTINATION):
+            self.execute()
+        self.assertEqual(len(self.drive.saved), 2)
+
+    def test_unexpected_content_added_during_transfer_never_gets_a_completion_marker(self):
+        query = self.drive.query_task
+        def mutate(batch):
+            result = query(batch)
+            if batch == "2":
+                self.drive.existing[self.drive.paths[self.drive.root]].append(leaf("rogue", "extra.mp4"))
+            return result
+        with patch.object(self.drive, "query_task", side_effect=mutate):
+            with self.assertRaisesRegex(ROUTING.RoutingError, ROUTING.PLAN_DESTINATION):
+                self.execute()
+        self.assertEqual(len(self.drive.saved), 2)
+
+    def test_wrong_hosts_malformed_fragments_and_duplicate_codes_do_not_widen_to_share_root(self):
+        for url in ("https://pan.quark.cn/s/fixture#/other/scope", "https://pan.quark.cn/s/fixture#/list/share/../scope",
+                    "https://pan.quark.cn/s/fixture?pwd=x&pwd=y#/list/share/scope",
+                    "https://pan.quark.cn.example.com/s/fixture#/list/share/scope"):
+            self.task["shareurl"] = url
+            with self.subTest(url=url), self.assertRaisesRegex(ROUTING.RoutingError, ROUTING.PLAN_INVALID):
+                self.execute()
+        self.assertFalse(self.drive.reads)
+        self.assertFalse(self.drive.paths)
+
+    def test_provider_error_uses_only_fixed_diagnoses(self):
+        with patch.object(self.drive, "get_stoken", return_value={"code": 1, "message": "分享已失效 secret"}):
+            with self.assertRaisesRegex(ROUTING.RoutingError, "^QUARK_FILE_PLAN_SOURCE 分享已失效$"):
+                self.execute()
+        self.assertFalse(self.drive.paths)
 
 
 class SourcePatchTests(unittest.TestCase):
@@ -542,7 +737,8 @@ class SourcePatchTests(unittest.TestCase):
         self.assertFalse(response["success"])
         ns["is_login"] = lambda: True
         self.assertEqual(ns["get_execution_capabilities"](),
-                         {"success": True, "data": {"qq_account_routing": True, "qq_account_routing_version": 1}})
+                         {"success": True, "data": {"qq_account_routing": True, "qq_account_routing_version": 1,
+                                                     "qq_file_plan": True}})
 
 
 if __name__ == "__main__":

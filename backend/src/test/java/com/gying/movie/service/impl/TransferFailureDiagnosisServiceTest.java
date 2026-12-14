@@ -425,6 +425,65 @@ class TransferFailureDiagnosisServiceTest {
     }
 
     @Test
+    void aMovieCollectionCannotBeUsedForATvSeriesAndIsAConfirmedConflict() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        var service = new TransferFailureDiagnosisService(client);
+        String error = "Quark source title does not match the target; evidence=movie_collection";
+        var result = service.diagnose("QUARK", error);
+
+        assertEquals(Category.DIRECTORY_UNMATCHED, result.category());
+        assertEquals(Stage.SOURCE_DIRECTORY, result.stage());
+        assertTrue(result.userMessage().contains("电影合集，目标为剧集"));
+        assertFalse(result.userMessage().contains("evidence"));
+        assertFalse(result.userMessage().contains("does not match"));
+        assertTrue(service.isConfirmedSourceIdentityMismatch(error));
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void filePlanFailuresExplainTheCorrectStageWithoutEchoingProtocolCodesOrNames() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        var service = new TransferFailureDiagnosisService(client);
+        record Failure(String code, Category category, Stage stage, String phrase) { }
+        for (var expected : List.of(
+                new Failure("CHANGED", Category.DIRECTORY_UNMATCHED, Stage.SOURCE_DIRECTORY, "目录在核验后发生了变化"),
+                new Failure("INVALID", Category.TEMPORARY_CONTEXT_INVALID, Stage.SOURCE_DIRECTORY, "清单或目录路径"),
+                new Failure("DESTINATION", Category.DESTINATION_UNAVAILABLE, Stage.DESTINATION_CHECK, "保存目录"),
+                new Failure("SAVE_FAILED", Category.TRANSFER_UNCONFIRMED, Stage.TRANSFER_SUBMISSION, "全部转存成功"),
+                new Failure("SOURCE", Category.SERVICE_UNAVAILABLE, Stage.SOURCE_DIRECTORY, "完整读取"),
+                new Failure("FILTERED", Category.NO_ALLOWED_MEDIA, Stage.SOURCE_DIRECTORY, "没有可转存的视频"),
+                new Failure("LIMIT", Category.DIRECTORY_UNMATCHED, Stage.SOURCE_DIRECTORY, "核验上限"))) {
+            String error = "task 123: quark-auto-save run failed: QUARK_FILE_PLAN_" + expected.code() + " private-name.mkv";
+            var result = service.diagnose("QUARK", error);
+
+            assertEquals(expected.category(), result.category(), error);
+            assertEquals(expected.stage(), result.stage(), error);
+            assertEquals(Status.NOT_NEEDED, result.aiStatus());
+            assertTrue(result.userMessage().contains(expected.phrase()), result.userMessage());
+            assertFalse(result.userMessage().contains("QUARK_FILE_PLAN_"));
+            assertFalse(result.userMessage().contains("private-name"));
+            assertFalse(service.isConfirmedSourceIdentityMismatch(error));
+            assertFalse(service.isConfirmedUnavailableSource("QUARK", error));
+        }
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void specificDriveRejectionsTakePrecedenceOverFilePlanPhases() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        var service = new TransferFailureDiagnosisService(client);
+        Map.of("QUARK_FILE_PLAN_SAVE_FAILED 空间不足", Category.CAPACITY_OR_QUOTA,
+                "QUARK_FILE_PLAN_SOURCE 分享已取消", Category.SOURCE_EXPIRED,
+                "QUARK_FILE_PLAN_SOURCE 登录失效", Category.LOGIN_EXPIRED,
+                "QUARK_FILE_PLAN_SOURCE 提取码错误", Category.PASSCODE_REQUIRED).forEach((error, expected) -> {
+            var result = service.diagnose("QUARK", error);
+            assertEquals(expected, result.category());
+            assertFalse(result.userMessage().contains("QUARK_FILE_PLAN_"));
+        });
+        verifyNoInteractions(client);
+    }
+
+    @Test
     void anUnverifiedProgramHasAProgramReasonWithoutAiOrSeasonOne() {
         var client = mock(TransferFailureDiagnosisClient.class);
         var service = new TransferFailureDiagnosisService(client);

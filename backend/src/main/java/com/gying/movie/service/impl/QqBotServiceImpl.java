@@ -913,6 +913,7 @@ public class QqBotServiceImpl implements IQqBotService {
             int unverifiedMovies = 0;
             Set<String> movieFailureNotes = new LinkedHashSet<>();
             Set<String> unavailableSourceKeys = new LinkedHashSet<>();
+            Set<String> movieCollectionKeys = new LinkedHashSet<>();
             for (ResourceDiscoveryResult discovery : discoveries) {
                 if (discovery == null || BaiduTemporaryScope.isTemporaryDiscovery(discovery)) continue;
                 String identity = candidateSourceIdentity(discovery);
@@ -920,11 +921,15 @@ public class QqBotServiceImpl implements IQqBotService {
                     if (unavailableSourceKeys.add(identity)) unavailableSources++;
                     continue;
                 }
+                String mismatch = movieChecks.confirmedMismatches.get(identity);
+                if (mismatch != null && mismatch.contains("evidence=movie_collection")) {
+                    movieCollectionKeys.add(identity);
+                    continue;
+                }
                 if (!ResourceTitleMatcher.isCompatibleSeasonResource(movie, discovery.getTitle())
                         || isConfirmedFailedDiscovery(movie, discovery)
-                        || movieChecks.confirmedMismatches.containsKey(identity)) {
+                        || mismatch != null) {
                     incompatible++;
-                    String mismatch = movieChecks.confirmedMismatches.get(identity);
                     if (hasText(mismatch)) movieFailureNotes.add(userFacingTransferError(discovery.getProvider(), mismatch));
                     continue;
                 }
@@ -951,6 +956,9 @@ public class QqBotServiceImpl implements IQqBotService {
             if (unavailableSources > 0) {
                 searchNotes.add("已跳过" + unavailableSources + "条此前已确认失效或不可访问的分享，避免重复处理。");
             }
+            if (!movieCollectionKeys.isEmpty()) {
+                searchNotes.add("已跳过" + movieCollectionKeys.size() + "条实际为电影合集、与目标剧集不符的分享。");
+            }
             if (unverifiedCollections > 0) {
                 searchNotes.add("已跳过" + unverifiedCollections + "条未通过目标季视频核验的合集；种子文件不计作视频。");
             }
@@ -969,7 +977,8 @@ public class QqBotServiceImpl implements IQqBotService {
         if (quarkCollectionClient == null || !SeasonSearchUtils.isSeasonScoped(movie) || movie.getYear() == null) return false;
         try {
             String original = discovery.getOriginalUrl();
-            String verified = quarkCollectionClient.resolveSeasonShareUrl(original, movie.getSeason(),
+            String verified = quarkCollectionClient.forQqTransfer(searchKeywordSnapshot.get())
+                    .resolveSeasonShareUrl(original, movie.getSeason(),
                     discovery.getTitle(), firstText(movie.getSeriesName(), movie.getTitleCn(), movie.getTitleEn()),
                     movie.getTitleCn(), movie.getTitleEn(), movie.getAliases(), movie.getYear());
             return hasText(original) && original.equals(verified);
@@ -1062,6 +1071,7 @@ public class QqBotServiceImpl implements IQqBotService {
                                 || mayReverifyVideoOnlyMovieTypeFailure(movie, candidate, failed.getFailureReason())))
                 checks.confirmedMismatches.put(candidateSourceIdentity(failed), failed.getFailureReason());
         }
+        recheckFirstSeasonHistory(movie, current, history, checks);
         // Read an old unresolved movie failure before allowing a fresh row with the same URL.
         for (ResourceDiscoveryResult failed : history) {
             if (failed == null || !"FAILED".equalsIgnoreCase(failed.getStatus())
@@ -1069,6 +1079,36 @@ public class QqBotServiceImpl implements IQqBotService {
             checkFailedQuarkMovieCandidate(movie, failed, checks);
         }
         return current;
+    }
+
+    private void recheckFirstSeasonHistory(MovieMetadata movie, List<ResourceDiscoveryResult> current,
+            List<ResourceDiscoveryResult> history, ResourceCandidateChecks checks) {
+        if (checks.firstSeasonChecked || quarkCollectionClient == null || !SeasonSearchUtils.isSeasonScoped(movie)
+                || movie.getSeason() != 1 || movie.getYear() == null || !"tv".equalsIgnoreCase(movie.getCategory())) return;
+        // Budget one read-only probe per search. Repeated discovery rows can refer to the same failed URL.
+        Map<String, Set<Long>> failures = new LinkedHashMap<>();
+        for (ResourceDiscoveryResult row : history) {
+            if (row == null || !"QUARK".equalsIgnoreCase(row.getProvider()) || !"FAILED".equalsIgnoreCase(row.getStatus())
+                    || row.getFailureReason() == null || !row.getFailureReason().contains("Quark source has no explicit season 1 directory")) continue;
+            failures.computeIfAbsent(candidateSourceIdentity(row), ignored -> new LinkedHashSet<>()).add(row.getId());
+        }
+        if (failures.isEmpty()) return;
+        ResourceDiscoveryResult candidate = current.stream().filter(java.util.Objects::nonNull)
+                .filter(row -> hasText(row.getOriginalUrl()) && failures.containsKey(candidateSourceIdentity(row)))
+                .filter(row -> !checks.confirmedMismatches.containsKey(candidateSourceIdentity(row))
+                        && !checks.confirmedUnavailableSources.containsKey(candidateSourceIdentity(row)))
+                .filter(row -> ResourceTitleMatcher.isCompatibleSeasonResource(movie, row.getTitle())
+                        && !SeasonSearchUtils.isCollectionResource(row.getTitle())
+                        && !SeasonSearchUtils.requiresSeriesCollectionVerification(row.getTitle()))
+                .max(Comparator.comparingInt(row -> failures.get(candidateSourceIdentity(row)).size())).orElse(null);
+        if (candidate == null) return;
+        checks.firstSeasonChecked = true;
+        try {
+            if (quarkCollectionClient.isUnrelatedMovieCollection(candidate.getOriginalUrl(), movie.getYear()))
+                checks.confirmedMismatches.put(candidateSourceIdentity(candidate), QuarkAutoSaveClient.MOVIE_COLLECTION_MISMATCH);
+        } catch (RuntimeException unresolved) {
+            // An inconclusive probe must leave the candidate available for a full check after selection.
+        }
     }
 
     private String candidateSourceIdentity(ResourceDiscoveryResult discovery) {
@@ -1130,7 +1170,8 @@ public class QqBotServiceImpl implements IQqBotService {
         MovieCandidateCheck result;
         try {
             QuarkAutoSaveClient.MovieShareSelection selection = quarkCollectionClient == null ? null
-                    : quarkCollectionClient.resolveMovieShareUrl(discovery.getOriginalUrl(), movie.getTitleCn(), movie.getTitleEn(),
+                    : quarkCollectionClient.forQqTransfer(searchKeywordSnapshot.get())
+                            .resolveMovieShareUrl(discovery.getOriginalUrl(), movie.getTitleCn(), movie.getTitleEn(),
                             movie.getAliases(), movie.getYear(), discovery.getTitle());
             result = selection != null && hasText(selection.shareUrl()) ? new MovieCandidateCheck(true, null)
                     : new MovieCandidateCheck(false, "暂未重新确认该历史失败来源的目标电影目录，请改选其他资源或稍后重试。");
@@ -3130,6 +3171,7 @@ public class QqBotServiceImpl implements IQqBotService {
     }
 
     private static final class ResourceCandidateChecks {
+        private boolean firstSeasonChecked;
         private final Map<String, MovieCandidateCheck> movies = new LinkedHashMap<>();
         private final Map<String, Boolean> collections = new LinkedHashMap<>();
         private final Map<String, String> confirmedMismatches = new LinkedHashMap<>();

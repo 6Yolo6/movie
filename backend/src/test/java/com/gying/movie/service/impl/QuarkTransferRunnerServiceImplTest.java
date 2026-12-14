@@ -300,6 +300,7 @@ class QuarkTransferRunnerServiceImplTest {
         assertEquals(fixture.task().getOriginalUrl(), payload.get("shareurl"));
         assertEquals(".*", payload.get("update_subdir"));
         assertEquals(title, payload.get("taskname"));
+        assertEquals(Map.of("0", "d".repeat(64) + ":10"), payload.get("qq_file_plan"));
         assertEquals("QQ_BOT", payload.get("origin"));
         assertEquals("a".repeat(64), payload.get(QqTransferMarker.QUARK_ACCOUNT_ID));
         assertEquals("/GYing QQ Temp/quark-25940", payload.get("savepath"));
@@ -307,6 +308,7 @@ class QuarkTransferRunnerServiceImplTest {
         var persisted = new ObjectMapper().readTree(fixture.task().getRequestPayload());
         assertEquals(fixture.task().getOriginalUrl(), persisted.path("shareurl").asText());
         assertEquals(".*", persisted.path("update_subdir").asText());
+        assertFalse(persisted.has("qq_file_plan"));
         verify(fixture.client(), never()).addTask(any());
         verify(fixture.client(), never()).resolveSeasonShareUrl(anyString(), anyInt(), any());
         verify(fixture.client(), never()).resolveSeasonShareUrl(anyString(), anyInt(), any(), any());
@@ -331,6 +333,7 @@ class QuarkTransferRunnerServiceImplTest {
         ArgumentCaptor<Map> request = ArgumentCaptor.forClass(Map.class);
         verify(fixture.client(), times(1)).runTaskNow(request.capture(), eq("a".repeat(64)));
         assertEquals(seasonUrl, request.getValue().get("shareurl"));
+        assertEquals(Map.of("season-four", "d".repeat(64) + ":10"), request.getValue().get("qq_file_plan"));
         assertEquals("单身即地狱 第4季", request.getValue().get("taskname"));
         assertEquals("QQ_BOT", request.getValue().get("origin"));
         assertEquals("a".repeat(64), request.getValue().get(QqTransferMarker.QUARK_ACCOUNT_ID));
@@ -375,6 +378,12 @@ class QuarkTransferRunnerServiceImplTest {
         discovery.setTitle(title);
         when(tasks.getById(task.getId())).thenReturn(task);
         when(tasks.updateById(any(QuarkTransferTask.class))).thenReturn(true);
+        when(client.forQqTransfer(anyString())).thenReturn(client);
+        when(client.buildQqFilePlan(anyString(), eq(true))).thenAnswer(call -> {
+            String url = call.getArgument(0);
+            String folder = url.contains("#/list/share/") ? url.substring(url.lastIndexOf('/') + 1) : "0";
+            return Map.of(folder, "d".repeat(64) + ":10");
+        });
         when(client.getConfiguredAccountIds()).thenReturn(List.of("a".repeat(64), "b".repeat(64)));
         when(discoveries.getById(discovery.getId())).thenReturn(discovery);
         when(movies.getById(movie.getId())).thenReturn(movie);
@@ -412,6 +421,7 @@ class QuarkTransferRunnerServiceImplTest {
         when(client.runTaskNow(any())).thenReturn("ok");
         var result = service.submitOne(51L);
         verify(client, never()).addTask(any());
+        verify(client, never()).forQqTransfer(any());
         verify(hub, never()).enqueue(any());
         assertTrue(task.getRequestPayload().contains("GYING_WEEKLY_ONE_SHOT"));
         if (immediate) { verify(client).runTaskNow(any()); assertEquals(1, result.getSubmitted()); }

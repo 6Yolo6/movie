@@ -15,6 +15,9 @@ import json
 import os
 from pathlib import Path
 import re
+import time
+import unicodedata
+from urllib.parse import parse_qs, urlsplit
 
 
 ROUTING_VERSION = 1
@@ -33,7 +36,7 @@ UID_VALUE_PATTERN = re.compile(r"[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]{1,25
 REQUEST_FIELDS = {"execution_scope", "quark_account_id", "tasklist"}
 TASK_FIELDS = {
     "origin", "quark_account_id", "targetPath", "taskname", "shareurl", "savepath",
-    "pattern", "replace", "update_subdir", "ignore_extension",
+    "pattern", "replace", "update_subdir", "ignore_extension", "qq_file_plan",
 }
 
 
@@ -51,7 +54,8 @@ def require(condition, code):
 
 
 def execution_capabilities():
-    return {"qq_account_routing": True, "qq_account_routing_version": ROUTING_VERSION}
+    return {"qq_account_routing": True, "qq_account_routing_version": ROUTING_VERSION,
+            "qq_file_plan": True}
 
 
 def account_id(cookie):
@@ -117,6 +121,8 @@ def validate_tasklist(tasklist, owner, root=None):
             require(isinstance(task[name], str) and len(task[name]) <= 2048, "QQ_TASK_INVALID")
     if "ignore_extension" in task:
         require(isinstance(task["ignore_extension"], bool), "QQ_TASK_INVALID")
+    if "qq_file_plan" in task:
+        _validate_file_plan(task)
     try:
         encoded = json.dumps(tasklist, ensure_ascii=False, allow_nan=False).encode("utf-8")
     except (TypeError, ValueError):
@@ -136,8 +142,9 @@ def parse_qq_request(body, config):
     if not isinstance(body, dict):
         return None
     nested_owner = isinstance(body.get("tasklist"), list) and any(
-        isinstance(task, dict) and "quark_account_id" in task for task in body["tasklist"])
-    if not nested_owner and not any(name in body for name in ("execution_scope", "quark_account_id")):
+        isinstance(task, dict) and ("quark_account_id" in task or "qq_file_plan" in task)
+        for task in body["tasklist"])
+    if not nested_owner and not any(name in body for name in ("execution_scope", "quark_account_id", "qq_file_plan")):
         return None
     require(set(body) <= REQUEST_FIELDS and body.get("execution_scope") == EXECUTION_SCOPE,
             "QQ_EXECUTION_SCOPE_INVALID")
@@ -177,6 +184,205 @@ def _read_config(path):
         raise RoutingError("QUARK_CONFIG_INVALID") from None
     require(isinstance(data, dict), "QUARK_CONFIG_INVALID")
     return data
+
+
+PLAN_INVALID = "QUARK_FILE_PLAN_INVALID"
+PLAN_CHANGED = "QUARK_FILE_PLAN_CHANGED"
+PLAN_SOURCE = "QUARK_FILE_PLAN_SOURCE"
+PLAN_DESTINATION = "QUARK_FILE_PLAN_DESTINATION"
+PLAN_SAVE_FAILED = "QUARK_FILE_PLAN_SAVE_FAILED"
+FID = re.compile(r"[a-zA-Z0-9_-]{1,128}")
+
+
+def _share_scope(url):
+    # Never let an unfamiliar fragment fall through to the root of a larger share.
+    try:
+        parsed = urlsplit(url)
+        params = parse_qs(parsed.query, keep_blank_values=True)
+    except ValueError:
+        raise RoutingError(PLAN_INVALID) from None
+    share = re.fullmatch(r"/s/([a-zA-Z0-9_-]{1,128})/?", parsed.path)
+    require(parsed.scheme == "https" and parsed.netloc.lower() == "pan.quark.cn" and share, PLAN_INVALID)
+    folder = "0"
+    if parsed.fragment not in ("", "/", "/list/share", "/list/share/"):
+        scope = re.fullmatch(r"/list/share/([a-zA-Z0-9_-]{1,128})/?", parsed.fragment)
+        require(scope is not None, PLAN_INVALID)
+        folder = scope.group(1)
+    codes = params.get("pwd", [""])
+    require(len(codes) == 1 and re.fullmatch(r"[a-zA-Z0-9_-]{0,128}", codes[0]), PLAN_INVALID)
+    return share.group(1), codes[0], folder
+
+
+def _validate_file_plan(task):
+    plan = task["qq_file_plan"]
+    require(isinstance(plan, dict) and 1 <= len(plan) <= 64 and _share_scope(task["shareurl"])[2] in plan,
+            PLAN_INVALID)
+    count = 0
+    for folder, entry in plan.items():
+        require(isinstance(folder, str) and FID.fullmatch(folder) and isinstance(entry, str)
+                and re.fullmatch(r"[0-9a-f]{64}:[01]{1,512}", entry) and "1" in entry[65:], PLAN_INVALID)
+        count += len(entry) - 65
+    require(count <= 2048, PLAN_INVALID)
+
+
+def _provider_data(response, error):
+    if (isinstance(response, dict) and response.get("code", 0) == 0 and response.get("status", 200) == 200
+            and ("code" in response or "status" in response) and isinstance(response.get("data"), dict)):
+        return response["data"]
+    # Do not echo raw provider replies, paths, tokens or user-controlled names.
+    message = str(response.get("message", "")) if isinstance(response, dict) else ""
+    for hint in ("好友已取消", "分享已取消", "分享已失效", "分享地址已失效", "分享不存在", "分享者用户封禁",
+                 "链接查看受限", "提取码错误", "请求过于频繁", "空间不足", "容量不足", "配额不足", "转存次数上限"):
+        if hint in message:
+            raise RoutingError(error + " " + hint)
+    raise RoutingError(error)
+
+
+def _listing(response, error):
+    items = _provider_data(response, error).get("list")
+    require(isinstance(items, list) and len(items) <= 512
+            and int(response.get("metadata", {}).get("_total", len(items))) == len(items), error)
+    for item in items:
+        require(isinstance(item, dict) and isinstance(item.get("fid"), str) and FID.fullmatch(item["fid"])
+                and item["fid"] != "0" and isinstance(item.get("file_name"), str) and item["file_name"]
+                and isinstance(item.get("dir"), bool) and not re.search(r"[\x00\r\n]", item["file_name"]), error)
+    return items
+
+
+def _safe_segment(name):
+    value = unicodedata.normalize("NFKC", name)
+    return value.strip() not in ("", ".", "..") and not re.search(r"[/\\\x00-\x1f\x7f]|%[0-9a-fA-F]{2}", value)
+
+
+def _selected_tree(account, task, share, stoken, root):
+    """Bind selection bits to a fresh full listing. No destination calls until every branch agrees."""
+    plan = task["qq_file_plan"]
+    visited = set()
+    seen = {root}
+    tree = {}
+
+    def visit(folder, path, depth):
+        require(folder in plan and folder not in visited and depth <= 6, PLAN_INVALID)
+        visited.add(folder)
+        items = _listing(account.get_detail(share, stoken, folder), PLAN_SOURCE)
+        expected, bits = plan[folder].split(":")
+        require(len(items) == len(bits), PLAN_CHANGED)
+        items.sort(key=lambda entry: entry["fid"])
+        digest = hashlib.sha256()
+        for item in items:
+            fid = item["fid"]
+            require(fid not in seen, PLAN_CHANGED)
+            seen.add(fid)
+            tag = "D" if item["dir"] else "F"
+            size = int(item.get("size") or 0)
+            digest.update(f"{fid}\0{tag}\0{size}\0{item['file_name']}\n".encode())
+        require(digest.hexdigest() == expected, PLAN_CHANGED)
+        children = tree[path] = {}
+        for bit, item in zip(bits, items):
+            if bit == "0":
+                continue
+            name = item["file_name"]
+            require(name not in children and _safe_segment(name), PLAN_INVALID)
+            children[name] = item
+            if item["dir"]:
+                visit(item["fid"], path + "/" + name, depth + 1)
+            else:
+                require(isinstance(item.get("share_fid_token"), str) and item["share_fid_token"], PLAN_SOURCE)
+
+    visit(root, task["savepath"], 0)
+    require(visited == set(plan), PLAN_INVALID)
+    return tree
+
+
+def _folder_id(value):
+    require(isinstance(value, str) and FID.fullmatch(value) and value != "0", PLAN_DESTINATION)
+    return value
+
+
+def _destination_snapshot(account, tree, root):
+    """Only accept a subset of the approved tree while resuming a partial transfer."""
+    roots = account.get_fids([root])
+    require(isinstance(roots, list) and len(roots) <= 1, PLAN_DESTINATION)
+    folders = {}
+    present = {}
+    if roots:
+        require(roots[0].get("file_path") == root, PLAN_DESTINATION)
+        folders[root] = _folder_id(roots[0].get("fid"))
+    for path, children in tree.items():
+        present[path] = {}
+        seen = set()
+        if path not in folders:
+            continue
+        for item in _listing(account.ls_dir(folders[path]), PLAN_DESTINATION):
+            name = item["file_name"]
+            source = children.get(name)
+            require(item["fid"] not in seen and source is not None and source["dir"] == item["dir"], PLAN_DESTINATION)
+            seen.add(item["fid"])
+            if item["dir"]:
+                child = path + "/" + name
+                require(child not in folders and item["fid"] not in folders.values(), PLAN_DESTINATION)
+                folders[child] = item["fid"]
+            else:
+                require(name not in present[path] and int(source.get("size") or 0) == int(item.get("size") or 0),
+                        PLAN_DESTINATION)
+                for field in ("md5", "sha1"):
+                    if source.get(field) and item.get(field):
+                        require(item[field] == source[field], PLAN_DESTINATION)
+                present[path][name] = item["fid"]
+    return folders, present
+
+
+def _save_leaves(account, share, stoken, folder, files):
+    saved = set()
+    for offset in range(0, len(files), 100):
+        batch = files[offset:offset + 100]
+        result = _provider_data(account.save_file([f["fid"] for f in batch], [f["share_fid_token"] for f in batch],
+                                                  folder, share, stoken), PLAN_SAVE_FAILED)
+        require(result.get("task_id"), PLAN_SAVE_FAILED)
+        done = _provider_data(account.query_task(result["task_id"]), PLAN_SAVE_FAILED)
+        ids = done.get("save_as", {}).get("save_as_top_fids")
+        require(done.get("status") == 2 and isinstance(ids, list) and len(ids) == len(batch)
+                and all(isinstance(fid, str) and FID.fullmatch(fid) and fid != "0" for fid in ids)
+                and len(set(ids)) == len(batch) and not saved.intersection(ids), PLAN_SAVE_FAILED)
+        saved.update(ids)
+    return saved
+
+
+def _execute_file_plan(account, task):
+    phase = PLAN_SOURCE
+    try:
+        share, code, scope = _share_scope(task["shareurl"])
+        stoken = _provider_data(account.get_stoken(share, code), PLAN_SOURCE).get("stoken")
+        require(isinstance(stoken, str) and stoken, PLAN_SOURCE)
+        tree = _selected_tree(account, task, share, stoken, scope)
+        root = task["savepath"]
+        phase = PLAN_DESTINATION
+        folders, present = _destination_snapshot(account, tree, root)
+        expected = {}
+        # Parents precede their children. Never hand upstream a source folder ID, even for a new target.
+        for path, children in tree.items():
+            if path not in folders:
+                created = _provider_data(account.mkdir(path), PLAN_DESTINATION)
+                folder = _folder_id(created.get("fid"))
+                require(folder not in folders.values(), PLAN_DESTINATION)
+                folders[path] = folder
+            files = [item for name, item in children.items() if not item["dir"] and name not in present[path]]
+            phase = PLAN_SAVE_FAILED
+            saved = _save_leaves(account, share, stoken, folders[path], files)
+            phase = PLAN_DESTINATION
+            expected[path] = saved | set(present[path].values())
+        # A successful save task can precede visibility in the drive listing. Poll only reads.
+        for attempt in range(4):
+            if attempt:
+                time.sleep(0.5)
+            observed, files = _destination_snapshot(account, tree, root)
+            if observed == folders and all(set(files[path].values()) == expected[path] for path in tree):
+                return
+        raise RoutingError(PLAN_DESTINATION)
+    except RoutingError:
+        raise
+    except Exception:
+        raise RoutingError(phase) from None
 
 
 def execute_qq_lane(config_path, owner, tasklist_json, namespace):
@@ -230,7 +436,12 @@ def execute_qq_lane(config_path, owner, tasklist_json, namespace):
         # Upstream do_save prints nickname. Use a fixed label in this execution lane.
         account.nickname = "QQ temporary account"
         print("GYING_QQ_TRANSFER_START account_bound=true")
-        namespace["do_save"](account, copy.deepcopy(tasks))
+        if "qq_file_plan" in tasks[0]:
+            # Upstream prints the share, destination and task details. Only emit fixed status markers.
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                _execute_file_plan(account, tasks[0])
+        else:
+            namespace["do_save"](account, copy.deepcopy(tasks))
         print("GYING_QQ_TRANSFER_COMPLETE account_bound=true")
     except RoutingError:
         raise

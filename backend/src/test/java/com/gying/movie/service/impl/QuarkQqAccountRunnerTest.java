@@ -17,6 +17,7 @@ import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gying.movie.client.QuarkAutoSaveClient;
+import com.gying.movie.config.QqBotProperties;
 import com.gying.movie.config.ResourceHubProperties;
 import com.gying.movie.dto.QuarkTransferRunResult;
 import com.gying.movie.entity.MovieMetadata;
@@ -27,6 +28,7 @@ import com.gying.movie.service.IQuarkShareService;
 import com.gying.movie.service.IQuarkTransferTaskService;
 import com.gying.movie.service.IResourceDiscoveryResultService;
 import com.gying.movie.service.IResourceHubTaskService;
+import com.gying.movie.service.ISysConfigService;
 import com.gying.movie.utils.QqTransferMarker;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -38,6 +40,7 @@ import org.mockito.ArgumentCaptor;
 class QuarkQqAccountRunnerTest {
     private static final String PRIMARY = "a".repeat(64);
     private static final String BACKUP = "b".repeat(64);
+    private static final Map<String, String> FILE_PLAN = Map.of("0", "c".repeat(64) + ":101");
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String COMPLETE_OUTPUT = "data: GYING_QQ_TRANSFER_COMPLETE account_bound=true\n\ndata: [DONE]\n\n";
 
@@ -48,6 +51,8 @@ class QuarkQqAccountRunnerTest {
             assertEquals(PRIMARY, QqTransferMarker.quarkAccountId(f.task.getRequestPayload()));
             assertEquals("TRANSFER_STARTED", QqTransferMarker.quarkExecutionState(f.task.getRequestPayload()));
             assertTrue(f.persisted.contains("TRANSFER_STARTED:" + PRIMARY));
+            assertEquals(FILE_PLAN, call.<Map<?, ?>>getArgument(0).get("qq_file_plan"));
+            assertFalse(f.task.getRequestPayload().contains("qq_file_plan"));
             return COMPLETE_OUTPUT;
         });
 
@@ -62,6 +67,83 @@ class QuarkQqAccountRunnerTest {
         verify(f.client, never()).addTask(any());
         assertEquals("TRANSFER_COMPLETE", QqTransferMarker.quarkExecutionState(f.task.getRequestPayload()));
         assertEquals(PRIMARY, QqTransferMarker.quarkAccountId(f.task.getRequestPayload()));
+    }
+
+    @Test
+    void noEligibleFilesStopsBeforeAnAccountIsBoundOrATransferStarted() {
+        var f = new Fixture();
+        when(f.client.buildQqFilePlan(f.task.getOriginalUrl(), true)).thenReturn(Map.of());
+
+        assertFailed(f.run());
+
+        assertEquals("QUARK_FILE_PLAN_FILTERED", f.task.getLastError());
+        assertEquals("VERIFICATION", QqTransferMarker.quarkExecutionState(f.task.getRequestPayload()));
+        verify(f.client, never()).verifyAccount(anyString());
+        verify(f.client, never()).runTaskNow(any(), anyString());
+        verify(f.client, never()).runTaskNow(any());
+        verifyNoInteractions(f.shares);
+    }
+
+    @Test
+    void retriesRefreshTheKeywordPolicyAndKeepFilePlansOutOfPersistentCheckpoints() throws Exception {
+        var f = new Fixture();
+        f.restore(PRIMARY, "TRANSFER_STARTED", "FAILED");
+        var oldPayload = (com.fasterxml.jackson.databind.node.ObjectNode) MAPPER.readTree(f.task.getRequestPayload());
+        oldPayload.putObject("qq_file_plan").put("0", "old");
+        f.task.setRequestPayload(oldPayload.toString());
+        var settings = mock(ISysConfigService.class);
+        var bot = new QqBotProperties();
+        bot.setBlockedKeywords("default");
+        f.service.configureQqFilePolicy(settings, bot);
+        when(settings.getConfigValue("qq.bot.blocked_keywords", "default")).thenReturn("first", "second");
+        var first = mock(QuarkAutoSaveClient.class);
+        var second = mock(QuarkAutoSaveClient.class);
+        when(f.client.forQqTransfer("first")).thenReturn(first);
+        when(f.client.forQqTransfer("second")).thenReturn(second);
+        Map<String, String> replacement = Map.of("0", "c".repeat(64) + ":001");
+        when(first.buildQqFilePlan(f.task.getOriginalUrl(), true)).thenReturn(FILE_PLAN);
+        when(second.buildQqFilePlan(f.task.getOriginalUrl(), true)).thenReturn(replacement);
+        when(f.client.runTaskNow(any(), eq(PRIMARY))).thenReturn(
+                "data: GYING_QQ_TRANSFER_ERROR code=QUARK_FILE_PLAN_CHANGED\n\ndata: [DONE]\n\n", COMPLETE_OUTPUT);
+
+        assertFailed(f.run());
+        assertFalse(f.task.getRequestPayload().contains("qq_file_plan"));
+        assertEquals(1, f.run().getSubmitted());
+        assertFalse(f.task.getRequestPayload().contains("qq_file_plan"));
+        ArgumentCaptor<Map> calls = ArgumentCaptor.forClass(Map.class);
+        verify(f.client, times(2)).runTaskNow(calls.capture(), eq(PRIMARY));
+        assertEquals(FILE_PLAN, calls.getAllValues().get(0).get("qq_file_plan"));
+        assertEquals(replacement, calls.getAllValues().get(1).get("qq_file_plan"));
+        verify(f.client, never()).runTaskNow(any(), eq(BACKUP));
+    }
+
+    @Test
+    void moviePlansRespectTheResolvedFragmentAndRecursionFlag() {
+        var f = new Fixture();
+        MovieMetadata movie = new MovieMetadata();
+        movie.setId(f.task.getMovieId());
+        movie.setTitleCn("Feature");
+        movie.setCategory("mv");
+        movie.setYear(2026);
+        movie.setSeason(1);
+        f.discovery.setTitle("Feature (2026)");
+        when(f.movies.getById(movie.getId())).thenReturn(movie);
+        var source = mock(QuarkAutoSaveClient.class);
+        when(f.client.forQqTransfer(anyString())).thenReturn(source);
+        String selected = f.task.getOriginalUrl() + "#/list/share/feature";
+        when(source.resolveMovieShareUrl(f.task.getOriginalUrl(), "Feature", null, null, 2026, f.discovery.getTitle()))
+                .thenReturn(new QuarkAutoSaveClient.MovieShareSelection(selected, false));
+        var plan = Map.of("feature", "d".repeat(64) + ":10");
+        when(source.buildQqFilePlan(selected, false)).thenReturn(plan);
+        when(f.client.runTaskNow(any(), eq(PRIMARY))).thenAnswer(call -> {
+            Map<?, ?> payload = call.getArgument(0);
+            assertEquals(selected, payload.get("shareurl"));
+            assertEquals(plan, payload.get("qq_file_plan"));
+            return COMPLETE_OUTPUT;
+        });
+
+        var result = f.run();
+        assertEquals(1, result.getSubmitted(), result.getErrors().toString());
     }
 
     @Test
@@ -255,13 +337,17 @@ class QuarkQqAccountRunnerTest {
     void anOwnerlessLegacyTaskWithASavedPathKeepsItsHistoricalPrimaryExecution() throws Exception {
         var f = new Fixture();
         f.restore(null, null, "FAILED");
-        when(f.client.runTaskNow(any())).thenReturn("data: [DONE]\n\n");
+        when(f.client.runTaskNow(any())).thenAnswer(call -> {
+            assertFalse(call.<Map<?, ?>>getArgument(0).containsKey("qq_file_plan"));
+            return "data: [DONE]\n\n";
+        });
 
         var result = f.run();
 
         assertEquals(1, result.getSubmitted(), result.getErrors().toString());
         assertEquals(0, result.getFailed());
         verify(f.client, times(1)).requireAccountReady();
+        verify(f.client, never()).forQqTransfer(any());
         verify(f.client, times(1)).runTaskNow(any());
         verify(f.client, never()).getConfiguredAccountIds();
         verify(f.client, never()).verifyAccount(anyString());
@@ -459,12 +545,17 @@ class QuarkQqAccountRunnerTest {
             var f = new Fixture();
             org.mockito.Mockito.doNothing().doThrow(new QuarkAutoSaveClient.AccountAuthenticationException("QUARK_ACCOUNT_LOGIN_EXPIRED"))
                     .when(f.client).verifyAccount(PRIMARY);
-            when(f.client.runTaskNow(any(), eq(PRIMARY))).thenReturn(prewriteRefusal(refusal));
+            when(f.client.runTaskNow(any(), eq(PRIMARY))).thenAnswer(call -> {
+                assertEquals(FILE_PLAN, call.<Map<?, ?>>getArgument(0).get("qq_file_plan"));
+                return prewriteRefusal(refusal);
+            });
             when(f.client.runTaskNow(any(), eq(BACKUP))).thenAnswer(call -> {
                 Map<?, ?> payload = call.getArgument(0);
                 assertEquals(f.path, payload.get("savepath"));
                 assertEquals(f.path, payload.get("targetPath"));
                 assertEquals(f.task.getOriginalUrl(), payload.get("shareurl"));
+                assertEquals(FILE_PLAN, payload.get("qq_file_plan"));
+                assertFalse(f.task.getRequestPayload().contains("qq_file_plan"));
                 assertEquals(BACKUP, QqTransferMarker.quarkAccountId(f.task.getRequestPayload()));
                 assertEquals("TRANSFER_STARTED", QqTransferMarker.quarkExecutionState(f.task.getRequestPayload()));
                 assertTrue(f.persisted.contains("VERIFICATION:" + BACKUP));
@@ -708,6 +799,8 @@ class QuarkQqAccountRunnerTest {
             when(tasks.getById(task.getId())).thenReturn(task);
             when(discoveries.getById(discovery.getId())).thenReturn(discovery);
             when(movies.getById(movie.getId())).thenReturn(movie);
+            when(client.forQqTransfer(anyString())).thenReturn(client);
+            when(client.buildQqFilePlan(task.getOriginalUrl(), true)).thenReturn(FILE_PLAN);
             when(client.getConfiguredAccountIds()).thenReturn(List.of(PRIMARY, BACKUP));
             when(tasks.updateById(any(QuarkTransferTask.class))).thenAnswer(call -> {
                 QuarkTransferTask updated = call.getArgument(0);

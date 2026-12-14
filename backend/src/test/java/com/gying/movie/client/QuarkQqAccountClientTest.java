@@ -185,6 +185,31 @@ class QuarkQqAccountClientTest {
         verify(fixture.service(), never()).postForEntity(contains("/add_task?"), any(HttpEntity.class), eq(String.class));
     }
 
+    @Test void filteredTaskCannotFallBackToLegacyExecutionOrAnOldHelper() throws Exception {
+        var fixture = fixture(List.of(COOKIE));
+        var task = payload(owner());
+        task.put("qq_file_plan", Map.of("0", "a".repeat(64) + ":10"));
+        assertThrows(IllegalStateException.class, () -> fixture.client().runTaskNow(task));
+        task.remove(QqTransferMarker.QUARK_ACCOUNT_ID);
+        assertThrows(IllegalStateException.class, () -> fixture.client().runTaskNow(task));
+        verify(fixture.service(), never()).postForEntity(anyString(), any(HttpEntity.class), eq(String.class));
+    }
+
+    @Test void sendsThePlanOnlyToTheBoundHelperThatSupportsIt() throws Exception {
+        var fixture = fixture(List.of(COOKIE));
+        var task = payload(owner());
+        task.put("qq_file_plan", Map.of("0", "a".repeat(64) + ":10"));
+        when(fixture.service().getForEntity(contains("/get_execution_capabilities?"), eq(byte[].class)))
+                .thenReturn(ResponseEntity.ok(MAPPER.writeValueAsBytes(Map.of("success", true, "data", Map.of(
+                        "qq_account_routing", true, "qq_account_routing_version", 1, "qq_file_plan", true)))));
+        when(fixture.service().postForEntity(contains("/run_script_now?"), any(HttpEntity.class), eq(String.class)))
+                .thenReturn(ResponseEntity.ok("fixture execution complete"));
+        assertEquals("fixture execution complete", fixture.client().runTaskNow(task));
+        ArgumentCaptor<HttpEntity> request = ArgumentCaptor.forClass(HttpEntity.class);
+        verify(fixture.service()).postForEntity(contains("/run_script_now?"), request.capture(), eq(String.class));
+        assertEquals(List.of(task), ((Map<?, ?>) request.getValue().getBody()).get("tasklist"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"{}", "{\"success\":true,\"data\":{\"qq_account_routing\":false}}",
             "{\"success\":true,\"data\":{\"qq_account_routing\":true,\"qq_account_routing_version\":2}}"})
