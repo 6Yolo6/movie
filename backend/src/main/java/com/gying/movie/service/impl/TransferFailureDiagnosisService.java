@@ -211,7 +211,9 @@ public class TransferFailureDiagnosisService {
         };
         Stage stage = safeCodeStage(fact);
         String advice = switch (stage) {
-            case SOURCE_DIRECTORY -> "请管理员在百度官方原分享页面核对提取码和页面提示，或改选其他资源。";
+            case SOURCE_DIRECTORY -> "SOURCE_DIRECTORY".equals(api.group(3)) && "-21".equals(errno)
+                    ? "账号检查已通过，但百度未返回该分享的文件列表。请改选其他资源或稍后重试。"
+                    : "请管理员在百度官方原分享页面核对提取码和页面提示，或改选其他资源。";
             case ACCOUNT_VERIFICATION -> "请管理员在百度官方页面检查转存账号状态。";
             case OWN_SHARE, TRANSFER_SUBMISSION -> "请管理员在百度网盘核对转存和分享结果，避免重复提交。";
             default -> "请管理员核对百度官方页面的提示。";

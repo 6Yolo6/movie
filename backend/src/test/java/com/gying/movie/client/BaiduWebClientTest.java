@@ -95,6 +95,41 @@ class BaiduWebClientTest {
         assertEquals(0, transport.count("POST", "/share/transfer"));
     }
 
+    @Test void shareDirectoryRejectionAfterSuccessfulVerificationStopsBeforeAnyWrite() {
+        transport.needsCode = true;
+        transport.overrides.put("/share/list", ok("{\"errno\":-21,\"message\":\"private detail\"}"));
+
+        var error = assertThrows(BaiduActionException.class,
+                () -> client.planTransfer("https://pan.baidu.com/s/1source?pwd=abcd", null, "/target"));
+
+        assertEquals("BAIDU_API_NEG_21_SOURCE_DIRECTORY", error.code());
+        assertTrue(BaiduWebClient.isSafeDiagnosticCode(error.code()));
+        assertFalse(error.getMessage().contains("private detail"));
+        assertTrue(error.actionRequired());
+        assertFalse(error.retryable());
+        assertFalse(error.uncertain());
+        assertTrue(transport.verified);
+        assertEquals(1, transport.count("GET", "/api/user/getinfo"));
+        assertEquals(1, transport.count("GET", "/share/list"));
+        assertEquals(List.of("/share/verify"), transport.requests.stream().filter(r -> r.method().equals("POST"))
+                .map(r -> r.uri().getPath()).toList());
+    }
+
+    @Test void directoryRejectionAfterOwnShareCreationPreservesUncertaintyAndIsNotASourceError() {
+        transport.owner = "100";
+        transport.overrides.put("/share/list", ok("{\"errno\":-21}"));
+
+        var error = assertThrows(BaiduActionException.class, () -> client.createOwnShare("/target"));
+
+        assertEquals("BAIDU_API_NEG_21_OWN_SHARE_DETAILS", error.code());
+        assertTrue(BaiduWebClient.isSafeDiagnosticCode(error.code()));
+        assertTrue(error.actionRequired());
+        assertFalse(error.retryable());
+        assertTrue(error.uncertain());
+        assertEquals(1, transport.count("GET", "/share/list"));
+        assertEquals(1, transport.count("POST", "/share/pset"));
+    }
+
     @Test void theSameErrnoAtSubmissionRemainsADefiniteRejection() {
         var plan = client.planTransfer("https://pan.baidu.com/s/1source", null, "/target");
         transport.overrides.put("/share/transfer", ok("{\"errno\":-12}"));

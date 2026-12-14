@@ -255,9 +255,13 @@ public class QuarkAutoSaveClient {
                         || hasVerifiedProgramSeasonPath(scan, snapshot, sourceTitle, season, titles, year))
                 .filter(snapshot -> !hasNestedDirectories(snapshot.list()))
                 .toList();
-        if (qqFilePlan != null && !deterministic.isEmpty() && hasTargetTitle(sourceTitle, titles)) {
-            String combined = completeSeasonFolder(scan, deterministic, season, titles, year);
-            if (combined != null) return combined;
+        if (qqFilePlan != null && hasTargetTitle(sourceTitle, titles)) {
+            String programme = nestedProgramSeason(scan, deterministic, sourceTitle, season, titles, year);
+            if (programme != null) return programme;
+            if (!deterministic.isEmpty()) {
+                String combined = completeSeasonFolder(scan, deterministic, season, titles, year);
+                if (combined != null) return combined;
+            }
         }
         if (deterministic.size() == 1) {
             SeasonDirectorySnapshot selected = deterministic.get(0);
@@ -612,6 +616,13 @@ public class QuarkAutoSaveClient {
 
     private boolean hasVerifiedProgramSeasonPath(SeasonDirectoryScan scan, SeasonDirectorySnapshot leaf,
             String sourceTitle, int season, Set<String> titles, Integer year) {
+        List<String> videos = directVideoNames(leaf.list());
+        return !videos.isEmpty() && hasProgramSeasonIdentity(scan, leaf, sourceTitle, season, titles, year)
+                && videos.stream().allMatch(video -> isProgramEpisodeName(video, titles, year, season, true));
+    }
+
+    private boolean hasProgramSeasonIdentity(SeasonDirectoryScan scan, SeasonDirectorySnapshot leaf,
+            String sourceTitle, int season, Set<String> titles, Integer year) {
         if (!hasProgramSourceIdentity(sourceTitle, titles) || !mediaHeaderYearMatches(sourceTitle, titles, year)) return false;
         boolean sourceSeason = false;
         for (int candidate = 1; candidate <= 99; candidate++) {
@@ -620,8 +631,6 @@ public class QuarkAutoSaveClient {
             sourceSeason = true;
         }
         if (!sourceSeason && !seasonPathHasMarker(scan, leaf, season, titles)) return false;
-        List<String> videos = directVideoNames(leaf.list());
-        if (videos.isEmpty() || videos.stream().anyMatch(video -> !isProgramEpisodeName(video, titles, year, season, true))) return false;
         boolean identity = leaf.parentShareUrl() == null;
         SeasonDirectorySnapshot current = leaf;
         while (current != null) {
@@ -779,7 +788,7 @@ public class QuarkAutoSaveClient {
     private static final Pattern MEDIA_PERIOD_MARKER = Pattern.compile(
             "(?<![0-9〇零一二两三四五六七八九十])(?:第\\s*)?(?:[0-9]{1,3}|[〇零一二两三四五六七八九十]{1,6})\\s*(?:期|集)");
     private static final Pattern MEDIA_PROGRAM_EDITION = Pattern.compile(
-            "(?:还有加更|超前彩蛋|沉浸版|加更版|抢鲜版|纯享版|会员版|超前版|先导片|花絮特辑|加更|抢鲜|正片)");
+            "(?:还有加更|超前彩蛋|沉浸版|加更版|抢鲜版|纯享版|会员版|超前版|展演版|先导片|花絮特辑|加更|抢鲜|正片)");
     private record MediaDateEvidence(String remaining, boolean present, boolean valid) { }
 
     private String verifySeriesCollection(String shareUrl, int season, String sourceTitle, String seriesTitle,
@@ -1040,6 +1049,42 @@ public class QuarkAutoSaveClient {
                     "/".equals(path) ? path + childName : path + "/" + childName,
                     currentShareUrl, collection, depth + 1, visited, scan);
         }
+    }
+
+    // Programme releases can put the main episodes beside a folder of alternate editions.
+    // Validate every permitted descendant before returning the main folder to the recursive QQ plan.
+    private String nestedProgramSeason(SeasonDirectoryScan scan, List<SeasonDirectorySnapshot> leaves,
+            String sourceTitle, int season, Set<String> titles, Integer year) {
+        SeasonDirectorySnapshot selected = null;
+        for (SeasonDirectorySnapshot scope : scan.directories) {
+            if (selected != null && scopeContains(scan, selected.shareUrl(), scope.shareUrl())) continue;
+            if (!hasNestedDirectories(scope.list()) || scope.collectionParent()
+                    || SeasonSearchUtils.isCollectionResource(scope.name())
+                    || seasonPathHasConflict(scan, scope, season, titles, year)
+                    || directVideoNames(scope.list()).stream().noneMatch(name -> MEDIA_PROGRAM_EDITION.matcher(name).find()
+                            || name.contains("期") && MEDIA_PERIOD_MARKER.matcher(name).find())
+                    || !hasProgramSeasonIdentity(scan, scope, sourceTitle, season, titles, year)) continue;
+            if (selected != null || leaves.stream().anyMatch(leaf -> !scopeContains(scan, scope.shareUrl(), leaf.shareUrl()))) {
+                throw new IllegalStateException("Quark source has multiple verified directories for season " + season);
+            }
+            for (SeasonDirectorySnapshot child : scan.directories) {
+                if (!scopeContains(scan, scope.shareUrl(), child.shareUrl())) continue;
+                if (child.collectionParent() || SeasonSearchUtils.isCollectionResource(child.name())
+                        || MULTIPLE_FILMS.matcher(child.name()).find()
+                        || seasonPathHasConflict(scan, child, season, titles, year)
+                        || !mediaHeaderYearMatches(child.name(), titles, year)
+                        || !(MEDIA_PROGRAM_EDITION.matcher(mediaText(child.name()).strip()).matches()
+                                || isProgramDirectoryName(child.name(), titles, year))
+                        || !seasonVideoDatesMatch(child.list(), titles, year)
+                        || directVideoNames(child.list()).stream().anyMatch(video -> !isProgramEpisodeName(video, titles, year, season, true))) {
+                    throw unverifiedProgramScope();
+                }
+            }
+            selected = scope;
+        }
+        if (selected == null) return null;
+        verifySeasonPathUnchanged(scan, selected);
+        return selected.shareUrl();
     }
 
     // If the previously accepted leaves are the only videos under a common parent, include the

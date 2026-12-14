@@ -283,6 +283,59 @@ class QuarkSeasonDirectorySelectionTest {
         verifyNoInteractions(f.ai());
     }
 
+    private String resolveQqFourthSeason(QuarkAutoSaveClient qq, String share) {
+        return qq.resolveSeasonShareUrl(share, 4, "现在就出发 第四季\u200e (2026) 4K 臻彩MAX 中字【6GB/集】更至12.13 综艺",
+                "现在就出发", "现在就出发 第4季", "现在就出发 Season 4", null, 2026);
+    }
+
+    @Test void qqKeepsTheMainEpisodesAndNestedEditionFromShare11899() {
+        var f = fixture(Map.of("root", list(directory("show", "X现在JCF 第4季")),
+                "show", list(video("2026.12.13.第10期下：朋友一起出发.mkv"), video("第1期还有加更：伙伴猜词PK好上头.mkv"),
+                        video("先导片下：一起出发.mkv"), directory("edition", "展演版"), directory("ad", "广告")),
+                "edition", list(video("2026.12.13.第1期展演版：爆笑作品线下炸场.mkv"), video("广告.mp4"))));
+        var qq = f.client().forQqTransfer("广告");
+        String scope = resolveQqFourthSeason(qq, URL);
+        assertEquals(URL + "#/list/share/show", scope);
+        var plan = qq.buildQqFilePlan(scope, true);
+        assertEquals(java.util.Set.of("show", "edition"), plan.keySet());
+        assertTrue(plan.get("show").endsWith(":01111"));
+        assertEquals(1, plan.get("edition").substring(65).chars().filter(bit -> bit == '1').count());
+        assertFalse(f.reads().contains("ad"));
+        verifyNoInteractions(f.ai());
+    }
+
+    @Test void qqKeepsTheRequestedProgrammeFragmentAndNestedSubtitles() {
+        var f = fixture(Map.of("show", list(video("第1期上.mp4"), directory("bonus", "加更版"), directory("sub", "字幕")),
+                "bonus", list(video("第1期加更.mp4")), "sub", list(video("中文字幕.ass"))));
+        String requested = URL + "#/list/share/show";
+        var qq = f.client().forQqTransfer("");
+        assertEquals(requested, resolveQqFourthSeason(qq, requested));
+        assertEquals(java.util.Set.of("show", "bonus", "sub"), qq.buildQqFilePlan(requested, true).keySet());
+        assertFalse(f.reads().contains("root"));
+        verifyNoInteractions(f.ai());
+    }
+
+    @Test void qqRejectsConflictingProgrammeSubtreesEvenBesideAValidEdition() {
+        for (var conflict : Map.of("展演版", "2025.12.13.第1期展演版.mkv", "第三季", "第1期下.mp4",
+                "4K", "Other.Show.第10期.mkv", "其他节目", "第2期上.mkv", "纯享版", "第3季第5期.mkv").entrySet()) {
+            var f = fixture(Map.of("root", list(directory("show", "X现在JCF 第4季")),
+                    "show", list(video("第10期上.mkv"), directory("edition", "正片"), directory("wrong", conflict.getKey())),
+                    "edition", list(video("2026.12.13.第10期下.mkv")), "wrong", list(video(conflict.getValue()))));
+            assertThrows(IllegalStateException.class, () -> resolveQqFourthSeason(f.client().forQqTransfer(""), URL));
+            verifyNoInteractions(f.ai());
+        }
+    }
+
+    @Test void qqCannotPickJustTheEditionWhenTheMainEpisodesConflict() {
+        for (String invalid : List.of("第10期上：这段来自2025年.mkv", "第3季第10期上.mkv", "Other.Show.第10期.mkv")) {
+            var f = fixture(Map.of("root", list(directory("show", "现在就出发 第4季")),
+                    "show", list(video(invalid), directory("edition", "展演版")),
+                    "edition", list(video("2026.12.13.第1期展演版.mkv"))));
+            assertThrows(IllegalStateException.class, () -> resolveQqFourthSeason(f.client().forQqTransfer(""), URL));
+            verifyNoInteractions(f.ai());
+        }
+    }
+
     @Test void datePeriodFilesCannotInventAFourthSeasonInAnUnmarkedSourceAndDirectory() {
         var f = fixture(Map.of("root", list(directory("nowgo", "现在就出发 (2026)")),
                 "nowgo", list(video("2026.12.11 第9期上.mkv"))));

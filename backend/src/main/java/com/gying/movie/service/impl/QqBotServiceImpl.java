@@ -23,6 +23,7 @@ import com.gying.movie.entity.ResourceHubTask;
 import com.gying.movie.entity.ResourceLink;
 import com.gying.movie.entity.XunleiTransferTask;
 import com.gying.movie.service.IMovieMetadataService;
+import com.gying.movie.service.impl.BaiduTemporaryTransferService.SourceHistory;
 import com.gying.movie.service.IQqBotService;
 import com.gying.movie.service.IQqBotSearchLogService;
 import com.gying.movie.service.IQuarkShareService;
@@ -82,7 +83,8 @@ public class QqBotServiceImpl implements IQqBotService {
     private static final int RESOURCE_PAGE_SIZE = 10;
     private static final int MAX_SELECTABLE_RESOURCES = 30;
     private static final int MAX_DISCOVERED_RESOURCE_CANDIDATES = 30;
-    private static final int MAX_FAILED_MOVIE_DIRECTORY_CHECKS = 2;
+    private static final int MAX_DISCOVERY_PAGES = 3;
+    private static final int MAX_FAILED_DIRECTORY_CHECKS = 2;
     private static final java.util.regex.Pattern VIDEO_ONLY_TYPE_EVIDENCE = java.util.regex.Pattern.compile(
             "(?:^|[;\\s])evidence=video(?=$|[;\\s\"}])");
     private static final int PREFERRED_QUARK_RESOURCE_COUNT = 7;
@@ -896,15 +898,21 @@ public class QqBotServiceImpl implements IQqBotService {
             MovieMetadata movie,
             String keyword,
             List<String> searchNotes) {
+        return findResourceChoices(movie, keyword, searchNotes, Set.of());
+    }
+
+    private List<ResourceChoice> findResourceChoices(MovieMetadata movie, String keyword,
+            List<String> searchNotes, Set<String> excluded) {
         List<ResourceChoice> choices = new ArrayList<>();
         for (ResourceLink link : loadOwnedResourcesForReply(movie, OWNED_SHARE_PROVIDERS, MAX_SELECTABLE_RESOURCES)) {
-            if (ResourceTitleMatcher.isCompatibleSeasonResource(movie, link.getName())) {
-                choices.add(ResourceChoice.owned(link));
+            ResourceChoice owned = ResourceChoice.owned(link);
+            if (!excluded.contains(resourceChoiceIdentity(owned)) && ResourceTitleMatcher.isCompatibleSeasonResource(movie, link.getName())) {
+                choices.add(owned);
             }
         }
         if (resourceHubProperties.isEnabled()) {
             ResourceCandidateChecks movieChecks = new ResourceCandidateChecks();
-            List<ResourceDiscoveryResult> discoveries = discoverResourceCandidates(movie, keyword, searchNotes, movieChecks);
+            List<ResourceDiscoveryResult> discoveries = discoverResourceCandidates(movie, keyword, searchNotes, movieChecks, excluded);
             Set<String> identities = new LinkedHashSet<>();
             choices.forEach(choice -> identities.add(choice.identity()));
             int incompatible = 0;
@@ -948,6 +956,12 @@ public class QqBotServiceImpl implements IQqBotService {
                     choices.add(choice);
                 }
             }
+            if (!movieChecks.rejectedBaidu.isEmpty()) {
+                searchNotes.add("已暂时跳过" + movieChecks.rejectedBaidu.size() + "条百度分享，近2小时读取原分享目录时百度返回 -21。");
+            }
+            if (!movieChecks.unverifiedSeasons.isEmpty()) {
+                searchNotes.add("已暂时跳过" + movieChecks.unverifiedSeasons.size() + "条此前转存失败、本轮未能核实目标季的夸克分享。");
+            }
             if (incompatible > 0) {
                 searchNotes.add("已跳过" + incompatible + "条与目标年份或"
                         + (ResourceTitleMatcher.isMovieTarget(movie) ? "类型" : "季数")
@@ -977,14 +991,18 @@ public class QqBotServiceImpl implements IQqBotService {
         if (quarkCollectionClient == null || !SeasonSearchUtils.isSeasonScoped(movie) || movie.getYear() == null) return false;
         try {
             String original = discovery.getOriginalUrl();
-            String verified = quarkCollectionClient.forQqTransfer(searchKeywordSnapshot.get())
-                    .resolveSeasonShareUrl(original, movie.getSeason(),
-                    discovery.getTitle(), firstText(movie.getSeriesName(), movie.getTitleCn(), movie.getTitleEn()),
-                    movie.getTitleCn(), movie.getTitleEn(), movie.getAliases(), movie.getYear());
+            String verified = resolveQuarkSeason(movie, discovery);
             return hasText(original) && original.equals(verified);
         } catch (RuntimeException unverified) {
             return false;
         }
+    }
+
+    private String resolveQuarkSeason(MovieMetadata movie, ResourceDiscoveryResult discovery) {
+        return quarkCollectionClient.forQqTransfer(searchKeywordSnapshot.get())
+                .resolveSeasonShareUrl(discovery.getOriginalUrl(), movie.getSeason(), discovery.getTitle(),
+                        firstText(movie.getSeriesName(), movie.getTitleCn(), movie.getTitleEn()),
+                        movie.getTitleCn(), movie.getTitleEn(), movie.getAliases(), movie.getYear());
     }
 
     private boolean checkPendingQuarkCollection(MovieMetadata movie, ResourceDiscoveryResult discovery, ResourceCandidateChecks checks) {
@@ -1007,22 +1025,52 @@ public class QqBotServiceImpl implements IQqBotService {
                 });
     }
 
-    private List<ResourceDiscoveryResult> loadDiscoveredResourceCandidates(MovieMetadata movie, ResourceCandidateChecks checks) {
-        List<ResourceDiscoveryResult> discoveries = discoveryResultService.list(new QueryWrapper<ResourceDiscoveryResult>()
-                .eq("movie_id", movie.getId()).in("provider", OWNED_SHARE_PROVIDERS)
-                .and(q -> q.isNull("source_ref").or().notLikeRight("source_ref", BaiduTemporaryScope.DISCOVERY_PREFIX))
-                .in("status", List.of("DISCOVERED", "FAILED"))
-                .orderByDesc("confidence").orderByDesc("created_at")
-                .last("LIMIT " + MAX_DISCOVERED_RESOURCE_CANDIDATES));
-        if (discoveries == null) discoveries = List.of();
-        List<ResourceDiscoveryResult> current = discoveries;
-        List<ResourceDiscoveryResult> unexamined = current.stream().filter(java.util.Objects::nonNull)
+    private List<ResourceDiscoveryResult> loadDiscoveredResourceCandidates(MovieMetadata movie, ResourceCandidateChecks checks,
+            Set<String> excluded) {
+        // Repeated discoveries can fill the first page with a single rejected source.
+        for (int page = 0; page < MAX_DISCOVERY_PAGES; page++) {
+            List<ResourceDiscoveryResult> rows = discoveryResultService.list(new QueryWrapper<ResourceDiscoveryResult>()
+                    .eq("movie_id", movie.getId()).in("provider", OWNED_SHARE_PROVIDERS)
+                    .and(q -> q.isNull("source_ref").or().notLikeRight("source_ref", BaiduTemporaryScope.DISCOVERY_PREFIX))
+                    .in("status", List.of("DISCOVERED", "FAILED"))
+                    .orderByDesc("confidence", "created_at", "id")
+                    .last("LIMIT " + MAX_DISCOVERED_RESOURCE_CANDIDATES + " OFFSET " + page * MAX_DISCOVERED_RESOURCE_CANDIDATES));
+            if (rows == null || rows.isEmpty()) break;
+            List<ResourceDiscoveryResult> eligible = filterDiscoveredPage(movie, checks, excluded, rows);
+            if (!eligible.isEmpty() || rows.size() < MAX_DISCOVERED_RESOURCE_CANDIDATES) return eligible;
+        }
+        return List.of();
+    }
+
+    private List<ResourceDiscoveryResult> filterDiscoveredPage(MovieMetadata movie, ResourceCandidateChecks checks,
+            Set<String> excluded, List<ResourceDiscoveryResult> discoveries) {
+        List<ResourceDiscoveryResult> current = discoveries.stream().filter(java.util.Objects::nonNull)
+                .filter(row -> !BaiduTemporaryScope.isTemporaryDiscovery(row))
+                .filter(row -> excluded.isEmpty() || !excluded.contains(resourceChoiceIdentity(ResourceChoice.discovery(row))))
+                .toList();
+        List<ResourceDiscoveryResult> unexamined = current.stream()
                 .filter(candidate -> !checks.historyChecked.contains(candidateSourceIdentity(candidate))).toList();
         Set<String> hashes = new LinkedHashSet<>();
         Set<String> urls = new LinkedHashSet<>();
         for (ResourceDiscoveryResult candidate : unexamined) {
             if (hasText(candidate.getOriginalUrlHash())) hashes.add(candidate.getOriginalUrlHash());
             if (hasText(candidate.getOriginalUrl())) urls.add(candidate.getOriginalUrl());
+        }
+        if (baiduTransfers != null) {
+            Set<String> sources = new LinkedHashSet<>();
+            for (ResourceDiscoveryResult row : unexamined) {
+                if ("BAIDU".equalsIgnoreCase(row.getProvider())) sources.add(sourceAddress(row));
+            }
+            if (!sources.isEmpty()) {
+                try {
+                    baiduTransfers.recentSourceHistory(movie.getId(), sources).forEach((url, state) -> {
+                        if (state == SourceHistory.DIRECTORY_REJECTED) checks.rejectedBaidu.add(url);
+                        if (state == SourceHistory.RECENTLY_SHARED) checks.preferredBaidu.add(url);
+                    });
+                } catch (RuntimeException unavailable) {
+                    log.warn("Baidu candidate history unavailable: {}", unavailable.getClass().getSimpleName());
+                }
+            }
         }
         List<ResourceDiscoveryResult> history = new ArrayList<>(current);
         if (!hashes.isEmpty() || !urls.isEmpty()) {
@@ -1043,7 +1091,8 @@ public class QqBotServiceImpl implements IQqBotService {
             }
             List<ResourceDiscoveryResult> unresolved = discoveryResultService.list(failedSourceHistoryQuery(movie, hashes, urls)
                     .and(q -> q.like("failure_reason", "target movie directory could not be identified")
-                            .or().like("failure_reason", "source has no explicit season"))
+                            .or().like("failure_reason", "source has no explicit season")
+                            .or().like("failure_reason", "source program video scope could not be verified"))
                     .orderByDesc("updated_at").last("LIMIT " + MAX_DISCOVERED_RESOURCE_CANDIDATES));
             if (unresolved != null) history.addAll(unresolved);
             List<ResourceDiscoveryResult> unavailable = discoveryResultService.list(failedSourceHistoryQuery(movie, hashes, urls)
@@ -1072,13 +1121,58 @@ public class QqBotServiceImpl implements IQqBotService {
                 checks.confirmedMismatches.put(candidateSourceIdentity(failed), failed.getFailureReason());
         }
         recheckFirstSeasonHistory(movie, current, history, checks);
+        recheckLaterSeasonHistory(movie, current, history, checks);
         // Read an old unresolved movie failure before allowing a fresh row with the same URL.
         for (ResourceDiscoveryResult failed : history) {
             if (failed == null || !"FAILED".equalsIgnoreCase(failed.getStatus())
                     || !ResourceTitleMatcher.isCompatibleSeasonResource(movie, failed.getTitle())) continue;
             checkFailedQuarkMovieCandidate(movie, failed, checks);
         }
-        return current;
+        // Apply the same exclusions before deciding to stop searching and before rendering the page.
+        return current.stream()
+                .filter(row -> !checks.unverifiedSeasons.contains(candidateSourceIdentity(row)))
+                .filter(row -> !"BAIDU".equalsIgnoreCase(row.getProvider()) || !checks.rejectedBaidu.contains(sourceAddress(row)))
+                .sorted(Comparator.comparing(row -> !("BAIDU".equalsIgnoreCase(row.getProvider())
+                        && checks.preferredBaidu.contains(sourceAddress(row)))))
+                .toList();
+    }
+
+    private void recheckLaterSeasonHistory(MovieMetadata movie, List<ResourceDiscoveryResult> current,
+            List<ResourceDiscoveryResult> history, ResourceCandidateChecks checks) {
+        if (!SeasonSearchUtils.isSeasonScoped(movie) || movie.getSeason() <= 1 || !"tv".equalsIgnoreCase(movie.getCategory())) return;
+        for (ResourceDiscoveryResult failed : history) {
+            if (failed != null && "QUARK".equalsIgnoreCase(failed.getProvider()) && "FAILED".equalsIgnoreCase(failed.getStatus())
+                    && unresolvedSeason(failed.getFailureReason(), movie.getSeason())) {
+                checks.failedSeasons.add(candidateSourceIdentity(failed));
+            }
+        }
+        for (ResourceDiscoveryResult row : current) {
+            String key = candidateSourceIdentity(row);
+            if (!checks.failedSeasons.contains(key) || checks.confirmedMismatches.containsKey(key)
+                    || checks.confirmedUnavailableSources.containsKey(key) || !hasText(row.getOriginalUrl())
+                    || !ResourceTitleMatcher.isCompatibleSeasonResource(movie, row.getTitle())
+                    || SeasonSearchUtils.isCollectionResource(row.getTitle())
+                    || SeasonSearchUtils.requiresSeriesCollectionVerification(row.getTitle())
+                    || !checks.checkedSeasons.add(key)) continue;
+            // A new discovery id can refer to the same failed URL. Recheck at most once per URL
+            // and accept a verified subfolder, not just a share rooted at the selected season.
+            if (checks.checkedSeasons.size() <= MAX_FAILED_DIRECTORY_CHECKS && quarkCollectionClient != null) {
+                try {
+                    if (hasText(resolveQuarkSeason(movie, row))) continue;
+                } catch (RuntimeException unresolved) {
+                    if (transferFailureDiagnosis.isConfirmedUnavailableSource("QUARK", unresolved.getMessage())) {
+                        checks.confirmedUnavailableSources.put(key, unresolved.getMessage());
+                        continue;
+                    }
+                }
+            }
+            checks.unverifiedSeasons.add(key);
+        }
+    }
+
+    private boolean unresolvedSeason(String reason, int season) {
+        return reason != null && (reason.contains("Quark source has no explicit season " + season + " directory")
+                || reason.contains("Quark source program video scope could not be verified"));
     }
 
     private void recheckFirstSeasonHistory(MovieMetadata movie, List<ResourceDiscoveryResult> current,
@@ -1113,7 +1207,15 @@ public class QqBotServiceImpl implements IQqBotService {
 
     private String candidateSourceIdentity(ResourceDiscoveryResult discovery) {
         return java.util.Objects.toString(discovery.getProvider(), "UNKNOWN").toUpperCase(Locale.ROOT) + ":"
-                + firstText(discovery.getOriginalUrl(), discovery.getOriginalUrlHash(), String.valueOf(discovery.getId()));
+                + sourceAddress(discovery);
+    }
+
+    private static String sourceAddress(ResourceDiscoveryResult discovery) {
+        if ("BAIDU".equalsIgnoreCase(discovery.getProvider())) {
+            try { return BaiduTemporaryTransferService.canonicalSource(discovery); }
+            catch (IllegalArgumentException malformed) { /* Selection reports the original format error. */ }
+        }
+        return ResourceChoice.firstTextStatic(discovery.getOriginalUrl(), discovery.getOriginalUrlHash(), "discovery:" + discovery.getId());
     }
 
     private boolean legacyFirstSeasonHeaderFailure(String diagnostic) {
@@ -1162,7 +1264,7 @@ public class QqBotServiceImpl implements IQqBotService {
                         || error.contains("quark source has no explicit season") || legacyFirstSeasonHeaderFailure(error)
                         || mayReverifyVideoOnlyMovieTypeFailure(movie, discovery, error)))
             return new MovieCandidateCheck(true, null);
-        if (checks.movies.size() >= MAX_FAILED_MOVIE_DIRECTORY_CHECKS) {
+        if (checks.movies.size() >= MAX_FAILED_DIRECTORY_CHECKS) {
             MovieCandidateCheck limited = new MovieCandidateCheck(false, "历史失败候选的目录核验已达本次上限，请稍后重试或改选其他资源。");
             checks.movies.put(key, limited);
             return limited;
@@ -1185,7 +1287,7 @@ public class QqBotServiceImpl implements IQqBotService {
     }
 
     private List<ResourceDiscoveryResult> discoverResourceCandidates(MovieMetadata movie, String keyword,
-            List<String> searchNotes, ResourceCandidateChecks movieChecks) {
+            List<String> searchNotes, ResourceCandidateChecks movieChecks, Set<String> excluded) {
         List<String> errors = new ArrayList<>();
         List<ResourceDiscoveryResult> discoveries = List.of();
         for (String searchKeyword : buildSearchKeywords(movie, keyword)) {
@@ -1198,7 +1300,7 @@ public class QqBotServiceImpl implements IQqBotService {
                 request.setDeferTransfer(true);
                 ResourceHubTask task = resourceDiscoveryService.enqueue(request);
                 ResourceDiscoveryRunResult result = resourceDiscoveryService.runTask(task.getId());
-                discoveries = loadDiscoveredResourceCandidates(movie, movieChecks);
+                discoveries = loadDiscoveredResourceCandidates(movie, movieChecks, excluded);
                 if (result != null && (result.getDiscovered() > 0 || result.getDuplicate() > 0)
                         && discoveries.stream().filter(java.util.Objects::nonNull)
                         .filter(candidate -> !BaiduTemporaryScope.isTemporaryDiscovery(candidate))
@@ -1287,6 +1389,9 @@ public class QqBotServiceImpl implements IQqBotService {
                 : userFacingTransferError(choice.provider(), diagnostic);
         if (transferFailureDiagnosis.isConfirmedSourceIdentityMismatch(diagnostic))
             return rejectMismatchedResourceSelection(userKey, requestedKeyword, candidates, choice, detail, diagnostic);
+        if ("QUARK".equalsIgnoreCase(choice.provider()) && SeasonSearchUtils.isSeasonScoped(currentMovie)
+                && unresolvedSeason(diagnostic, currentMovie.getSeason()))
+            return skipFailedResourceSelection(userKey, requestedKeyword, candidates, choice, detail, diagnostic, "NO_RESOURCE");
         rememberFailedResourceSelection(userKey, candidates);
         String reply = containsInvalidShareError(transferNotes)
                 ? invalidResourceSelectionReply(candidates)
@@ -1297,32 +1402,39 @@ public class QqBotServiceImpl implements IQqBotService {
 
     private String rejectMismatchedResourceSelection(String userKey, String keyword, ResourceCandidates candidates,
             ResourceChoice choice, String detail, String diagnostic) {
+        return skipFailedResourceSelection(userKey, keyword, candidates, choice,
+                "所选资源处理失败：" + detail + "\n已移除不匹配的候选。", diagnostic, "NO_RESOURCE");
+    }
+
+    private String skipFailedResourceSelection(String userKey, String keyword, ResourceCandidates candidates,
+            ResourceChoice choice, String detail, String diagnostic, String status) {
         ResourceCandidates remaining = removeSelectedResource(candidates, choice);
         if (remaining != null) {
             resourceCandidates.put(candidateUserKey(userKey), remaining);
-            return finishSearch(userKey, keyword, "NO_RESOURCE", candidates.movieId(), 0,
-                    "所选资源处理失败：" + detail + "\n已移除不匹配的候选。请继续回复其他资源序号（"
-                            + resourceSelectionNumbers(remaining) + "），无需重新搜索。" + continuationReply(remaining), diagnostic);
+            String hint = remaining.resources().isEmpty() ? "" : "\n请继续回复其他资源序号（"
+                    + resourceSelectionNumbers(remaining) + "），无需重新搜索。";
+            return finishSearch(userKey, keyword, status, candidates.movieId(), 0,
+                    detail + hint + continuationReply(remaining), diagnostic);
         }
         resourceCandidates.remove(candidateUserKey(userKey));
         MovieMetadata movie = movieService.getById(candidates.movieId());
         if (movie != null) {
             ResourceSearchContext context = activeResourceSearchContext(userKey);
             List<String> notes = new ArrayList<>();
+            Set<String> excluded = new LinkedHashSet<>(candidates.selectedIdentities());
+            excluded.add(resourceChoiceIdentity(choice));
             List<ResourceChoice> replacements = findResourceChoices(movie,
-                    context == null ? title(movie) : context.keyword(), notes).stream()
-                    .filter(candidate -> !resourceChoiceIdentity(candidate).equals(resourceChoiceIdentity(choice)))
-                    .filter(candidate -> !candidates.selectedIdentities().contains(resourceChoiceIdentity(candidate))).toList();
+                    context == null ? title(movie) : context.keyword(), notes, excluded);
             if (!replacements.isEmpty()) {
-                rememberResourceCandidates(userKey, movie, replacements);
+                rememberResourceCandidates(userKey, movie, replacements, excluded);
                 ResourceCandidates refreshed = activeResourceCandidates(userKey);
                 return finishSearch(userKey, keyword, "RESOURCE_SELECTION", movie.getId(), replacements.size(),
-                        "所选资源处理失败：" + detail + "\n已继续搜索符合目标影片的其他资源。\n\n"
+                        detail + "\n已继续搜索符合目标影片的其他资源。\n\n"
                                 + buildResourceSelectionReply(movie, refreshed, notes), diagnostic);
             }
         }
-        return finishSearch(userKey, keyword, "NO_RESOURCE", candidates.movieId(), 0,
-                "所选资源处理失败：" + detail + "\n已跳过该来源并继续搜索，当前未找到其他匹配资源，请稍后重试。", diagnostic);
+        return finishSearch(userKey, keyword, status, candidates.movieId(), 0,
+                detail + "\n已跳过该来源并继续搜索，当前未找到其他匹配资源，请稍后重试。", diagnostic);
     }
 
     private String completeBaiduResourceSelection(String userKey, String keyword, ResourceCandidates candidates, ResourceChoice choice) {
@@ -1342,8 +1454,14 @@ public class QqBotServiceImpl implements IQqBotService {
                     + "\n\n" + cleanupNotice
                     + (remaining == null ? "" : continuationReply(remaining)), null);
         }
-        rememberFailedResourceSelection(userKey, candidates);
         String status = firstText(selected.status(), "WAITING_SHARE");
+        if (BaiduTemporaryTransferService.DIRECTORY_REJECTION.equals(status) || "BAIDU_DIRECTORY_ATTEMPT_LIMIT".equals(status)) {
+            String detail = "BAIDU_DIRECTORY_ATTEMPT_LIMIT".equals(status)
+                    ? "百度读取原分享目录曾返回 -21。该任务已达3次尝试上限，未再次提交，请改选其他资源。"
+                    : userFacingTransferError("BAIDU", status);
+            return skipFailedResourceSelection(userKey, keyword, candidates, choice, detail, status, status);
+        }
+        rememberFailedResourceSelection(userKey, candidates);
         String reply = switch (status) {
             case "WAITING_TRANSFER", "WAITING_SHARE", "RUNNING", "PENDING" ->
                     "已提交，正在确认百度转存或分享。请稍后回复同一资源序号查询进度，无需重新搜索。";
@@ -2011,6 +2129,11 @@ public class QqBotServiceImpl implements IQqBotService {
     }
 
     private void rememberResourceCandidates(String userKey, MovieMetadata movie, List<ResourceChoice> links) {
+        rememberResourceCandidates(userKey, movie, links, Set.of());
+    }
+
+    private void rememberResourceCandidates(String userKey, MovieMetadata movie, List<ResourceChoice> links,
+            Set<String> excluded) {
         if (movie == null || links == null || links.isEmpty()) {
             return;
         }
@@ -2024,7 +2147,7 @@ public class QqBotServiceImpl implements IQqBotService {
                 all,
                 all,
                 1,
-                null, Set.of()), 1));
+                null, Set.copyOf(excluded)), 1));
     }
 
     private boolean removeExpiredResourceCandidates(String userKey) {
@@ -3172,6 +3295,11 @@ public class QqBotServiceImpl implements IQqBotService {
 
     private static final class ResourceCandidateChecks {
         private boolean firstSeasonChecked;
+        private final Set<String> rejectedBaidu = new LinkedHashSet<>();
+        private final Set<String> preferredBaidu = new LinkedHashSet<>();
+        private final Set<String> failedSeasons = new LinkedHashSet<>();
+        private final Set<String> checkedSeasons = new LinkedHashSet<>();
+        private final Set<String> unverifiedSeasons = new LinkedHashSet<>();
         private final Map<String, MovieCandidateCheck> movies = new LinkedHashMap<>();
         private final Map<String, Boolean> collections = new LinkedHashMap<>();
         private final Map<String, String> confirmedMismatches = new LinkedHashMap<>();
@@ -3201,7 +3329,8 @@ public class QqBotServiceImpl implements IQqBotService {
             return new ResourceChoice(
                     discoveryDisplayName(discovery),
                     discovery.getProvider(),
-                    firstTextStatic(discovery.getShareUrl(), discovery.getOriginalUrl(), "discovery:" + discovery.getId()),
+                    "BAIDU".equalsIgnoreCase(discovery.getProvider()) ? sourceAddress(discovery)
+                            : firstTextStatic(discovery.getShareUrl(), discovery.getOriginalUrl(), "discovery:" + discovery.getId()),
                     null,
                     discovery.getId());
         }

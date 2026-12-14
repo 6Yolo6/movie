@@ -13,9 +13,15 @@ import com.gying.movie.entity.BaiduTransferTask;
 import com.gying.movie.entity.ResourceDiscoveryResult;
 import com.gying.movie.entity.ResourceLink;
 import com.gying.movie.service.*;
+import com.gying.movie.service.impl.BaiduTemporaryTransferService.SourceHistory;
 import com.gying.movie.utils.BaiduTemporaryScope;
+import com.gying.movie.utils.ResourceHubHashUtils;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -115,6 +121,111 @@ class BaiduTemporaryTransferServiceTest {
         var clone = ArgumentCaptor.forClass(ResourceDiscoveryResult.class); verify(discoveries).save(clone.capture());
         assertEquals(task.getOriginalUrl(), clone.getValue().getOriginalUrl()); assertEquals("a1B2", clone.getValue().getCode());
         assertEquals("https://pan.baidu.com/s/1SourceCase?pwd=a1B2#", source.getOriginalUrl()); assertEquals("提取码：", source.getCode());
+    }
+
+    private BaiduTransferTask historyRow(long id, String url, LocalDateTime updated, boolean shared) {
+        var row = new BaiduTransferTask();
+        row.setId(id); row.setMovieId(source.getMovieId()); row.setScopeKey("QQ_BOT:" + UUID.randomUUID());
+        row.setOriginalUrlHash(ResourceHubHashUtils.sha256(url)); row.setUpdatedAt(updated);
+        row.setStatus(shared ? "SUCCEEDED" : "ACTION_REQUIRED"); row.setPhase(shared ? "SHARED" : "NEW");
+        if (shared) row.setShareConfirmedAt(updated);
+        else row.setLastError("BAIDU_API_NEG_21_SOURCE_DIRECTORY");
+        return row;
+    }
+
+    @Test void historyUsesLatestTemporaryTaskPerMovieAndShareIncludingTheExtractionCode() {
+        LocalDateTime time = LocalDateTime.now().minusMinutes(10);
+        String first = BaiduTemporaryTransferService.canonicalSource(source);
+        source.setCode("zzZZ");
+        String otherCode = BaiduTemporaryTransferService.canonicalSource(source);
+        String inconclusive = "https://pan.baidu.com/s/1Another";
+        var newerFailure = historyRow(2, first, time, false);
+        var laterSuccess = historyRow(3, otherCode, time, true);
+        var newerUnknown = historyRow(5, inconclusive, time, false);
+        newerUnknown.setLastError("BAIDU_API_NEG_21_SOURCE_VERIFICATION");
+        var permanent = historyRow(6, first, time, true);
+        permanent.setScopeKey(BaiduTemporaryScope.PERMANENT);
+        var otherMovie = historyRow(7, first, time, true);
+        otherMovie.setMovieId("other");
+        when(tasks.list(any(QueryWrapper.class))).thenReturn(List.of(
+                historyRow(1, first, time, true), newerFailure, laterSuccess, historyRow(4, otherCode, time.minusMinutes(1), false),
+                newerUnknown, historyRow(8, inconclusive, time.minusMinutes(1), true), permanent, otherMovie,
+                historyRow(9, "https://pan.baidu.com/s/1Unrelated", time, true)));
+
+        var history = service.recentSourceHistory("movie1", Set.of(first, otherCode, inconclusive));
+
+        assertEquals(Map.of(first, SourceHistory.DIRECTORY_REJECTED, otherCode, SourceHistory.RECENTLY_SHARED), history);
+        var query = ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(tasks).list(query.capture());
+        assertTrue(query.getValue().getSqlSegment().contains("original_url_hash"));
+        assertFalse(query.getValue().getSqlSelect().contains("payload"));
+        assertFalse(query.getValue().getSqlSelect().contains("cleanup_evidence"));
+        verifyNoInteractions(runner, client);
+    }
+
+    @Test void sourceHistoryHonorsBothTimeWindowsAndRequiresConfirmedShares() {
+        LocalDateTime now = LocalDateTime.now();
+        String base = "https://pan.baidu.com/s/1";
+        var noConfirmation = historyRow(1, base + "A", now, true);
+        noConfirmation.setShareConfirmedAt(null);
+        var afterSubmission = historyRow(2, base + "B", now, false);
+        afterSubmission.setPhase("SHARE_SUBMITTING");
+        var prepared = historyRow(3, base + "C", now.minusMinutes(119), false);
+        prepared.setStatus("FAILED"); prepared.setPhase("PREPARED");
+        when(tasks.list(any(QueryWrapper.class))).thenReturn(List.of(noConfirmation, afterSubmission, prepared,
+                historyRow(4, base + "D", now.minusHours(2), false),
+                historyRow(5, base + "E", now.minusHours(24), true),
+                historyRow(6, base + "F", now.minusHours(24).plusMinutes(1), true)));
+
+        var history = service.recentSourceHistory("movie1", Set.of(base + "A", base + "B", base + "C", base + "D", base + "E", base + "F"));
+
+        assertEquals(Map.of(base + "C", SourceHistory.DIRECTORY_REJECTED, base + "F", SourceHistory.RECENTLY_SHARED), history);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"NEW", "PREPARED"})
+    void repeatedSelectionDoesNotResubmitTheSameDirectoryDuringCooldown(String phase) {
+        var task = service.findOrCreate(source, "qq:user1");
+        task.setPhase(phase); task.setStatus("ACTION_REQUIRED"); task.setAttempts(1);
+        task.setLastError("BAIDU_API_NEG_21_SOURCE_DIRECTORY");
+        task.setUpdatedAt(LocalDateTime.now().minusMinutes(119));
+        when(tasks.getOne(any(QueryWrapper.class), eq(false))).thenReturn(task);
+
+        var result = service.select(1L, "qq:user1");
+
+        assertEquals("BAIDU_API_NEG_21_SOURCE_DIRECTORY", result.status());
+        assertEquals(task.getId(), result.taskId());
+        assertEquals(1, inserted.size());
+        verifyNoInteractions(runner);
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "NEW,120,1,BAIDU_API_NEG_21_SOURCE_DIRECTORY",
+            "PREPARED,1,1,BAIDU_API_NEG_21_SOURCE_VERIFICATION",
+            "TRANSFER_SUBMITTING,1,3,BAIDU_API_NEG_21_SOURCE_DIRECTORY",
+            "SHARE_SUBMITTING,1,3,BAIDU_API_NEG_21_SOURCE_DIRECTORY"})
+    void cooldownDoesNotInterfereWithLaterRetryOrReconciliation(String phase, int minutes, int attempts, String diagnostic) {
+        var task = service.findOrCreate(source, "qq:user1");
+        task.setPhase(phase); task.setStatus("ACTION_REQUIRED"); task.setAttempts(attempts);
+        task.setLastError(diagnostic); task.setUpdatedAt(LocalDateTime.now().minusMinutes(minutes));
+        when(tasks.getOne(any(QueryWrapper.class), eq(false))).thenReturn(task);
+        when(tasks.getById(task.getId())).thenReturn(task);
+
+        var result = service.select(1L, "qq:user1");
+
+        if (phase.endsWith("SUBMITTING")) assertEquals("BAIDU_SHARE_UNCONFIRMED", result.status());
+        verify(runner).submitOne(task.getId());
+    }
+
+    @Test void expiredDirectoryCooldownDoesNotResetAttemptLimit() {
+        var task = service.findOrCreate(source, "qq:user1");
+        task.setPhase("NEW"); task.setStatus("FAILED"); task.setAttempts(3);
+        task.setLastError("BAIDU_API_NEG_21_SOURCE_DIRECTORY"); task.setUpdatedAt(LocalDateTime.now().minusHours(3));
+        when(tasks.getOne(any(QueryWrapper.class), eq(false))).thenReturn(task);
+
+        assertEquals("BAIDU_DIRECTORY_ATTEMPT_LIMIT", service.select(1L, "qq:user1").status());
+        verifyNoInteractions(runner);
     }
 
     @Test void invalidSourceFormattingIsNotReportedAsAnAccountOrWorkflowFailure() {

@@ -341,6 +341,30 @@ class TransferFailureDiagnosisServiceTest {
     }
 
     @Test
+    void baiduDirectoryMinus21DistinguishesAnUnreadableSourceFromAnUnconfirmedShare() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        var service = new TransferFailureDiagnosisService(client);
+        String diagnostic = "BAIDU_API_NEG_21_SOURCE_DIRECTORY";
+        var result = service.diagnose("BAIDU", diagnostic);
+        assertEquals(Stage.SOURCE_DIRECTORY, result.stage());
+        assertEquals(Category.UNKNOWN, result.category());
+        assertEquals(Status.NOT_NEEDED, result.aiStatus());
+        assertFalse(service.isConfirmedUnavailableSource("BAIDU", diagnostic));
+        String reply = result.userMessage();
+        assertTrue(reply.contains("账号检查已通过"));
+        assertTrue(reply.contains("返回码：-21"));
+        assertTrue(reply.contains("未返回该分享的文件列表"));
+        assertTrue(reply.contains("改选其他资源"));
+        assertFalse(reply.contains("提取码"));
+        assertFalse(reply.contains("扫码"));
+        var own = service.diagnose("BAIDU", "BAIDU_API_NEG_21_OWN_SHARE_DETAILS");
+        assertEquals(Stage.OWN_SHARE, own.stage());
+        assertTrue(own.userMessage().contains("避免重复提交"));
+        assertFalse(own.userMessage().contains("改选其他资源"));
+        verifyNoInteractions(client);
+    }
+
+    @Test
     void baiduErrnoDoesNotOverrideTheOperationThatFailed() {
         var client = mock(TransferFailureDiagnosisClient.class);
         var service = new TransferFailureDiagnosisService(client);

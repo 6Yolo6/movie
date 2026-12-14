@@ -2632,6 +2632,217 @@ class QqBotServiceImplTest {
         org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService);
     }
 
+    private MovieMetadata reportedFourthSeason() {
+        var tv = movie("tmdb_tv_231620_s4", "现在就出发 第4季", 2026);
+        tv.setCategory("tv"); tv.setTmdbType("tv"); tv.setSeason(4);
+        tv.setTitleEn("现在就出发 Season 4"); tv.setSeriesName("现在就出发");
+        return tv;
+    }
+
+    @Test
+    void fourthSeasonRediscoveriesUseOneDirectoryCheckAndAcceptTheVerifiedSubfolder() {
+        var tv = reportedFourthSeason();
+        var old = failedMovieSource(11866L, tv, "现在就出发 第四季 (2026) 更至1208", "nested-edition");
+        old.setFailureReason("Quark source has no explicit season 4 directory or verified episode scope");
+        var fresh = discovery(11899L, tv.getId(), "QUARK", "现在就出发 第四季 (2026) 更至1213", old.getOriginalUrl());
+        arrangeMovieVariantSearch(tv, List.of(List.of(fresh, old)), List.of(), List.of(old));
+        var client = installMovieDirectoryClient();
+        when(client.resolveSeasonShareUrl(old.getOriginalUrl(), 4, fresh.getTitle(), tv.getSeriesName(),
+                tv.getTitleCn(), tv.getTitleEn(), null, 2026)).thenReturn(old.getOriginalUrl() + "#/list/share/main");
+
+        String reply = service.buildSearchReply(tv.getTitleCn(), "qq:recovered-s4");
+
+        assertTrue(reply.contains(fresh.getTitle()), reply);
+        assertFalse(reply.contains(old.getTitle()), reply);
+        verify(client).resolveSeasonShareUrl(anyString(), eq(4), any(), any(), any(), any(), any(), any());
+        assertEquals(1, discoveryKeywords().size());
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, resourceHubPublishService);
+    }
+
+    @Test
+    void laterSeasonRechecksAreBoundedAndCannotStopSearchOnAnotherIdForAFailedShare() {
+        var tv = reportedFourthSeason();
+        var old = failedMovieSource(11866L, tv, "现在就出发 第四季 历史高清", "old-s4");
+        var next = failedMovieSource(11860L, tv, "现在就出发 第4季 历史原盘", "next-s4");
+        var third = failedMovieSource(11861L, tv, "现在就出发 第4季 历史高码率", "third-s4");
+        for (var source : List.of(old, next, third)) {
+            source.setFailureReason("Quark source has no explicit season 4 directory or verified episode scope");
+        }
+        var fresh = discovery(11899L, tv.getId(), "QUARK", "现在就出发 第四季 更至1213", old.getOriginalUrl());
+        var other = discovery(11901L, tv.getId(), "QUARK", "现在就出发 第四季 其他版本", "https://pan.quark.cn/s/new-s4");
+        arrangeMovieVariantSearch(tv, List.of(List.of(fresh, old, next, third), List.of(fresh, other)),
+                List.of(), List.of(old, next, third));
+        var client = installMovieDirectoryClient();
+        when(client.resolveSeasonShareUrl(anyString(), eq(4), any(), any(), any(), any(), any(), any()))
+                .thenThrow(new IllegalStateException(old.getFailureReason()));
+
+        String reply = service.buildSearchReply(tv.getTitleCn(), "qq:unverified-s4");
+
+        assertTrue(reply.contains(other.getTitle()), reply);
+        assertFalse(reply.contains(fresh.getTitle()), reply);
+        assertTrue(reply.contains("已暂时跳过3条"), reply);
+        assertEquals(2, discoveryKeywords().size());
+        verify(client, times(2)).resolveSeasonShareUrl(anyString(), eq(4), any(), any(), any(), any(), any(), any());
+        verify(client).resolveSeasonShareUrl(eq(old.getOriginalUrl()), eq(4), any(), any(), any(), any(), any(), any());
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, resourceHubPublishService);
+    }
+
+    @Test
+    void baiduDirectoryRejectionUsesCanonicalUrlAndCodeAndPrioritizesTheLastConfirmedSource() {
+        var tv = reportedFourthSeason();
+        var failed = discovery(11904L, tv.getId(), "BAIDU", "现在就出发 第4季 目录拒绝", "https://pan.baidu.com/s/1SourceCase");
+        failed.setCode("abCD");
+        var duplicate = discovery(11883L, tv.getId(), "BAIDU", "现在就出发 第4季 重复来源", failed.getOriginalUrl() + "?pwd=abCD");
+        var otherCode = discovery(11906L, tv.getId(), "BAIDU", "现在就出发 第4季 其他版本", failed.getOriginalUrl());
+        otherCode.setCode("efGH");
+        var known = discovery(11900L, tv.getId(), "BAIDU", "现在就出发 第4季 近期成功", "https://pan.baidu.com/s/1Shared");
+        arrangeMovieVariantSearch(tv, List.of(List.of(failed, duplicate, otherCode, known)), List.of(), List.of());
+        var baidu = mock(BaiduTemporaryTransferService.class);
+        service.configureBaiduSearch(baidu);
+        when(baidu.recentSourceHistory(eq(tv.getId()), anySet())).thenReturn(java.util.Map.of(
+                duplicate.getOriginalUrl(), BaiduTemporaryTransferService.SourceHistory.DIRECTORY_REJECTED,
+                known.getOriginalUrl(), BaiduTemporaryTransferService.SourceHistory.RECENTLY_SHARED));
+
+        String reply = service.buildSearchReply(tv.getTitleCn(), "qq:baidu-s4-history");
+
+        assertFalse(reply.contains(failed.getTitle()) || reply.contains(duplicate.getTitle()), reply);
+        assertTrue(reply.contains("已暂时跳过1条百度分享") && reply.contains("-21"), reply);
+        assertFalse(reply.contains("abCD") || reply.contains("efGH") || reply.contains("pan.baidu"), reply);
+        assertEquals("1", resourceNumber(reply, known.getTitle()));
+        assertEquals("2", resourceNumber(reply, otherCode.getTitle()));
+        verify(baidu).recentSourceHistory(tv.getId(), Set.of(duplicate.getOriginalUrl(),
+                otherCode.getOriginalUrl() + "?pwd=efGH", known.getOriginalUrl()));
+        verify(baidu, never()).select(any(), any());
+    }
+
+    @Test
+    void aRejectedBaiduDirectoryCannotEndSearchBeforeAnotherKeywordYieldsAUsableSource() {
+        var tv = reportedFourthSeason();
+        var failed = discovery(11904L, tv.getId(), "BAIDU", "现在就出发 第4季 百度高清", "https://pan.baidu.com/s/1Failed");
+        var other = discovery(11905L, tv.getId(), "QUARK", "现在就出发 第四季 其他版本", "https://pan.quark.cn/s/other-s4");
+        arrangeMovieVariantSearch(tv, List.of(List.of(failed), List.of(failed, other)), List.of(), List.of());
+        var baidu = mock(BaiduTemporaryTransferService.class);
+        service.configureBaiduSearch(baidu);
+        when(baidu.recentSourceHistory(eq(tv.getId()), anySet())).thenReturn(java.util.Map.of(
+                failed.getOriginalUrl(), BaiduTemporaryTransferService.SourceHistory.DIRECTORY_REJECTED));
+
+        String reply = service.buildSearchReply(tv.getTitleCn(), "qq:retry-s4-search");
+
+        assertTrue(reply.contains(other.getTitle()), reply);
+        assertFalse(reply.contains(failed.getTitle()), reply);
+        assertEquals(2, discoveryKeywords().size());
+        verify(baidu).recentSourceHistory(tv.getId(), Set.of(failed.getOriginalUrl()));
+        verify(baidu, never()).select(any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void directoryRefusalKeepsOtherNumbersOrFindsOnlyNewSourcesWithoutTransferringThem(boolean sole) {
+        var tv = reportedFourthSeason();
+        var failed = discovery(11904L, tv.getId(), "BAIDU", "现在就出发 第四季 版本甲", "https://pan.baidu.com/s/1Mixed");
+        failed.setCode("a1Bc");
+        var duplicate = discovery(11912L, tv.getId(), "BAIDU", "现在就出发 第四季 甲重新收录", failed.getOriginalUrl() + "?pwd=a1Bc");
+        var other = discovery(11906L, tv.getId(), "BAIDU", "现在就出发 第四季 版本乙", failed.getOriginalUrl());
+        other.setCode("X2yz");
+        arrangeMovieVariantSearch(tv, sole ? List.of(List.of(failed), List.of(duplicate), List.of(other, duplicate))
+                : List.of(List.of(failed, other)), List.of(), List.of());
+        var baidu = mock(BaiduTemporaryTransferService.class);
+        service.configureBaiduSearch(baidu);
+        String user = "qq:s4-rejected-" + sole;
+        when(baidu.select(failed.getId(), user)).thenReturn(new BaiduTemporaryTransferService.SelectionResult(
+                null, "BAIDU_API_NEG_21_SOURCE_DIRECTORY", 46L, null));
+        String prompt = service.buildSearchReply(tv.getTitleCn(), user);
+        String number = resourceNumber(prompt, failed.getTitle());
+
+        String reply = service.buildSearchReply(number, user);
+
+        assertTrue(reply.contains("账号检查已通过") && reply.contains("返回码：-21"), reply);
+        assertFalse(reply.contains(failed.getTitle()) || reply.contains(duplicate.getTitle()), reply);
+        assertTrue(reply.contains(other.getTitle()), reply);
+        assertFalse(reply.contains("不匹配") || reply.contains("登录已失效") || reply.contains("pan.baidu"), reply);
+        if (sole) {
+            assertEquals(3, discoveryKeywords().size());
+            assertTrue(reply.contains("已继续搜索"), reply);
+        } else {
+            assertEquals(resourceNumber(prompt, other.getTitle()), resourceNumber(reply, other.getTitle()));
+            assertTrue(service.buildSearchReply(number, user).contains("序号无效或已选择"));
+        }
+        verify(baidu).select(any(), any());
+        org.mockito.Mockito.verifyNoInteractions(resourceHubPublishService, quarkTransferRunnerService);
+    }
+
+    @Test
+    void failedSelectionsStayExcludedAcrossMultipleReplacementRounds() {
+        var tv = reportedFourthSeason();
+        var first = discovery(11904L, tv.getId(), "BAIDU", "现在就出发 第四季 甲版", "https://pan.baidu.com/s/1First");
+        var second = discovery(11906L, tv.getId(), "BAIDU", "现在就出发 第四季 乙版", "https://pan.baidu.com/s/1Second");
+        var third = discovery(11909L, tv.getId(), "BAIDU", "现在就出发 第四季 丙版", "https://pan.baidu.com/s/1Third");
+        arrangeMovieVariantSearch(tv, List.of(List.of(first), List.of(first, second), List.of(first, second, third)), List.of(), List.of());
+        var baidu = mock(BaiduTemporaryTransferService.class);
+        service.configureBaiduSearch(baidu);
+        String user = "qq:s4-replacements";
+        when(baidu.select(any(), eq(user))).thenReturn(new BaiduTemporaryTransferService.SelectionResult(
+                null, "BAIDU_API_NEG_21_SOURCE_DIRECTORY", 46L, null), new BaiduTemporaryTransferService.SelectionResult(
+                null, "BAIDU_DIRECTORY_ATTEMPT_LIMIT", 47L, null));
+        String prompt = service.buildSearchReply(tv.getTitleCn(), user);
+        String next = service.buildSearchReply(resourceNumber(prompt, first.getTitle()), user);
+        String reply = service.buildSearchReply(resourceNumber(next, second.getTitle()), user);
+        assertTrue(reply.contains("3次尝试上限") && reply.contains(third.getTitle()), reply);
+        assertFalse(reply.contains(first.getTitle()) || reply.contains(second.getTitle()), reply);
+        verify(baidu, times(2)).select(any(), eq(user));
+    }
+
+    @Test
+    void fullPageOfRepeatedBaiduRejectionsDoesNotHideALowerRankedUsableSource() {
+        var tv = reportedFourthSeason();
+        var rows = java.util.stream.LongStream.range(1, 31).mapToObj(id -> discovery(id, tv.getId(), "BAIDU",
+                "现在就出发 第四季 重复版本" + id, "https://pan.baidu.com/s/1Failed")).toList();
+        var other = discovery(11905L, tv.getId(), "QUARK", "现在就出发 第四季 新来源", "https://pan.quark.cn/s/later-s4");
+        arrangeMovieVariantSearch(tv, List.of(rows), List.of(), List.of());
+        when(discoveryResultService.list(any(QueryWrapper.class))).thenAnswer(call -> {
+            String sql = ((QueryWrapper<?>) call.getArgument(0)).getSqlSegment();
+            if (sql.contains("failure_reason")) return List.of();
+            return sql.contains("OFFSET 30") ? List.of(other) : rows;
+        });
+        var baidu = mock(BaiduTemporaryTransferService.class);
+        service.configureBaiduSearch(baidu);
+        when(baidu.recentSourceHistory(eq(tv.getId()), anySet())).thenReturn(java.util.Map.of(
+                rows.get(0).getOriginalUrl(), BaiduTemporaryTransferService.SourceHistory.DIRECTORY_REJECTED));
+        String reply = service.buildSearchReply(tv.getTitleCn(), "qq:s4-repeated-page");
+        assertTrue(reply.contains(other.getTitle()) && reply.contains("已暂时跳过1条百度分享"), reply);
+        assertFalse(reply.contains("重复版本"), reply);
+        assertEquals(1, discoveryKeywords().size());
+    }
+
+    @Test
+    void unverifiedQuarkSeasonSkipsThisSelectionAndDoesNotClaimTheSourceIsAnotherFilm() {
+        var tv = reportedFourthSeason();
+        var failed = discovery(11899L, tv.getId(), "QUARK", "现在就出发 第四季 版本甲", "https://pan.quark.cn/s/first");
+        var other = discovery(11900L, tv.getId(), "BAIDU", "现在就出发 第四季 版本乙", "https://pan.baidu.com/s/1Other");
+        arrangeMovieVariantSearch(tv, List.of(List.of(failed, other)), List.of(), List.of());
+        when(discoveryResultService.getById(failed.getId())).thenReturn(failed);
+        var task = new QuarkTransferTask(); task.setId(2686L); task.setStatus("PENDING");
+        task.setDiscoveryResultId(failed.getId()); task.setMovieId(tv.getId());
+        when(quarkTransferTaskService.getOne(any(QueryWrapper.class), eq(false))).thenReturn(task);
+        when(quarkTransferTaskService.getById(task.getId())).thenReturn(task);
+        when(quarkTransferRunnerService.submitOne(task.getId())).thenAnswer(call -> {
+            task.setStatus("FAILED"); task.setLastError("Quark source has no explicit season 4 directory or verified episode scope");
+            var result = new QuarkTransferRunResult(); result.setFailed(1); result.setErrors(List.of(task.getLastError())); return result;
+        });
+        String user = "qq:s4-quark-unverified";
+        String prompt = service.buildSearchReply(tv.getTitleCn(), user);
+        String selected = resourceNumber(prompt, failed.getTitle());
+
+        String reply = service.buildSearchReply(selected, user);
+
+        assertTrue(reply.contains("目标第4季"), reply);
+        assertFalse(reply.contains(failed.getTitle()) || reply.contains("不匹配") || reply.contains("no explicit"), reply);
+        assertEquals(resourceNumber(prompt, other.getTitle()), resourceNumber(reply, other.getTitle()));
+        assertTrue(service.buildSearchReply(selected, user).contains("序号无效或已选择"));
+        verify(quarkTransferRunnerService).submitOne(task.getId());
+        org.mockito.Mockito.verifyNoInteractions(resourceHubPublishService);
+    }
+
     @Test
     void repeatedFirstSeasonFailuresGetOneProbeAndOnlyTheConfirmedMovieUrlIsHidden() {
         var tv = movie("tmdb_tv_92782", "惊奇少女", 2022);

@@ -16,10 +16,14 @@ import com.gying.movie.service.IResourceLinkService;
 import com.gying.movie.utils.BaiduTemporaryScope;
 import com.gying.movie.utils.ResourceHubHashUtils;
 import java.time.LocalDateTime;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BinaryOperator;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -30,6 +34,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 @Slf4j
 public class BaiduTemporaryTransferService {
+    static final String DIRECTORY_REJECTION = "BAIDU_API_NEG_21_SOURCE_DIRECTORY";
+    enum SourceHistory { DIRECTORY_REJECTED, RECENTLY_SHARED }
+    private static final BinaryOperator<BaiduTransferTask> MOST_RECENT = BinaryOperator.maxBy(
+            Comparator.comparing(BaiduTransferTask::getUpdatedAt).thenComparing(BaiduTransferTask::getId));
     public record SelectionResult(ResourceLink resource, String status, Long taskId, LocalDateTime expiresAt) {}
     private final ResourceHubProperties properties;
     private final BaiduWebClient client;
@@ -64,8 +72,11 @@ public class BaiduTemporaryTransferService {
             if (Set.of("CANCELED", "REVIEW_REQUIRED", "INITIALIZING").contains(task.getStatus())) return outcome(task, task.getStatus());
             boolean unknownIntent = Set.of("TRANSFER_SUBMITTING", "SHARE_SUBMITTING").contains(task.getPhase());
             if (!"SUCCEEDED".equals(task.getStatus()) && !unknownIntent && task.getAttempts() != null && task.getAttempts() >= 3) {
+                if (DIRECTORY_REJECTION.equals(task.getLastError()) && ("NEW".equals(task.getPhase()) || "PREPARED".equals(task.getPhase())))
+                    return outcome(task, "BAIDU_DIRECTORY_ATTEMPT_LIMIT");
                 return outcome(task, "ACTION_REQUIRED");
             }
+            if (recentDirectoryRejection(task, LocalDateTime.now())) return outcome(task, DIRECTORY_REJECTION);
             runner.submitOne(task.getId());
             task = tasks.getById(task.getId());
             if (task == null || !BaiduTemporaryScope.isTemporary(task)) return outcome(task, "INVALID_RESOURCE");
@@ -121,6 +132,10 @@ public class BaiduTemporaryTransferService {
         if (task != null && ("ACTION_REQUIRED".equals(status) || "FAILED".equals(status))) {
             String reason = safeFailureStatus(task.getLastError());
             if (reason != null) {
+                // Older tasks used SOURCE_DIRECTORY for post-transfer checks of our own share, too.
+                if (DIRECTORY_REJECTION.equals(reason) && !("NEW".equals(task.getPhase()) || "PREPARED".equals(task.getPhase()))) {
+                    return new SelectionResult(null, "BAIDU_SHARE_UNCONFIRMED", task.getId(), cleanup.expiresAt(task.getId()));
+                }
                 status = "SOURCE_INVALID".equals(reason) ? "INVALID_RESOURCE" : reason;
             }
         }
@@ -153,10 +168,57 @@ public class BaiduTemporaryTransferService {
                 && source.getOriginalUrl() != null && !BaiduTemporaryScope.isTemporaryDiscovery(source);
     }
 
-    BaiduTransferTask findOrCreate(ResourceDiscoveryResult source, String userKey) {
-        String original = "GYING".equals(source.getSource())
+    static String canonicalSource(ResourceDiscoveryResult source) {
+        if (source == null) throw new IllegalArgumentException("Missing Baidu source");
+        return "GYING".equals(source.getSource())
                 ? BaiduWebClient.normalizeDiscoveredShareUrl(source.getOriginalUrl(), source.getCode())
                 : BaiduWebClient.normalizeShareUrl(source.getOriginalUrl(), source.getCode());
+    }
+
+    private static boolean recentDirectoryRejection(BaiduTransferTask task, LocalDateTime now) {
+        return DIRECTORY_REJECTION.equals(task.getLastError())
+                && ("ACTION_REQUIRED".equals(task.getStatus()) || "FAILED".equals(task.getStatus()))
+                && ("NEW".equals(task.getPhase()) || "PREPARED".equals(task.getPhase()))
+                && task.getUpdatedAt() != null && task.getUpdatedAt().isAfter(now.minusHours(2))
+                && !task.getUpdatedAt().isAfter(now);
+    }
+
+    /** History ranks sources only. Never reuse another user's transfer or share. */
+    Map<String, SourceHistory> recentSourceHistory(String movieId, Set<String> normalizedUrls) {
+        if (movieId == null || movieId.isBlank() || normalizedUrls == null || normalizedUrls.isEmpty()) return Map.of();
+        Map<String, String> urls = new HashMap<>();
+        for (String url : normalizedUrls) {
+            if (url != null && !url.isBlank()) urls.put(ResourceHubHashUtils.sha256(url), url);
+        }
+        if (urls.isEmpty()) return Map.of();
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime since = now.minusHours(24);
+        List<BaiduTransferTask> rows = tasks.list(new QueryWrapper<BaiduTransferTask>()
+                .select("id", "movie_id", "original_url_hash", "scope_key", "status", "phase", "last_error", "share_confirmed_at", "updated_at")
+                .eq("movie_id", movieId).in("original_url_hash", urls.keySet()).likeRight("scope_key", "QQ_BOT:")
+                .gt("updated_at", since).le("updated_at", now));
+        // Select the newest task before classifying it. Even an inconclusive newer result supersedes old success.
+        Map<String, BaiduTransferTask> latest = new HashMap<>();
+        for (BaiduTransferTask row : rows) {
+            if (!BaiduTemporaryScope.isTemporary(row) || !movieId.equals(row.getMovieId()) || row.getId() == null
+                    || row.getUpdatedAt() == null || !row.getUpdatedAt().isAfter(since) || row.getUpdatedAt().isAfter(now)) continue;
+            String url = urls.get(row.getOriginalUrlHash());
+            if (url != null) latest.merge(url, row, MOST_RECENT);
+        }
+        Map<String, SourceHistory> history = new HashMap<>();
+        latest.forEach((url, task) -> {
+            if (recentDirectoryRejection(task, now)) history.put(url, SourceHistory.DIRECTORY_REJECTED);
+            else if ("SUCCEEDED".equals(task.getStatus()) && "SHARED".equals(task.getPhase())
+                    && task.getShareConfirmedAt() != null && task.getShareConfirmedAt().isAfter(since)
+                    && !task.getShareConfirmedAt().isAfter(now)) {
+                history.put(url, SourceHistory.RECENTLY_SHARED);
+            }
+        });
+        return history;
+    }
+
+    BaiduTransferTask findOrCreate(ResourceDiscoveryResult source, String userKey) {
+        String original = canonicalSource(source);
         String sourceHash = ResourceHubHashUtils.sha256(original);
         String requestHash = BaiduTemporaryScope.requestHash(userKey, source.getMovieId(), sourceHash);
         return transactions.execute(tx -> {

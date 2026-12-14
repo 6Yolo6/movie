@@ -564,6 +564,12 @@ public class BaiduWebClient {
             return files.stream().anyMatch(f -> !f.directory() && isVideo(f.relativePath()));
         } catch (BaiduActionException error) {
             if (Set.of("SHARE_EXPIRED", "EXTRACTION_CODE_INVALID", "SOURCE_EMPTY").contains(error.code())) return false;
+            // Reading our own link reuses the source endpoints after transfer. A failure here
+            // says nothing about the original link and must not disqualify it in search.
+            if (isSafeDiagnosticCode(error.code()) && error.code().contains("_SOURCE_")) {
+                String diagnostic = error.code().replaceFirst("_SOURCE_(?:PAGE|VERIFICATION|DIRECTORY)", "_OWN_SHARE_DETAILS");
+                throw action(diagnostic, error.retryable(), error.actionRequired(), error.uncertain());
+            }
             throw error;
         }
     }
