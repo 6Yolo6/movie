@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新时间：2026-12-13（Asia/Shanghai；QQ年番/电影目录识别与12月13日机器人登录恢复已完成；B0单编译器整树源/JAR类归属闭环，新候选构建CPU增6.19%，停止资源准入及完整HTTP，未部署。source自然调用窗口仍不足七日，指定发布调用类与默认传输已核，但原响应预算/恢复及按需净收益未闭环。publisher观测、Research请求算法/推荐/全字段共享候选未通过正式性能门禁；搜索资源计数式季合集、QQ节目范围与日期期数、首季候选过滤及部合集核验、QQ指定账号替补与失败诊断、单季目录AI及资源全量分页监控已上线。各项运行事实保留各自观测日期，详见[发布台账](history/releases.md)）。
+更新时间：2026-12-15（Asia/Shanghai；GYING 海报图源已更新，真实入库效果待观察。QQ年番/电影目录识别与12月13日机器人登录恢复已完成；B0单编译器整树源/JAR类归属闭环，新候选构建CPU增6.19%，停止资源准入及完整HTTP，未部署。source自然调用窗口仍不足七日，指定发布调用类与默认传输已核，但原响应预算/恢复及按需净收益未闭环。publisher观测、Research请求算法/推荐/全字段共享候选未通过正式性能门禁；搜索资源计数式季合集、QQ节目范围与日期期数、首季候选过滤及部合集核验、QQ指定账号替补与失败诊断、单季目录AI及资源全量分页监控已上线。各项运行事实保留各自观测日期，详见[发布台账](history/releases.md)）。
 
 [文档导航](README.md) · [部署与回退](deployment.md) · [发布台账](history/releases.md) · [问题台账](history/issues.md) · [模型配置](ai-model-providers.md)
 
@@ -90,13 +90,14 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 | backend | sha256:48a098971ed40e174694cbc88892123e2ceecbc1a405bb1961b09417546045a4 | 2026-12-13 15:26:58；裸系列短名首轮召回含《力量之戒》分季与相关电影；基于 HEAD 加 QQ 改动隔离构建 |
 | quark-auto-save | sha256:3f7943df2091432359ded021c0c3d5af12a18226b421f5a34be36a9931a87207 | 2026-12-11 01:21:28；指定账号QQ执行、合法Cookie标识及写入前回执 |
 | frontend | sha256:ce5188528fcb4e565da8dc508562cdd69e2323bcaff698e45d38dc511b7c9157 | 2026-12-11 20:09:15；资源状态看板、完整分页与所选 GYING 修复发布；首页聚合保持 |
-| gying-source | sha256:e2e0ddbbcfc2c80147da959413b2ec4964c383f5fd3902dee306cebe2cd2aad2 | 2026-12-10 19:11:51；分钟聚合调用/忙时观测，保持常驻及原存储 |
+| gying-source | sha256:f3d696551250c4078349abe48765c7e03e6fc8a16474f24a8a10f6d69143347d | 2026-12-15 23:32:46 启动。只更新[海报图源](service-activity.md#12月15日海报图源)，保留分钟观测、常驻模式、512 MiB 上限和原存储 |
 | 本机Agent | JAR 8a055bff84a1181e169aa2179d5b77be0fda0906d40583d4c5d7a4852684e022 | 2026-12-08 21:58:12；Keep-Alive/长轮询；正常排空后独立受管PID25608 |
 | social-publisher | sha256:355833bd5dc9546dc21ad2b4da8852988e756b512d7e7284dbc4c1af50a623ee | 2026-12-07 23:25:40；V8堆约束与HTTP连接复用 |
 | 模型/索引 | 12月12日13:50只读配置27/Agent27同步，向量为本地OLLAMA/bge-m3、无备用；目录/影视/聊天的21版观测见上文，未由本次刷新。BGE-M3索引11,272条/1024维保持，未重建 | 本次完整文件SHA仍为f74cb9c6afd7c5b029305a3c0a141a3d1348eb5116285fb7de43bcdbc9b43eb4；公开文本指纹逐项验证，模型digest兼容。配置非本轮修改；[S2证据范围](performance-execution.md#s2bge-m3-运行时实验) |
 
 | 回退对象 | 保留材料 |
 | --- | --- |
+| 12月15日 海报图源 | `gying-source:rollback-poster-20261215` 指向 `e2e0ddbb…`。仓库根执行 `python -B -X utf8 E:/gying-tools/releases/performance-m0-20261208/poster-origin-20261215/deliver.py rollback`，校验空闲和账号后仅回退 source，保留观测，不重放入库 |
 | 本次QQ首轮候选召回 | 保留backend `efc38fbae25c676125d6b6a89855bdbbf9e333b23da6e4c2f8f43cab245ba34d`；恢复外部pin `E:/gying-tools/releases/qq-candidate-recall-20261213/backend-overlay-before-first-round-candidates-20261213.json` 后沿现役Compose链仅替换backend；无SQL、账号或任务迁移 |
 | 本次QQ年番与电影目录 | 保留backend `e9571d192905…`；`python -X utf8 E:/gying-tools/releases/qq-directory-recognition-20261213/delivery.py rollback` 仅恢复后端和原56层Compose链并同步Baidu host PIN，保留任务、账号和原分享状态 |
 | 本次OpenClaw端口恢复 | 原退出容器 `openclaw-openclaw-gateway-1-port-rollback-552c8ca45d60` 与原镜像3814fb1f…保留；脚本回退在 `E:/gying-tools/releases/qq-directory-recognition-20261213/openclaw-port-repair/previous-runtime/`；3978仍受排除时不得切回原端口，原10分钟恢复日志与认证备份保留 |

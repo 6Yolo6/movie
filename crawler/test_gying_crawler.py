@@ -665,9 +665,9 @@ class PosterIngestContractTest(unittest.TestCase):
         response.raw = io.BytesIO(body)
         self.session.get.side_effect = [requests.exceptions.SSLError('EOF')] * 23 + [response]
         result = self.source.ingest_movie(self.db, 'mv', 'fixture', include_resources=False)
-        expected = [f'{size}.{extension}' for size in ('384', '256')
+        expected = [f'https://img.1234cdn.com/img/mv/fixture/{size}.{extension}' for size in ('384', '256')
                     for extension in ('avif', 'webp', 'jpg', 'png') for attempt in range(3)]
-        self.assertEqual(expected, [call.args[0].rsplit('/', 1)[-1] for call in self.session.get.call_args_list])
+        self.assertEqual(expected, [call.args[0] for call in self.session.get.call_args_list])
         self.assertEqual('mv/fixture/256.png', result['posterUrl'])
         self.assertTrue(result['posterStored'])
         self.client.put_object.assert_called_once()

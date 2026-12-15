@@ -380,7 +380,7 @@ def upload_image_by_pattern(type_code, movie_id):
     failures = []
     for size in sizes:
         for requested_extension in IMAGE_EXTENSIONS:
-            target_url = f"https://s.tutu.pm/img/{type_code}/{movie_id}/{size}.{requested_extension}"
+            target_url = f"https://img.1234cdn.com/img/{type_code}/{movie_id}/{size}.{requested_extension}"
             for attempt in range(1, IMAGE_MAX_ATTEMPTS + 1):
                 resp = None
                 try:
