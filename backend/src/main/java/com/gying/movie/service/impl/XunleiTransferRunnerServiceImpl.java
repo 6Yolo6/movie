@@ -17,6 +17,7 @@ import com.gying.movie.service.IMovieMetadataService;
 import com.gying.movie.service.IResourceDiscoveryResultService;
 import com.gying.movie.service.IResourceLinkService;
 import com.gying.movie.utils.ResourceHubHashUtils;
+import com.gying.movie.utils.ResourceNamingUtils;
 import com.gying.movie.utils.QqTransferMarker;
 import com.gying.movie.entity.MovieMetadata;
 import java.time.LocalDateTime;
@@ -303,7 +304,7 @@ public class XunleiTransferRunnerServiceImpl implements IXunleiTransferRunnerSer
         if (movieService != null && task != null && task.getMovieId() != null) {
             MovieMetadata movie = movieService.getById(task.getMovieId());
             if (movie != null) {
-                title = firstText(movie.getTitleCn(), movie.getSeriesName(), movie.getTitleEn());
+                title = ResourceNamingUtils.resourceName(movie, discovery);
             }
         }
         if (!hasText(title) && discovery != null) {

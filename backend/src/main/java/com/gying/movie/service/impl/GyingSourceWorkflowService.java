@@ -40,6 +40,7 @@ import com.gying.movie.service.IXunleiTransferTaskService;
 import com.gying.movie.utils.GyingMetadataMatcher;
 import com.gying.movie.utils.MovieTitleMatcher;
 import com.gying.movie.utils.ResourceTitleMatcher;
+import com.gying.movie.utils.ResourceNamingUtils;
 import com.gying.movie.utils.SeasonSearchUtils;
 import com.gying.movie.utils.ResourceHubHashUtils;
 import com.gying.movie.utils.BaiduTemporaryScope;
@@ -1814,9 +1815,11 @@ public class GyingSourceWorkflowService {
         }
         Map<String, Object> snapshot = gyingSourceClient.get(
                 "/movie/" + identity.getSourceType() + "/" + identity.getExternalId());
-        boolean alreadyPublished = mapList(snapshot.get("ownResources")).stream()
-                .anyMatch(item -> normalizedUrl(resource.getUrl()).equals(normalizedUrl(stringValue(item.get("url")))));
-        if (!alreadyPublished) {
+        List<Map<String, Object>> publishedMatches = matchingOwnResources(snapshot, resource);
+        if (!publishedMatches.isEmpty()) {
+            MovieMetadata movie = movieService.getById(resource.getMovieId());
+            if (movie != null) synchronizePublishedName(identity, resource, resourceName(movie, resource), publishedMatches);
+        } else {
             Map<String, Object> published = publishLocalResource(
                     identity.getSourceType(), identity.getExternalId(),
                     movieService.getById(resource.getMovieId()), resource);
@@ -1824,6 +1827,125 @@ public class GyingSourceWorkflowService {
             verifyPublishedUpdate(identity.getSourceType(), identity.getExternalId(), sourceId, resource.getUrl());
         }
         return true;
+    }
+
+    /** Rename only an existing local resource and, when present, its exact existing GYING row. */
+    public Map<String, Object> synchronizeStoredResourceName(ResourceLink requested) {
+        if (requested == null || requested.getId() == null) throw new IllegalArgumentException("Resource id is required");
+        ResourceLink resource = resourceLinkService.getById(requested.getId());
+        if (resource == null || resource.getDeletedAt() != null || !"ACTIVE".equalsIgnoreCase(resource.getStatus())
+                || !"DISK".equalsIgnoreCase(resource.getType()) || isTemporaryResource(resource)) {
+            throw new IllegalStateException("Stored permanent disk resource is required");
+        }
+        MovieMetadata movie = movieService.getById(resource.getMovieId());
+        if (movie == null || movie.getDeletedAt() != null || !"ACTIVE".equalsIgnoreCase(movie.getStatus())) {
+            throw new IllegalStateException("Active resource movie is required");
+        }
+        String name = trim(resourceName(movie, resource), 255);
+        boolean localUpdated = !Objects.equals(name, resource.getName());
+        if (localUpdated) {
+            UpdateWrapper<ResourceLink> update = new UpdateWrapper<ResourceLink>()
+                    .eq("id", resource.getId()).eq("movie_id", resource.getMovieId())
+                    .eq("provider", resource.getProvider()).eq("url", resource.getUrl())
+                    .eq("status", resource.getStatus()).isNull("deleted_at");
+            if (resource.getName() == null) update.isNull("name"); else update.eq("name", resource.getName());
+            if (!resourceLinkService.update(update.set("name", name).set("updated_at", LocalDateTime.now()))) {
+                throw new IllegalStateException("Stored resource changed during rename");
+            }
+            resource.setName(name);
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("resourceId", resource.getId()); result.put("name", name); result.put("localUpdated", localUpdated);
+        result.put("gyingUpdated", false);
+        if (!resourceHubProperties.isDriveGyingPublishEnabled(resource.getProvider())) {
+            result.put("gyingStatus", "DISABLED"); return result;
+        }
+        MovieSourceIdentity identity = findGyingIdentity(resource.getMovieId());
+        if (identity == null) { result.put("gyingStatus", "UNMAPPED"); return result; }
+        try {
+            Map<String, Object> snapshot = gyingSourceClient.get("/movie/" + identity.getSourceType() + "/" + identity.getExternalId());
+            List<Map<String, Object>> matches = matchingOwnResources(snapshot, resource);
+            if (matches.isEmpty()) { result.put("gyingStatus", "NOT_PUBLISHED"); return result; }
+            boolean changed = synchronizePublishedName(identity, resource, name, matches);
+            result.put("gyingUpdated", changed); result.put("gyingStatus", changed ? "UPDATED" : "ALREADY_CURRENT");
+        } catch (RuntimeException unconfirmed) {
+            // A local correction stays visible even when the remote edit could not be confirmed.
+            result.put("gyingStatus", "UNCONFIRMED");
+            result.put("gyingError", unconfirmed.getClass().getSimpleName());
+        }
+        return result;
+    }
+
+    private List<Map<String, Object>> matchingOwnResources(Map<String, Object> snapshot, ResourceLink resource) {
+        return mapList(snapshot.get("ownResources")).stream()
+                .filter(item -> normalizedUrl(resource.getUrl()).equals(normalizedUrl(stringValue(item.get("url")))))
+                .toList();
+    }
+
+    private boolean synchronizePublishedName(MovieSourceIdentity identity, ResourceLink resource, String name,
+            List<Map<String, Object>> matches) {
+        if (matches.size() != 1) throw new IllegalStateException("Ambiguous owned GYING resource");
+        Map<String, Object> item = matches.get(0);
+        String sourceId = required(stringValue(item.get("source_id")), "published GYING source id");
+        if ("GYING_PUBLISHED".equalsIgnoreCase(resource.getSource()) && hasText(resource.getSourceRef())
+                && !sourceId.equals(resource.getSourceRef())) throw new IllegalStateException("GYING resource identity changed");
+        if (name.equals(stringValue(item.get("title")))) return false;
+        // Detail rows do not contain visibility. Read the exact current-account row so a rename preserves it and its code.
+        List<Map<String, Object>> originals = mapList(gyingSourceClient.get("/my-resources",
+                Map.of("limit", 1000, "sourceIds", sourceId)).get("items")).stream()
+                .filter(original -> sourceId.equals(stringValue(original.get("source_id")))).toList();
+        if (originals.size() != 1) throw new IllegalStateException("Owned GYING row could not be confirmed");
+        Map<String, Object> original = originals.get(0);
+        String typeCode = required(identity.getSourceType(), "GYING type");
+        String mid = required(identity.getExternalId(), "GYING movie id");
+        Integer visible = integerValue(original.get("login_visible"));
+        if (!typeCode.equals(stringValue(original.get("type_code"))) || !mid.equals(stringValue(original.get("mid")))
+                || !normalizedUrl(resource.getUrl()).equals(normalizedUrl(stringValue(original.get("url"))))
+                || !firstText(resource.getProvider(), "").equalsIgnoreCase(resourceProvider(original))
+                || visible == null || !Set.of(0, 1).contains(visible)) {
+            throw new IllegalStateException("Owned GYING rename context changed");
+        }
+        if (name.equals(stringValue(original.get("title")))) return false;
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("sourceId", sourceId); payload.put("typeCode", typeCode); payload.put("mid", mid);
+        payload.put("title", name); payload.put("panurl", required(stringValue(original.get("url")), "published URL"));
+        payload.put("panpw", Objects.toString(original.get("code"), "")); payload.put("is", visible);
+        RuntimeException writeFailure = null;
+        try { gyingSourceClient.post("/update", payload); }
+        catch (RuntimeException uncertain) { writeFailure = uncertain; }
+        try {
+            Map<String, Object> fresh = gyingSourceClient.get("/movie/" + typeCode + "/" + mid);
+            List<Map<String, Object>> confirmed = matchingOwnResources(fresh, resource);
+            if (confirmed.size() == 1 && sourceId.equals(stringValue(confirmed.get(0).get("source_id")))
+                    && name.equals(stringValue(confirmed.get(0).get("title")))) return true;
+        } catch (RuntimeException unreadable) {
+            if (writeFailure == null) writeFailure = unreadable;
+        }
+        throw new IllegalStateException("GYING resource rename could not be verified", writeFailure);
+    }
+
+    private String displayedResourceName(MovieMetadata movie, String title) {
+        ResourceDiscoveryResult evidence = new ResourceDiscoveryResult();
+        evidence.setTitle(title);
+        return ResourceNamingUtils.resourceName(movie, evidence);
+    }
+
+    private String resourceName(MovieMetadata movie, ResourceLink resource) {
+        ResourceDiscoveryResult stored = discoveryResultService.getOne(new QueryWrapper<ResourceDiscoveryResult>()
+                .and(query -> query.isNull("source_ref").or().notLikeRight("source_ref", BaiduTemporaryScope.DISCOVERY_PREFIX))
+                .eq("movie_id", resource.getMovieId()).eq("provider", resource.getProvider())
+                .and(query -> {
+                    query.eq("resource_link_id", resource.getId());
+                    if (hasText(resource.getUrlHash())) query.or().eq("share_url_hash", resource.getUrlHash());
+                    if (hasText(resource.getUrl())) query.or().eq("share_url", resource.getUrl());
+                }).orderByDesc("updated_at", "id").last("LIMIT 1"), false);
+        ResourceDiscoveryResult evidence = new ResourceDiscoveryResult();
+        evidence.setTitle(firstText(stored == null ? null : stored.getTitle(), resource.getName()));
+        evidence.setQuality(firstText(resource.getQuality(), stored == null ? null : stored.getQuality()));
+        evidence.setSubtitle(firstText(resource.getSubtitle(), stored == null ? null : stored.getSubtitle()));
+        evidence.setVersionNote(String.join(" ", Objects.toString(resource.getVersionNote(), ""),
+                stored == null ? "" : Objects.toString(stored.getVersionNote(), ""), Objects.toString(resource.getName(), "")));
+        return ResourceNamingUtils.resourceName(movie, evidence);
     }
 
     public Map<String, Object> ensureTrailerResources(int limit) {
@@ -2306,9 +2428,10 @@ public class GyingSourceWorkflowService {
                 String sourceId = required(stringValue(item.get("source_id")), "GYING source id");
                 String typeCode = normalizeTypeCode(stringValue(item.get("type_code")));
                 String mid = required(stringValue(item.get("mid")), "GYING movie id");
-                String title = transferOutcome == null
-                        ? firstText(stringValue(item.get("title")), "GYING Resource")
-                        : buildResourceTitle(movie, transferOutcome.discovery().getTitle(), provider);
+                String title = movie == null ? firstText(stringValue(item.get("title")), "GYING Resource")
+                        : transferOutcome != null ? ResourceNamingUtils.resourceName(movie, transferOutcome.discovery())
+                        : local != null ? resourceName(movie, local)
+                        : displayedResourceName(movie, stringValue(item.get("title")));
                 gyingSourceClient.post("/update", Map.of(
                         "sourceId", sourceId,
                         "typeCode", typeCode,
@@ -2610,7 +2733,7 @@ public class GyingSourceWorkflowService {
         payload.put("resourceId", resource.getId());
         payload.put("typeCode", normalizeTypeCode(typeCode));
         payload.put("mid", required(siteMid, "GYING movie id"));
-        payload.put("title", buildResourceTitle(movie, resource.getName(), resource.getProvider()));
+        payload.put("title", resourceName(movie, resource));
         payload.put("panurl", resource.getUrl());
         String provider = firstText(resource.getProvider(), "").toUpperCase(Locale.ROOT);
         payload.put("panpw", "XUNLEI".equals(provider)
@@ -2788,7 +2911,13 @@ public class GyingSourceWorkflowService {
                     ? required(stringValue(item.get("mid")), "movie id")
                     : movie.getId());
         }
-        link.setName(trim(firstText(title, stringValue(item.get("title")), "GYING Resource"), 255));
+        ResourceDiscoveryResult naming = new ResourceDiscoveryResult();
+        naming.setTitle(firstText(title, stringValue(item.get("title")), "GYING Resource"));
+        naming.setQuality(firstText(link.getQuality(), stringValue(item.get("quality"))));
+        naming.setSubtitle(firstText(link.getSubtitle(), stringValue(item.get("subtitle"))));
+        naming.setVersionNote(String.join(" ", Objects.toString(item.get("title"), ""),
+                Objects.toString(link.getVersionNote(), "")));
+        link.setName(trim(movie == null ? naming.getTitle() : ResourceNamingUtils.resourceName(movie, naming), 255));
         link.setType("DISK");
         link.setProvider(firstText(provider, "QUARK").toUpperCase(Locale.ROOT));
         link.setUrl(newUrl);

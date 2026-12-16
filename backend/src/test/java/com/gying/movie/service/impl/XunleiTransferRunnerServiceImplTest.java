@@ -68,6 +68,25 @@ class XunleiTransferRunnerServiceImplTest {
     }
 
     @Test
+    void newXunleiMovieDirectoryUsesCanonicalTechnicalNameAndKeepsTemporaryTargets() {
+        var properties = new ResourceHubProperties();
+        var movies = mock(com.gying.movie.service.IMovieMetadataService.class);
+        var service = new XunleiTransferRunnerServiceImpl(properties, mock(XunleiClient.class),
+                mock(IXunleiTransferTaskService.class), mock(IResourceDiscoveryResultService.class), mock(IResourceLinkService.class));
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "movieService", movies);
+        var movie = new com.gying.movie.entity.MovieMetadata(); movie.setId("movie1"); movie.setTitleCn("雷霆特攻队*");
+        movie.setCategory("mv"); movie.setTmdbType("movie"); movie.setSeason(1); movie.setYear(2025);
+        movie.setGenres(java.util.List.of("剧情", "科幻", "动作"));
+        var discovery = new ResourceDiscoveryResult(); discovery.setTitle("雷霆特攻队* 第1季 4K 中字");
+        var task = new XunleiTransferTask(); task.setMovieId("movie1");
+        when(movies.getById("movie1")).thenReturn(movie);
+        String path = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "transferPath", task, discovery);
+        assertEquals("/影视剧资源分享(先转存后再查看)/GYing Resource Hub/【剧情科幻动作】雷霆特攻队_ 4K 中文字幕 (2025)（movie1）", path);
+        task.setRequestPayload(com.gying.movie.utils.QqTransferMarker.payload("/QQ/unchanged"));
+        assertEquals("/QQ/unchanged", org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "transferPath", task, discovery));
+    }
+
+    @Test
     void automaticRunnerSkipsCappedFailuresWithoutStarvingPendingTasks() {
         ResourceHubProperties properties = new ResourceHubProperties();
         properties.getXunlei().setEnabled(true);

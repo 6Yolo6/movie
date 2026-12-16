@@ -30,6 +30,32 @@ import org.junit.jupiter.api.Test;
 class ResourceHubPublishServiceImplTest {
 
     @Test
+    void websitePublicationDoesNotTreatAMovieSeasonAsATvSeasonAndKeepsTechnicalMetadata() {
+        ResourceHubProperties properties = new ResourceHubProperties(); properties.setEnabled(true);
+        var discoveries = mock(IResourceDiscoveryResultService.class); var resources = mock(IResourceLinkService.class);
+        var movies = mock(IMovieMetadataService.class);
+        var discovery = new ResourceDiscoveryResult(); discovery.setId(100L); discovery.setMovieId("movie-thunder");
+        discovery.setStatus("DISCOVERED"); discovery.setTitle("雷霆特攻队* (2025) 4K 中字");
+        discovery.setResourceType("DISK"); discovery.setProvider("XUNLEI");
+        discovery.setOriginalUrl("https://pan.xunlei.com/s/source"); discovery.setShareUrl("https://pan.xunlei.com/s/owned");
+        discovery.setQuality("4K"); discovery.setSubtitle("中文字幕");
+        var movie = new MovieMetadata(); movie.setId(discovery.getMovieId()); movie.setTitleCn("雷霆特攻队*");
+        movie.setSeason(1); movie.setCategory("mv"); movie.setTmdbType("movie"); movie.setYear(2025);
+        movie.setGenres(java.util.List.of("剧情", "科幻", "动作"));
+        when(discoveries.getById(discovery.getId())).thenReturn(discovery); when(movies.getById(movie.getId())).thenReturn(movie);
+        var saved = new AtomicReference<ResourceLink>();
+        doAnswer(call -> { saved.set(call.getArgument(0)); return true; }).when(resources).save(any(ResourceLink.class));
+        var service = new ResourceHubPublishServiceImpl(properties, discoveries, resources, mock(IQuarkTransferTaskService.class),
+                mock(IQuarkShareService.class), movies);
+
+        var result = service.publishDiscovery(discovery.getId());
+
+        assertEquals(1, result.getPublished()); assertEquals(0, result.getFailed());
+        assertEquals("【剧情科幻动作】雷霆特攻队* 4K 中文字幕 (2025)", saved.get().getName());
+        assertEquals("4K", saved.get().getQuality()); assertEquals("中文字幕", saved.get().getSubtitle());
+    }
+
+    @Test
     void doesNotPublishOriginalXunleiLinkBeforeOwnShareIsReady() {
         ResourceHubProperties properties = new ResourceHubProperties();
         properties.setEnabled(true);
@@ -100,6 +126,7 @@ class ResourceHubPublishServiceImplTest {
         movie.setId(discovery.getMovieId());
         movie.setTitleCn("尼古喵喵");
         movie.setSeason(1);
+        movie.setCategory("tv");
         movie.setYear(2026);
         movie.setStatus("ACTIVE");
         QuarkTransferTask transfer = new QuarkTransferTask();
@@ -151,7 +178,7 @@ class ResourceHubPublishServiceImplTest {
         ResourceHubPublishResult result = new ResourceHubPublishServiceImpl(properties, discoveries, resources,
                 mock(IQuarkTransferTaskService.class), mock(IQuarkShareService.class), movies).publishDiscovery(100L);
         assertEquals(1, result.getPublished());
-        assertEquals("破产姐妹 第1-6季合集 1080p", saved.get().getName());
+        assertEquals("破产姐妹 第1-6季合集 1080P", saved.get().getName());
     }
 
     @Test
@@ -192,7 +219,7 @@ class ResourceHubPublishServiceImplTest {
 
         assertEquals(1, result.getPublished(), result.getErrors().toString());
         assertEquals(0, result.getFailed());
-        assertEquals("单身即地狱 第1-5季合集 4k", saved.get().getName());
+        assertEquals("单身即地狱 第1-5季合集 4K 中文字幕", saved.get().getName());
         assertEquals(movie.getId(), saved.get().getMovieId());
         assertEquals(discovery.getShareUrl(), saved.get().getUrl());
         assertEquals("SAVED", discovery.getStatus());

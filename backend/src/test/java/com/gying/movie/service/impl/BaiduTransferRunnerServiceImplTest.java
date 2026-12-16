@@ -122,6 +122,20 @@ class BaiduTransferRunnerServiceImplTest {
         verify(client, never()).transfer(any()); verify(client, never()).createOwnShare(any());
     }
 
+    @Test void newBaiduMovieDirectoryUsesCanonicalNameAndPreservesItsPersistedDestination() {
+        var movie = new MovieMetadata(); movie.setId("movie1"); movie.setTitleCn("雷霆特攻队*");
+        movie.setCategory("mv"); movie.setTmdbType("movie"); movie.setSeason(1); movie.setYear(2025);
+        movie.setGenres(List.of("剧情", "科幻", "动作"));
+        var discovery = new com.gying.movie.entity.ResourceDiscoveryResult();
+        discovery.setTitle("雷霆特攻队* 第1季 2160p 中文字幕");
+        when(movies.getById("movie1")).thenReturn(movie); task.setMovieId("movie1"); task.setSavedPath(null);
+        props.getBaidu().setSavePath("/GYing Resource Hub");
+        assertEquals("/GYing Resource Hub/mv/【剧情科幻动作】雷霆特攻队_ 4K 中文字幕 (2025)（movie1）", runner.transferPath(task, discovery));
+        task.setSavedPath("/original/第1季");
+        assertEquals(task.getSavedPath(), runner.transferPath(task, discovery));
+        verifyNoInteractions(client);
+    }
+
     @Test void unknownCategoryStopsANewVideoPlanBeforeAnyTransferRequest() {
         MovieMetadata movie = new MovieMetadata(); movie.setId("movie1"); movie.setCategory("music");
         when(movies.getById("movie1")).thenReturn(movie); task.setMovieId("movie1");

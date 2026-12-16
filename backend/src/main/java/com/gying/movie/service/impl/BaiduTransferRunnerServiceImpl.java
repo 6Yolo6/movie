@@ -18,6 +18,7 @@ import com.gying.movie.service.IMovieMetadataService;
 import com.gying.movie.service.IResourceDiscoveryResultService;
 import com.gying.movie.service.IResourceLinkService;
 import com.gying.movie.utils.ResourceHubHashUtils;
+import com.gying.movie.utils.ResourceNamingUtils;
 import com.gying.movie.utils.BaiduArchivePaths;
 import com.gying.movie.utils.BaiduTemporaryScope;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -384,8 +385,9 @@ public class BaiduTransferRunnerServiceImpl implements IBaiduTransferRunnerServi
     String transferPath(BaiduTransferTask task, ResourceDiscoveryResult discovery) {
         if (BaiduTemporaryScope.isTemporary(task)) return requireTemporaryContext(task);
         if (!BaiduTemporaryScope.isPermanent(task)) throw new IllegalStateException("BAIDU_SCOPE_INVALID");
+        if (hasText(task.getSavedPath())) return task.getSavedPath();
         MovieMetadata movie = task.getMovieId() == null ? null : movies.getById(task.getMovieId());
-        String title = movie == null ? null : hasText(movie.getTitleCn()) ? movie.getTitleCn() : movie.getTitleEn();
+        String title = movie == null ? null : ResourceNamingUtils.resourceName(movie, discovery);
         if (!hasText(title) && discovery != null) title = discovery.getTitle();
         String id = safeSegment(task.getMovieId() == null ? "unknown" : task.getMovieId());
         String base = BaiduArchivePaths.categoryRoot(properties.getBaidu().getSavePath(), movie == null ? null : movie.getCategory());

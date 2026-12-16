@@ -166,6 +166,137 @@ class GyingSourceWorkflowServiceTest {
         verifyNoMoreInteractions(gyingSourceClient);
     }
 
+    private MovieMetadata namingMovie() {
+        MovieMetadata movie = movie("movie-thunder", "雷霆特攻队*", "mv", "AVAILABLE");
+        movie.setYear(2025); movie.setSeason(1); movie.setTmdbType("movie");
+        movie.setGenres(List.of("剧情", "科幻", "动作"));
+        return movie;
+    }
+
+    private ResourceLink namingResource(MovieMetadata movie) {
+        ResourceLink resource = new ResourceLink();
+        resource.setId(29400L); resource.setMovieId(movie.getId()); resource.setStatus("ACTIVE");
+        resource.setType("DISK"); resource.setProvider("QUARK"); resource.setSource("GYING_PUBLISHED");
+        resource.setSourceRef("existing-source"); resource.setUrl("https://pan.quark.cn/s/fixture-owned");
+        resource.setName("【剧情科幻动作】雷霆特攻队* 第1季 (2025)"); resource.setQuality("4K");
+        when(resourceLinkService.getById(resource.getId())).thenReturn(resource);
+        when(movieService.getById(movie.getId())).thenReturn(movie);
+        when(resourceLinkService.update(any(Wrapper.class))).thenReturn(true);
+        ResourceDiscoveryResult discovery = new ResourceDiscoveryResult();
+        discovery.setTitle("雷霆特攻队* (2025) 4K 中字"); discovery.setId(12132L);
+        when(discoveryService.getOne(any(Wrapper.class), eq(false))).thenReturn(discovery);
+        MovieSourceIdentity identity = new MovieSourceIdentity();
+        identity.setSourceType("mv"); identity.setExternalId("mapped-movie");
+        when(sourceIdentityService.getOne(any(Wrapper.class), eq(false))).thenReturn(identity);
+        return resource;
+    }
+
+    private Map<String, Object> namingOwnItem(ResourceLink resource, String title) {
+        return Map.of("source_id", resource.getSourceRef(), "url", resource.getUrl(), "title", title);
+    }
+
+    private void namingEditContext(ResourceLink resource) {
+        when(gyingSourceClient.get(eq("/my-resources"), anyMap())).thenReturn(Map.of("items", List.of(Map.of(
+                "source_id", resource.getSourceRef(), "type_code", "mv", "mid", "mapped-movie",
+                "url", resource.getUrl(), "provider", "QUARK", "title", resource.getName(),
+                "code", "fixture-code", "login_visible", 1))));
+    }
+
+    @Test
+    void storedMovieRenameUsesSourceEvidenceAndEditsOnlyTheExistingPublication() {
+        var movie = namingMovie(); var resource = namingResource(movie);
+        String oldName = resource.getName(); String expected = "【剧情科幻动作】雷霆特攻队* 4K 中文字幕 (2025)";
+        namingEditContext(resource);
+        when(gyingSourceClient.get("/movie/mv/mapped-movie")).thenReturn(
+                Map.of("ownResources", List.of(namingOwnItem(resource, oldName))),
+                Map.of("ownResources", List.of(namingOwnItem(resource, expected))));
+
+        var result = service.synchronizeStoredResourceName(resource);
+
+        assertEquals(expected, result.get("name")); assertEquals(true, result.get("localUpdated"));
+        assertEquals(true, result.get("gyingUpdated")); assertEquals("UPDATED", result.get("gyingStatus"));
+        var update = ArgumentCaptor.forClass(Wrapper.class); verify(resourceLinkService).update(update.capture());
+        assertFalse(((com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<?>) update.getValue()).getSqlSet().contains("url"));
+        var payload = ArgumentCaptor.forClass(Map.class); verify(gyingSourceClient).post(eq("/update"), payload.capture());
+        assertEquals(expected, payload.getValue().get("title"));
+        assertEquals(resource.getSourceRef(), payload.getValue().get("sourceId"));
+        assertEquals(resource.getUrl(), payload.getValue().get("panurl"));
+        assertEquals("fixture-code", payload.getValue().get("panpw")); assertEquals(1, payload.getValue().get("is"));
+        verify(gyingSourceClient, never()).post(eq("/publish"), any());
+        verifyNoInteractions(transferRunnerService, xunleiTransferRunnerService, shareService);
+    }
+
+    @Test
+    void uncertainRenameReadsBackTheTitleAndDoesNotResubmitOrCreateAResource() {
+        var movie = namingMovie(); var resource = namingResource(movie);
+        String oldName = resource.getName(); String expected = "【剧情科幻动作】雷霆特攻队* 4K 中文字幕 (2025)";
+        namingEditContext(resource);
+        when(gyingSourceClient.get("/movie/mv/mapped-movie")).thenReturn(
+                Map.of("ownResources", List.of(namingOwnItem(resource, oldName))),
+                Map.of("ownResources", List.of(namingOwnItem(resource, expected))));
+        when(gyingSourceClient.post(eq("/update"), any())).thenThrow(new org.springframework.web.client.ResourceAccessException("fixture timeout"));
+
+        var result = service.synchronizeStoredResourceName(resource);
+
+        assertEquals("UPDATED", result.get("gyingStatus")); assertEquals(true, result.get("gyingUpdated"));
+        verify(gyingSourceClient, times(1)).post(eq("/update"), any());
+        verify(gyingSourceClient, times(2)).get("/movie/mv/mapped-movie");
+        verify(gyingSourceClient, never()).post(eq("/publish"), any());
+    }
+
+    @Test
+    void localRenameRemainsConfirmedWhenRemoteTitleDoesNotMatchAfterEditing() {
+        var movie = namingMovie(); var resource = namingResource(movie);
+        String oldName = resource.getName(); namingEditContext(resource);
+        when(gyingSourceClient.get("/movie/mv/mapped-movie")).thenReturn(
+                Map.of("ownResources", List.of(namingOwnItem(resource, oldName))));
+
+        var result = service.synchronizeStoredResourceName(resource);
+
+        assertEquals(true, result.get("localUpdated")); assertEquals(false, result.get("gyingUpdated"));
+        assertEquals("UNCONFIRMED", result.get("gyingStatus"));
+        assertFalse(result.toString().contains(resource.getUrl()));
+        verify(gyingSourceClient, times(1)).post(eq("/update"), any());
+        verify(gyingSourceClient, never()).post(eq("/publish"), any());
+    }
+
+    @Test
+    void missingExistingPublicationCorrectsOnlyLocalNameAndDoesNotCreateAnExternalRow() {
+        var movie = namingMovie(); var resource = namingResource(movie);
+        when(gyingSourceClient.get("/movie/mv/mapped-movie")).thenReturn(Map.of("ownResources", List.of()));
+
+        var result = service.synchronizeStoredResourceName(resource);
+
+        assertEquals(true, result.get("localUpdated")); assertEquals("NOT_PUBLISHED", result.get("gyingStatus"));
+        verify(gyingSourceClient, never()).post(any(), any());
+    }
+
+    @Test
+    void ambiguousOrChangedRemoteIdentityCannotBeEditedByTheRenameWorkflow() {
+        var movie = namingMovie(); var resource = namingResource(movie);
+        when(gyingSourceClient.get("/movie/mv/mapped-movie")).thenReturn(Map.of("ownResources", List.of(
+                namingOwnItem(resource, resource.getName()), Map.of("source_id", "unrelated-source", "url", resource.getUrl(), "title", "old"))));
+
+        var result = service.synchronizeStoredResourceName(resource);
+
+        assertEquals("UNCONFIRMED", result.get("gyingStatus"));
+        verify(gyingSourceClient, never()).post(any(), any());
+    }
+
+    @Test
+    void aNameAlreadyCurrentInTheWebsiteAndGyingNeedsNoWriteOrAccountScan() {
+        var movie = namingMovie(); var resource = namingResource(movie);
+        String expected = "【剧情科幻动作】雷霆特攻队* 4K 中文字幕 (2025)"; resource.setName(expected);
+        when(gyingSourceClient.get("/movie/mv/mapped-movie")).thenReturn(Map.of("ownResources", List.of(namingOwnItem(resource, expected))));
+
+        var result = service.synchronizeStoredResourceName(resource);
+
+        assertEquals(false, result.get("localUpdated")); assertEquals("ALREADY_CURRENT", result.get("gyingStatus"));
+        verify(resourceLinkService, never()).update(any(Wrapper.class));
+        verify(gyingSourceClient, never()).get(eq("/my-resources"), anyMap());
+        verify(gyingSourceClient, never()).post(any(), any());
+    }
+
     @Test
     void ensureMovieMetadataDoesNotImportOrTransferDefaultResources() {
         MovieMetadata movie = movie("META1", "元数据候选", "mv", "UNKNOWN");

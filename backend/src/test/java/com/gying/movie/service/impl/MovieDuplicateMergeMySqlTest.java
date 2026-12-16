@@ -50,7 +50,7 @@ class MovieDuplicateMergeMySqlTest {
             assertTrue(block.find(),table); jdbc.execute(block.group());
         }
         jdbc.execute("ALTER TABLE movie_metadata ADD COLUMN deleted_at DATETIME NULL");
-        jdbc.execute("ALTER TABLE resource_link ADD COLUMN deleted_at DATETIME NULL, ADD COLUMN updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+        jdbc.execute("ALTER TABLE resource_link ADD COLUMN deleted_at DATETIME NULL, ADD COLUMN updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, ADD COLUMN update_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
         try(Connection connection=source.getConnection()) { ScriptUtils.executeSqlScript(connection,new ClassPathResource("db/migration_movie_duplicate_merge.sql")); }
         for(var definition:MovieDuplicateMergeService.triggerDefinitions()) jdbc.execute(definition.statement());
         assertEquals(34,jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE()",Integer.class));
@@ -126,6 +126,16 @@ class MovieDuplicateMergeMySqlTest {
         insert("user_favorite",Map.of("movie_id",pair.toMovieId(),"user_id",7,"created_at","2020-01-01 00:00:00"));
         ids.put("user_favorite",insert("user_favorite",Map.of("movie_id",pair.fromMovieId(),"user_id",8)));
         return ids;
+    }
+    @Test void associationMovePreservesBothIndependentAutomaticResourceTimestamps() {
+        var pair=pair();
+        long id=insert("resource_link",Map.of("movie_id",pair.fromMovieId(),"status","DELETED","link_status","INVALID",
+            "updated_at","2020-01-02 03:04:05","update_at","2019-06-07 08:09:10"));
+        var before=jdbc.queryForMap("SELECT * FROM resource_link WHERE id=?",id);
+        assertNotEquals(before.get("updated_at"),before.get("update_at"));
+        var review=preview(pair);assertEquals(true,review.get("canMerge"));service.merge(request(review),7L);
+        var after=jdbc.queryForMap("SELECT * FROM resource_link WHERE id=?",id);
+        before.put("movie_id",pair.toMovieId());assertEquals(before,after);
     }
     @Test void migratesEveryKnownReferencePreservesAllOtherFieldsAndArchivesFavoriteCollision() {
         var pair=pair(); var ids=seed(pair); Map<String,Map<String,Object>> before=new HashMap<>();
@@ -424,7 +434,8 @@ class MovieDuplicateMergeMySqlTest {
             Map.entry("movie_id",movieId),Map.entry("provider","QUARK"),Map.entry("resource_type","DISK"),
             Map.entry("source","GYING"),Map.entry("source_ref","upstream"),Map.entry("status","SAVED"),
             Map.entry("share_url",own),Map.entry("share_url_hash",ownHash),Map.entry("resource_link_id",resource),
-            Map.entry("original_url",original),Map.entry("updated_at","2026-09-19 15:16:22")));
+            Map.entry("original_url",original),Map.entry("original_url_hash",com.gying.movie.utils.ResourceHubHashUtils.sha256(original)),
+            Map.entry("updated_at","2026-09-19 15:16:22")));
         long task=insert("quark_transfer_task",Map.ofEntries(
             Map.entry("movie_id",movieId),Map.entry("discovery_result_id",discovery),Map.entry("status","SUBMITTED"),
             Map.entry("attempts",1),Map.entry("saved_path","/GYing Resource Hub/tv/Fixture"),
@@ -436,6 +447,103 @@ class MovieDuplicateMergeMySqlTest {
             Map.entry("response_payload","{\"addTask\":{\"code\":0,\"data\":{\"taskname\":\"Fixture\"},\"success\":true,\"message\":\"ok\"},\"runNowOutput\":\"fixture completed\"}")));
         return new QuarkFixture(task,discovery,resource);
     }
+    private static long closedQqFixture(QuarkFixture fixture, String movieId) {
+        String path="/GYing QQ Temp/quark-"+fixture.task();
+        jdbc.update("UPDATE quark_transfer_task SET saved_path=?,request_payload=? WHERE id=?",path,
+                "{\"origin\":\"QQ_BOT\",\"targetPath\":\""+path+"\",\"savepath\":\""+path+"\"}",fixture.task());
+        jdbc.update("UPDATE resource_discovery_result SET source='QQ_BOT',status='IGNORED',failure_reason='QQ 群临时转存已按计划清理' WHERE id=?",fixture.discovery());
+        jdbc.update("UPDATE resource_link SET source='RESOURCE_HUB',url='https://pan.quark.cn/s/laterShare',status='DELETED',link_status='INVALID',deleted_at='2026-09-19 15:20:22',last_check_error='QQ 群临时转存已按计划清理' WHERE id=?",fixture.resource());
+        return insert("qq_transfer_cleanup_job",Map.ofEntries(Map.entry("movie_id",movieId),Map.entry("provider","QUARK"),
+                Map.entry("transfer_task_id",fixture.task()),Map.entry("discovery_result_id",fixture.discovery()),Map.entry("resource_link_id",fixture.resource()),
+                Map.entry("status","SUCCEEDED"),Map.entry("saved_path",path),Map.entry("target_path",path),Map.entry("finished_at","2026-09-19 15:20:21")));
+    }
+
+    @Test void completedQqCleanupCanMoveWithEveryOriginalBindingAndPayloadPreserved() {
+        var pair=pair(); var fixture=completedQuarkFixture(pair,true); long cleanup=closedQqFixture(fixture,pair.fromMovieId());
+        Map<String,Long> ids=Map.of("quark_transfer_task",fixture.task(),"resource_discovery_result",fixture.discovery(),"resource_link",fixture.resource(),"qq_transfer_cleanup_job",cleanup);
+        Map<String,Map<String,Object>> before=new HashMap<>(); ids.forEach((table,id)->before.put(table,jdbc.queryForMap("SELECT * FROM "+table+" WHERE id=?",id)));
+        var reviewed=preview(pair); assertEquals(true,reviewed.get("canMerge"),String.valueOf(reviewed));
+        assertEquals(1,service.merge(request(reviewed),7L).get("merged"));
+        ids.forEach((table,id)-> { var expected=new HashMap<>(before.get(table)); expected.put("movie_id",pair.toMovieId());
+            assertEquals(expected,jdbc.queryForMap("SELECT * FROM "+table+" WHERE id=?",id),table); });
+        assertEquals(pair.toMovieId(),new MovieMergeAliasResolver(jdbc).resolve(pair.fromMovieId()));
+    }
+
+    @Test void completedXunleiCleanupPreservesTheRemoteFolderIdInsteadOfConfusingItWithTheTargetPath() {
+        var pair=pair(); String movie=pair.fromMovieId(); String original="https://pan.xunlei.com/s/source",share="https://pan.xunlei.com/s/own";
+        String originalHash=com.gying.movie.utils.ResourceHubHashUtils.sha256(original),shareHash=com.gying.movie.utils.ResourceHubHashUtils.sha256(share);
+        long resource=insert("resource_link",Map.ofEntries(Map.entry("movie_id",movie),Map.entry("provider","XUNLEI"),Map.entry("type","DISK"),
+                Map.entry("source","RESOURCE_HUB"),Map.entry("status","DELETED"),Map.entry("link_status","INVALID"),
+                Map.entry("deleted_at","2026-09-19 15:20:22"),Map.entry("last_check_error","QQ 群临时转存已按计划清理")));
+        long discovery=insert("resource_discovery_result",Map.ofEntries(Map.entry("movie_id",movie),Map.entry("provider","XUNLEI"),Map.entry("resource_type","DISK"),
+                Map.entry("resource_link_id",resource),Map.entry("status","IGNORED"),Map.entry("failure_reason","QQ 群临时转存已按计划清理"),
+                Map.entry("original_url",original),Map.entry("original_url_hash",originalHash),Map.entry("share_url",share),Map.entry("share_url_hash",shareHash)));
+        long task=insert("xunlei_transfer_task",Map.ofEntries(Map.entry("movie_id",movie),Map.entry("discovery_result_id",discovery),Map.entry("status","SUCCEEDED"),
+                Map.entry("saved_path","remote-folder-id"),Map.entry("finished_at","2026-09-19 15:16:20"),
+                Map.entry("original_url",original),Map.entry("original_url_hash",originalHash),Map.entry("share_url",share),Map.entry("share_url_hash",shareHash)));
+        String path="/Xunlei/QQ Temp/xunlei-"+task;
+        jdbc.update("UPDATE xunlei_transfer_task SET request_payload=? WHERE id=?","{\"origin\":\"QQ_BOT\",\"targetPath\":\""+path+"\"}",task);
+        long cleanup=insert("qq_transfer_cleanup_job",Map.ofEntries(Map.entry("movie_id",movie),Map.entry("provider","XUNLEI"),Map.entry("transfer_task_id",task),
+                Map.entry("discovery_result_id",discovery),Map.entry("resource_link_id",resource),Map.entry("status","SUCCEEDED"),
+                Map.entry("saved_path","remote-folder-id"),Map.entry("target_path",path),Map.entry("finished_at","2026-09-19 15:20:21")));
+        var before=jdbc.queryForMap("SELECT * FROM xunlei_transfer_task WHERE id=?",task);
+        var reviewed=preview(pair); assertEquals(true,reviewed.get("canMerge"),String.valueOf(reviewed));
+        assertEquals(1,service.merge(request(reviewed),7L).get("merged")); before.put("movie_id",pair.toMovieId());
+        assertEquals(before,jdbc.queryForMap("SELECT * FROM xunlei_transfer_task WHERE id=?",task));
+        assertEquals("remote-folder-id",jdbc.queryForObject("SELECT saved_path FROM qq_transfer_cleanup_job WHERE id=?",String.class,cleanup));
+        assertEquals(path,jdbc.queryForObject("SELECT target_path FROM qq_transfer_cleanup_job WHERE id=?",String.class,cleanup));
+    }
+
+    @Test void exactUnsubmittedFailureCanMoveButFailedTasksWithRecordedWriteIntentRemainBlocked() {
+        var pair=pair(); var fixture=completedQuarkFixture(pair,true);
+        String path="/QQ/quark-"+fixture.task();
+        jdbc.update("UPDATE quark_transfer_task SET status='FAILED',attempts=1,last_error='read Quark share directory failed',saved_path=NULL,share_url=NULL,share_url_hash=NULL,response_payload=NULL,request_payload=? WHERE id=?",
+                "{\"origin\":\"QQ_BOT\",\"targetPath\":\""+path+"\"}",fixture.task());
+        var reviewed=preview(pair); assertEquals(true,reviewed.get("canMerge"),String.valueOf(reviewed));
+        var before=jdbc.queryForMap("SELECT * FROM quark_transfer_task WHERE id=?",fixture.task());
+        assertEquals(1,service.merge(request(reviewed),7L).get("merged")); before.put("movie_id",pair.toMovieId());
+        assertEquals(before,jdbc.queryForMap("SELECT * FROM quark_transfer_task WHERE id=?",fixture.task()));
+        var pending=pair();var uncertain=completedQuarkFixture(pending,true);
+        jdbc.update("UPDATE quark_transfer_task SET status='FAILED',request_payload=? WHERE id=?",
+                "{\"origin\":\"QQ_BOT\",\"targetPath\":\"/QQ/quark-"+uncertain.task()+"\"}",uncertain.task());
+        assertTrue(blocked(preview(pending),"TEMPORARY_SCOPE"));
+    }
+
+    @Test void initialXunleiReadFailureIsSafeButAFailedRetryMayHideAnEarlierRemoteWrite() {
+        var pair=pair(); String original="https://pan.xunlei.com/s/unsubmitted?pwd=AbCd";
+        String hash=com.gying.movie.utils.ResourceHubHashUtils.sha256(original);
+        String source="https://pan.xunlei.com/s/unsubmitted?pwd=abcd#";
+        long discovery=insert("resource_discovery_result",Map.of("movie_id",pair.fromMovieId(),"provider","XUNLEI","resource_type","DISK",
+                "status","FAILED","original_url",source,"original_url_hash",com.gying.movie.utils.ResourceHubHashUtils.sha256(source)));
+        long task=insert("xunlei_transfer_task",Map.ofEntries(Map.entry("movie_id",pair.fromMovieId()),Map.entry("discovery_result_id",discovery),
+                Map.entry("status","FAILED"),Map.entry("attempts",2),Map.entry("original_url",original),Map.entry("original_url_hash",hash),
+                Map.entry("finished_at","2026-09-19 15:16:20"),Map.entry("last_error","Xunlei share contains no video files")));
+        String marker="{\"origin\":\"QQ_BOT\",\"targetPath\":\"/QQ/xunlei-"+task+"\"}";
+        jdbc.update("UPDATE xunlei_transfer_task SET request_payload=? WHERE id=?",marker,task);
+        assertTrue(blocked(preview(pair),"TEMPORARY_SCOPE"));
+        jdbc.update("UPDATE xunlei_transfer_task SET attempts=1 WHERE id=?",task);
+        var reviewed=preview(pair); assertEquals(true,reviewed.get("canMerge"),String.valueOf(reviewed));
+        var before=jdbc.queryForMap("SELECT * FROM xunlei_transfer_task WHERE id=?",task);
+        var beforeDiscovery=jdbc.queryForMap("SELECT * FROM resource_discovery_result WHERE id=?",discovery);
+        assertEquals(1,service.merge(request(reviewed),7L).get("merged")); before.put("movie_id",pair.toMovieId()); beforeDiscovery.put("movie_id",pair.toMovieId());
+        assertEquals(before,jdbc.queryForMap("SELECT * FROM xunlei_transfer_task WHERE id=?",task));
+        assertEquals(beforeDiscovery,jdbc.queryForMap("SELECT * FROM resource_discovery_result WHERE id=?",discovery));
+        assertEquals(source,jdbc.queryForObject("SELECT original_url FROM resource_discovery_result WHERE id=?",String.class,discovery));
+    }
+
+    @Test void unfinishedCleanupAndAnyDriftInItsFullEvidenceStillBlockMerging() {
+        var pair=pair(); var fixture=completedQuarkFixture(pair,true); long cleanup=closedQqFixture(fixture,pair.fromMovieId());
+        jdbc.update("UPDATE qq_transfer_cleanup_job SET status='RUNNING' WHERE id=?",cleanup);
+        assertTrue(blocked(preview(pair),"TEMPORARY_SCOPE")); assertTrue(blocked(preview(pair),"ACTIVE_OR_UNKNOWN_TASK"));
+        jdbc.update("UPDATE qq_transfer_cleanup_job SET status='SUCCEEDED' WHERE id=?",cleanup);
+        var reviewed=preview(pair); assertEquals(true,reviewed.get("canMerge"));
+        jdbc.update("UPDATE qq_transfer_cleanup_job SET attempts=attempts+1 WHERE id=?",cleanup);
+        assertEquals(409,assertThrows(ResponseStatusException.class,()->service.merge(request(reviewed),7L)).getStatusCode().value());
+        jdbc.update("UPDATE quark_transfer_task SET response_payload='{\"status\":\"UNKNOWN\"}' WHERE id=?",fixture.task());
+        assertTrue(blocked(preview(pair),"ACTIVE_OR_UNKNOWN_TASK"));
+        assertEquals("ACTIVE",jdbc.queryForObject("SELECT status FROM movie_metadata WHERE id=?",String.class,pair.fromMovieId()));
+    }
+
     @Test void completedSubmittedQuarkEvidencePreservesAllReferenceFields() {
         for(boolean sourceMovie:List.of(false,true)) {
             var pair=pair(); var fixture=completedQuarkFixture(pair,sourceMovie);
@@ -709,6 +817,120 @@ class MovieDuplicateMergeMySqlTest {
         assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM movie_merge_reference_history WHERE review_id=?",Long.class,review.get("reviewId")));
         assertEquals("ACTIVE",jdbc.queryForObject("SELECT status FROM movie_metadata WHERE id=?",String.class,pair.fromMovieId()));
     }
+    private record FollowUpFixture(MovieDuplicateMergeService.Pair pair,long parent,long task) { }
+    private static FollowUpFixture unstartedFollowUpFixture() {
+        var pair=p2pPair(); var binding=bindingFixture(pair,"tv",1);
+        jdbc.update("UPDATE movie_metadata SET tmdb_last_sync_at='2026-01-01 00:01:01' WHERE id=?",pair.fromMovieId());
+        long parent=insert("resource_hub_task",Map.ofEntries(Map.entry("task_type","METADATA_SYNC"),Map.entry("source","TMDB"),
+            Map.entry("status","FAILED"),Map.entry("attempts",1),Map.entry("max_attempts",3),
+            Map.entry("created_at","2026-01-01 00:00:00"),Map.entry("started_at","2026-01-01 00:01:00"),
+            Map.entry("finished_at","2026-01-01 00:05:00"),Map.entry("updated_at","2026-01-01 00:05:00")));
+        var payload=json.createObjectNode();payload.put("mode","TMDB_UPDATES_RESOURCE_V1");payload.put("movieId",pair.fromMovieId());
+        payload.put("metadataTaskId",parent);payload.put("tmdbId",binding.tmdbId());payload.put("tmdbType","tv");payload.put("season",1);
+        payload.put("year",jdbc.queryForObject("SELECT year FROM movie_metadata WHERE id=?",Integer.class,pair.fromMovieId()));
+        payload.put("phase","STRICT_MATCH");payload.put("policy","GYING_SEARCH_ONLY_P2P_METADATA_FILES");
+        payload.put("blockedReason","GYING_RESOURCE_DAILY_BUDGET_EXHAUSTED");
+        long task=insert("resource_hub_task",Map.ofEntries(Map.entry("task_type","TMDB_GYING_RESOURCE"),Map.entry("source","GYING"),
+            Map.entry("movie_id",pair.fromMovieId()),Map.entry("tmdb_id",binding.tmdbId()),Map.entry("tmdb_type","tv"),
+            Map.entry("keyword",com.gying.movie.utils.ResourceHubHashUtils.sha256("tv/"+binding.tmdbId()+"/1/"+pair.fromMovieId())),
+            Map.entry("status","PENDING"),Map.entry("attempts",0),Map.entry("max_attempts",3),Map.entry("priority",3),
+            Map.entry("payload",payload.toString()),Map.entry("created_at","2026-01-01 00:02:00"),
+            Map.entry("updated_at","2026-01-01 00:03:00"),Map.entry("scheduled_at","2026-01-02 00:00:00")));
+        return new FollowUpFixture(pair,parent,task);
+    }
+    @Test void reviewedMergeCancelsOnlyTheUnstartedIntentAndPreservesParentKeywordAndAllOtherEvidence() {
+        var fixture=unstartedFollowUpFixture();var pair=fixture.pair();
+        var before=jdbc.queryForMap("SELECT * FROM resource_hub_task WHERE id=?",fixture.task());
+        var parentBefore=jdbc.queryForMap("SELECT * FROM resource_hub_task WHERE id=?",fixture.parent());
+        var review=preview(pair);assertEquals(true,review.get("canMerge"),review.toString());
+        assertTrue(review.toString().contains("CANCEL_UNSTARTED_BEFORE_MOVING_HISTORY"));
+        var command=request(review);service.merge(command,7L);
+        var actual=jdbc.queryForMap("SELECT * FROM resource_hub_task WHERE id=?",fixture.task());
+        assertEquals("CANCELED",actual.get("status"));assertEquals(0,actual.get("attempts"));assertNull(actual.get("started_at"));
+        assertNotNull(actual.get("finished_at"));assertEquals("同片合并：已取消尚未执行的重复资源补全任务",actual.get("last_error"));
+        var expectedPayload=(com.fasterxml.jackson.databind.node.ObjectNode)readJson(String.valueOf(before.get("payload")));
+        expectedPayload.put("movieId",pair.toMovieId());assertEquals(expectedPayload,readJson(String.valueOf(actual.get("payload"))));
+        before.put("movie_id",pair.toMovieId());
+        for(String changed:List.of("payload","status","finished_at","last_error")){before.remove(changed);actual.remove(changed);}
+        assertEquals(before,actual);assertEquals(parentBefore,jdbc.queryForMap("SELECT * FROM resource_hub_task WHERE id=?",fixture.parent()));
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM movie_merge_reference_history WHERE review_id=? AND reference_table='resource_hub_task' AND reference_row_id=?",Integer.class,review.get("reviewId"),String.valueOf(fixture.task())));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM movie_merge_reference_history WHERE review_id=? AND reference_table='resource_hub_task' AND reference_row_id=?",Integer.class,review.get("reviewId"),String.valueOf(fixture.parent())));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM resource_hub_task WHERE id=? AND status IN ('PENDING','FAILED')",Integer.class,fixture.task()));
+        assertEquals(true,service.merge(command,7L).get("replayed"));
+    }
+    @Test void claimedIntentOrChangedParentInvalidatesReviewWithoutCancelingOrMovingHistory() {
+        for(String change:List.of("claimed","parent","new-child","new-resource")) {
+            var fixture=unstartedFollowUpFixture();var pair=fixture.pair();var review=preview(pair);assertEquals(true,review.get("canMerge"));
+            switch(change){
+                case "claimed"->jdbc.update("UPDATE resource_hub_task SET status='RUNNING',attempts=1,started_at='2026-01-02 00:00:00' WHERE id=?",fixture.task());
+                case "parent"->jdbc.update("UPDATE resource_hub_task SET last_error='Changed after review' WHERE id=?",fixture.parent());
+                case "new-child"->insert("resource_hub_task",Map.of("movie_id",pair.fromMovieId(),"task_type","P2P_ARCHIVE","status","PENDING"));
+                case "new-resource"->insert("resource_discovery_result",Map.of("movie_id",pair.fromMovieId(),"status","DISCOVERED"));
+            }
+            assertEquals(409,assertThrows(ResponseStatusException.class,()->service.merge(request(review),7L)).getStatusCode().value(),change);
+            assertEquals(pair.fromMovieId(),jdbc.queryForObject("SELECT movie_id FROM resource_hub_task WHERE id=?",String.class,fixture.task()));
+            assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM movie_merge_alias WHERE source_movie_id=?",Integer.class,pair.fromMovieId()));
+        }
+    }
+    @Test void laterMergeFailureRollsBackCancellationAndRestoresTheOriginalPendingCheckpoint() {
+        var fixture=unstartedFollowUpFixture();var pair=fixture.pair();var review=preview(pair);assertEquals(true,review.get("canMerge"));
+        var before=jdbc.queryForMap("SELECT * FROM resource_hub_task WHERE id=?",fixture.task());
+        JdbcTemplate failing=new JdbcTemplate(source){@Override public int update(String sql,Object...args){
+            if(sql.startsWith("INSERT INTO movie_merge_alias"))throw new DataIntegrityViolationException("fixture failure after cancellation");
+            return super.update(sql,args);
+        }};
+        var isolated=new MovieDuplicateMergeService(failing,json,new DataSourceTransactionManager(source));
+        assertThrows(DataIntegrityViolationException.class,()->isolated.merge(request(review),7L));
+        assertEquals(before,jdbc.queryForMap("SELECT * FROM resource_hub_task WHERE id=?",fixture.task()));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM movie_merge_reference_history WHERE review_id=?",Integer.class,review.get("reviewId")));
+        assertEquals("PREVIEWED",jdbc.queryForObject("SELECT status FROM movie_duplicate_review WHERE id=?",String.class,review.get("reviewId")));
+    }
+
+    private record GyingHistoryFixture(MovieDuplicateMergeService.Pair pair,long task) { }
+    private static GyingHistoryFixture gyingHistoryFixture(String kind,boolean unknownNested) {
+        var pair=p2pPair();
+        jdbc.update("UPDATE movie_metadata SET category='mv',tmdb_type='movie',season=1 WHERE id IN (?,?)",pair.fromMovieId(),pair.toMovieId());
+        var binding=bindingFixture(pair,"movie",0);
+        jdbc.update("UPDATE movie_source_identity SET external_id=? WHERE id=?",pair.toMovieId(),binding.gyingIdentity());
+        var payload=json.createObjectNode();String type,source;
+        if(kind.equals("weekly")) {
+            type="WEEKLY_TRANSFER";source="GYING_WEEKLY";payload.put("typeCode","mv");
+            var item=payload.putArray("items").addObject();item.put("mid",pair.toMovieId());item.put("source","RECENT");item.put("status","PUBLISHED");
+        } else {
+            type="METADATA_SYNC";source="GYING";payload.put("source","UPDATES");
+            var crawl=payload.putObject("crawl");crawl.put("mode","UPDATES");
+            var entry=crawl.putObject("pending").putObject("mv/"+pair.toMovieId()+"/0");
+            entry.put("attempts",0);entry.put("source","TIME_MOVIE");
+            var data=entry.putObject("data");data.put("mid",pair.toMovieId());data.putNull("season");
+            data.put("title","Reviewed fixture title");data.put("typeCode","mv");data.put("year",2025);
+            var sorted=new TreeMap<String,com.fasterxml.jackson.databind.JsonNode>();data.fields().forEachRemaining(e->sorted.put(e.getKey(),e.getValue()));
+            entry.put("fingerprint",com.gying.movie.utils.ResourceHubHashUtils.sha256(sorted.toString()));
+        }
+        if(unknownNested) payload.putObject("unrecognized").put("movieId",pair.toMovieId());
+        long task=insert("resource_hub_task",Map.of("task_type",type,"source",source,"status","FAILED","payload",payload.toString(),
+            "finished_at","2026-01-01 00:05:00"));
+        return new GyingHistoryFixture(pair,task);
+    }
+    @Test void knownGlobalGyingHistoryRetainsExternalIdsAndDoesNotBecomeAMovieReferenceOrGetRewritten() {
+        for(String kind:List.of("weekly","metadata")) {
+            var fixture=gyingHistoryFixture(kind,false);var before=jdbc.queryForMap("SELECT * FROM resource_hub_task WHERE id=?",fixture.task());
+            var review=preview(fixture.pair());assertEquals(true,review.get("canMerge"),review.toString());
+            service.merge(request(review),7L);
+            assertEquals(before,jdbc.queryForMap("SELECT * FROM resource_hub_task WHERE id=?",fixture.task()));
+            assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM movie_merge_reference_history WHERE review_id=? AND reference_table='resource_hub_task' AND reference_row_id=?",Integer.class,review.get("reviewId"),String.valueOf(fixture.task())));
+            jdbc.update("UPDATE resource_hub_task SET last_error='retained global checkpoint' WHERE id=?",fixture.task());
+            assertEquals(before.get("payload"),jdbc.queryForObject("SELECT payload FROM resource_hub_task WHERE id=?",String.class,fixture.task()));
+        }
+    }
+    @Test void validUpstreamMidDoesNotExemptUnknownNestedMovieReferencesOrActiveGlobalHistory() {
+        for(String kind:List.of("weekly","metadata")) {
+            var fixture=gyingHistoryFixture(kind,true);assertTrue(blocked(preview(fixture.pair()),"TASK_PAYLOAD_INVALID"));
+            var active=gyingHistoryFixture(kind,false);jdbc.update("UPDATE resource_hub_task SET status='RUNNING' WHERE id=?",active.task());
+            var review=preview(active.pair());assertTrue(blocked(review,"ACTIVE_OR_UNKNOWN_TASK"));
+            assertThrows(ResponseStatusException.class,()->service.merge(request(review),7L));
+        }
+    }
+
     @Test void fullBindingIdentityDriftInvalidatesPreviewEvenWhenIdentityStillMatches() {
         var pair=pair(); var fixture=bindingFixture(pair,"movie",0); var review=preview(pair); assertEquals(true,review.get("canMerge"));
         jdbc.update("UPDATE movie_source_identity SET evidence_json='{\"originalEvidence\":true,\"laterAudit\":true}' WHERE id=?",fixture.tmdbIdentity());

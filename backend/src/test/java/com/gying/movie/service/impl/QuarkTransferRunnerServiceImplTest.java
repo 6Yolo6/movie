@@ -83,6 +83,27 @@ class QuarkTransferRunnerServiceImplTest {
     }
 
     @Test
+    void canonicalMovieNameIncludesQualityAndSubtitlesWithoutMovingAnAlreadySavedFolder() {
+        var properties = new ResourceHubProperties();
+        var discoveries = mock(IResourceDiscoveryResultService.class);
+        var service = new QuarkTransferRunnerServiceImpl(properties, mock(QuarkAutoSaveClient.class),
+                mock(IQuarkShareService.class), mock(IQuarkTransferTaskService.class), discoveries,
+                mock(IResourceHubTaskService.class), mock(IMovieMetadataService.class), new ObjectMapper());
+        var movie = new MovieMetadata(); movie.setId("thunderbolts"); movie.setTitleCn("雷霆特攻队*");
+        movie.setCategory("mv"); movie.setTmdbType("movie"); movie.setSeason(1); movie.setYear(2025);
+        movie.setGenres(List.of("剧情", "科幻", "动作"));
+        var task = new QuarkTransferTask(); task.setMovieId(movie.getId()); task.setDiscoveryResultId(1L);
+        var discovery = new ResourceDiscoveryResult(); discovery.setTitle("雷霆特攻队* 第1季 4K 中文字幕");
+        when(discoveries.getById(1L)).thenReturn(discovery);
+        String name = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "buildTaskName", movie, task);
+        String path = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "buildSavePath", movie, task);
+        assertEquals("【剧情科幻动作】雷霆特攻队* 4K 中文字幕 (2025)", name);
+        assertEquals("/GYing Resource Hub/movie/【剧情科幻动作】雷霆特攻队_ 4K 中文字幕 (2025)（thunderbolts）", path);
+        task.setSavedPath("/previous/雷霆特攻队 第1季");
+        assertEquals(task.getSavedPath(), org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "buildSavePath", movie, task));
+    }
+
+    @Test
     void movieWithHistoricalSeasonOneUsesDirectMovieTransfer() {
         ResourceHubProperties properties = new ResourceHubProperties();
         properties.setEnabled(true);
@@ -153,7 +174,7 @@ class QuarkTransferRunnerServiceImplTest {
 
         assertEquals(1, result.getSubmitted(), result.getErrors().toString());
         assertEquals(0, result.getFailed());
-        assertEquals("/GYing Resource Hub/movie/揭秘日（tmdb_movie_1275779）", task.getSavedPath());
+        assertEquals("/GYing Resource Hub/movie/揭秘日 4K (2026)（tmdb_movie_1275779）", task.getSavedPath());
         assertFalse(task.getRequestPayload().contains("第1季"));
         assertFalse(task.getRequestPayload().contains("\"update_subdir\":\".*\""));
         assertFalse(task.getRequestPayload().contains("\"update_subdir\":null"));
@@ -278,9 +299,9 @@ class QuarkTransferRunnerServiceImplTest {
         var result = service.submitOne(task.getId());
 
         assertEquals(1, result.getSubmitted(), result.getErrors().toString());
-        assertEquals("/GYing Resource Hub/tv/权力的游戏（gying_tv_game_of_thrones_s8）", task.getSavedPath());
+        assertEquals("/GYing Resource Hub/tv/权力的游戏 第1-8季合集 4K（gying_tv_game_of_thrones_s8）", task.getSavedPath());
         assertTrue(task.getRequestPayload().contains(task.getOriginalUrl()));
-        assertTrue(task.getRequestPayload().contains("权力的游戏 1-8季合集 4K"));
+        assertTrue(task.getRequestPayload().contains("权力的游戏 第1-8季合集 4K"));
         assertTrue(task.getRequestPayload().contains("\"update_subdir\":\".*\""));
         verify(autoSaveClient, never()).resolveSeasonShareUrl(anyString(), anyInt(), any());
     }
@@ -299,7 +320,7 @@ class QuarkTransferRunnerServiceImplTest {
         Map<?, ?> payload = request.getValue();
         assertEquals(fixture.task().getOriginalUrl(), payload.get("shareurl"));
         assertEquals(".*", payload.get("update_subdir"));
-        assertEquals(title, payload.get("taskname"));
+        assertEquals("单身即地狱 第1-5季合集 4K 中文字幕", payload.get("taskname"));
         assertEquals(Map.of("0", "d".repeat(64) + ":10"), payload.get("qq_file_plan"));
         assertEquals("QQ_BOT", payload.get("origin"));
         assertEquals("a".repeat(64), payload.get(QqTransferMarker.QUARK_ACCOUNT_ID));
@@ -334,7 +355,7 @@ class QuarkTransferRunnerServiceImplTest {
         verify(fixture.client(), times(1)).runTaskNow(request.capture(), eq("a".repeat(64)));
         assertEquals(seasonUrl, request.getValue().get("shareurl"));
         assertEquals(Map.of("season-four", "d".repeat(64) + ":10"), request.getValue().get("qq_file_plan"));
-        assertEquals("单身即地狱 第4季", request.getValue().get("taskname"));
+        assertEquals("单身即地狱 第4季 4K", request.getValue().get("taskname"));
         assertEquals("QQ_BOT", request.getValue().get("origin"));
         assertEquals("a".repeat(64), request.getValue().get(QqTransferMarker.QUARK_ACCOUNT_ID));
         verify(fixture.client(), never()).addTask(any());
@@ -458,9 +479,10 @@ class QuarkTransferRunnerServiceImplTest {
 
         assertEquals(1, result.getSubmitted(), result.getErrors().toString());
         assertEquals(0, result.getFailed());
-        assertEquals("/GYing Resource Hub/tv/唐朝诡事录（EbRy）", fixture.task().getSavedPath());
+        String name = "唐朝诡事录 " + (title.contains("两季") ? "合集" : "第1-3季合集") + " (2022)";
+        assertEquals("/GYing Resource Hub/tv/" + name + "（EbRy）", fixture.task().getSavedPath());
         var request = new ObjectMapper().readTree(fixture.task().getRequestPayload());
-        assertEquals(title, request.path("taskname").asText());
+        assertEquals(name, request.path("taskname").asText());
         assertEquals(fixture.task().getOriginalUrl(), request.path("shareurl").asText());
         assertEquals(".*", request.path("update_subdir").asText());
         verify(fixture.client()).resolveSeasonShareUrl(fixture.task().getOriginalUrl(), 1, title,

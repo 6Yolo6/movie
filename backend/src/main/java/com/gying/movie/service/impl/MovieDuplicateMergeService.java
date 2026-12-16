@@ -128,7 +128,9 @@ public class MovieDuplicateMergeService {
         Map<String,Set<String>> required=new LinkedHashMap<>();
         for(Reference ref:REFERENCES) required.put(ref.table(),new HashSet<>(Set.of("id",ref.column())));
         required.get("movie_source_identity").addAll(Set.of("source","source_type","external_id","season","match_status"));
-        required.get("resource_hub_task").addAll(Set.of("payload","status")); required.get("user_favorite").addAll(Set.of("user_id","created_at"));
+        required.get("resource_hub_task").addAll(Set.of("payload","status","task_type","source","keyword","tmdb_id","tmdb_type",
+            "priority","attempts","max_attempts","last_error","scheduled_at","started_at","finished_at","created_at","updated_at"));
+        required.get("user_favorite").addAll(Set.of("user_id","created_at"));
         required.get("resource_link").addAll(Set.of("status","deleted_at","audit_status","link_status","source","type","provider","url","url_hash","validated_at","last_check_error"));
         required.get("quark_transfer_task").addAll(Set.of("status","finished_at","saved_path","last_error","share_url","share_url_hash","original_url","discovery_result_id","request_payload","response_payload"));
         required.get("resource_discovery_result").addAll(Set.of("provider","share_url","share_url_hash","original_url","resource_link_id","resource_type","status","failure_reason","source","source_ref"));
@@ -246,10 +248,21 @@ public class MovieDuplicateMergeService {
             long to=rows.stream().filter(row -> pair.toMovieId().equals(text(row.get(ref.column())))).count();
             impact.add(Map.of("reference",ref.table(),"fromCount",from,"toCount",to,"action",ref.action()));
         }
-        for(Reference ref:REFERENCES) checkReferences(pair,ref,all.getOrDefault(ref.table(),List.of()),all,blockers);
+        List<Long> parentIds=all.getOrDefault("resource_hub_task",List.of()).stream()
+            .map(row -> MovieMergeUnstartedFollowUp.parentId(row,json)).filter(Objects::nonNull).distinct().sorted().toList();
+        List<Map<String,Object>> parents=new ArrayList<>();
+        for(Long parentId:parentIds) parents.addAll(jdbc.queryForList("SELECT * FROM resource_hub_task WHERE id=?"+(locking?" FOR UPDATE":""),parentId));
+        all.put(MovieMergeUnstartedFollowUp.PARENT_ROWS,parents);
+        Set<String> cleaned=MovieMergeTransferEvidence.cleanedReferences(all,json);
+        for(Reference ref:REFERENCES) checkReferences(pair,ref,all.getOrDefault(ref.table(),List.of()),all,cleaned,blockers);
         TmdbBinding binding=plannedTmdbBinding(pair,source,target,all.getOrDefault("movie_source_identity",List.of()),blockers);
         if(binding!=null) checkTmdbBindingOwners(pair,binding,all,blockers,locking);
         impact.add(Map.of("reference","movie_metadata","fromCount",source==null?0:1,"toCount",target==null?0:1,"action","PRESERVE_SOURCE_WITH_ALIAS"));
+        List<Object> canceledIntents=all.getOrDefault("resource_hub_task",List.of()).stream()
+            .filter(row -> MovieMergeUnstartedFollowUp.cancelable(row,all,pair.fromMovieId(),pair.toMovieId(),json))
+            .map(row -> row.get("id")).toList();
+        if(!canceledIntents.isEmpty()) impact.add(Map.of("reference","resource_hub_task_unstarted_intents","taskIds",canceledIntents,
+            "action","CANCEL_UNSTARTED_BEFORE_MOVING_HISTORY"));
         Map<String,Object> item=new LinkedHashMap<>(); item.put("fromMovieId",pair.fromMovieId()); item.put("toMovieId",pair.toMovieId());
         item.put("fromTitle",title(source,pair.fromMovieId())); item.put("toTitle",title(target,pair.toMovieId()));
         item.put("eligible",blockers.isEmpty()); item.put("blockers",blockers); item.put("impact",impact);
@@ -357,20 +370,29 @@ public class MovieDuplicateMergeService {
         return false;
     }
 
-    private void checkReferences(Pair pair, Reference ref, List<Map<String,Object>> rows, Map<String,List<Map<String,Object>>> all, List<Map<String,Object>> blockers) {
+    private void checkReferences(Pair pair, Reference ref, List<Map<String,Object>> rows, Map<String,List<Map<String,Object>>> all,
+            Set<String> cleaned, List<Map<String,Object>> blockers) {
         long pending=0, temporary=0, invalid=0;
         for(var row:rows) {
             boolean completedQuark=ref.table().equals("quark_transfer_task") && completedQuarkTransfer(row,all);
-            if(TASK_TABLES.contains(ref.table()) && ((!TERMINAL.contains(text(row.get("status")).toUpperCase(Locale.ROOT)) && !completedQuark) || uncertain(row))) pending++;
-            if((ref.table().equals("resource_link") && "BAIDU_TEMP".equalsIgnoreCase(text(row.get("source"))))
+            boolean settled=cleaned.contains(MovieMergeTransferEvidence.key(ref.table(),row));
+            boolean cancelUnstarted=ref.table().equals("resource_hub_task")
+                && MovieMergeUnstartedFollowUp.cancelable(row,all,pair.fromMovieId(),pair.toMovieId(),json);
+            if(TASK_TABLES.contains(ref.table()) && ((!TERMINAL.contains(text(row.get("status")).toUpperCase(Locale.ROOT))
+                && !completedQuark && !settled && !cancelUnstarted) || uncertain(row))) pending++;
+            boolean temporaryScope=(ref.table().equals("resource_link") && "BAIDU_TEMP".equalsIgnoreCase(text(row.get("source"))))
                 || (ref.table().equals("resource_discovery_result") && text(row.get("source_ref")).startsWith("BAIDU_TEMP:"))
                 || (ref.table().equals("baidu_transfer_task") && !"PERMANENT".equals(row.get("scope_key")))
-                || ref.table().equals("baidu_temporary_cleanup_job") || ref.table().equals("qq_transfer_cleanup_job")) temporary++;
+                || (Set.of("quark_transfer_task","xunlei_transfer_task").contains(ref.table()) && QqTransferMarker.isTemporary(text(row.get("request_payload"))))
+                || ref.table().equals("baidu_temporary_cleanup_job") || ref.table().equals("qq_transfer_cleanup_job");
+            if(temporaryScope && !settled) temporary++;
             if(ref.table().equals("resource_hub_task") && row.get("payload")!=null) {
                 try {
                     JsonNode payload=json.readTree(text(row.get("payload")));
                     if(payload==null || !payload.isObject()) { invalid++; continue; }
-                    ObjectNode safe=payload.deepCopy(); safe.remove(List.of("movieId","deferredItems")); JsonNode id=payload.get("movieId");
+                    ObjectNode safe=MovieMergeGyingPayloadIdentity.sanitizeCopy(pair.fromMovieId(),pair.toMovieId(),row,payload,
+                        all.getOrDefault("movie_source_identity",List.of()));
+                    safe.remove(List.of("movieId","deferredItems")); JsonNode id=payload.get("movieId");
                     // P2P mid names the upstream GYING identity. Only retained-target history is safe under the current SQL guards.
                     if(retainedP2pIdentity(pair,row,payload)) safe.remove("mid");
                     if(containsId(safe,pair.fromMovieId()) || containsId(safe,pair.toMovieId())) invalid++;
@@ -446,6 +468,14 @@ public class MovieDuplicateMergeService {
         return null;
     }
 
+    // Both names exist on historical resource rows and can independently auto-update in MySQL.
+    private static String preserveUpdateTimes(Map<String,Object> row) {
+        StringBuilder assignments=new StringBuilder();
+        for(String column:List.of("updated_at","update_at")) if(row.containsKey(column))
+            assignments.append(",").append(column).append("=").append(column);
+        return assignments.toString();
+    }
+
     private void apply(Pair pair, Snapshot state, String reviewId, Long actor) {
         for(Reference ref:REFERENCES) for(var row:state.rows().getOrDefault(ref.table(),List.of())) {
             boolean source=pair.fromMovieId().equals(text(row.get(ref.column())));
@@ -467,9 +497,19 @@ public class MovieDuplicateMergeService {
                 }
             }
             int changed;
-            if(payload!=null) {
+            boolean cancelUnstarted=ref.table().equals("resource_hub_task")
+                && MovieMergeUnstartedFollowUp.cancelable(row,state.rows(),pair.fromMovieId(),pair.toMovieId(),json);
+            if(cancelUnstarted) {
+                if(!source || payload==null) throw conflict("Unstarted follow-up identity changed");
+                changed=jdbc.update("UPDATE resource_hub_task SET movie_id=?,payload=?,status='CANCELED',finished_at=?,last_error=?,updated_at=updated_at"
+                    +" WHERE id=? AND BINARY movie_id=BINARY ? AND status='PENDING' AND attempts=0 AND max_attempts=3"
+                    +" AND started_at IS NULL AND finished_at IS NULL AND BINARY payload=BINARY ? AND BINARY keyword=BINARY ?"
+                    +" AND scheduled_at <=> ? AND last_error <=> ?",
+                    pair.toMovieId(),payload,utc(Instant.now()),"同片合并：已取消尚未执行的重复资源补全任务",row.get("id"),pair.fromMovieId(),
+                    row.get("payload"),row.get("keyword"),row.get("scheduled_at"),row.get("last_error"));
+            } else if(payload!=null) {
                 changed=jdbc.update("UPDATE resource_hub_task SET movie_id=?,payload=?,updated_at=updated_at WHERE id=?",source?pair.toMovieId():row.get(ref.column()),payload,row.get("id"));
-            } else changed=jdbc.update("UPDATE "+ref.table()+" SET "+ref.column()+"=?"+(row.containsKey("updated_at")?",updated_at=updated_at":"")+" WHERE id=? AND BINARY "+ref.column()+"=BINARY ?"+ref.filter(),pair.toMovieId(),row.get("id"),pair.fromMovieId());
+            } else changed=jdbc.update("UPDATE "+ref.table()+" SET "+ref.column()+"=?"+preserveUpdateTimes(row)+" WHERE id=? AND BINARY "+ref.column()+"=BINARY ?"+ref.filter(),pair.toMovieId(),row.get("id"),pair.fromMovieId());
             if(changed!=1) throw conflict("Reference changed");
         }
         var originalSource=find(state.rows().get("movie_metadata"),"id",pair.fromMovieId());

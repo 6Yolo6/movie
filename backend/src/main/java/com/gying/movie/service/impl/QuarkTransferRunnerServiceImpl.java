@@ -21,6 +21,7 @@ import com.gying.movie.service.IResourceDiscoveryResultService;
 import com.gying.movie.service.IResourceHubTaskService;
 import com.gying.movie.service.ISysConfigService;
 import com.gying.movie.utils.SeasonSearchUtils;
+import com.gying.movie.utils.ResourceNamingUtils;
 import com.gying.movie.utils.QqTransferMarker;
 import java.time.LocalDateTime;
 import java.util.Collection;
@@ -530,24 +531,8 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
         ResourceDiscoveryResult discovery = task.getDiscoveryResultId() == null
                 ? null
                 : discoveryResultService.getById(task.getDiscoveryResultId());
-        if (isSeasonTransfer(movie)
-                && (discovery == null || !isSeriesCollectionTitle(discovery.getTitle()))) {
-            String title = SeasonSearchUtils.seasonQualifiedTitle(
-                    firstText(movie.getTitleCn(), movie.getTitleEn(), movie.getSeriesName(), movie.getId()),
-                    movie.getSeason());
-            return movie.getYear() == null ? title : title + " (" + movie.getYear() + ")";
-        }
-        if (discovery != null && discovery.getTitle() != null && !discovery.getTitle().isBlank()) {
-            return discovery.getTitle().trim();
-        }
-        if (movie == null) {
-            return "GYing-" + task.getMovieId();
-        }
-        String title = firstText(movie.getTitleCn(), movie.getTitleEn(), movie.getSeriesName(), movie.getId());
-        if (movie.getYear() != null) {
-            return title + " (" + movie.getYear() + ")";
-        }
-        return title;
+        if (movie == null && discovery == null) return "GYing-" + task.getMovieId();
+        return ResourceNamingUtils.resourceName(movie, discovery);
     }
 
     private String buildSavePath(MovieMetadata movie, QuarkTransferTask task) {
@@ -565,26 +550,14 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
         }
         String category = movie == null ? "unknown" : categoryDir(movie.getCategory());
         String movieId = task == null ? null : task.getMovieId();
-        String rawTitle = movie == null ? movieId
-                : firstText(movie.getTitleCn(), movie.getSeriesName(), movie.getTitleEn(), movie.getId());
-        String safeTitle = sanitizePathSegment(SeasonSearchUtils.baseTitle(rawTitle));
+        ResourceDiscoveryResult discovery = task == null || task.getDiscoveryResultId() == null
+                ? null : discoveryResultService.getById(task.getDiscoveryResultId());
+        String rawTitle = movie == null && discovery == null ? movieId : ResourceNamingUtils.resourceName(movie, discovery);
+        String safeTitle = sanitizePathSegment(rawTitle);
         String safeId = sanitizePathSegment(movieId);
         String folderName = safeTitle + "（" + safeId + "）";
         String path = trimTrailingSlash(basePath) + "/" + category + "/" + folderName;
-        ResourceDiscoveryResult discovery = task.getDiscoveryResultId() == null
-                ? null
-                : discoveryResultService.getById(task.getDiscoveryResultId());
-        if (isSeasonTransfer(movie)
-                && (discovery == null || !isSeriesCollectionTitle(discovery.getTitle()))) {
-            return path + "/" + sanitizePathSegment(SeasonSearchUtils.seasonLabel(movie.getSeason()));
-        }
         return path;
-    }
-
-    // New series hints reach path/name construction only after resolveSeasonShareUrl verifies the full scope.
-    private boolean isSeriesCollectionTitle(String title) {
-        return SeasonSearchUtils.isCollectionResource(title)
-                || SeasonSearchUtils.requiresSeriesCollectionVerification(title);
     }
 
     private boolean isSeasonTransfer(MovieMetadata movie) {

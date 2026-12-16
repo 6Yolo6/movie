@@ -283,6 +283,16 @@ public class GyingSourceAdminController {
                 () -> workflowService.ensureTrailerResources(safeLimit)));
     }
 
+    @PostMapping("/resources/{id}/synchronize-name")
+    public ResponseEntity<?> synchronizeResourceName(@PathVariable Long id,
+            @RequestHeader(value = "Authorization", required = false) String token) {
+        authHelper.requireAdmin(token);
+        if (id == null || id <= 0) return ResponseEntity.badRequest().body("A positive resource id is required");
+        ResourceLink resource = new ResourceLink(); resource.setId(id);
+        return ResponseEntity.ok(startJob("SYNCHRONIZE_RESOURCE_NAME",
+                () -> workflowService.synchronizeStoredResourceName(resource)));
+    }
+
     @PostMapping("/published-resources/check")
     public ResponseEntity<?> checkPublishedResources(
             @RequestParam(defaultValue = "200") int limit,
