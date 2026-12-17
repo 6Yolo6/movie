@@ -616,4 +616,82 @@ class TransferFailureDiagnosisServiceTest {
         verifyNoInteractions(client);
     }
 
+    @Test
+    void scopedDirectoryFailuresGiveConcreteChineseReasonsWithoutClaimingTheSourceIsAnotherFilm() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        var service = new TransferFailureDiagnosisService(client);
+        record Scope(String value, Category category, String phrase) { }
+        for (var expected : List.of(
+                new Scope("EMPTY", Category.NO_ALLOWED_MEDIA, "未检测到可转存的视频"),
+                new Scope("IDENTITY", Category.DIRECTORY_UNMATCHED, "原分享中有视频"),
+                new Scope("CONFLICT", Category.DIRECTORY_UNMATCHED, "存在冲突"),
+                new Scope("INCOMPLETE", Category.DIRECTORY_UNMATCHED, "未能完整扫描"),
+                new Scope("CHANGED", Category.DIRECTORY_UNMATCHED, "文件清单发生了变化"),
+                new Scope("UNSAFE", Category.DIRECTORY_UNMATCHED, "不允许转存的文件或路径"),
+                new Scope("METADATA_UNAVAILABLE", Category.DIRECTORY_UNMATCHED, "无法从影片资料服务核对译名"))) {
+            String fact = "Quark source target movie directory could not be identified; scope=" + expected.value();
+            var result = service.diagnose("QUARK", "task 2780: " + fact);
+            assertEquals(expected.category(), result.category(), expected.value());
+            assertEquals(Stage.SOURCE_DIRECTORY, result.stage(), expected.value());
+            assertEquals(Status.NOT_NEEDED, result.aiStatus(), expected.value());
+            assertTrue(result.userMessage().contains(expected.phrase()), result.userMessage());
+            assertFalse(result.userMessage().contains("Quark"), result.userMessage());
+            assertFalse(result.userMessage().contains("scope="), result.userMessage());
+            assertFalse(result.userMessage().contains("AI"), result.userMessage());
+            assertFalse(service.isConfirmedSourceIdentityMismatch(fact), expected.value());
+            assertFalse(service.isConfirmedUnavailableSource("QUARK", fact), expected.value());
+            assertTrue(service.isRejectedQuarkDirectory(fact), expected.value());
+        }
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void onlyExactLocalScannerFailuresCanDiscardASelectedCandidate() {
+        var service = new TransferFailureDiagnosisService(mock(TransferFailureDiagnosisClient.class));
+        for (String fact : List.of(
+                "Quark source target movie directory could not be identified",
+                "Quark source has no explicit season 4 directory or verified episode scope; scope=IDENTITY",
+                "Quark source has no explicit season 1 directory or verified episode scope: advertised season conflicts",
+                "Quark season directory changed during selection",
+                "Quark source has no video files",
+                "QUARK_FILE_PLAN_FILTERED", "QUARK_FILE_PLAN_LIMIT", "QUARK_FILE_PLAN_CHANGED")) {
+            assertTrue(service.isRejectedQuarkDirectory(fact), fact);
+            assertFalse(service.isRejectedQuarkDirectory("task 2780: " + fact), fact);
+            assertFalse(service.isRejectedQuarkDirectory("AI suggestion: " + fact), fact);
+            assertFalse(service.isRejectedQuarkDirectory("quark-auto-save run failed: " + fact), fact);
+            assertFalse(service.isRejectedQuarkDirectory(fact + "; unknown remote write outcome"), fact);
+        }
+        for (String fact : List.of("", "does not match the target", "read Quark share directory failed",
+                "QUARK_FILE_PLAN_SOURCE", "QUARK_FILE_PLAN_SAVE_FAILED", "QUARK_TRANSFER_RESULT_UNCONFIRMED",
+                "Quark source has no explicit season 0 directory", "unverified".repeat(500)))
+            assertFalse(service.isRejectedQuarkDirectory(fact), fact.substring(0, Math.min(60, fact.length())));
+        assertFalse(service.isRejectedQuarkDirectory(null));
+    }
+
+    @Test
+    void unseasonedSeriesFailuresExplainTheActualScopeWithoutCallingItAMovieOrForcingSeasonOne() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        var service = new TransferFailureDiagnosisService(client);
+        String prefix = "Quark source target series directory could not be identified";
+        for (String scope : List.of("", "EMPTY", "IDENTITY", "CONFLICT", "INCOMPLETE", "CHANGED", "UNSAFE", "METADATA_UNAVAILABLE")) {
+            String fact = prefix + (scope.isBlank() ? "" : "; scope=" + scope);
+            var result = service.diagnose("QUARK", "task 2780: " + fact);
+            assertEquals("EMPTY".equals(scope) ? Category.NO_ALLOWED_MEDIA : Category.DIRECTORY_UNMATCHED, result.category());
+            assertEquals(Stage.SOURCE_DIRECTORY, result.stage());
+            assertEquals(Status.NOT_NEEDED, result.aiStatus());
+            assertFalse(result.userMessage().contains("电影"), result.userMessage());
+            assertFalse(result.userMessage().contains("第一季") || result.userMessage().contains("第1季"), result.userMessage());
+            assertFalse(result.userMessage().contains("Quark") || result.userMessage().contains("scope="), result.userMessage());
+            if (scope.isBlank() || "IDENTITY".equals(scope)) {
+                assertTrue(result.userMessage().contains("目标剧集"), result.userMessage());
+                assertTrue(result.userMessage().contains("未指定季数"), result.userMessage());
+                assertTrue(result.userMessage().contains("实际集号"), result.userMessage());
+            }
+            assertTrue(service.isRejectedQuarkDirectory(fact), fact);
+            assertFalse(service.isRejectedQuarkDirectory("quark-auto-save run failed: " + fact), fact);
+            assertFalse(service.isConfirmedSourceIdentityMismatch(fact), fact);
+        }
+        verifyNoInteractions(client);
+    }
+
 }

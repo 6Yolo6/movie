@@ -52,8 +52,17 @@ public class TransferFailureDiagnosisService {
             + "UPLOAD_[A-Z_]{1,40}_HTTP_[1-5][0-9]{2}(?:_ERRNO_(?:NEG_)?[0-9]{1,10})?)");
     private static final Pattern RELATIVE_PATH = Pattern.compile("(?<![\\p{L}\\p{N}])(?:\\.{1,2}[\\\\/]|[A-Za-z0-9_.-]+[\\\\/])[^;\\r\\n]*");
     private static final Set<String> PROVIDERS = Set.of("QUARK", "XUNLEI", "BAIDU", "UNKNOWN");
-    private static final Pattern UNVERIFIED_SEASON_SCOPE = Pattern.compile(
-            "quark source has no explicit season ([1-9][0-9]?) directory(?: or verified episode scope)?");
+    // Only these local scanner errors identify an unusable selection before submission.
+    private static final Pattern QUARK_DIRECTORY_ERROR = Pattern.compile(
+            "quark (?:source (?:has no explicit season (?<season>[1-9][0-9]?) directory(?: or verified episode scope)?"
+                    + "(?:: advertised season conflicts)?|target (?:movie|series) directory could not be identified"
+                    + "|program video scope could not be verified|has no video files"
+                    + "|has multiple verified directories for season (?<multiple>[1-9][0-9]?)"
+                    + "|has no verified direct video scope for requested season in series collection"
+                    + "|has no verified series collection scope for the target season and year"
+                    + "|movie directory scan limit reached)|season directory (?:scan was incomplete|changed during selection|path changed)"
+                    + "|identified title directory has no verified direct video scope)"
+                    + "(?:;\\s*scope=(?<scope>empty|identity|conflict|incomplete|changed|unsafe|metadata_unavailable))?\\b");
     private static final Pattern SOURCE_TARGET_YEARS = Pattern.compile(
             "observed\\s*=\\s*((?:18|19|20)[0-9]{2}(?:\\s*,\\s*(?:18|19|20)[0-9]{2}){0,8})(?![0-9])"
                     + "\\s*;\\s*target\\s*=\\s*((?:18|19|20)[0-9]{2})(?![0-9])");
@@ -71,7 +80,7 @@ public class TransferFailureDiagnosisService {
 
     private enum FilePlanFailure {
         CHANGED(Category.DIRECTORY_UNMATCHED, Stage.SOURCE_DIRECTORY,
-                "原分享目录在核验后发生了变化，请重新选择资源以获取最新文件清单。"),
+                "原分享目录在核验后发生了变化，请重新搜索获取最新文件清单或改选其他资源。"),
         INVALID(Category.TEMPORARY_CONTEXT_INVALID, Stage.SOURCE_DIRECTORY,
                 "夸克转存文件清单或目录路径未通过校验，请重新搜索资源后再试。"),
         DESTINATION(Category.DESTINATION_UNAVAILABLE, Stage.DESTINATION_CHECK,
@@ -101,10 +110,22 @@ public class TransferFailureDiagnosisService {
 
     public Diagnosis diagnose(String diagnostic) { return diagnose("UNKNOWN", diagnostic); }
 
-    /** A confirmed content conflict can remove a search candidate; an unresolved directory error cannot. */
+    /** Exact persisted scanner failures only. A model suggestion or a remote execution error cannot discard a choice. */
+    boolean isRejectedQuarkDirectory(String error) {
+        if (error == null || error.isBlank() || error.length() > MAX_DIAGNOSTIC_CHARS) return false;
+        String fact = error.strip();
+        return Set.of("QUARK_FILE_PLAN_FILTERED", "QUARK_FILE_PLAN_LIMIT", "QUARK_FILE_PLAN_CHANGED").contains(fact)
+                || QUARK_DIRECTORY_ERROR.matcher(fact.toLowerCase(Locale.ROOT)).matches();
+    }
+
+    /** A confirmed content conflict can exclude the source from future searches. */
     public boolean isConfirmedSourceIdentityMismatch(String diagnostic) {
         String bounded = diagnostic == null ? "" : diagnostic.substring(0, Math.min(diagnostic.length(), MAX_DIAGNOSTIC_CHARS));
         String value = String.join("; ", sanitizedMessages(List.of(bounded))).toLowerCase(Locale.ROOT);
+        return sourceIdentityConflict(value);
+    }
+
+    private boolean sourceIdentityConflict(String value) {
         return sourceTargetMediaTypeMismatch(value) || sourceTargetYearMismatch(value) || sourceTargetTitleMismatch(value);
     }
 
@@ -137,9 +158,8 @@ public class TransferFailureDiagnosisService {
         FilePlanFailure planFailure = planCode.find() ? FilePlanFailure.valueOf(planCode.group(1)) : null;
         if (planFailure != null) stage = planFailure.stage;
         String diagnostic = joined.toLowerCase(Locale.ROOT);
-        if (sourceTargetMediaTypeMismatch(diagnostic) || sourceTargetYearMismatch(diagnostic) || sourceTargetTitleMismatch(diagnostic)
-                || movieScopeUnidentified(diagnostic) || seriesCollectionScopeUnverified(diagnostic) || programScopeUnverified(diagnostic)
-                || UNVERIFIED_SEASON_SCOPE.matcher(diagnostic).find()) stage = Stage.SOURCE_DIRECTORY;
+        boolean directoryError = sourceIdentityConflict(diagnostic) || QUARK_DIRECTORY_ERROR.matcher(diagnostic).find();
+        if (directoryError) stage = Stage.SOURCE_DIRECTORY;
         List<String> facts = fullFacts.stream().map(fact -> fact.length() <= 240 ? fact
                 : fact.substring(fact.length() - 240)).toList();
         Category confirmed = ruleCategory(diagnostic, stage, code);
@@ -149,10 +169,7 @@ public class TransferFailureDiagnosisService {
                     + ("UNKNOWN".equals(code) ? "" : " 返回码：" + code + "。"), TransferFailureDiagnosisClient.Status.NOT_NEEDED);
         }
         if (confirmed != Category.UNKNOWN) {
-            String suffix = planFailure != null || sourceTargetYearMismatch(diagnostic) || sourceTargetTitleMismatch(diagnostic)
-                    || sourceTargetMediaTypeMismatch(diagnostic) || movieScopeUnidentified(diagnostic)
-                    || seriesCollectionScopeUnverified(diagnostic)
-                    || programScopeUnverified(diagnostic) || UNVERIFIED_SEASON_SCOPE.matcher(diagnostic).find()
+            String suffix = planFailure != null || directoryError
                     ? "UNKNOWN".equals(code) ? "" : " 返回码：" + code + "。"
                     : evidenceSuffix(facts, code);
             return new Diagnosis(confirmed, stage, false, firstFact(facts), confirmedExplanation(confirmed, diagnostic)
@@ -223,9 +240,12 @@ public class TransferFailureDiagnosisService {
     }
 
     private Category ruleCategory(String value, Stage stage, String code) {
-        if (sourceTargetMediaTypeMismatch(value) || sourceTargetYearMismatch(value) || sourceTargetTitleMismatch(value) || seriesCollectionScopeUnverified(value)
-                || programScopeUnverified(value) || UNVERIFIED_SEASON_SCOPE.matcher(value).find())
-            return Category.DIRECTORY_UNMATCHED;
+        if (sourceIdentityConflict(value)) return Category.DIRECTORY_UNMATCHED;
+        Matcher directory = QUARK_DIRECTORY_ERROR.matcher(value);
+        if (directory.find()) {
+            return "empty".equals(directory.group("scope")) || directory.group().contains("has no video files")
+                    ? Category.NO_ALLOWED_MEDIA : Category.DIRECTORY_UNMATCHED;
+        }
         // The source owner/link restriction is a provider fact; it is never the destination account's login state.
         if (contains(value, "分享者用户封禁", "链接查看受限", "share owner banned", "source share restricted", "source_restricted")
                 || contains(value, "分享者", "原分享", "source owner") && contains(value, "封禁", "受限", "restricted", "banned"))
@@ -330,16 +350,8 @@ public class TransferFailureDiagnosisService {
             return "转存失败：原分享实际为电影合集，目标为剧集。请改选对应的剧集资源。";
         if (category == Category.DIRECTORY_UNMATCHED && sourceTargetTitleMismatch(diagnostic))
             return "转存失败：所选来源资源的片名与目标影片不一致，已停止转存。请改选对应影片的资源，或请管理员核对影片绑定。";
-        if (category == Category.DIRECTORY_UNMATCHED && seriesCollectionScopeUnverified(diagnostic))
-            return "转存失败：未能确认所选合集包含目标季并符合目标年份，已停止转存。请改选包含目标季的合集，或请管理员核对合集目录、影片绑定和年份。";
-        if (category == Category.DIRECTORY_UNMATCHED && programScopeUnverified(diagnostic))
-            return "转存失败：未能确认所选分享包含与目标节目匹配的视频，已停止转存。节目按片名、年份和期数校验，请改选对应节目的视频资源，或请管理员核对分享内容。";
-        if (category == Category.DIRECTORY_UNMATCHED && movieScopeUnidentified(diagnostic))
-            return "转存失败：未能确认目标影片子目录或对应的视频范围，已停止转存。请核对来源的实际片名与年份，或改选其他资源。";
-        Matcher seasonScope = UNVERIFIED_SEASON_SCOPE.matcher(diagnostic);
-        if (category == Category.DIRECTORY_UNMATCHED && seasonScope.find())
-            return "转存失败：未能确认所选分享的视频属于目标第" + seasonScope.group(1)
-                    + "季，已停止转存。目录名、视频标记或分享标题都可用于确认季数，请改选匹配的资源，或请管理员核对实际视频内容。";
+        Matcher directory = QUARK_DIRECTORY_ERROR.matcher(diagnostic);
+        if (directory.find()) return directoryExplanation(directory);
         if (category == Category.LOGIN_EXPIRED && contains(diagnostic, "primary_and_backup", "登录均已失效"))
             return "转存失败：主夸克账号和备用夸克账号的登录均已失效。请管理员重新登录这两个账号后重试。";
         if (category == Category.LOGIN_EXPIRED && contains(diagnostic, "backup_verification_failed"))
@@ -379,9 +391,7 @@ public class TransferFailureDiagnosisService {
 
     private Stage inferStage(String diagnostic) {
         String value = diagnostic.toLowerCase(Locale.ROOT);
-        if (sourceTargetMediaTypeMismatch(value) || sourceTargetYearMismatch(value) || sourceTargetTitleMismatch(value) || seriesCollectionScopeUnverified(value)
-                || programScopeUnverified(value) || UNVERIFIED_SEASON_SCOPE.matcher(value).find())
-            return Stage.SOURCE_DIRECTORY;
+        if (sourceIdentityConflict(value) || QUARK_DIRECTORY_ERROR.matcher(value).find()) return Stage.SOURCE_DIRECTORY;
         Stage safeStage = safeCodeStage(diagnostic);
         if (safeStage != Stage.UNKNOWN) return safeStage;
         if (contains(value, "quark_account_", "quark_backup_account_", "quark_primary_and_backup_login_expired", "quark_backup_verification_failed",
@@ -410,23 +420,50 @@ public class TransferFailureDiagnosisService {
         return value.contains("quark source media type does not match the movie target");
     }
 
-    private boolean movieScopeUnidentified(String value) {
-        return value.contains("quark source target movie directory could not be identified");
-    }
-
     private boolean sourceTargetTitleMismatch(String value) {
         return contains(value, "resource title does not match movie title", "resource title still does not match movie title",
                 "source title does not match the target", "source movie title does not match the target",
                 "source title does not match target movie title", "source movie title does not match target movie title");
     }
 
-    private boolean seriesCollectionScopeUnverified(String value) {
-        return contains(value, "quark source has no verified direct video scope for requested season in series collection",
-                "quark source has no verified series collection scope for the target season and year");
-    }
-
-    private boolean programScopeUnverified(String value) {
-        return value.contains("quark source program video scope could not be verified");
+    private String directoryExplanation(Matcher directory) {
+        String fact = directory.group();
+        String scope = directory.group("scope");
+        String season = directory.group("season");
+        String target = season != null ? "目标第" + season + "季" : fact.contains("program") ? "目标节目"
+                : fact.contains("target series") ? "目标剧集" : "目标影片";
+        if ("empty".equals(scope) || fact.contains("has no video files"))
+            return "转存失败：原分享目录未检测到可转存的视频文件。请改选其他资源。";
+        if ("incomplete".equals(scope) || fact.contains("scan was incomplete"))
+            return "转存失败：未能完整扫描原分享的子目录，无法核实全部文件。请改选目录层级较少的资源。";
+        if ("metadata_unavailable".equals(scope))
+            return "转存失败：原分享使用其他发行名，暂时无法从影片资料服务核对译名。请稍后重试或改选其他资源。";
+        if ("unsafe".equals(scope))
+            return "转存失败：目录包含不允许转存的文件或路径，无法整目录保存。请改选其他资源。";
+        if ("identity".equals(scope) && fact.contains("target series"))
+            return "转存失败：原分享的片名、目录或文件名信息不足，无法确认属于目标剧集。当前影片未指定季数，请核对来源片名、年份和实际集号，或改选其他资源。";
+        if ("identity".equals(scope))
+            return "转存失败：原分享中有视频，但片名、目录或文件名提供的信息不足，无法确认视频属于" + target + "。请改选其他资源。";
+        if ("conflict".equals(scope))
+            return "转存失败：原分享的目录或视频标记与" + target + "存在冲突，无法确定可转存的范围。请改选其他资源。";
+        if (fact.contains("advertised season conflicts"))
+            return "转存失败：分享标题标注的季数与" + target + "不一致。请改选对应季的资源。";
+        if (directory.group("multiple") != null)
+            return "转存失败：有多个目录符合目标第" + directory.group("multiple") + "季，但无法确认能否一起转存。请改选其他资源。";
+        if (fact.contains("scan limit reached"))
+            return "转存失败：原分享的目录数量超出单次核验上限。请改选目录较少的资源。";
+        if ("changed".equals(scope) || fact.contains("changed"))
+            return "转存失败：核验期间原分享的目录或文件清单发生了变化。请重新搜索或改选其他资源。";
+        if (fact.contains("series collection"))
+            return "转存失败：未能确认所选合集包含目标季并符合目标年份，已停止转存。请改选包含目标季的合集，或请管理员核对合集目录、影片绑定和年份。";
+        if (fact.contains("program"))
+            return "转存失败：未能确认所选分享包含与目标节目匹配的视频，已停止转存。节目按片名、年份和期数校验，请改选对应节目的视频资源，或请管理员核对分享内容。";
+        if (season != null)
+            return "转存失败：未能确认所选分享的视频属于" + target
+                    + "，已停止转存。目录名、视频标记或分享标题都可用于确认季数，请改选匹配的资源，或请管理员核对实际视频内容。";
+        if (fact.contains("target series"))
+            return "转存失败：未能确认目标剧集目录或对应的集数范围。当前影片未指定季数，请核对来源片名、年份和实际集号，或改选其他资源。";
+        return "转存失败：未能确认目标影片子目录或对应的视频范围，已停止转存。请核对来源的实际片名与年份，或改选其他资源。";
     }
 
     private Stage safeCodeStage(String diagnostic) {

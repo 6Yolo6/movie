@@ -83,7 +83,7 @@ final class QuarkQqFilePlan {
                 throw new IllegalStateException(SOURCE);
             }
             boolean directory = entry.path("dir").asBoolean();
-            boolean allowed = permitted(name, directory);
+            boolean allowed = permitted(name, directory, blockedKeywords, torrentAllowed);
             items.add(new Item(fid, directory, size(entry), name, allowed));
             if (allowed) permitted.add(entry);
         }
@@ -167,11 +167,11 @@ final class QuarkQqFilePlan {
             String name = path.path(field).asText("");
             // The helper can supply a nameless placeholder for a fragment or a synthetic root marker.
             if (!name.isBlank() && !(name.equals("/") && path.path("fid").asText().equals("0"))
-                    && !permitted(name, true)) throw new IllegalStateException(FILTERED);
+                    && !permitted(name, true, blockedKeywords, torrentAllowed)) throw new IllegalStateException(FILTERED);
         }
     }
 
-    private boolean permitted(String original, boolean directory) {
+    static boolean permitted(String original, boolean directory, String blockedKeywords, boolean torrentAllowed) {
         String name = Normalizer.normalize(original, Normalizer.Form.NFKC).strip();
         if (name.isEmpty() || name.equals(".") || name.equals("..") || UNSAFE.matcher(original).find()
                 || UNSAFE.matcher(name).find()) return false;

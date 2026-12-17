@@ -131,7 +131,7 @@ class QuarkQqAccountRunnerTest {
         var source = mock(QuarkAutoSaveClient.class);
         when(f.client.forQqTransfer(anyString())).thenReturn(source);
         String selected = f.task.getOriginalUrl() + "#/list/share/feature";
-        when(source.resolveMovieShareUrl(f.task.getOriginalUrl(), "Feature", null, null, 2026, f.discovery.getTitle()))
+        when(source.resolveMovieShareUrl(f.task.getOriginalUrl(), "Feature", null, null, 2026, f.discovery.getTitle(), movie.getTmdbId()))
                 .thenReturn(new QuarkAutoSaveClient.MovieShareSelection(selected, false));
         var plan = Map.of("feature", "d".repeat(64) + ":10");
         when(source.buildQqFilePlan(selected, false)).thenReturn(plan);

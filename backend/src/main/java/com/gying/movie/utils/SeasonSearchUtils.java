@@ -61,11 +61,53 @@ public final class SeasonSearchUtils {
                 && genre.trim().matches("(?i)(?:真人秀|综艺|脱口秀|访谈|新闻|Reality|Talk|Talk Show|News)"));
     }
 
+    public static boolean isUnseasonedSeries(MovieMetadata movie) {
+        return movie != null && (movie.getSeason() == null || movie.getSeason() <= 0)
+                && !"movie".equalsIgnoreCase(movie.getTmdbType())
+                && ("tv".equalsIgnoreCase(movie.getCategory()) || "ac".equalsIgnoreCase(movie.getCategory()))
+                && !isUnseasonedProgram(movie);
+    }
+
     public static boolean isSeasonScoped(MovieMetadata movie) {
         return movie != null && movie.getSeason() != null && movie.getSeason() > 0
                 && !"movie".equalsIgnoreCase(movie.getTmdbType())
                 && ("tv".equalsIgnoreCase(movie.getCategory()) || "ac".equalsIgnoreCase(movie.getCategory()))
                 && !isUnseasonedProgram(movie);
+    }
+
+    /** A separately titled sequel can use S02 even when the catalogue supplies default season 1. */
+    public static Integer independentSequelOrdinal(String title) {
+        if (!hasText(title) || hasSeasonMarker(title)) return null;
+        Matcher ordinal = Pattern.compile("^第\\s*([二三四五六七八九2-9])\\s*个[\\p{IsHan}]{2,32}$").matcher(title.trim());
+        return ordinal.matches() ? parseNumber(ordinal.group(1)) : null;
+    }
+
+    /** Source identity only; transfer must still verify actual season/episode and year evidence. */
+    public static boolean namesIndependentTarget(String source, String title) {
+        if (!hasText(source) || !hasText(title)) return false;
+        String expected = independentTitleIdentity(baseTitle(title));
+        String observed = independentTitleIdentity(source);
+        return expected.length() >= 2 && observed.contains(expected);
+    }
+
+    public static boolean hasIndependentTitleConflict(String source, String title) {
+        if (!hasText(source) || !hasText(title)) return false;
+        String expected = independentTitleIdentity(baseTitle(title));
+        String observed = independentTitleIdentity(source);
+        int position = observed.indexOf(expected);
+        if (expected.length() < 2 || position < 0) return false;
+        String tail = observed.substring(position + expected.length());
+        return tail.matches("^(?:外传|前传|后传|续篇|续集|番外|特别篇|之[\\p{IsHan}]).*");
+    }
+
+    public static String independentTitleIdentity(String value) {
+        String normalized = java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFKC)
+                .toLowerCase(java.util.Locale.ROOT).replaceAll("[\\s\\p{P}\\p{S}]+", "");
+        String numbers = "二三四五六七八九";
+        for (int n = 2; n <= 9; n++) normalized = normalized.replace("第" + n + "个", "第" + numbers.charAt(n - 2) + "个")
+                .replace("第" + n, "第" + numbers.charAt(n - 2));
+        return normalized.replaceAll("^第([二三四五六七八九])个", "第$1")
+                .replaceAll("第([二三四五六七八九])个(?=[\\p{IsHan}])", "第$1");
     }
 
     public static SeasonQuery parse(String value) {

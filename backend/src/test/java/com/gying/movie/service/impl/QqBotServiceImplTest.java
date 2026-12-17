@@ -2141,7 +2141,7 @@ class QqBotServiceImplTest {
     @CsvSource({
             "SOURCE_FORMAT_INVALID,格式不正确",
             "CHALLENGE_REQUIRED,百度官方页面",
-            "SOURCE_NO_ALLOWED_FILES,没有当前允许转存的文件",
+            "BAIDU_TRANSFER_UNCONFIRMED,百度转存已提交但尚未确认完成",
             "TEMPORARY_TASK_FAILED,任务创建失败",
             "HTTP_REJECTED,网盘提示",
             "NETWORK_UNAVAILABLE,网络连接异常",
@@ -2507,7 +2507,7 @@ class QqBotServiceImplTest {
         var correct = discovery(11774L, film.getId(), "QUARK", "Bride Wars (2009) 正确版本", "https://pan.quark.cn/s/bride-correct");
         arrangeMovieVariantSearch(film, List.of(List.of(old), List.of(old), List.of(old, correct)), List.of(), List.of(old));
         var client = installMovieDirectoryClient();
-        when(client.resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2009, old.getTitle()))
+        when(client.resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2009, old.getTitle(), film.getTmdbId()))
                 .thenThrow(new IllegalStateException(movieYearConflict()));
 
         String reply = service.buildSearchReply(film.getTitleCn(), "qq:bride-english-recovery");
@@ -2515,7 +2515,7 @@ class QqBotServiceImplTest {
         assertTrue(reply.contains(correct.getTitle()), reply);
         assertFalse(reply.contains(old.getTitle()), reply);
         assertTrue(reply.contains("2015") && reply.contains("2009"), reply);
-        verify(client, times(1)).resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2009, old.getTitle());
+        verify(client, times(1)).resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2009, old.getTitle(), film.getTmdbId());
         assertEquals(List.of("新娘大作战 2009", "新娘大作战", "Bride Wars 2009"), discoveryKeywords());
         org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, resourceHubPublishService);
     }
@@ -2528,13 +2528,13 @@ class QqBotServiceImplTest {
         old.setFailureReason(previousError);
         arrangeMovieVariantSearch(film, List.of(List.of(old)), List.of(old), List.of(old));
         var client = installMovieDirectoryClient();
-        when(client.resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2009, old.getTitle()))
+        when(client.resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2009, old.getTitle(), film.getTmdbId()))
                 .thenReturn(new com.gying.movie.client.QuarkAutoSaveClient.MovieShareSelection(old.getOriginalUrl() + "#/list/share/verified-2009", false));
 
         String reply = service.buildSearchReply(film.getTitleCn(), "qq:recovered-old-movie-" + previousError);
 
         assertTrue(reply.contains(old.getTitle()), reply);
-        verify(client, times(1)).resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2009, old.getTitle());
+        verify(client, times(1)).resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2009, old.getTitle(), film.getTmdbId());
         assertEquals(1, discoveryKeywords().size());
         org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, resourceHubPublishService);
     }
@@ -2552,7 +2552,7 @@ class QqBotServiceImplTest {
         var initial = "CURRENT_AND_HISTORY".equals(historyLocation) ? List.of(fresh, old) : List.of(fresh);
         arrangeMovieVariantSearch(film, List.of(initial), List.of(old), List.of());
         var client = installMovieDirectoryClient();
-        when(client.resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2026, old.getTitle()))
+        when(client.resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2026, old.getTitle(), film.getTmdbId()))
                 .thenReturn(new com.gying.movie.client.QuarkAutoSaveClient.MovieShareSelection(old.getOriginalUrl() + "#/list/share/verified-quality-versions", true));
 
         String reply = service.buildSearchReply(film.getTitleCn(), "qq:audio-recovered-" + historyLocation);
@@ -2560,7 +2560,7 @@ class QqBotServiceImplTest {
         assertTrue(reply.contains(fresh.getTitle()), reply);
         assertEquals("FAILED", old.getStatus());
         assertEquals(previousError, old.getFailureReason());
-        verify(client, times(1)).resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2026, old.getTitle());
+        verify(client, times(1)).resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2026, old.getTitle(), film.getTmdbId());
         assertEquals(1, discoveryKeywords().size());
         org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, resourceHubPublishService);
         verify(resourceDiscoveryService, never()).ensureTransferTask(any());
@@ -2574,14 +2574,14 @@ class QqBotServiceImplTest {
         var replacement = discovery(11881L, film.getId(), "QUARK", "Mr. & Mrs. Pardon (2026) 正确电影替代", "https://pan.quark.cn/s/verified-movie-replacement");
         arrangeMovieVariantSearch(film, List.of(List.of(old), List.of(old), List.of(old, replacement)), List.of(old), List.of());
         var client = installMovieDirectoryClient();
-        when(client.resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2026, old.getTitle()))
+        when(client.resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2026, old.getTitle(), film.getTmdbId()))
                 .thenThrow(new IllegalStateException(sameYearVideoTypeFailure(film)));
 
         String reply = service.buildSearchReply(film.getTitleCn(), "qq:audio-history-still-tv");
 
         assertTrue(reply.contains(replacement.getTitle()), reply);
         assertFalse(reply.contains(old.getTitle()), reply);
-        verify(client, times(1)).resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2026, old.getTitle());
+        verify(client, times(1)).resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2026, old.getTitle(), film.getTmdbId());
         assertEquals(3, discoveryKeywords().size());
         assertEquals("FAILED", old.getStatus());
         org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, resourceHubPublishService);
@@ -2618,7 +2618,7 @@ class QqBotServiceImplTest {
         third.setFailureReason(sameYearVideoTypeFailure(film));
         arrangeMovieVariantSearch(film, List.of(List.of(first, second, third)), List.of(first, third), List.of(second));
         var client = installMovieDirectoryClient();
-        when(client.resolveMovieShareUrl(anyString(), eq(film.getTitleCn()), eq(film.getTitleEn()), any(), eq(2026), anyString()))
+        when(client.resolveMovieShareUrl(anyString(), eq(film.getTitleCn()), eq(film.getTitleEn()), any(), eq(2026), anyString(), any()))
                 .thenAnswer(call -> new com.gying.movie.client.QuarkAutoSaveClient.MovieShareSelection((String) call.getArgument(0), true));
 
         String reply = service.buildSearchReply(film.getTitleCn(), "qq:shared-audio-history-budget");
@@ -2626,8 +2626,8 @@ class QqBotServiceImplTest {
         assertTrue(reply.contains(first.getTitle()), reply);
         assertTrue(reply.contains(second.getTitle()), reply);
         assertFalse(reply.contains(third.getTitle()), reply);
-        verify(client, times(2)).resolveMovieShareUrl(anyString(), eq(film.getTitleCn()), eq(film.getTitleEn()), any(), eq(2026), anyString());
-        verify(client, never()).resolveMovieShareUrl(eq(third.getOriginalUrl()), any(), any(), any(), any(), any());
+        verify(client, times(2)).resolveMovieShareUrl(anyString(), eq(film.getTitleCn()), eq(film.getTitleEn()), any(), eq(2026), anyString(), any());
+        verify(client, never()).resolveMovieShareUrl(eq(third.getOriginalUrl()), any(), any(), any(), any(), any(), any());
         assertEquals("FAILED", third.getStatus());
         org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService);
     }
@@ -2843,6 +2843,162 @@ class QqBotServiceImplTest {
         org.mockito.Mockito.verifyNoInteractions(resourceHubPublishService);
     }
 
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Quark source target movie directory could not be identified; scope=IDENTITY",
+            "Quark source has no explicit season 4 directory or verified episode scope; scope=EMPTY",
+            "Quark season directory scan was incomplete", "QUARK_FILE_PLAN_FILTERED"})
+    void anExhaustedQuarkPreflightRefusalDoesNotReturnTheSameSourceOnTheNextResourceCommand(String diagnostic) {
+        var tv = reportedFourthSeason();
+        var failed = discovery(12001L, tv.getId(), "QUARK", "现在就出发 第四季 单一来源", "https://pan.quark.cn/s/exhausted-source");
+        // Re-discovery can assign a different id or completed share URL to the same original source.
+        var duplicate = discovery(12002L, tv.getId(), "QUARK", failed.getTitle(), failed.getOriginalUrl());
+        duplicate.setShareUrl("https://pan.quark.cn/s/old-own-share");
+        arrangeMovieVariantSearch(tv, List.of(List.of(failed), List.of(duplicate)), List.of(), List.of());
+        when(discoveryResultService.getById(failed.getId())).thenReturn(failed);
+        var task = new QuarkTransferTask(); task.setId(28001L); task.setStatus("PENDING");
+        task.setDiscoveryResultId(failed.getId()); task.setMovieId(tv.getId());
+        task.setRequestPayload(QqTransferMarker.quarkPayload("/GYing QQ Temp/quark-28001"));
+        when(quarkTransferTaskService.getOne(any(QueryWrapper.class), eq(false))).thenReturn(task);
+        when(quarkTransferTaskService.getById(task.getId())).thenReturn(task);
+        when(quarkTransferRunnerService.submitOne(task.getId())).thenAnswer(call -> {
+            task.setStatus("FAILED"); task.setLastError(diagnostic);
+            var result = new QuarkTransferRunResult(); result.setFailed(1); result.setErrors(List.of(diagnostic)); return result;
+        });
+        String user = "qq:exhausted-preflight-" + diagnostic;
+        String prompt = service.buildSearchReply(tv.getTitleCn(), user);
+        String failure = service.buildSearchReply(resourceNumber(prompt, failed.getTitle()), user);
+        assertTrue(failure.contains("已跳过该来源并继续搜索"), failure);
+        assertFalse(failure.contains(failed.getTitle()), failure);
+        String refreshed = service.buildSearchReply("资源", user);
+        assertFalse(refreshed.contains(failed.getTitle()), refreshed);
+        verify(quarkTransferRunnerService, times(1)).submitOne(task.getId());
+        org.mockito.Mockito.verifyNoInteractions(resourceHubPublishService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"TRANSFER_STARTED", "TRANSFER_COMPLETE", "LEGACY_SAVED", "LEGACY_RESPONSE"})
+    void aDirectoryRefusalAfterPossibleRemoteWritesKeepsTheChoiceAndDoesNotSubmitAnotherSource(String previousState) {
+        var tv = reportedFourthSeason();
+        var failed = discovery(12003L, tv.getId(), "QUARK", "现在就出发 第四季 待核对结果", "https://pan.quark.cn/s/uncertain-source");
+        var other = discovery(12004L, tv.getId(), "BAIDU", "现在就出发 第四季 其他来源", "https://pan.baidu.com/s/1OtherSource");
+        arrangeMovieVariantSearch(tv, List.of(List.of(failed, other)), List.of(), List.of());
+        when(discoveryResultService.getById(failed.getId())).thenReturn(failed);
+        var task = new QuarkTransferTask(); task.setId(28002L); task.setStatus("PENDING");
+        task.setDiscoveryResultId(failed.getId()); task.setMovieId(tv.getId());
+        if (previousState.startsWith("TRANSFER_"))
+            task.setRequestPayload("{\"origin\":\"QQ_BOT\",\"quark_account_id\":\"" + "a".repeat(64)
+                    + "\",\"quark_execution_state\":\"" + previousState + "\"}");
+        if ("LEGACY_SAVED".equals(previousState)) task.setSavedPath("/GYing QQ Temp/quark-28002");
+        if ("LEGACY_RESPONSE".equals(previousState)) task.setResponsePayload("{\"write_result\":\"unconfirmed\"}");
+        when(quarkTransferTaskService.getOne(any(QueryWrapper.class), eq(false))).thenReturn(task);
+        when(quarkTransferTaskService.getById(task.getId())).thenReturn(task);
+        when(quarkTransferRunnerService.submitOne(task.getId())).thenAnswer(call -> {
+            task.setStatus("FAILED"); task.setLastError("Quark source has no explicit season 4 directory or verified episode scope; scope=IDENTITY");
+            var result = new QuarkTransferRunResult(); result.setFailed(1); result.setErrors(List.of(task.getLastError())); return result;
+        });
+        String user = "qq:possible-write-" + previousState;
+        String prompt = service.buildSearchReply(tv.getTitleCn(), user);
+        String selected = resourceNumber(prompt, failed.getTitle());
+        String failure = service.buildSearchReply(selected, user);
+        assertFalse(failure.contains("已移除") || failure.contains("已跳过该来源") || failure.contains("已继续搜索"), failure);
+        String refreshed = service.buildSearchReply("资源", user);
+        assertTrue(refreshed.contains(failed.getTitle()), refreshed);
+        assertTrue(refreshed.contains(other.getTitle()), refreshed);
+        assertEquals(selected, resourceNumber(refreshed, failed.getTitle()));
+        assertEquals(1, discoveryKeywords().size());
+        verify(quarkTransferRunnerService, times(1)).submitOne(task.getId());
+        org.mockito.Mockito.verifyNoInteractions(resourceHubPublishService);
+    }
+
+    @Test
+    void aBaiduSourceWithoutAllowedFilesIsSkippedAndTheOtherNumberIsPreserved() {
+        var tv = reportedFourthSeason();
+        var failed = discovery(12005L, tv.getId(), "BAIDU", "现在就出发 第四季 无视频版本", "https://pan.baidu.com/s/1NoMedia");
+        var other = discovery(12006L, tv.getId(), "BAIDU", "现在就出发 第四季 视频版本", "https://pan.baidu.com/s/1Video");
+        arrangeMovieVariantSearch(tv, List.of(List.of(failed, other)), List.of(), List.of());
+        var baidu = mock(BaiduTemporaryTransferService.class); service.configureBaiduSearch(baidu);
+        String user = "qq:baidu-no-allowed-files";
+        when(baidu.select(failed.getId(), user)).thenReturn(new BaiduTemporaryTransferService.SelectionResult(
+                null, "SOURCE_NO_ALLOWED_FILES", 48L, null));
+        String prompt = service.buildSearchReply(tv.getTitleCn(), user);
+        String selected = resourceNumber(prompt, failed.getTitle());
+        String failure = service.buildSearchReply(selected, user);
+        assertTrue(failure.contains("没有当前允许转存的文件"), failure);
+        assertFalse(failure.contains(failed.getTitle()), failure);
+        assertEquals(resourceNumber(prompt, other.getTitle()), resourceNumber(failure, other.getTitle()));
+        assertTrue(service.buildSearchReply(selected, user).contains("序号无效或已选择"));
+        verify(baidu).select(failed.getId(), user);
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, resourceHubPublishService);
+    }
+
+
+    @ParameterizedTest
+    @CsvSource({"tv,NULL", "tv,ZERO", "ac,NULL", "ac,ZERO"})
+    void anUnseasonedSeriesCollectionUsesTheSeriesPreflightAndRemainsSelectable(String category, String season) {
+        var tv = movie("unseasoned-" + category + season, "云初令", 2026);
+        tv.setCategory(category); tv.setTmdbType("tv"); tv.setSeason("ZERO".equals(season) ? 0 : null);
+        var source = discovery(12011L, tv.getId(), "QUARK", "云初令 全2季 (2026)", "https://pan.quark.cn/s/unseasoned-collection");
+        arrangeMovieVariantSearch(tv, List.of(List.of(source)), List.of(), List.of());
+        var client = installMovieDirectoryClient();
+        when(client.resolveSeriesShareUrl(source.getOriginalUrl(), source.getTitle(), tv.getTitleCn(),
+                tv.getTitleCn(), tv.getTitleEn(), tv.getAliases(), tv.getYear())).thenReturn(
+                        new com.gying.movie.client.QuarkAutoSaveClient.MovieShareSelection(source.getOriginalUrl() + "#/list/share/verified", true));
+        String reply = service.buildSearchReply(tv.getTitleCn(), "qq:unseasoned-collection-" + category + season);
+        assertTrue(reply.contains(source.getTitle()), reply);
+        verify(client).resolveSeriesShareUrl(source.getOriginalUrl(), source.getTitle(), tv.getTitleCn(),
+                tv.getTitleCn(), tv.getTitleEn(), tv.getAliases(), tv.getYear());
+        verify(client, never()).resolveSeasonShareUrl(any(), anyInt(), any(), any(), any(), any(), any(), any());
+        verify(client, never()).resolveMovieShareUrl(any(), any(), any(), any(), any(), any(), any());
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, resourceHubPublishService);
+    }
+
+
+    @Test
+    void anUnverifiedUnseasonedCountedCollectionCannotBypassTheSeriesPreflight() {
+        var tv = movie("unseasoned-collection-rejected", "云初令", 2026);
+        tv.setCategory("tv"); tv.setTmdbType("tv"); tv.setSeason(null);
+        var source = discovery(12015L, tv.getId(), "QUARK", "云初令 全2季 (2026)", "https://pan.quark.cn/s/unseasoned-unverified");
+        arrangeMovieVariantSearch(tv, List.of(List.of(source)), List.of(), List.of());
+        var client = installMovieDirectoryClient();
+        when(client.resolveSeriesShareUrl(source.getOriginalUrl(), source.getTitle(), tv.getTitleCn(),
+                tv.getTitleCn(), tv.getTitleEn(), tv.getAliases(), tv.getYear())).thenThrow(new IllegalStateException(
+                        "Quark source target series directory could not be identified; scope=IDENTITY"));
+        String reply = service.buildSearchReply(tv.getTitleCn(), "qq:unseasoned-collection-rejected");
+        assertFalse(reply.contains(source.getTitle()), reply);
+        verify(client, times(1)).resolveSeriesShareUrl(source.getOriginalUrl(), source.getTitle(), tv.getTitleCn(),
+                tv.getTitleCn(), tv.getTitleEn(), tv.getAliases(), tv.getYear());
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, resourceHubPublishService);
+    }
+
+    @Test
+    void aKnownSeasonKeepsTheExistingCountedCollectionCandidateBypass() {
+        var tv = movie("known-season-counted-collection", "云初令", 2026);
+        tv.setCategory("tv"); tv.setTmdbType("tv"); tv.setSeason(1);
+        var source = discovery(12016L, tv.getId(), "QUARK", "云初令 全2季 (2026)", "https://pan.quark.cn/s/known-season-collection");
+        arrangeMovieVariantSearch(tv, List.of(List.of(source)), List.of(), List.of());
+        var client = installMovieDirectoryClient();
+        String reply = service.buildSearchReply(tv.getTitleCn(), "qq:known-season-counted-collection");
+        assertTrue(reply.contains(source.getTitle()), reply);
+        org.mockito.Mockito.verifyNoInteractions(client, quarkTransferRunnerService, resourceHubPublishService);
+    }
+
+    @Test
+    void aHistoricalUnseasonedSeriesFailureIsDeferredBehindFreshSourcesWithoutForcingASeasonProbe() {
+        var tv = movie("unseasoned-history", "云初令", 2026);
+        tv.setCategory("tv"); tv.setTmdbType("tv"); tv.setSeason(null);
+        var old = failedMovieSource(12012L, tv, "云初令 历史来源", "unseasoned-failed");
+        old.setFailureReason("Quark source target series directory could not be identified; scope=IDENTITY");
+        var freshSame = discovery(12013L, tv.getId(), "QUARK", "云初令 重新收录来源", old.getOriginalUrl());
+        var freshOther = discovery(12014L, tv.getId(), "QUARK", "云初令 新来源", "https://pan.quark.cn/s/unseasoned-new");
+        arrangeMovieVariantSearch(tv, List.of(List.of(freshSame, freshOther)), List.of(), List.of(old));
+        var client = installMovieDirectoryClient();
+        String reply = service.buildSearchReply(tv.getTitleCn(), "qq:unseasoned-history");
+        assertEquals("1", resourceNumber(reply, freshOther.getTitle()));
+        assertEquals("2", resourceNumber(reply, freshSame.getTitle()));
+        org.mockito.Mockito.verifyNoInteractions(client, quarkTransferRunnerService, resourceHubPublishService);
+    }
+
     @Test
     void repeatedFirstSeasonFailuresGetOneProbeAndOnlyTheConfirmedMovieUrlIsHidden() {
         var tv = movie("tmdb_tv_92782", "惊奇少女", 2022);
@@ -2891,7 +3047,11 @@ class QqBotServiceImplTest {
 
         assertEquals(!confirmed, reply.contains(fresh.getTitle()), reply);
         assertTrue(reply.contains(other.getTitle()), reply);
-        if (!confirmed) verify(client).isUnrelatedMovieCollection(old.getOriginalUrl(), tv.getYear());
+        if (!confirmed) {
+            assertEquals("1", resourceNumber(reply, other.getTitle()));
+            assertEquals("2", resourceNumber(reply, fresh.getTitle()));
+            verify(client).isUnrelatedMovieCollection(old.getOriginalUrl(), tv.getYear());
+        }
         org.mockito.Mockito.verifyNoMoreInteractions(client);
         org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, resourceHubPublishService);
     }
@@ -2922,15 +3082,15 @@ class QqBotServiceImplTest {
         var third = failedMovieSource(11803L, film, "新娘大作战 未核第三目录", "budget-three");
         arrangeMovieVariantSearch(film, List.of(List.of(first, second, third)), List.of(), List.of(first, second, third));
         var client = installMovieDirectoryClient();
-        when(client.resolveMovieShareUrl(anyString(), eq(film.getTitleCn()), eq(film.getTitleEn()), any(), eq(2009), anyString()))
+        when(client.resolveMovieShareUrl(anyString(), eq(film.getTitleCn()), eq(film.getTitleEn()), any(), eq(2009), anyString(), any()))
                 .thenThrow(new IllegalStateException("Quark source target movie directory could not be identified"));
 
         String reply = service.buildSearchReply(film.getTitleCn(), "qq:two-readonly-movie-checks");
 
         assertFalse(reply.contains("1. " + third.getTitle()), reply);
         assertTrue(reply.contains("核验") || reply.contains("未找到"), reply);
-        verify(client, times(2)).resolveMovieShareUrl(anyString(), eq(film.getTitleCn()), eq(film.getTitleEn()), any(), eq(2009), anyString());
-        verify(client, never()).resolveMovieShareUrl(eq(third.getOriginalUrl()), any(), any(), any(), any(), any());
+        verify(client, times(2)).resolveMovieShareUrl(anyString(), eq(film.getTitleCn()), eq(film.getTitleEn()), any(), eq(2009), anyString(), any());
+        verify(client, never()).resolveMovieShareUrl(eq(third.getOriginalUrl()), any(), any(), any(), any(), any(), any());
         org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService);
     }
 
@@ -2965,14 +3125,14 @@ class QqBotServiceImplTest {
         var correct = discovery(11821L, film.getId(), "QUARK", "Bride Wars (2009) 后续正确来源", "https://pan.quark.cn/s/generic-replacement");
         arrangeMovieVariantSearch(film, List.of(List.of(fresh), List.of(fresh), List.of(fresh, correct)), List.of(), List.of(old));
         var client = installMovieDirectoryClient();
-        when(client.resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2009, old.getTitle()))
+        when(client.resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2009, old.getTitle(), film.getTmdbId()))
                 .thenThrow(new IllegalStateException(movieYearConflict()));
 
         String reply = service.buildSearchReply(film.getTitleCn(), "qq:generic-history-before-fresh");
 
         assertFalse(reply.contains(fresh.getTitle()), reply);
         assertTrue(reply.contains(correct.getTitle()), reply);
-        verify(client, times(1)).resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2009, old.getTitle());
+        verify(client, times(1)).resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2009, old.getTitle(), film.getTmdbId());
         assertEquals(3, discoveryKeywords().size());
         org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService);
     }

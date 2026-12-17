@@ -71,15 +71,22 @@ public class QuarkAutoSaveClient {
     private final ObjectMapper objectMapper;
     private final ResourceHubProperties properties;
     private final QuarkMovieDirectoryAiClient directoryAi;
+    private final TmdbClient tmdb;
 
     public QuarkAutoSaveClient(RestTemplateBuilder restTemplateBuilder, ObjectMapper objectMapper,
             ResourceHubProperties properties) {
         this(restTemplateBuilder, objectMapper, properties, null);
     }
 
-    @Autowired
     public QuarkAutoSaveClient(RestTemplateBuilder restTemplateBuilder, ObjectMapper objectMapper,
             ResourceHubProperties properties, QuarkMovieDirectoryAiClient directoryAi) {
+        this(restTemplateBuilder, objectMapper, properties, directoryAi, null);
+    }
+
+    @Autowired
+    public QuarkAutoSaveClient(RestTemplateBuilder restTemplateBuilder, ObjectMapper objectMapper,
+            ResourceHubProperties properties, QuarkMovieDirectoryAiClient directoryAi, TmdbClient tmdb) {
+        this.tmdb = tmdb;
         this.restTemplate = restTemplateBuilder.build();
         this.accountVerificationTemplate = new RestTemplateBuilder()
                 .setConnectTimeout(Duration.ofSeconds(5)).setReadTimeout(Duration.ofSeconds(8)).build();
@@ -96,6 +103,7 @@ public class QuarkAutoSaveClient {
         this.objectMapper = base.objectMapper;
         this.properties = base.properties;
         this.directoryAi = base.directoryAi;
+        this.tmdb = base.tmdb;
         this.qqFilePlan = new QuarkQqFilePlan(base::loadShareDetailData, blockedKeywords,
                 properties.isDriveTorrentEnabled("QUARK"));
     }
@@ -209,7 +217,8 @@ public class QuarkAutoSaveClient {
 
     public String resolveSeasonShareUrl(String shareUrl, int season, String sourceTitle, String seriesTitle,
             String titleCn, String titleEn, String aliases, Integer year) {
-        if (season < 1 || season > 99) return shareUrl;
+        if (season < 1) return resolveSeriesShareUrl(shareUrl, sourceTitle, seriesTitle, titleCn, titleEn, aliases, year).shareUrl();
+        if (season > 99) throw new IllegalArgumentException("Invalid Quark target season");
         if (SeasonSearchUtils.isCollectionResource(sourceTitle)
                 && !SeasonSearchUtils.requiresSeriesCollectionVerification(sourceTitle)) return shareUrl;
         if (shareUrl == null || shareUrl.isBlank()) {
@@ -225,19 +234,39 @@ public class QuarkAutoSaveClient {
         if (SeasonSearchUtils.requiresSeriesCollectionVerification(sourceTitle)) {
             return verifySeriesCollection(shareUrl, season, sourceTitle, seriesTitle, titleCn, titleEn, aliases, year);
         }
-        if (SeasonSearchUtils.hasSeasonMarker(sourceTitle) && !SeasonSearchUtils.coversSeason(sourceTitle, season)) {
-            throw new IllegalStateException("Quark source has no explicit season " + season + " directory: advertised season conflicts");
+        Integer independentOrdinal = season == 1 ? SeasonSearchUtils.independentSequelOrdinal(titleCn) : null;
+        boolean ordinalSource = independentOrdinal != null && SeasonSearchUtils.namesIndependentTarget(sourceTitle, titleCn);
+        if (SeasonSearchUtils.hasSeasonMarker(sourceTitle) && !SeasonSearchUtils.coversSeason(sourceTitle, season)
+                && !(ordinalSource && SeasonSearchUtils.coversSeason(sourceTitle, independentOrdinal))) {
+            throw new IllegalStateException("Quark source has no explicit season " + season + " directory: advertised season conflicts; scope=CONFLICT");
         }
         Integer sourceYear = extractDirectoryYear(sourceTitle, titles);
         if (season == 1 && year != null && sourceYear != null && !year.equals(sourceYear)) {
             throw new IllegalStateException("Quark first-season source year does not match the target");
         }
+        if (SeasonSearchUtils.hasIndependentTitleConflict(sourceTitle, titleCn)) throw new IllegalStateException(
+                "Quark source has no explicit season " + season + " directory or verified episode scope; scope=CONFLICT");
         requireConfigured();
         String baseShareUrl = stripDirectoryFragment(shareUrl);
         SeasonDirectoryScan scan = new SeasonDirectoryScan();
         scanSeasonDirectories(baseShareUrl, shareUrl, "", "/", null, false, 0, new HashSet<>(), scan);
-        if (!scan.complete) throw new IllegalStateException("Quark season directory scan was incomplete");
+        if (!scan.complete) throw new IllegalStateException("Quark season directory scan was incomplete; scope=INCOMPLETE");
         checkFilteredVideos();
+        QuarkEpisodeScope.Result episodeScope = QuarkEpisodeScope.resolve(scan.directories, season, sourceTitle,
+                titleCn, titleEn, aliases, year, qqFilePlan != null, properties.isDriveTorrentEnabled("QUARK"));
+        if (episodeScope.selected() == null && "IDENTITY".equals(episodeScope.reason()) && directoryAi != null) {
+            episodeScope = episodeScopeWithAi(scan, season, sourceTitle, titleCn, titleEn, aliases, year, titles, episodeScope);
+        }
+        if (episodeScope.selected() != null) {
+            verifyEpisodeScopeUnchanged(scan, episodeScope);
+            return episodeScope.selected().shareUrl();
+        }
+        if (Set.of("UNSAFE", "IDENTITY", "CONFLICT").contains(episodeScope.reason() == null ? "" : episodeScope.reason())) throw new IllegalStateException(
+                "Quark source has no explicit season " + season + " directory or verified episode scope; scope=" + episodeScope.reason());
+        // Do not fall through and select the predecessor's S01 for an independently catalogued sequel.
+        if (ordinalSource && QuarkEpisodeScope.hasIndependentSequelEvidence(scan.directories, independentOrdinal,
+                titleCn, titleEn, aliases)) throw new IllegalStateException("Quark source has no explicit season " + season
+                + " directory or verified episode scope; scope=" + (episodeScope.reason() == null ? "IDENTITY" : episodeScope.reason()));
 
         List<SeasonDirectorySnapshot> deterministic = scan.directories.stream()
                 .filter(snapshot -> !snapshot.collectionParent())
@@ -312,7 +341,40 @@ public class QuarkAutoSaveClient {
                 }
             }
         }
-        throw new IllegalStateException("Quark source has no explicit season " + season + " directory or verified episode scope");
+        String reason = episodeScope.reason();
+        if (reason == null) reason = scan.directories.stream().noneMatch(d -> !directVideoNames(d.list()).isEmpty()) ? "EMPTY" : "IDENTITY";
+        throw new IllegalStateException("Quark source has no explicit season " + season + " directory or verified episode scope; scope=" + reason);
+    }
+
+    public MovieShareSelection resolveSeriesShareUrl(String shareUrl, String sourceTitle, String seriesTitle,
+            String titleCn, String titleEn, String aliases, Integer year) {
+        SeasonSearchUtils.SeasonQuery canonical = SeasonSearchUtils.parse(titleCn);
+        int inferred = canonical == null ? 0 : canonical.season();
+        if (inferred == 0 && !SeasonSearchUtils.hasSeasonCollection(sourceTitle)
+                && !SeasonSearchUtils.requiresSeriesCollectionVerification(sourceTitle)) {
+            for (int n = 1; n <= 99; n++) if (SeasonSearchUtils.explicitlyMatchesSeason(sourceTitle, n)) {
+                if (inferred != 0) { inferred = 0; break; }
+                inferred = n;
+            }
+        }
+        if (inferred > 0) return new MovieShareSelection(resolveSeasonShareUrl(shareUrl, inferred, sourceTitle,
+                seriesTitle, titleCn, titleEn, aliases, year), true);
+        if (shareUrl == null || shareUrl.isBlank() || SeasonSearchUtils.hasIndependentTitleConflict(sourceTitle, titleCn))
+            throw new IllegalStateException("Quark source target series directory could not be identified; scope=IDENTITY");
+        requireConfigured();
+        SeasonDirectoryScan scan = new SeasonDirectoryScan();
+        scanSeasonDirectories(stripDirectoryFragment(shareUrl), shareUrl, "", "/", null, false, 0, new HashSet<>(), scan);
+        if (!scan.complete) throw new IllegalStateException("Quark season directory scan was incomplete; scope=INCOMPLETE");
+        checkFilteredVideos();
+        QuarkEpisodeScope.Result scope = QuarkEpisodeScope.resolve(scan.directories, 0, sourceTitle,
+                titleCn, titleEn, aliases, year, qqFilePlan != null, properties.isDriveTorrentEnabled("QUARK"));
+        if (scope.selected() != null) {
+            verifyEpisodeScopeUnchanged(scan, scope);
+            return new MovieShareSelection(scope.selected().shareUrl(), true);
+        }
+        String reason = scope.reason() == null ? scan.directories.stream().noneMatch(d -> !directVideoNames(d.list()).isEmpty())
+                ? "EMPTY" : "IDENTITY" : scope.reason();
+        throw new IllegalStateException("Quark source target series directory could not be identified; scope=" + reason);
     }
 
     private record AnnualEpisodeRange(int firstEpisode, int lastEpisode, String titleCn,
@@ -1022,7 +1084,7 @@ public class QuarkAutoSaveClient {
         if (!visited.add(currentShareUrl)) { scan.complete = false; return; }
         if (visited.size() > (scan.movieSetProbe ? 5 : SEASON_DIRECTORY_MAX_COUNT)) { scan.complete = false; return; }
         JsonNode list = getShareDetailData(currentShareUrl).path("list");
-        if (!list.isArray()) { scan.complete = false; return; }
+        if (!list.isArray() || list.size() > 512 || (scan.items += list.size()) > 2048) { scan.complete = false; return; }
         scan.directories.add(new SeasonDirectorySnapshot(currentShareUrl, parentShareUrl, name,
                 path, list.deepCopy(), collectionParent));
         if (scan.movieSetProbe && depth == 0) {
@@ -1382,6 +1444,61 @@ public class QuarkAutoSaveClient {
         return false;
     }
 
+    private QuarkEpisodeScope.Result episodeScopeWithAi(SeasonDirectoryScan scan, int requested, String sourceTitle,
+            String titleCn, String titleEn, String aliases, Integer year, Set<String> titles, QuarkEpisodeScope.Result refused) {
+        Integer ordinal = requested == 1 ? SeasonSearchUtils.independentSequelOrdinal(titleCn) : null;
+        int actualSeason = ordinal == null ? requested : ordinal;
+        List<QuarkMovieDirectoryAiClient.SeasonCandidate> candidates = new ArrayList<>();
+        List<QuarkEpisodeScope.Result> scopes = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (SeasonDirectorySnapshot directory : scan.directories) {
+            List<String> videos = directVideoNames(directory.list());
+            if (videos.isEmpty() || !hasExplicitSeasonVideos(directory.list(), actualSeason)
+                    || !hasConsistentSeasonVideoTitle(directory.list())
+                    || !hasPlausibleSeasonIdentity(directory, titles, titleEn, sourceTitle)) continue;
+            Matcher marker = SEASON_VIDEO_MARKER.matcher(videos.get(0));
+            if (!marker.find()) continue;
+            String release = normalizeDirectoryTitle(videos.get(0).substring(0, marker.start()))
+                    .replaceFirst("(?:18|19|20)[0-9]{2}$", "");
+            if (!release.matches("[a-z][a-z0-9]{2,100}")) continue;
+            QuarkEpisodeScope.Result verified = QuarkEpisodeScope.resolve(scan.directories, requested, sourceTitle,
+                    titleCn, titleEn, (aliases == null ? "" : aliases + "|") + release, year,
+                    qqFilePlan != null, properties.isDriveTorrentEnabled("QUARK"));
+            if (verified.selected() == null || !seen.add(verified.selected().shareUrl() + "\0" + release)) continue;
+            if (candidates.size() >= 8) return refused;
+            candidates.add(new QuarkMovieDirectoryAiClient.SeasonCandidate("scope" + candidates.size(),
+                    verified.selected().path(), videos.stream().limit(8).toList()));
+            scopes.add(verified);
+        }
+        if (candidates.isEmpty()) return refused;
+        String selected = directoryAi.selectSeason(titleCn, titleEn, aliases, year, actualSeason, List.copyOf(candidates));
+        for (int n = 0; n < candidates.size(); n++) if (candidates.get(n).id().equals(selected)) return scopes.get(n);
+        return refused;
+    }
+
+    private void verifyEpisodeScopeUnchanged(SeasonDirectoryScan scan, QuarkEpisodeScope.Result scope) {
+        Set<String> reread = new HashSet<>();
+        for (SeasonDirectorySnapshot observed : scope.verified()) {
+            JsonNode fresh = getShareDetailData(observed.shareUrl()).path("list");
+            if (!fresh.isArray() || !directoryInventory(observed.list()).equals(directoryInventory(fresh))) {
+                throw new IllegalStateException("Quark season directory changed during selection; scope=CHANGED");
+            }
+            reread.add(observed.shareUrl());
+        }
+        SeasonDirectorySnapshot current = scope.selected();
+        while (current.parentShareUrl() != null) {
+            String parent = current.parentShareUrl();
+            current = scan.directories.stream().filter(d -> parent.equals(d.shareUrl())).findFirst().orElseThrow(
+                    () -> new IllegalStateException("Quark season directory path changed; scope=CHANGED"));
+            if (reread.add(current.shareUrl())) {
+                JsonNode fresh = getShareDetailData(current.shareUrl()).path("list");
+                if (!fresh.isArray() || !directoryInventory(current.list()).equals(directoryInventory(fresh))) {
+                    throw new IllegalStateException("Quark season directory changed during selection; scope=CHANGED");
+                }
+            }
+        }
+    }
+
     private void verifySeasonPathUnchanged(SeasonDirectoryScan scan, SeasonDirectorySnapshot selected) {
         SeasonDirectorySnapshot current = selected;
         while (current != null) {
@@ -1488,6 +1605,11 @@ public class QuarkAutoSaveClient {
 
     public MovieShareSelection resolveMovieShareUrl(String shareUrl, String titleCn, String titleEn,
             String aliases, Integer year, String sourceTitle) {
+        return resolveMovieShareUrl(shareUrl, titleCn, titleEn, aliases, year, sourceTitle, null);
+    }
+
+    public MovieShareSelection resolveMovieShareUrl(String shareUrl, String titleCn, String titleEn,
+            String aliases, Integer year, String sourceTitle, Long tmdbId) {
         Set<String> expectedTitles = movieDirectoryTitles(titleCn, titleEn, aliases);
         if (shareUrl == null || shareUrl.isBlank() || expectedTitles.isEmpty()) {
             throw new IllegalStateException("Quark source target movie metadata is missing");
@@ -1511,13 +1633,64 @@ public class QuarkAutoSaveClient {
             if (scan.televisionObserved) throw movieMediaTypeConflict(year, scan.televisionYears, scan.televisionEvidence);
             if (!scan.conflictingYears.isEmpty()) throw movieYearConflict(year, scan.conflictingYears, scan.yearEvidence);
         }
+        if (selected == null && scan.complete && !sourceCollection && year != null && year.equals(sourceYear)
+                && namesMovieTarget(sourceTitle, expectedTitles)) {
+            selected = translatedMovie(scan, tmdbId, year, expectedTitles);
+        }
         if (selected == null && scan.complete && directoryAi != null) {
             selected = selectMovieDirectoryWithAi(scan, titleCn, titleEn, aliases, year, sourceTitle, expectedTitles);
         }
         if (selected == null) {
-            throw new IllegalStateException("Quark source target movie directory could not be identified");
+            boolean empty = scan.directories.stream().noneMatch(d -> !directVideoNames(d.list()).isEmpty());
+            String reason = !scan.complete ? "INCOMPLETE" : empty ? "EMPTY" : scan.metadataUnavailable ? "METADATA_UNAVAILABLE" : "IDENTITY";
+            throw new IllegalStateException("Quark source target movie directory could not be identified; scope=" + reason);
         }
         return selected;
+    }
+
+    // Original-language metadata can differ from the English title used in distribution.
+    // Compare the full release stem of every video. A matching folder alone is insufficient.
+    private MovieShareSelection translatedMovie(MovieDirectoryScan scan, Long tmdbId, int year, Set<String> titles) {
+        if (tmdb == null || tmdbId == null || tmdbId <= 0) return null;
+        Map<MovieDirectorySnapshot, String> candidates = new LinkedHashMap<>();
+        for (MovieDirectorySnapshot directory : scan.directories) {
+            if (directory.collectionParent() || hasNestedDirectories(directory.list())
+                    || observedMoviePath(scan, directory).stream().anyMatch(parent ->
+                        MOVIE_COLLECTION_PATTERN.matcher(parent.name()).find() || conflictsWithMovie(parent.name(), titles, year))) continue;
+            List<String> videos = directVideoNames(directory.list());
+            if (videos.isEmpty() || videos.size() > 16) continue;
+            Set<String> releases = new HashSet<>();
+            for (String video : videos) {
+                Matcher marker = DIRECTORY_YEAR_PATTERN.matcher(video);
+                if (!marker.find() || Integer.parseInt(marker.group()) != year
+                        || hasMovieTelevisionEvidence(video, titles) || hasConflictingMovieSequence(video, titles)
+                        || !mediaHeaderYearMatches(video, titles, year)) {
+                    releases.clear();
+                    break;
+                }
+                releases.add(normalizeDirectoryTitle(video.substring(0, marker.start())));
+            }
+            if (releases.size() == 1 && releases.iterator().next().matches("[a-z][a-z0-9]{2,100}")) {
+                candidates.put(directory, releases.iterator().next());
+            }
+        }
+        if (candidates.isEmpty()) return null;
+        JsonNode details;
+        try {
+            details = tmdb.fetchEnglishMovie(tmdbId);
+        } catch (RuntimeException unavailable) {
+            scan.metadataUnavailable = true;
+            return null;
+        }
+        if (details == null || details.path("id").asLong() != tmdbId
+                || !details.path("release_date").asText("").startsWith(year + "-")
+                || !titles.contains(normalizeDirectoryTitle(details.path("original_title").asText("")))) return null;
+        String english = normalizeDirectoryTitle(details.path("title").asText(""));
+        var matching = candidates.entrySet().stream().filter(e -> english.equals(e.getValue())).toList();
+        if (matching.size() != 1) return null;
+        var selected = matching.get(0).getKey();
+        verifyMoviePathUnchanged(scan, selected);
+        return new MovieShareSelection(selected.shareUrl(), selected.parentShareUrl() != null);
     }
 
     private String findSeasonDirectory(
@@ -1769,7 +1942,7 @@ public class QuarkAutoSaveClient {
         for (MovieDirectorySnapshot observed : observedMoviePath(scan, selected)) {
             JsonNode fresh = getShareDetailData(observed.shareUrl()).path("list");
             if (!fresh.isArray() || !directoryInventory(observed.list()).equals(directoryInventory(fresh))) {
-                throw new IllegalStateException("Quark source target movie directory could not be identified");
+                throw new IllegalStateException("Quark source target movie directory could not be identified; scope=CHANGED");
             }
         }
     }
@@ -1782,17 +1955,19 @@ public class QuarkAutoSaveClient {
         private final Set<String> yearEvidence = new LinkedHashSet<>();
         private final Set<String> televisionEvidence = new LinkedHashSet<>();
         private boolean televisionObserved;
+        private boolean metadataUnavailable;
         private boolean complete = true;
     }
 
     private static final class SeasonDirectoryScan {
         private final List<SeasonDirectorySnapshot> directories = new ArrayList<>();
         private int annualItems;
+        private int items;
         private boolean movieSetProbe;
         private boolean complete = true;
     }
 
-    private record SeasonDirectorySnapshot(String shareUrl, String parentShareUrl, String name,
+    static record SeasonDirectorySnapshot(String shareUrl, String parentShareUrl, String name,
             String path, JsonNode list, boolean collectionParent) { }
 
     private record SeriesIdentity(String title, boolean primary) { }

@@ -606,7 +606,7 @@ class QuarkAutoSaveClientTest {
     void keepsTheOriginalUnknownDirectoryErrorWhenAGenericVideoHasNoMovieIdentityEvidence() {
         var f = movieIdentityTree(Map.of("root", movieIdentityList(movieIdentityVideo("movie.mkv"))));
         String message = movieIdentityFailure(f, "结婚大作战", "Bride Wars", 2009, "电影资源2009");
-        assertEquals("Quark source target movie directory could not be identified", message);
+        assertEquals("Quark source target movie directory could not be identified; scope=IDENTITY", message);
     }
 
     @Test

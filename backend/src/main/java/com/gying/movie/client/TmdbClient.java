@@ -40,6 +40,11 @@ public class TmdbClient {
     private final ResourceHubProperties properties;
     private final Object rateLimitLock = new Object();
     private long lastRequestNanos;
+    private record EnglishMovieCache(JsonNode details, long validUntil) { }
+    private final Map<Long, EnglishMovieCache> englishMovies = java.util.Collections.synchronizedMap(
+            new java.util.LinkedHashMap<>(16, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(Map.Entry<Long, EnglishMovieCache> entry) { return size() > 64; }
+            });
 
     @Autowired
     public TmdbClient(RestTemplateBuilder restTemplateBuilder, ObjectMapper objectMapper,
@@ -123,6 +128,25 @@ public class TmdbClient {
         return getJson("/" + mediaType + "/" + tmdbId, builder -> builder
                 .queryParam("language", LANGUAGE)
                 .queryParam("append_to_response", "credits,alternative_titles"));
+    }
+
+    /** One optional lookup by the existing movie ID. Do not run the crawler retry loop during selection. */
+    public JsonNode fetchEnglishMovie(long tmdbId) {
+        if (tmdbId <= 0) throw new IllegalArgumentException("Invalid TMDB movie identity");
+        EnglishMovieCache cached = englishMovies.get(tmdbId);
+        if (cached != null && System.nanoTime() < cached.validUntil()) {
+            if (cached.details() == null) throw new IllegalStateException("TMDB English movie metadata is temporarily unavailable");
+            return cached.details().deepCopy();
+        }
+        try {
+            JsonNode details = getJson("/movie/" + tmdbId, builder -> builder.queryParam("language", "en-US"), 0);
+            if (details == null || !details.isObject()) throw new IllegalStateException("TMDB English movie metadata is invalid");
+            englishMovies.put(tmdbId, new EnglishMovieCache(details.deepCopy(), System.nanoTime() + Duration.ofMinutes(5).toNanos()));
+            return details;
+        } catch (RuntimeException unavailable) {
+            englishMovies.put(tmdbId, new EnglishMovieCache(null, System.nanoTime() + Duration.ofSeconds(10).toNanos()));
+            throw unavailable;
+        }
     }
 
     /** TVmaze supplies IMDb/TVDB identities, never a TMDB ID or a title match. */

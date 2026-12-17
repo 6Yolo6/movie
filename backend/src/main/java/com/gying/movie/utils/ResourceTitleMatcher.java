@@ -109,7 +109,12 @@ public final class ResourceTitleMatcher {
     private static boolean isCompatibleSeasonResource(MovieMetadata movie, String resourceTitle, int season) {
         if (isMovieTarget(movie)) return isCompatibleMovieResource(movie, resourceTitle);
         if (season > 0 && SeasonSearchUtils.hasSeasonMarker(resourceTitle)
-                && !SeasonSearchUtils.coversSeason(resourceTitle, season)) return false;
+                && !SeasonSearchUtils.coversSeason(resourceTitle, season)) {
+            Integer ordinal = season == 1 ? SeasonSearchUtils.independentSequelOrdinal(movie.getTitleCn()) : null;
+            if (ordinal == null || movie.getYear() == null || !movie.getYear().equals(resourceYear(movie, resourceTitle))
+                    || !SeasonSearchUtils.namesIndependentTarget(extractHeadline(resourceTitle), movie.getTitleCn())
+                    || !SeasonSearchUtils.coversSeason(resourceTitle, ordinal)) return false;
+        }
         if (season != 1 || movie.getYear() == null) return true;
         Integer sourceYear = resourceYear(movie, resourceTitle);
         if (sourceYear == null || movie.getYear().equals(sourceYear)) return true;
