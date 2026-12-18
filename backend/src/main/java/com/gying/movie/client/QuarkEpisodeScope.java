@@ -300,6 +300,7 @@ final class QuarkEpisodeScope {
             if (title.length() >= 2 && SeasonSearchUtils.independentTitleIdentity(normalized)
                     .equals(SeasonSearchUtils.independentTitleIdentity(title))) return true;
             String heading = cleanHeading(normalized);
+            if (com.gying.movie.utils.ObfuscatedTitleMatcher.matchesMixedSpelling(heading, title)) return true;
             String remaining = SeasonSearchUtils.independentTitleIdentity(heading);
             boolean removed = false;
             for (String candidate : titles.stream().sorted(java.util.Comparator.comparingInt(String::length).reversed()).toList()) {

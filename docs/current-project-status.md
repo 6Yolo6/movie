@@ -63,6 +63,8 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 ## 当前部署与恢复基线
 
+12月18日 后-H-Y-期混写目录识别已上线：`tmdb_tv_338938`《后会友期》按逐字汉字/拼音首字母对齐识别“后-H-Y期”等混写，完整核验节目日期、上下期及真心话版式、画质目录界面说明，该实际来源双工作流目录回放完整保留147个节目视频。29套975项Java回归、该影片backend/nginx/公网入口、QQ健康、启动ERROR0与宿主PIN通过。仅更新backend；其它缺身份/无视频来源仍按真实证据拒绝，未主动转存或分享。详见[工作流](cloud-drive-workflows.md#目录范围识别与失败恢复)及[复盘补充](history/transfer-failures-20261217.md)。
+
 12月18日 网盘目录识别与失败复盘已上线：定时转存与QQ共用片名、年份、集号和完整子树核验，支持电影外文发行名、拼音/同音目录、未指定季数剧集及已证实续作，保留已核实的多画质和同系列前季。27套926项Java与9项分类测试通过；14份实际来源双工作流各完整保留250视频，错片夹带与正常首季反例通过。backend/nginx/公网三影片9入口HTTP200、QQ健康、启动ERROR0与宿主PIN通过。详见[失败复盘与策略](history/transfer-failures-20261217.md)及下表回退；真实转存、分享与群消息未主动探测，待自然请求验证。
 
 12月13日 QQ 首轮候选召回已修复：无数字裸系列名在通用候选搜索中也会按完整剧名补查 GYING 分季，不再依赖先命中本地片库；副标题快捷命中同样列出相关电影与剧集候选，明确季号/数字仍按原选择路径处理。QQ 定向 130 项、全后端 2,286 项（191 项环境跳过）通过；受认证的本机 `search-reply` 对“指环王”首轮返回《力量之戒》三季及相关电影。仅更新 backend，OpenClaw 健康状态保持；回退镜像 `efc38fbae25c676125d6b6a89855bdbbf9e333b23da6e4c2f8f43cab245ba34d` 与原 pin 副本保留，未发群消息或触发转存。
@@ -89,7 +91,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:0e4fa340ffcb892e6bb3d6fd7d71abe7ef1b2d263a811578aa5299512385edff | 2026-12-18 00:30:46 启动，JAR `8071f5468e9bb3e5a498a0065be8bee9fb23394e6d4bb30cc21f957f032c1d3c`。[网盘目录与失败复盘](history/transfer-failures-20261217.md) |
+| backend | sha256:17cdb1adfdefcb47e58e8de2bc466878b32e278b1d0058a87f79fcfd39fa2884 | 2026-12-18 18:32:38 启动，JAR `bf9b539d0a87ca5bd6979a38414f9507ab9e30371eadde50cbd62c52fb452f4f`。[混写目录复盘](history/transfer-failures-20261217.md) |
 | quark-auto-save | sha256:3f7943df2091432359ded021c0c3d5af12a18226b421f5a34be36a9931a87207 | 2026-12-11 01:21:28；指定账号QQ执行、合法Cookie标识及写入前回执 |
 | frontend | sha256:ce5188528fcb4e565da8dc508562cdd69e2323bcaff698e45d38dc511b7c9157 | 2026-12-11 20:09:15；资源状态看板、完整分页与所选 GYING 修复发布；首页聚合保持 |
 | gying-source | sha256:f3d696551250c4078349abe48765c7e03e6fc8a16474f24a8a10f6d69143347d | 2026-12-15 23:32:46 启动。只更新[海报图源](service-activity.md#12月15日海报图源)，保留分钟观测、常驻模式、512 MiB 上限和原存储 |
@@ -99,6 +101,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 回退对象 | 保留材料 |
 | --- | --- |
+| 本次混写节目目录 | `gying-movie-backend:rollback-mixed-title-20261218` 保留 `sha256:0e4fa340ffcb892e6bb3d6fd7d71abe7ef1b2d263a811578aa5299512385edff`；仓库根执行 `python -B -X utf8 E:/gying-tools/releases/mixed-title-20261218/release.py rollback`，沿现役Compose仅回退backend并同步宿主百度扫码助手PIN；保留任务、保存目录、账号绑定及UNKNOWN意图 |
 | 本次网盘目录识别 | `gying-movie-backend:rollback-drive-directory-20261217` 保留 `sha256:ca5189442a0b3a6f4195cc8a0788de610f86f8ee36401a03a2e331b5922d4674`；仓库根执行 `python -B -X utf8 E:/gying-tools/releases/drive-directory-20261217/release.py rollback`，沿现役Compose仅回退backend并同步宿主百度扫码助手PIN；保留当前SQL、任务、保存目录、账号绑定及UNKNOWN意图 |
 | 12月15日 海报图源 | `gying-source:rollback-poster-20261215` 指向 `e2e0ddbb…`。仓库根执行 `python -B -X utf8 E:/gying-tools/releases/performance-m0-20261208/poster-origin-20261215/deliver.py rollback`，校验空闲和账号后仅回退 source，保留观测，不重放入库 |
 | 本次QQ首轮候选召回 | 保留backend `efc38fbae25c676125d6b6a89855bdbbf9e333b23da6e4c2f8f43cab245ba34d`；恢复外部pin `E:/gying-tools/releases/qq-candidate-recall-20261213/backend-overlay-before-first-round-candidates-20261213.json` 后沿现役Compose链仅替换backend；无SQL、账号或任务迁移 |

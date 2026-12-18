@@ -651,7 +651,9 @@ public class QuarkAutoSaveClient {
         if (hasProgramSourceIdentity(name, titles) || hasPlausibleProgramLabel(name, titles)) return true;
         MediaDateEvidence dates = stripMediaDates(name, year);
         if (!dates.valid()) return false;
-        String transparent = stripMediaTechnicalTokens(dates.remaining())
+        String qualityLabel = dates.remaining().replaceFirst("[（(]\\s*(?:戳|点我|点击)\\s*[）)]\\s*$", "")
+                .replace("超高清", "高清");
+        String transparent = stripMediaTechnicalTokens(qualityLabel)
                 .replaceAll("(?i)(?:第\\s*[0-9〇零一二两三四五六七八九十]{1,6}\\s*(?:期|集)|字幕|subtitles?|subs|正片|视频)", "")
                 .replaceAll("[\\s\\p{P}\\p{S}]+", "");
         return transparent.isBlank() || transparent.matches("[0-9]{1,8}");
@@ -661,6 +663,9 @@ public class QuarkAutoSaveClient {
         String name = mediaText(value).replaceAll("第\\s*[0-9〇零一二两三四五六七八九十]+\\s*季", "")
                 .replaceAll("(?i)(?<![a-z0-9])(?:season|s)\\s*0*[0-9]{1,2}(?![a-z0-9])", "")
                 .replaceAll("(?<![0-9])(?:18|19|20)[0-9]{2}(?![0-9])", "");
+        String spelling = stripMediaTechnicalTokens(name).replaceAll("(?i)(?:dv|[0-9]{1,3}fps|软字幕|硬字幕|字幕|正片)", "")
+                .replaceFirst("[（(][0-9]{1,2}[）)]\\s*$", "");
+        if (titles.stream().anyMatch(title -> com.gying.movie.utils.ObfuscatedTitleMatcher.matchesMixedSpelling(spelling, title))) return true;
         String han = name.replaceAll("[^\\p{IsHan}]", "");
         if (han.length() < 2) return false;
         String latin = name.replaceAll("[^a-zA-Z]", "");
@@ -728,7 +733,8 @@ public class QuarkAutoSaveClient {
 
     private boolean isProgramEpisodeName(String video, Set<String> titles, Integer year, Integer season, boolean requirePeriod) {
         if (video == null || video.length() > 512 || !isVideoFile(video)) return false;
-        String name = mediaText(video).replaceFirst("(?i)\\.(?:mp4|mkv|avi|mov|wmv|flv|ts|m4v|webm|rmvb|iso)$", "");
+        String name = mediaText(video).replaceFirst("(?i)\\.(?:mp4|mkv|avi|mov|wmv|flv|ts|m4v|webm|rmvb|iso)$", "")
+                .replaceFirst("\\s*[（(][1-9][0-9]?[）)]\\s*$", "");
         if (name.matches("(?s).*[\\r\\n/\\\\].*")) return false;
         Integer explicit = SeasonSearchUtils.explicitVideoSeason(name);
         if (SEASON_VIDEO_MARKER.matcher(name).find() && explicit == null) return false;
@@ -748,6 +754,10 @@ public class QuarkAutoSaveClient {
         String content = dates.remaining();
         int colon = content.indexOf(':');
         String head = colon < 0 ? content : content.substring(0, colon);
+        if (head.contains("真心话")) {
+            if (!dates.present()) return false;
+            head = head.replaceFirst("(?<![\\p{IsHan}])真心话\\s+[\\p{IsHan}]{2,4}(?=$|[\\s\\p{P}\\p{S}])", "真心话");
+        }
         Matcher periods = MEDIA_PERIOD_MARKER.matcher(head);
         boolean period = periods.find() || MEDIA_PROGRAM_EDITION.matcher(head).find();
         if (colon >= 0) {
@@ -765,6 +775,11 @@ public class QuarkAutoSaveClient {
                 .replaceAll("(?:上|下|中)(?:半集|集|期|篇)?", " ")
                 .replaceAll("[\\s\\p{P}\\p{S}]+", "");
         boolean evidence = dates.present() || period || englishEpisode || explicit != null;
+        String remainingTitle = head;
+        if (evidence && titles.stream().anyMatch(title -> com.gying.movie.utils.ObfuscatedTitleMatcher.matchesMixedSpelling(remainingTitle, title))) {
+            head = "";
+            named = true;
+        }
         return head.isBlank() && (evidence || named) && (!requirePeriod || evidence);
     }
 
@@ -850,7 +865,7 @@ public class QuarkAutoSaveClient {
     private static final Pattern MEDIA_PERIOD_MARKER = Pattern.compile(
             "(?<![0-9〇零一二两三四五六七八九十])(?:第\\s*)?(?:[0-9]{1,3}|[〇零一二两三四五六七八九十]{1,6})\\s*(?:期|集)");
     private static final Pattern MEDIA_PROGRAM_EDITION = Pattern.compile(
-            "(?:还有加更|超前彩蛋|沉浸版|加更版|抢鲜版|纯享版|会员版|超前版|展演版|先导片|花絮特辑|加更|抢鲜|正片)");
+            "(?:还有加更|超前彩蛋|沉浸版|加更版|抢鲜版|纯享版|会员版|超前版|展演版|先导片|花絮特辑|真心话|加更|抢鲜|正片)");
     private record MediaDateEvidence(String remaining, boolean present, boolean valid) { }
 
     private String verifySeriesCollection(String shareUrl, int season, String sourceTitle, String seriesTitle,

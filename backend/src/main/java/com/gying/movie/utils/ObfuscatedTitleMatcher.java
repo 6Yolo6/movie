@@ -58,6 +58,39 @@ public final class ObfuscatedTitleMatcher {
         // Pure initials and broad fuzzy matches are never enough for an automatic title decision.
         return positions.getOrDefault(candidate.length(),0)>=Math.max(3,(count+1)/2);
     }
+    /** Exact syllable-by-syllable alignment for a scoped directory, with literal Chinese anchors. */
+    public static boolean matchesMixedSpelling(String name, String title) {
+        if (name == null || title == null || name.length() > 180 || title.length() > 48) return false;
+        String expected = compact(title);
+        int[] characters = expected.codePoints().toArray();
+        if (characters.length < 3 || characters.length > 24
+                || Arrays.stream(characters).anyMatch(cp -> Character.UnicodeScript.of(cp) != Character.UnicodeScript.HAN)) return false;
+        String candidate = compact(name);
+        if (!candidate.matches("[\\p{IsHan}a-z]+") || !candidate.matches(".*[a-z].*")) return false;
+        long anchors = candidate.codePoints().filter(cp -> Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN).count();
+        if (anchors < 2 || anchors * 2 < characters.length || anchors >= characters.length) return false;
+        Map<Integer, Integer> positions = new HashMap<>();
+        positions.put(0, 0);
+        for (int cp : characters) {
+            String literal = new String(Character.toChars(cp));
+            String syllable = compact(IcuPool.toPinyin(literal));
+            Map<String, Integer> variants = new LinkedHashMap<>();
+            variants.put(literal, 1);
+            if (syllable.matches("[a-z]{1,8}")) {
+                variants.put(syllable, 0);
+                variants.put(syllable.substring(0, 1), 0);
+            }
+            Map<Integer, Integer> next = new HashMap<>();
+            for (var position : positions.entrySet()) for (var variant : variants.entrySet()) {
+                if (candidate.startsWith(variant.getKey(), position.getKey())) next.merge(
+                        position.getKey() + variant.getKey().length(), position.getValue() + variant.getValue(), Math::max);
+            }
+            if (next.isEmpty()) return false;
+            positions = next;
+        }
+        return positions.getOrDefault(candidate.length(), 0) >= Math.max(2, (characters.length + 1) / 2);
+    }
+
     private static String compact(String value) {
         return IcuPool.toSimplified(Normalizer.normalize(value,Normalizer.Form.NFKC))
                 .toLowerCase(Locale.ROOT).replaceAll("[\\p{P}\\p{S}\\s]", "");
