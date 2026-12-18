@@ -43,6 +43,7 @@ import com.gying.movie.utils.ResourceTitleMatcher;
 import com.gying.movie.utils.ResourceNamingUtils;
 import com.gying.movie.utils.SeasonSearchUtils;
 import com.gying.movie.utils.ResourceHubHashUtils;
+import com.gying.movie.utils.DriveTransferPolicy;
 import com.gying.movie.utils.BaiduTemporaryScope;
 import com.gying.movie.utils.GyingTorrentLinks;
 import java.math.BigDecimal;
@@ -224,7 +225,7 @@ public class GyingSourceWorkflowService {
         }
         try {
             Map<String, Object> snapshot = gyingSourceClient.get("/movie/" + typeCode + "/" + mid);
-            return mapList(snapshot.get("resources")).stream().anyMatch(resource -> {
+            return thirdPartyResources(snapshot).stream().anyMatch(resource -> {
                 String provider = firstText(stringValue(resource.get("provider")), "").toUpperCase(Locale.ROOT);
                 return resourceHubProperties.isDriveShareCollectionEnabled(provider)
                         && hasText(stringValue(resource.get("url")));
@@ -235,6 +236,15 @@ public class GyingSourceWorkflowService {
     }
 
     public List<DiscoveredResource> discoverResources(MovieMetadata movie, int limit) {
+        return discoverResources(movie, limit, false);
+    }
+
+    /** Reads third-party source URLs only; never schedules or performs a transfer. */
+    public List<DiscoveredResource> discoverOriginalResources(MovieMetadata movie, int limit) {
+        return discoverResources(movie, limit, true);
+    }
+
+    private List<DiscoveredResource> discoverResources(MovieMetadata movie, int limit, boolean originalLinksOnly) {
         if (movie == null) {
             return List.of();
         }
@@ -250,8 +260,11 @@ public class GyingSourceWorkflowService {
 
         Map<String, Object> snapshot = gyingSourceClient.get(
                 "/movie/" + identity.getSourceType() + "/" + identity.getExternalId());
-        return selectTransferCandidates(mapList(snapshot.get("resources")).stream()
-                .filter(item -> resourceHubProperties.isDriveShareCollectionEnabled(resourceProvider(item))).toList()).stream()
+        List<Map<String, Object>> candidates = thirdPartyResources(snapshot).stream()
+                .filter(item -> originalLinksOnly || DriveTransferPolicy.allowed(movie, resourceProvider(item)))
+                .filter(item -> originalLinksOnly ? resourceHubProperties.isDriveDiscoveryEnabled(resourceProvider(item))
+                        : resourceHubProperties.isDriveShareCollectionEnabled(resourceProvider(item))).toList();
+        return (originalLinksOnly ? selectOriginalLinkCandidates(candidates) : selectTransferCandidates(candidates)).stream()
                 .map(item -> {
                     DiscoveredResource resource = new DiscoveredResource();
                     resource.setTitle(firstText(stringValue(item.get("title")), stringValue(snapshot.get("title"))));
@@ -262,7 +275,8 @@ public class GyingSourceWorkflowService {
                     resource.setSourceRef(stringValue(item.get("source_id")));
                     return resource;
                 })
-                .filter(item -> resourceHubProperties.isDriveShareCollectionEnabled(item.getProvider()))
+                .filter(item -> originalLinksOnly ? resourceHubProperties.isDriveDiscoveryEnabled(item.getProvider())
+                        : resourceHubProperties.isDriveShareCollectionEnabled(item.getProvider()))
                 .filter(item -> hasText(item.getUrl()))
                 .filter(item -> ResourceTitleMatcher.isRelevant(movie, item.getTitle(), null))
                 .limit(safeLimit)
@@ -945,7 +959,7 @@ public class GyingSourceWorkflowService {
                 break;
             }
             List<DiscoveredResource> found = new ArrayList<>();
-            if (resourceHubProperties.isDriveShareCollectionEnabled("QUARK")) {
+            if (DriveTransferPolicy.allowed(movie, "QUARK") && resourceHubProperties.isDriveShareCollectionEnabled("QUARK")) {
                 found.addAll(panSouClient.searchQuark(keyword, limit));
             }
             if (resourceHubProperties.isDriveShareCollectionEnabled("XUNLEI")) {
@@ -955,7 +969,7 @@ public class GyingSourceWorkflowService {
                 found.addAll(panSouClient.searchClouds(keyword, Set.of("BAIDU"), limit));
             }
             for (DiscoveredResource resource : found) {
-                if (resource == null || !hasText(resource.getUrl())) {
+                if (resource == null || !hasText(resource.getUrl()) || !DriveTransferPolicy.allowed(movie, resource.getProvider())) {
                     continue;
                 }
                 if (!ResourceTitleMatcher.isRelevant(movie, resource.getTitle(), keyword)) {
@@ -1431,11 +1445,12 @@ public class GyingSourceWorkflowService {
         String safeMid = ingested.mid();
         Map<String, Object> snapshot = ingested.snapshot();
         MovieMetadata movie = ingested.movie();
-        List<Map<String, Object>> allResources = mapList(snapshot.get("resources"));
+        List<Map<String, Object>> allResources = thirdPartyResources(snapshot);
         List<Map<String, Object>> ownResources = mapList(snapshot.get("ownResources"));
 
         Map<String, Object> result = movieMetadataResult(ingested);
 
+        ownResources = ownResources.stream().filter(item -> DriveTransferPolicy.allowed(movie, resourceProvider(item))).toList();
         if (!ownResources.isEmpty()) {
             ownResources = ownResources.stream().filter(this::isVideoResource)
                     .filter(item -> resourceHubProperties.isDriveVideoEnabled(resourceProvider(item))).toList();
@@ -1458,11 +1473,13 @@ public class GyingSourceWorkflowService {
         }
 
         ResourceLink local = findPublishableLocalResource(movie.getId());
-        if (local != null && (!resourceHubProperties.isDriveVideoEnabled(local.getProvider())
+        if (local != null && (!DriveTransferPolicy.allowed(movie, local.getProvider())
+                || !resourceHubProperties.isDriveVideoEnabled(local.getProvider())
                 || !resourceHubProperties.isDriveGyingPublishEnabled(local.getProvider()))) {
             local = null;
             for (var provider : com.gying.movie.config.CloudDriveProvider.values()) {
-                if (resourceHubProperties.isDriveVideoEnabled(provider.name()) && resourceHubProperties.isDriveGyingPublishEnabled(provider.name())) {
+                if (DriveTransferPolicy.allowed(movie, provider.name()) && resourceHubProperties.isDriveVideoEnabled(provider.name())
+                        && resourceHubProperties.isDriveGyingPublishEnabled(provider.name())) {
                     local = findPublishableLocalResource(movie.getId(), provider.name());
                     if (local != null) break;
                 }
@@ -1470,12 +1487,24 @@ public class GyingSourceWorkflowService {
         }
         if (local == null) {
             List<Map<String, Object>> candidates = selectTransferCandidates(allResources.stream()
+                    .filter(item -> DriveTransferPolicy.allowed(movie, resourceProvider(item)))
                     .filter(item -> resourceHubProperties.isDriveVideoEnabled(resourceProvider(item)))
                     .filter(item -> resourceHubProperties.isDriveShareCollectionEnabled(resourceProvider(item)))
                     .filter(item -> resourceHubProperties.isDriveShareTransferEnabled(resourceProvider(item)))
                     .filter(item -> resourceHubProperties.isDriveShareEnabled(resourceProvider(item)))
                     .filter(item -> resourceHubProperties.isDriveGyingPublishEnabled(resourceProvider(item))).toList());
             if (candidates.isEmpty()) {
+                if (!DriveTransferPolicy.allowed(movie, "QUARK")) {
+                    boolean alternativeEnabled = List.of("BAIDU", "XUNLEI").stream().anyMatch(provider ->
+                            resourceHubProperties.isDriveShareCollectionEnabled(provider)
+                                    && resourceHubProperties.isDriveShareTransferEnabled(provider)
+                                    && resourceHubProperties.isDriveShareEnabled(provider)
+                                    && resourceHubProperties.isDriveGyingPublishEnabled(provider));
+                    result.put("status", alternativeEnabled ? "NO_TRANSFERABLE_RESOURCE" : "DISABLED");
+                    result.put("reason", DriveTransferPolicy.userMessage(movie, "QUARK")
+                            + (alternativeEnabled ? "；未找到符合当前工作流的百度或迅雷来源" : "；百度和迅雷当前未开启可执行的完整工作流"));
+                    return result;
+                }
                 if (java.util.Arrays.stream(com.gying.movie.config.CloudDriveProvider.values())
                         .filter(com.gying.movie.config.CloudDriveProvider::isSupported)
                         .anyMatch(provider -> !resourceHubProperties.isDriveShareCollectionEnabled(provider.name())
@@ -1530,6 +1559,8 @@ public class GyingSourceWorkflowService {
             return new LinkedHashMap<>(Map.of("provider", provider, "status", "DISABLED"));
         }
         MovieMetadata movie = ingested.movie();
+        if (!DriveTransferPolicy.allowed(movie, provider)) return new LinkedHashMap<>(Map.of(
+                "provider", provider, "status", "DISABLED", "reason", DriveTransferPolicy.userMessage(movie, provider)));
         List<Map<String, Object>> own = mapList(ingested.snapshot().get("ownResources")).stream()
                 .filter(item -> provider.equals(resourceProvider(item)))
                 .filter(this::isVideoResource).toList();
@@ -1581,7 +1612,7 @@ public class GyingSourceWorkflowService {
                 result.put("status", "DISABLED");
                 return result;
             }
-            List<Map<String, Object>> candidates = selectTransferCandidates(mapList(ingested.snapshot().get("resources")).stream()
+            List<Map<String, Object>> candidates = selectTransferCandidates(thirdPartyResources(ingested.snapshot()).stream()
                     .filter(item -> provider.equals(resourceProvider(item)))
                     .filter(this::isVideoResource).toList());
             if (candidates.isEmpty()) {
@@ -1933,6 +1964,7 @@ public class GyingSourceWorkflowService {
     private String resourceName(MovieMetadata movie, ResourceLink resource) {
         ResourceDiscoveryResult stored = discoveryResultService.getOne(new QueryWrapper<ResourceDiscoveryResult>()
                 .and(query -> query.isNull("source_ref").or().notLikeRight("source_ref", BaiduTemporaryScope.DISCOVERY_PREFIX))
+                .and(q -> q.isNull("source").or().ne("source", ResourceDiscoveryServiceImpl.ORIGINAL_LINK_SOURCE))
                 .eq("movie_id", resource.getMovieId()).eq("provider", resource.getProvider())
                 .and(query -> {
                     query.eq("resource_link_id", resource.getId());
@@ -2334,6 +2366,11 @@ public class GyingSourceWorkflowService {
                 if (movie == null && transfer != null) {
                     movie = movieService.getById(transfer.getMovieId());
                 }
+                if (!DriveTransferPolicy.allowed(movie, provider)) {
+                    skipped++; item.put("repairStatus", "SKIPPED");
+                    item.put("repairError", DriveTransferPolicy.userMessage(movie, provider));
+                    continue;
+                }
                 TransferOutcome transferOutcome = null;
                 String newUrl = null;
                 String repairMode = null;
@@ -2395,7 +2432,7 @@ public class GyingSourceWorkflowService {
                             local = findLocalPublishedResource(item);
                         }
                     }
-                    List<Map<String, Object>> providerResources = mapList(snapshot.get("resources")).stream()
+                    List<Map<String, Object>> providerResources = thirdPartyResources(snapshot).stream()
                             .filter(candidate -> provider.equals(resourceProvider(candidate)))
                             .filter(this::isVideoResource).toList();
                     List<Map<String, Object>> candidates = selectTransferCandidates(providerResources);
@@ -2543,6 +2580,10 @@ public class GyingSourceWorkflowService {
     private TransferOutcome transferCandidate(MovieMetadata movie, Map<String, Object> candidate, boolean weekly) {
         String originalUrl = required(stringValue(candidate.get("url")), "GYING source URL");
         String provider = resourceProvider(candidate);
+        if (ResourceDiscoveryServiceImpl.isOriginalLinkSource(resourceSource(candidate))) {
+            throw new IllegalStateException("ORIGINAL_LINK_NOT_TRANSFERABLE");
+        }
+        DriveTransferPolicy.requireAllowed(movie, provider);
         if (!resourceHubProperties.isDriveShareTransferEnabled(provider)) {
             throw new IllegalStateException("该网盘尚未接入或转存已关闭: " + provider);
         }
@@ -2558,6 +2599,7 @@ public class GyingSourceWorkflowService {
         ResourceDiscoveryResult discovery = permanentDiscovery(discoveryResultService.getOne(
                 new QueryWrapper<ResourceDiscoveryResult>()
                         .and(q -> q.isNull("source_ref").or().notLikeRight("source_ref", BaiduTemporaryScope.DISCOVERY_PREFIX))
+                .and(q -> q.isNull("source").or().ne("source", ResourceDiscoveryServiceImpl.ORIGINAL_LINK_SOURCE))
                         .eq("movie_id", movie.getId())
                         .eq("original_url_hash", urlHash)
                         .orderByDesc("updated_at")
@@ -2641,6 +2683,7 @@ public class GyingSourceWorkflowService {
         LocalDateTime now = LocalDateTime.now();
         ResourceDiscoveryResult discovery = permanentDiscovery(discoveryResultService.getOne(new QueryWrapper<ResourceDiscoveryResult>()
                 .and(q -> q.isNull("source_ref").or().notLikeRight("source_ref", BaiduTemporaryScope.DISCOVERY_PREFIX))
+                .and(q -> q.isNull("source").or().ne("source", ResourceDiscoveryServiceImpl.ORIGINAL_LINK_SOURCE))
                 .eq("movie_id", movie.getId()).eq("original_url_hash", urlHash).orderByDesc("updated_at").last("LIMIT 1"), false));
         if (discovery == null) {
             discovery = new ResourceDiscoveryResult(); discovery.setMovieId(movie.getId()); discovery.setSource(resourceSource(candidate));
@@ -2673,6 +2716,7 @@ public class GyingSourceWorkflowService {
         LocalDateTime now = LocalDateTime.now();
         var discovery = permanentDiscovery(discoveryResultService.getOne(new QueryWrapper<ResourceDiscoveryResult>()
                 .and(q -> q.isNull("source_ref").or().notLikeRight("source_ref", BaiduTemporaryScope.DISCOVERY_PREFIX))
+                .and(q -> q.isNull("source").or().ne("source", ResourceDiscoveryServiceImpl.ORIGINAL_LINK_SOURCE))
                 .eq("movie_id", movie.getId()).eq("provider", "BAIDU").eq("original_url_hash", urlHash)
                 .orderByDesc("updated_at").last("LIMIT 1"), false));
         if (discovery == null) {
@@ -2752,12 +2796,52 @@ public class GyingSourceWorkflowService {
     }
 
     private ResourceDiscoveryResult permanentDiscovery(ResourceDiscoveryResult discovery) {
-        return BaiduTemporaryScope.isTemporaryDiscovery(discovery) ? null : discovery;
+        return BaiduTemporaryScope.isTemporaryDiscovery(discovery)
+                || (discovery != null && ResourceDiscoveryServiceImpl.isOriginalLinkSource(discovery.getSource()))
+                ? null : discovery;
+    }
+
+    private List<Map<String, Object>> thirdPartyResources(Map<String, Object> snapshot) {
+        Set<String> ownUrls = new LinkedHashSet<>();
+        Set<String> ownSourceIds = new LinkedHashSet<>();
+        for (Map<String, Object> owned : mapList(snapshot.get("ownResources"))) {
+            String url = normalizedUrl(stringValue(owned.get("url")));
+            String sourceId = stringValue(owned.get("source_id"));
+            if (hasText(url)) ownUrls.add(url);
+            if (hasText(sourceId)) ownSourceIds.add(sourceId.trim());
+        }
+        return mapList(snapshot.get("resources")).stream()
+                .filter(item -> !isOwnResource(item))
+                .filter(item -> !ownUrls.contains(normalizedUrl(stringValue(item.get("url")))))
+                .filter(item -> {
+                    String sourceId = stringValue(item.get("source_id"));
+                    return !hasText(sourceId) || !ownSourceIds.contains(sourceId.trim());
+                })
+                .toList();
+    }
+
+    private boolean isOwnResource(Map<String, Object> item) {
+        Object value = item == null ? null : item.get("is_own");
+        if (value instanceof Boolean owned) return owned;
+        if (value instanceof Number owned) return owned.doubleValue() != 0;
+        return value != null && Set.of("true", "1", "yes", "y", "on")
+                .contains(String.valueOf(value).trim().toLowerCase(Locale.ROOT));
+    }
+
+    private List<Map<String, Object>> selectOriginalLinkCandidates(List<Map<String, Object>> resources) {
+        return resources.stream()
+                .filter(item -> !isOwnResource(item))
+                .filter(item -> List.of("QUARK", "XUNLEI", "BAIDU").contains(resourceProvider(item)))
+                .filter(item -> hasText(stringValue(item.get("url"))))
+                .sorted((left, right) -> qualityScore(stringValue(right.get("title")))
+                        - qualityScore(stringValue(left.get("title"))))
+                .limit(MAX_TRANSFER_CANDIDATES)
+                .toList();
     }
 
     private List<Map<String, Object>> selectTransferCandidates(List<Map<String, Object>> resources) {
         List<Map<String, Object>> ordered = resources.stream()
-                .filter(item -> !Boolean.TRUE.equals(item.get("is_own")))
+                .filter(item -> !isOwnResource(item))
                 .filter(item -> List.of("QUARK", "XUNLEI", "BAIDU").contains(resourceProvider(item)))
                 .filter(item -> hasText(stringValue(item.get("url"))))
                 .sorted((left, right) -> qualityScore(stringValue(right.get("title")))

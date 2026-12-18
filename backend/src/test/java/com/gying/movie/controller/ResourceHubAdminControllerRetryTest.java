@@ -188,7 +188,7 @@ class ResourceHubAdminControllerRetryTest {
     }
 
     private static MovieMetadata movie() {
-        MovieMetadata movie = new MovieMetadata();
+        MovieMetadata movie = new MovieMetadata(); movie.setRegions(java.util.List.of("美国"));
         movie.setId("movie-1");
         movie.setTitleCn("测试影片");
         movie.setCategory("movie");

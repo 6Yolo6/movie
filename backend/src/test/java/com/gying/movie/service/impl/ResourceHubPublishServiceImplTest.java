@@ -348,4 +348,70 @@ class ResourceHubPublishServiceImplTest {
         assertEquals("RESOURCE_HUB", saved.getValue().getSource());
     }
 
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"QUARK", "XUNLEI", "BAIDU"})
+    void originalLinkDiscoveryCannotPublishOrReviveALinkEvenWithAnOldShare(String provider) {
+        var properties = new ResourceHubProperties(); properties.setEnabled(true);
+        var discoveries = mock(IResourceDiscoveryResultService.class); var resources = mock(IResourceLinkService.class);
+        var movies = mock(IMovieMetadataService.class); var tasks = mock(IQuarkTransferTaskService.class);
+        var shares = mock(IQuarkShareService.class);
+        var service = new ResourceHubPublishServiceImpl(properties, discoveries, resources, tasks, shares, movies);
+        var original = publishableDiscovery(provider); original.setSource("QQ_BOT_ORIGINAL_LINK");
+        original.setResourceLinkId(88L); original.setFailureReason("retained history");
+        when(discoveries.getById(992L)).thenReturn(original);
+
+        var result = service.publishDiscovery(992L);
+
+        assertEquals(1, result.getFailed()); assertEquals(0, result.getPublished()); assertEquals(0, result.getUpdated());
+        assertTrue(result.getErrors().get(0).contains("QQ_ORIGINAL_LINK_DISCOVERY_NOT_PUBLISHABLE"));
+        assertEquals("DISCOVERED", original.getStatus()); assertEquals("retained history", original.getFailureReason());
+        assertEquals(88L, original.getResourceLinkId());
+        org.mockito.Mockito.verifyNoInteractions(resources, movies, tasks, shares);
+        verify(discoveries, never()).updateById(any()); verify(discoveries, never()).update(any());
+    }
+
+    @Test void originalLinkDiscoveryCannotRecoverAnOldQuarkTaskBySourceHashOrSavedPath() {
+        var properties = new ResourceHubProperties(); properties.setEnabled(true);
+        var discoveries = mock(IResourceDiscoveryResultService.class); var resources = mock(IResourceLinkService.class);
+        var movies = mock(IMovieMetadataService.class); var tasks = mock(IQuarkTransferTaskService.class);
+        var shares = mock(IQuarkShareService.class);
+        var service = new ResourceHubPublishServiceImpl(properties, discoveries, resources, tasks, shares, movies);
+        var original = publishableDiscovery("QUARK"); original.setSource("QQ_BOT_ORIGINAL_LINK");
+        original.setOriginalUrl("https://pan.quark.cn/s/source"); original.setOriginalUrlHash("old-source-hash"); original.setShareUrl(null);
+        var oldTask = new QuarkTransferTask(); oldTask.setId(44L); oldTask.setMovieId(original.getMovieId());
+        oldTask.setOriginalUrlHash(original.getOriginalUrlHash()); oldTask.setSavedPath("/deleted-old-directory");
+        oldTask.setShareUrl("https://pan.quark.cn/s/deleted-old-share"); oldTask.setStatus("SUBMITTED");
+        when(discoveries.getById(992L)).thenReturn(original);
+        when(tasks.getOne(any(QueryWrapper.class), eq(false))).thenReturn(oldTask);
+
+        assertEquals(1, service.publishDiscovery(992L).getFailed());
+
+        assertNull(original.getShareUrl()); assertEquals("DISCOVERED", original.getStatus());
+        assertEquals("/deleted-old-directory", oldTask.getSavedPath()); assertEquals("SUBMITTED", oldTask.getStatus());
+        org.mockito.Mockito.verifyNoInteractions(resources, movies, tasks, shares);
+        verify(discoveries, never()).updateById(any()); verify(discoveries, never()).update(any());
+    }
+
+    @Test void pendingPublicationExcludesOriginalMarkerAndStillRejectsOneReturnedByTheStore() {
+        var properties = new ResourceHubProperties(); properties.setEnabled(true);
+        var discoveries = mock(IResourceDiscoveryResultService.class); var resources = mock(IResourceLinkService.class);
+        var movies = mock(IMovieMetadataService.class); var tasks = mock(IQuarkTransferTaskService.class);
+        var shares = mock(IQuarkShareService.class);
+        var service = new ResourceHubPublishServiceImpl(properties, discoveries, resources, tasks, shares, movies);
+        var original = publishableDiscovery("QUARK"); original.setSource("QQ_BOT_ORIGINAL_LINK");
+        when(discoveries.list(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class))).thenAnswer(call -> {
+            var query = (QueryWrapper<?>) call.getArgument(0); permanentDiscoveryQuery(query);
+            assertTrue(query.getSqlSegment().contains("source <>"));
+            assertTrue(query.getParamNameValuePairs().containsValue("QQ_BOT_ORIGINAL_LINK"));
+            return java.util.List.of(original);
+        });
+
+        var result = service.publishPending(1);
+
+        assertEquals(1, result.getFailed()); assertEquals(0, result.getPublished());
+        org.mockito.Mockito.verifyNoInteractions(resources, movies, tasks, shares);
+        assertEquals("DISCOVERED", original.getStatus());
+        verify(discoveries, never()).updateById(any()); verify(discoveries, never()).update(any());
+    }
 }

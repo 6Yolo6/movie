@@ -1532,6 +1532,7 @@ class GyingSourceWorkflowServiceTest {
         movie.setTitleCn(title);
         movie.setCategory(category);
         movie.setResourceStatus(resourceStatus);
+        movie.setRegions(List.of("美国"));
         movie.setStatus("ACTIVE");
         return movie;
     }
@@ -2143,4 +2144,161 @@ class GyingSourceWorkflowServiceTest {
         verify(sourceIdentityService, never()).save(any());
     }
 
+
+    @Test void domesticWeeklySelectionUsesXunleiDespiteHigherQualityAndExistingOwnedQuark() {
+        var movie = movie("WEEK-CN", "国产周榜", "mv", "AVAILABLE"); movie.setRegions(List.of("中国大陆"));
+        when(gyingSourceClient.get("/movie/mv/WEEK-CN")).thenReturn(Map.of("title", movie.getTitleCn(),
+                "ownResources", List.of(ownedVideo("QUARK", "OLD-OWN", "old")), "resources", List.of(
+                    Map.of("provider", "QUARK", "url", "https://pan.quark.cn/s/quark", "source_id", "Q1", "title", "国产周榜 4K"),
+                    Map.of("provider", "XUNLEI", "url", "https://pan.xunlei.com/s/xunlei", "source_id", "X1", "title", "国产周榜 720P"))));
+        when(movieService.getById(movie.getId())).thenReturn(movie);
+        var discovery = new ResourceDiscoveryResult(); discovery.setId(8L); discovery.setMovieId(movie.getId());
+        when(discoveryService.getOne(any(Wrapper.class), eq(false))).thenReturn(discovery);
+        var transfer = new XunleiTransferTask(); transfer.setId(9L); transfer.setDiscoveryResultId(8L); transfer.setStatus("PENDING");
+        when(xunleiTransferTaskService.getOne(any(Wrapper.class), eq(false))).thenReturn(transfer);
+        when(xunleiTransferTaskService.getById(9L)).thenReturn(transfer);
+        when(xunleiTransferRunnerService.submitOne(9L)).thenReturn(new QuarkTransferRunResult());
+
+        assertThrows(IllegalStateException.class, () -> service.ensureWeeklyMovieResource("mv", "WEEK-CN"));
+
+        assertEquals("XUNLEI", discovery.getProvider()); verify(xunleiTransferRunnerService).submitOne(9L);
+        verifyNoInteractions(transferTaskService, transferRunnerService, shareService);
+        assertEquals("AVAILABLE", movie.getResourceStatus());
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void domesticWeeklyReportsUnavailableAlternativesWithoutEnablingThemOrMarkingTrailer(boolean alternativeEnabled) {
+        properties.getXunlei().setEnabled(alternativeEnabled); properties.getXunlei().setDiscoveryEnabled(alternativeEnabled);
+        properties.getBaidu().setEnabled(false); properties.getBaidu().setDiscoveryEnabled(false);
+        var movie = movie("WEEK-NONE", "国产周榜", "mv", "AVAILABLE"); movie.setRegions(List.of("CN"));
+        when(movieService.getById(movie.getId())).thenReturn(movie);
+        when(gyingSourceClient.get("/movie/mv/WEEK-NONE")).thenReturn(Map.of("title", movie.getTitleCn(), "resources", List.of(
+                Map.of("provider", "QUARK", "url", "https://pan.quark.cn/s/quark", "source_id", "Q1", "title", "国产周榜 4K"))));
+
+        var result = service.ensureWeeklyMovieResource("mv", "WEEK-NONE");
+
+        assertEquals(alternativeEnabled ? "NO_TRANSFERABLE_RESOURCE" : "DISABLED", result.get("status"));
+        assertTrue(String.valueOf(result.get("reason")).contains("百度"));
+        assertEquals("AVAILABLE", movie.getResourceStatus()); assertEquals(alternativeEnabled, properties.getXunlei().isEnabled());
+        assertFalse(properties.getBaidu().isEnabled());
+        verifyNoInteractions(transferTaskService, transferRunnerService, xunleiTransferTaskService, xunleiTransferRunnerService, discoveryService);
+        verify(gyingSourceClient, never()).post(eq("/publish"), any());
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"中国大陆", "UNKNOWN"})
+    void domesticAndUnverifiedQuarkTransferFailsBeforeAnyTaskOrSourceWrite(String region) {
+        var movie = movie("CN-GATE", "国产影片", "mv", "AVAILABLE");
+        movie.setRegions("UNKNOWN".equals(region) ? List.of() : List.of(region));
+        var candidate = Map.<String, Object>of("provider", "QUARK", "url", "https://pan.quark.cn/s/source", "title", movie.getTitleCn());
+
+        assertThrows(IllegalStateException.class, () -> org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "transferCandidate", movie, candidate));
+
+        verifyNoInteractions(transferTaskService, transferRunnerService, discoveryService, publishService, shareService, resourceLinkService);
+    }
+
+    @Test void domesticQuarkRepairPreservesOldShareAndSavedPathWithoutResharing() {
+        var movie = movie("CN-REPAIR", "国产影片", "mv", "AVAILABLE"); movie.setRegions(List.of("中国大陆"));
+        when(movieService.getById(movie.getId())).thenReturn(movie);
+        var local = new ResourceLink(); local.setId(42L); local.setMovieId(movie.getId()); local.setProvider("QUARK");
+        local.setUrl("https://pan.quark.cn/s/old-share");
+        var transfer = new QuarkTransferTask(); transfer.setId(43L); transfer.setMovieId(movie.getId());
+        transfer.setSavedPath("/old-path"); transfer.setShareUrl(local.getUrl()); transfer.setStatus("SUCCEEDED");
+        when(resourceLinkService.getOne(any(Wrapper.class), eq(false))).thenReturn(local);
+        when(transferTaskService.getOne(any(Wrapper.class), eq(false))).thenReturn(transfer);
+        var item = new java.util.LinkedHashMap<String, Object>(Map.of("provider", "QUARK", "url", local.getUrl(), "source_id", "OLD1", "checkStatus", "INVALID"));
+
+        Map<String, Object> result = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "repairCheckedPublishedResources", Map.of("items", List.of(item)));
+
+        assertEquals(1, result.get("skipped")); assertEquals("SUCCEEDED", transfer.getStatus());
+        assertEquals(local.getUrl(), transfer.getShareUrl()); assertEquals("/old-path", transfer.getSavedPath());
+        verify(transferTaskService, never()).updateById(any(QuarkTransferTask.class));
+        verify(resourceLinkService, never()).updateById(any(ResourceLink.class));
+        verifyNoInteractions(transferRunnerService, shareService, xunleiTransferTaskService, xunleiTransferRunnerService, gyingSourceClient);
+    }
+
+    @Test void originalGyingDiscoveryReadsDomesticThirdPartyLinksWithoutCheckingOwnedSharesOrFileCollectionFlags() {
+        var movie = movie("CN-ORIGINAL", "国产影片", "mv", "AVAILABLE"); movie.setRegions(List.of("中国大陆"));
+        properties.getQuark().setVideoEnabled(false); properties.getQuark().setTransferEnabled(false);
+        var identity = new MovieSourceIdentity(); identity.setMovieId(movie.getId()); identity.setSource("GYING");
+        identity.setSourceType("mv"); identity.setExternalId("CN-ORIGINAL");
+        when(sourceIdentityService.getOne(any(Wrapper.class), eq(false))).thenReturn(identity);
+        when(gyingSourceClient.get("/movie/mv/CN-ORIGINAL")).thenReturn(Map.of("title", movie.getTitleCn(),
+                "ownResources", List.of(ownedVideo("QUARK", "OWN", "old")), "resources", List.of(
+                    Map.of("provider", "QUARK", "url", "https://pan.quark.cn/s/source", "source_id", "Q1", "title", movie.getTitleCn()),
+                    Map.of("provider", "QUARK", "url", "https://pan.quark.cn/s/own", "source_id", "OWN", "title", movie.getTitleCn(), "is_own", true))));
+
+        var links = service.discoverOriginalResources(movie, 10);
+
+        assertEquals(1, links.size()); assertEquals("https://pan.quark.cn/s/source", links.get(0).getUrl());
+        assertEquals("GYING", links.get(0).getSource());
+        verifyNoInteractions(panSouClient, transferTaskService, transferRunnerService, shareService, discoveryService, resourceLinkService, publishService);
+    }
+
+    @Test void normalGyingDiscoveryNeverChecksDomesticQuarkCandidates() {
+        var movie = movie("CN-NORMAL", "国产影片", "mv", "AVAILABLE"); movie.setRegions(List.of("中国大陆"));
+        var identity = new MovieSourceIdentity(); identity.setMovieId(movie.getId()); identity.setSource("GYING");
+        identity.setSourceType("mv"); identity.setExternalId("CN-NORMAL");
+        when(sourceIdentityService.getOne(any(Wrapper.class), eq(false))).thenReturn(identity);
+        when(gyingSourceClient.get("/movie/mv/CN-NORMAL")).thenReturn(Map.of("title", movie.getTitleCn(), "resources", List.of(
+                Map.of("provider", "QUARK", "url", "https://pan.quark.cn/s/source", "source_id", "Q1", "title", movie.getTitleCn()))));
+
+        assertTrue(service.discoverResources(movie, 10).isEmpty());
+
+        var checked = org.mockito.ArgumentCaptor.forClass(Map.class);
+        verify(panSouClient).checkLinksByProvider(checked.capture()); assertTrue(checked.getValue().isEmpty());
+        verifyNoInteractions(transferTaskService, transferRunnerService, discoveryService, shareService);
+    }
+
+    @Test void originalLinkMarkerCannotBeTransferredOrReusedAsPermanentDiscovery() {
+        var movie = movie("ORIGINAL-GATE", "Known movie", "mv", "AVAILABLE");
+        var candidate = Map.<String, Object>of("provider", "XUNLEI", "url", "https://pan.xunlei.com/s/original", "source", "QQ_BOT_ORIGINAL_LINK");
+        assertThrows(IllegalStateException.class, () -> org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "transferCandidate", movie, candidate));
+        var marker = new ResourceDiscoveryResult(); marker.setSource("QQ_BOT_ORIGINAL_LINK");
+        ResourceDiscoveryResult reusable = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "permanentDiscovery", marker);
+        assertNull(reusable); verifyNoInteractions(discoveryService, transferTaskService, transferRunnerService, xunleiTransferTaskService, xunleiTransferRunnerService);
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void gyingDiscoveryExcludesTruthyOwnFlagsAndSnapshotOwnedUrlsOrSourceIds(boolean originalLinksOnly) {
+        var movie = movie("OWN-SAFETY", "Known movie", "mv", "AVAILABLE");
+        var identity = new MovieSourceIdentity(); identity.setMovieId(movie.getId()); identity.setSource("GYING");
+        identity.setSourceType("mv"); identity.setExternalId("OWN-SAFETY");
+        when(sourceIdentityService.getOne(any(Wrapper.class), eq(false))).thenReturn(identity);
+        var resources = new java.util.ArrayList<Map<String, Object>>();
+        int index = 0;
+        for (Object ownFlag : List.of(true, 1, 1L, "true", "TRUE", "1", " yes ")) {
+            resources.add(Map.of("provider", "QUARK", "title", "Known movie 8K",
+                    "url", "https://pan.quark.cn/s/owned-flag-" + index++, "is_own", ownFlag));
+        }
+        resources.add(Map.of("provider", "QUARK", "title", "Known movie 4K",
+                "url", "https://pan.quark.cn/s/owned-url", "source_id", "OTHER-ID", "is_own", false));
+        resources.add(Map.of("provider", "QUARK", "title", "Known movie 4K",
+                "url", "https://pan.quark.cn/s/moved-owned-url", "source_id", "OWN-ID", "is_own", "0"));
+        resources.add(Map.of("provider", "QUARK", "title", "Known movie 1080P",
+                "url", "https://pan.quark.cn/s/third-party", "source_id", "SAFE-ID", "is_own", "false"));
+        when(gyingSourceClient.get("/movie/mv/OWN-SAFETY")).thenReturn(Map.of("title", movie.getTitleCn(),
+                "resources", resources, "ownResources", List.of(Map.of("url", "https://pan.quark.cn/s/owned-url", "source_id", "OWN-ID"))));
+
+        var links = originalLinksOnly ? service.discoverOriginalResources(movie, 10) : service.discoverResources(movie, 10);
+
+        assertEquals(1, links.size()); assertEquals("https://pan.quark.cn/s/third-party", links.get(0).getUrl());
+        if (originalLinksOnly) verifyNoInteractions(panSouClient);
+        else {
+            var checked = org.mockito.ArgumentCaptor.forClass(Map.class);
+            verify(panSouClient).checkLinksByProvider(checked.capture());
+            assertEquals(Map.of("https://pan.quark.cn/s/third-party", "QUARK"), checked.getValue());
+        }
+        verifyNoInteractions(transferTaskService, transferRunnerService, shareService, discoveryService, resourceLinkService, publishService);
+    }
+
+    @Test void ownFlagParserPreservesExplicitFalseThirdPartyRows() {
+        var resources = new java.util.ArrayList<Map<String, Object>>();
+        int index = 0;
+        for (Object ownFlag : List.of(false, 0, 0L, "false", "FALSE", "0", "no")) {
+            resources.add(Map.of("provider", "QUARK", "url", "https://pan.quark.cn/s/source-" + index++, "is_own", ownFlag));
+        }
+        List<Map<String, Object>> selected = org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+                service, "thirdPartyResources", Map.of("resources", resources));
+        assertEquals(resources, selected); verifyNoInteractions(panSouClient, gyingSourceClient, discoveryService, transferTaskService);
+    }
 }

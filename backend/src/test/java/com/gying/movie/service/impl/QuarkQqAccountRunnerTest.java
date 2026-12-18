@@ -45,6 +45,33 @@ class QuarkQqAccountRunnerTest {
     private static final String COMPLETE_OUTPUT = "data: GYING_QQ_TRANSFER_COMPLETE account_bound=true\n\ndata: [DONE]\n\n";
 
     @Test
+    void remediationModeDoesNotFallBackToTheSecondAccount() {
+        var f = new Fixture(); var settings = mock(com.gying.movie.service.ISysConfigService.class);
+        when(settings.getConfigValue("qq.bot.quark_backup_enabled", "true")).thenReturn("false");
+        f.service.configureQqFilePolicy(settings, new com.gying.movie.config.QqBotProperties());
+        org.mockito.Mockito.doThrow(new QuarkAutoSaveClient.AccountAuthenticationException("expired"))
+                .when(f.client).verifyAccount(PRIMARY);
+        var result = f.service.submitOne(f.task.getId());
+        assertEquals(1, result.getFailed());
+        verify(f.client, never()).verifyAccount(BACKUP);
+        verify(f.client, never()).runTaskNow(any(), eq(BACKUP));
+    }
+
+    @Test
+    void remediationModePreservesButDoesNotResumeAnExistingSecondAccountTask() throws Exception {
+        var f = new Fixture(); f.restore(BACKUP, "TRANSFER_COMPLETE", "SUBMITTED");
+        var settings = mock(com.gying.movie.service.ISysConfigService.class);
+        when(settings.getConfigValue("qq.bot.quark_backup_enabled", "true")).thenReturn("false");
+        f.service.configureQqFilePolicy(settings, new com.gying.movie.config.QqBotProperties());
+        String payload = f.task.getRequestPayload(); String path = f.task.getSavedPath();
+        var result = f.service.submitOne(f.task.getId());
+        assertEquals(1, result.getSkipped()); assertEquals(payload, f.task.getRequestPayload()); assertEquals(path, f.task.getSavedPath());
+        verify(f.shares, never()).ensureShareUrl(any());
+        verify(f.client, never()).verifyAccount(any());
+        verify(f.client, never()).runTaskNow(any(), any());
+    }
+
+    @Test
     void aNewTaskPersistsItsAccountAndStartedStateBeforeTheOnlyRemoteWrite() {
         var f = new Fixture();
         when(f.client.runTaskNow(any(), eq(PRIMARY))).thenAnswer(call -> {
@@ -120,7 +147,7 @@ class QuarkQqAccountRunnerTest {
     @Test
     void moviePlansRespectTheResolvedFragmentAndRecursionFlag() {
         var f = new Fixture();
-        MovieMetadata movie = new MovieMetadata();
+        MovieMetadata movie = new MovieMetadata(); movie.setRegions(java.util.List.of("美国"));
         movie.setId(f.task.getMovieId());
         movie.setTitleCn("Feature");
         movie.setCategory("mv");
@@ -790,7 +817,7 @@ class QuarkQqAccountRunnerTest {
             discovery.setSource("PANSOU");
             discovery.setProvider("QUARK");
             discovery.setTitle("单身即地狱（5季合）4K");
-            var movie = new MovieMetadata();
+            var movie = new MovieMetadata(); movie.setRegions(java.util.List.of("美国"));
             movie.setId("VPL8");
             movie.setTitleCn("单身即地狱第四季");
             movie.setSeriesName("单身即地狱");

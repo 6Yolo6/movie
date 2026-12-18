@@ -28,6 +28,7 @@ import com.gying.movie.entity.ResourceDiscoveryResult;
 import com.gying.movie.entity.ResourceHubTask;
 import com.gying.movie.entity.ResourceLink;
 import com.gying.movie.entity.MovieMetadata;
+import com.gying.movie.utils.DriveTransferPolicy;
 import com.gying.movie.entity.UserFavorite;
 import com.gying.movie.entity.Comment;
 import com.gying.movie.service.IQuarkTransferTaskService;
@@ -930,6 +931,13 @@ public class ResourceHubAdminController {
         requirePublishedResource(movie.getId());
     }
     private QuarkTransferTask findOrCreateTransfer(ResourceDiscoveryResult discovery) {
+        if ("QQ_BOT_ORIGINAL_LINK".equalsIgnoreCase(discovery.getSource())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "原始链接候选仅用于搜索，不能转存或创建自有分享");
+        }
+        MovieMetadata movie = movieService.getById(discovery.getMovieId());
+        if (!DriveTransferPolicy.allowed(movie, discovery.getProvider())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, DriveTransferPolicy.userMessage(movie, discovery.getProvider()));
+        }
         if (!"QUARK".equalsIgnoreCase(discovery.getProvider())
                 || !resourceHubProperties.isDriveShareTransferEnabled("QUARK")) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "该候选不能进入夸克转存");
@@ -970,11 +978,18 @@ public class ResourceHubAdminController {
         return isTemporaryResource(resource) ? null : resource;
     }
 
+    private boolean isOriginalLinkDiscovery(ResourceDiscoveryResult discovery) {
+        return discovery != null && "QQ_BOT_ORIGINAL_LINK".equalsIgnoreCase(discovery.getSource());
+    }
+
     private ResourceDiscoveryResult permanentDiscovery(ResourceDiscoveryResult discovery) {
-        return BaiduTemporaryScope.isTemporaryDiscovery(discovery) ? null : discovery;
+        return isOriginalLinkDiscovery(discovery) || BaiduTemporaryScope.isTemporaryDiscovery(discovery) ? null : discovery;
     }
 
     private ResourceDiscoveryResult requirePermanentDiscovery(ResourceDiscoveryResult discovery) {
+        if (isOriginalLinkDiscovery(discovery)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "QQ_ORIGINAL_LINK_CANDIDATE_READ_ONLY");
+        }
         if (BaiduTemporaryScope.isTemporaryDiscovery(discovery)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "BAIDU_TEMPORARY_DISCOVERY_REQUIRES_DEDICATED_RECOVERY");
         }
@@ -1142,6 +1157,7 @@ public class ResourceHubAdminController {
     }
 
     private XunleiTransferTask findOrCreateXunleiTransfer(ResourceDiscoveryResult discovery) {
+        requirePermanentDiscovery(discovery);
         XunleiTransferTask transfer = xunleiTransferTaskService.getOne(new QueryWrapper<XunleiTransferTask>()
                 .eq("discovery_result_id", discovery.getId())
                 .orderByDesc("updated_at")
@@ -1250,6 +1266,7 @@ public class ResourceHubAdminController {
         List<ResourceDiscoveryResult> discoveries = discoveryResultService.list(
                 new QueryWrapper<ResourceDiscoveryResult>()
                         .and(q -> q.isNull("source_ref").or().notLikeRight("source_ref", BaiduTemporaryScope.DISCOVERY_PREFIX))
+                        .and(q -> q.isNull("source").or().ne("source", "QQ_BOT_ORIGINAL_LINK"))
                         .in("status", List.of("IGNORED", "DISCOVERED"))
                         .orderByDesc("updated_at")
                         .last("LIMIT " + safeLimit));
@@ -1260,7 +1277,7 @@ public class ResourceHubAdminController {
         int unchanged = 0;
         LocalDateTime now = LocalDateTime.now();
         for (ResourceDiscoveryResult discovery : discoveries) {
-            if (BaiduTemporaryScope.isTemporaryDiscovery(discovery)) continue;
+            if (isOriginalLinkDiscovery(discovery) || BaiduTemporaryScope.isTemporaryDiscovery(discovery)) continue;
             boolean titleMismatch = "Resource title does not match movie title".equals(discovery.getFailureReason());
             boolean taskConflict = "Movie already has a Quark transfer task".equals(discovery.getFailureReason());
             if ("IGNORED".equalsIgnoreCase(discovery.getStatus()) && (titleMismatch || taskConflict)) {

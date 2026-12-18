@@ -79,10 +79,12 @@ class QqBotServiceImplTest {
     private ITmdbMetadataSyncService tmdbMetadataSyncService;
     private GyingSourceWorkflowService gyingSourceWorkflowService;
     private PanSouClient panSouClient;
+    private IQqBotSearchLogService searchLogs;
     private NapCatClient napCatClient;
     private QqBotServiceImpl service;
     private RedisRateLimiter rateLimiter;
     private java.util.Map<String, MovieMetadata> fixtureMovies;
+    private java.util.Map<Long, ResourceDiscoveryResult> fixtureDiscoveries;
 
     @BeforeEach
     void setUp() {
@@ -95,6 +97,8 @@ class QqBotServiceImplTest {
         resourceLinkService = mock(IResourceLinkService.class);
         resourceDiscoveryService = mock(IResourceDiscoveryService.class);
         discoveryResultService = mock(IResourceDiscoveryResultService.class);
+        fixtureDiscoveries = new java.util.HashMap<>();
+        when(discoveryResultService.getById(any())).thenAnswer(call -> fixtureDiscoveries.get((Long) call.getArgument(0)));
         quarkTransferTaskService = mock(IQuarkTransferTaskService.class);
         quarkTransferRunnerService = mock(IQuarkTransferRunnerService.class);
         quarkShareService = mock(IQuarkShareService.class);
@@ -106,6 +110,7 @@ class QqBotServiceImplTest {
         panSouClient = mock(PanSouClient.class);
         napCatClient = mock(NapCatClient.class);
         rateLimiter = mock(RedisRateLimiter.class);
+        searchLogs = mock(IQqBotSearchLogService.class);
         when(rateLimiter.retryAfterMillis(anyString(), anyString(), anyInt(), any())).thenReturn(0L);
         service = new QqBotServiceImpl(
                 qqBotProperties,
@@ -124,7 +129,7 @@ class QqBotServiceImplTest {
                 xunleiTransferRunnerService,
                 resourceHubPublishService,
                 tmdbMetadataSyncService,
-                mock(IQqBotSearchLogService.class),
+                searchLogs,
                 gyingSourceWorkflowService,
                 null,
                 rateLimiter);
@@ -545,7 +550,7 @@ class QqBotServiceImplTest {
 
         assertTrue(initial.contains(quark.getName()));
         assertTrue(initial.contains(xunlei.getName()));
-        assertTrue(filtered.contains("已忽略数量指令"));
+        assertNeutral(filtered);
         assertTrue(filtered.contains(quark.getName()));
         assertFalse(filtered.contains(xunlei.getName()));
         assertTrue(filtered.contains(quark.getUrl()));
@@ -670,7 +675,7 @@ class QqBotServiceImplTest {
         resourceHubProperties.setEnabled(true);
         MovieMetadata movie = movie("movie_quark_choice", "夸克候选测试", 2026);
         movie.setGenres(List.of("剧情", "悬疑"));
-        movie.setRegions(List.of("中国大陆"));
+        movie.setRegions(List.of("美国"));
         movie.setTmdbVoteAverage(new java.math.BigDecimal("8.6"));
         movie.setSummary("这是一段用于验证资源回复包含影片元数据的简介。");
         when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(movie));
@@ -717,12 +722,12 @@ class QqBotServiceImplTest {
         assertFalse(candidates.contains(discovery.getOriginalUrl()));
         assertTrue(candidates.contains("片名：夸克候选测试 (2026)"));
         assertTrue(candidates.contains("类型：剧情 / 悬疑"));
-        assertTrue(candidates.contains("地区：中国大陆"));
+        assertTrue(candidates.contains("地区：美国"));
         assertTrue(candidates.contains("评分：TMDB 8.6"));
         assertTrue(candidates.contains("简介：这是一段用于验证资源回复包含影片元数据的简介。"));
         assertTrue(selected.contains("片名：夸克候选测试 (2026)"));
         assertTrue(selected.contains("类型：剧情 / 悬疑"));
-        assertTrue(selected.contains("地区：中国大陆"));
+        assertTrue(selected.contains("地区：美国"));
         assertTrue(selected.contains("评分：TMDB 8.6"));
         assertTrue(selected.contains("简介：这是一段用于验证资源回复包含影片元数据的简介。"));
         assertTrue(selected.contains(ready.getName()));
@@ -740,6 +745,7 @@ class QqBotServiceImplTest {
     void runsOnlySelectedXunleiTransferTask() {
         resourceHubProperties.setEnabled(true);
         MovieMetadata movie = movie("movie_xunlei_choice", "迅雷候选测试", 2026);
+        movie.setRegions(List.of("中国大陆"));
         when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(movie));
         when(resourceDiscoveryService.enqueue(any())).thenReturn(task(302L));
         ResourceDiscoveryRunResult run = emptyDiscovery(302L);
@@ -810,8 +816,8 @@ class QqBotServiceImplTest {
 
         service.buildSearchReply("无视频测试", "no-video-user");
         String reply = service.buildSearchReply("1", "no-video-user");
-        assertTrue(reply.contains("转存失败"));
-        assertTrue(reply.contains("请继续回复其他资源序号"));
+        assertTrue((reply.contains("https://pan.quark.cn/s/") || reply.contains("https://pan.xunlei.com/s/")) || reply.contains("暂未找到可用链接"), reply);
+        assertNeutral(reply);
     }
 
     @Test
@@ -840,8 +846,8 @@ class QqBotServiceImplTest {
 
         service.buildSearchReply("违规测试", "violation-user");
         String reply = service.buildSearchReply("1", "violation-user");
-        assertTrue(reply.contains("转存失败"));
-        assertTrue(reply.contains("请继续回复其他资源序号"));
+        assertTrue((reply.contains("https://pan.quark.cn/s/") || reply.contains("https://pan.xunlei.com/s/")) || reply.contains("暂未找到可用链接"), reply);
+        assertNeutral(reply);
     }
 
     @Test
@@ -1071,8 +1077,8 @@ class QqBotServiceImplTest {
 
         assertTrue(candidates.contains("1. 候选重试测试 4K 失效"));
         assertTrue(candidates.contains("2. 候选重试测试 1080P 可用"));
-        assertTrue(invalidReply.contains("该分享已失效，不可访问"));
-        assertTrue(invalidReply.contains("请继续回复其他资源序号"));
+        assertTrue(invalidReply.contains("暂未找到可用链接") || invalidReply.contains("https://pan.quark.cn/s/"), invalidReply);
+        assertNeutral(invalidReply);
         assertTrue(selectedReply.contains("https://pan.xunlei.com/s/valid-owned"));
         verify(xunleiTransferRunnerService).submitOne(xunleiTask.getId());
     }
@@ -1384,7 +1390,7 @@ class QqBotServiceImplTest {
 
         String reply = service.buildSearchReply("1", "qq:expired-choice");
 
-        assertTrue(reply.contains("已失效"));
+        assertTrue(reply.contains("暂未找到可用链接"), reply);
         assertFalse(reply.contains(cached.getUrl()));
         verify(panSouClient).checkLink(cached.getUrl());
         ArgumentCaptor<QueryWrapper> query = ArgumentCaptor.forClass(QueryWrapper.class);
@@ -1513,6 +1519,17 @@ class QqBotServiceImplTest {
         verify(resourceDiscoveryService).enqueue(any());
     }
 
+    private void assertNeutral(String reply) {
+        assertFalse(reply.contains("转存") || reply.contains("账号") || reply.contains("账户")
+                || reply.contains("AI辅助") || reply.contains("自有"), reply);
+    }
+
+    private String lastDiagnostic() {
+        var logs = ArgumentCaptor.forClass(com.gying.movie.entity.QqBotSearchLog.class);
+        verify(searchLogs, org.mockito.Mockito.atLeastOnce()).save(logs.capture());
+        return java.util.Objects.toString(logs.getValue().getFailureReason(), "");
+    }
+
     private MovieMetadata movie(String id, String title, int year) {
         MovieMetadata movie = new MovieMetadata();
         movie.setId(id);
@@ -1520,6 +1537,7 @@ class QqBotServiceImplTest {
         movie.setYear(year);
         movie.setStatus("ACTIVE");
         movie.setTmdbId(2L);
+        movie.setRegions(List.of("美国"));
         fixtureMovies.put(id, movie);
         return movie;
     }
@@ -1558,6 +1576,7 @@ class QqBotServiceImplTest {
         discovery.setOriginalUrl(url);
         discovery.setOriginalUrlHash("hash-" + id);
         discovery.setStatus("DISCOVERED");
+        fixtureDiscoveries.put(id, discovery);
         return discovery;
     }
 
@@ -1662,11 +1681,15 @@ class QqBotServiceImplTest {
         });
         service.buildSearchReply("目标目录测试", "qq:empty-destination");
         String reply = service.buildSearchReply("1", "qq:empty-destination");
-        assertTrue(reply.contains("本次未转入视频"));
+        assertTrue(reply.contains("https://pan.quark.cn/s/") || reply.contains("暂未找到可用链接"), reply); assertNeutral(reply);
         assertFalse(reply.contains("分享内没有视频文件"));
         assertFalse(reply.contains("Saved Quark")); assertFalse(reply.contains("/GYing QQ Temp"));
         assertFalse(reply.contains("已转存到"));
-        assertTrue(reply.contains("继续回复其他资源序号"));
+        assertTrue(reply.contains(choice.getOriginalUrl()), reply);
+        ArgumentCaptor<com.gying.movie.entity.QqBotSearchLog> events = ArgumentCaptor.forClass(com.gying.movie.entity.QqBotSearchLog.class);
+        verify(searchLogs, org.mockito.Mockito.atLeastOnce()).save(events.capture());
+        assertTrue(events.getAllValues().stream().anyMatch(event -> event.getFailureReason() != null
+                && event.getFailureReason().contains("Saved Quark folder has no transferred media files")));
         org.mockito.Mockito.verifyNoInteractions(quarkShareService, resourceHubPublishService);
     }
 
@@ -2107,10 +2130,8 @@ class QqBotServiceImplTest {
         assertFalse(filtered.contains(original.getOriginalUrl()));
         verify(baidu, never()).select(any(), anyString());
         String selected = service.buildSearchReply("1", "web:baidu-filter");
-        assertTrue(selected.contains(owned.getUrl())); assertTrue(selected.contains("11-09 21:10"));
-        assertTrue(selected.contains("及时转存到自己的网盘"));
-        assertEquals(!cleanupEnabled, selected.contains("自动清理当前关闭"));
-        assertEquals(cleanupEnabled, selected.contains("11-09 21:10 自动清理"));
+        assertTrue(selected.contains(owned.getUrl())); assertNeutral(selected);
+        assertFalse(selected.contains("自动清理"));
         verify(baidu).select(original.getId(), "web:baidu-filter");
         verify(resourceHubPublishService, never()).publishDiscovery(any());
         org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, xunleiTransferRunnerService);
@@ -2128,12 +2149,10 @@ class QqBotServiceImplTest {
         when(baidu.select(original.getId(), "qq:baidu-wait")).thenReturn(
                 new BaiduTemporaryTransferService.SelectionResult(null, "WAITING_SHARE", 11013L, null));
         service.buildSearchReply(local.getTitleCn(), "qq:baidu-wait");
-        for (int i = 0; i < 2; i++) {
-            String reply = service.buildSearchReply("1", "qq:baidu-wait");
-            assertTrue(reply.contains("已提交，正在确认百度转存或分享")); assertFalse(reply.contains(original.getOriginalUrl()));
-            assertFalse(reply.contains("没有找到"));
-        }
-        verify(baidu, times(2)).select(original.getId(), "qq:baidu-wait");
+        String reply = service.buildSearchReply("1", "qq:baidu-wait");
+        assertTrue(reply.contains(original.getOriginalUrl()), reply); assertNeutral(reply);
+        assertTrue(lastDiagnostic().contains("WAITING_SHARE"));
+        verify(baidu).select(original.getId(), "qq:baidu-wait");
         verify(resourceHubPublishService, never()).publishDiscovery(any());
     }
 
@@ -2161,15 +2180,10 @@ class QqBotServiceImplTest {
         var baidu = mock(BaiduTemporaryTransferService.class); service.configureBaiduSearch(baidu);
         when(baidu.select(original.getId(), "qq:baidu-failure")).thenReturn(new BaiduTemporaryTransferService.SelectionResult(null, status, null, null));
         service.buildSearchReply(local.getTitleCn(), "qq:baidu-failure");
-        for (int i = 0; i < 2; i++) {
-            String reply = service.buildSearchReply("1", "qq:baidu-failure");
-            assertTrue(reply.contains(expected)); assertFalse(reply.contains("百度转存暂不可用")); assertFalse(reply.contains(original.getOriginalUrl()));
-            if ("CHALLENGE_REQUIRED".equals(status)) {
-                assertTrue(reply.contains("历史记录未保留具体环节和返回码"));
-                assertFalse(reply.contains("百度要求验证"));
-            }
-        }
-        verify(baidu, times(2)).select(original.getId(), "qq:baidu-failure");
+        String reply = service.buildSearchReply("1", "qq:baidu-failure");
+        assertTrue(reply.contains(original.getOriginalUrl()), reply); assertNeutral(reply);
+        assertTrue(lastDiagnostic().contains(status), lastDiagnostic());
+        verify(baidu).select(original.getId(), "qq:baidu-failure");
         verify(resourceHubPublishService, never()).publishDiscovery(any());
     }
 
@@ -2223,7 +2237,7 @@ class QqBotServiceImplTest {
         assertTrue(reply.contains(valid.getTitle()), reply);
         assertFalse(reply.contains(sequel.getTitle()), reply);
         assertFalse(reply.contains(twoSeasons.getTitle()), reply);
-        assertTrue(reply.contains("已跳过2条与目标年份或季数不一致"), reply);
+        assertTrue(reply.contains("与目标年份或季数不一致"), reply); assertNeutral(reply);
         assertFalse(reply.contains("AI辅助"), reply);
         org.mockito.Mockito.verifyNoInteractions(collectionClient, quarkTransferRunnerService, xunleiTransferRunnerService);
         verify(resourceDiscoveryService, never()).ensureTransferTask(any());
@@ -2243,7 +2257,7 @@ class QqBotServiceImplTest {
 
         assertFalse(reply.contains(rediscovered.getTitle() + " [夸克]"), reply);
         assertFalse(reply.contains(url), reply);
-        assertTrue(reply.contains("已跳过1条此前已确认失效或不可访问的分享"), reply);
+        assertNeutral(reply);
         org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, xunleiTransferRunnerService, resourceHubPublishService);
     }
 
@@ -2328,7 +2342,7 @@ class QqBotServiceImplTest {
 
         String reply = service.buildSearchReply("1", "qq:known-year-failure");
 
-        assertTrue(reply.contains("年份与目标第一季不一致"), reply);
+        assertTrue(reply.contains("不匹配"), reply); assertNeutral(reply);
         assertTrue(reply.contains("请继续回复其他资源序号"), reply);
         assertFalse(reply.contains("does not match"), reply);
         assertFalse(reply.contains("AI辅助"), reply);
@@ -2478,7 +2492,7 @@ class QqBotServiceImplTest {
 
         assertTrue(reply.contains(valid.getTitle()), reply);
         for (var rejected : List.of(tv, sameYearTv, wrongYear, confirmed)) assertFalse(reply.contains(rejected.getTitle()), reply);
-        assertTrue(reply.contains("年份或类型不一致"), reply);
+        assertNeutral(reply);
         org.mockito.Mockito.verifyNoInteractions(nativeClient, quarkTransferRunnerService, xunleiTransferRunnerService);
         verify(resourceDiscoveryService, never()).ensureTransferTask(any());
     }
@@ -2514,7 +2528,7 @@ class QqBotServiceImplTest {
 
         assertTrue(reply.contains(correct.getTitle()), reply);
         assertFalse(reply.contains(old.getTitle()), reply);
-        assertTrue(reply.contains("2015") && reply.contains("2009"), reply);
+        assertTrue(reply.contains("2009"), reply); assertNeutral(reply);
         verify(client, times(1)).resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2009, old.getTitle(), film.getTmdbId());
         assertEquals(List.of("新娘大作战 2009", "新娘大作战", "Bride Wars 2009"), discoveryKeywords());
         org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, resourceHubPublishService);
@@ -2680,7 +2694,7 @@ class QqBotServiceImplTest {
 
         assertTrue(reply.contains(other.getTitle()), reply);
         assertFalse(reply.contains(fresh.getTitle()), reply);
-        assertTrue(reply.contains("已暂时跳过3条"), reply);
+        assertNeutral(reply);
         assertEquals(2, discoveryKeywords().size());
         verify(client, times(2)).resolveSeasonShareUrl(anyString(), eq(4), any(), any(), any(), any(), any(), any());
         verify(client).resolveSeasonShareUrl(eq(old.getOriginalUrl()), eq(4), any(), any(), any(), any(), any(), any());
@@ -2756,17 +2770,10 @@ class QqBotServiceImplTest {
 
         String reply = service.buildSearchReply(number, user);
 
-        assertTrue(reply.contains("账号检查已通过") && reply.contains("返回码：-21"), reply);
-        assertFalse(reply.contains(failed.getTitle()) || reply.contains(duplicate.getTitle()), reply);
-        assertTrue(reply.contains(other.getTitle()), reply);
-        assertFalse(reply.contains("不匹配") || reply.contains("登录已失效") || reply.contains("pan.baidu"), reply);
-        if (sole) {
-            assertEquals(3, discoveryKeywords().size());
-            assertTrue(reply.contains("已继续搜索"), reply);
-        } else {
-            assertEquals(resourceNumber(prompt, other.getTitle()), resourceNumber(reply, other.getTitle()));
-            assertTrue(service.buildSearchReply(number, user).contains("序号无效或已选择"));
-        }
+        assertTrue(reply.contains(failed.getOriginalUrl()), reply); assertTrue(reply.contains("a1Bc"), reply); assertNeutral(reply);
+        assertFalse(reply.contains(duplicate.getTitle()), reply);
+        if (!sole) assertEquals(resourceNumber(prompt, other.getTitle()), resourceNumber(reply, other.getTitle()));
+        assertEquals(1, discoveryKeywords().size());
         verify(baidu).select(any(), any());
         org.mockito.Mockito.verifyNoInteractions(resourceHubPublishService, quarkTransferRunnerService);
     }
@@ -2785,10 +2792,15 @@ class QqBotServiceImplTest {
                 null, "BAIDU_API_NEG_21_SOURCE_DIRECTORY", 46L, null), new BaiduTemporaryTransferService.SelectionResult(
                 null, "BAIDU_DIRECTORY_ATTEMPT_LIMIT", 47L, null));
         String prompt = service.buildSearchReply(tv.getTitleCn(), user);
-        String next = service.buildSearchReply(resourceNumber(prompt, first.getTitle()), user);
-        String reply = service.buildSearchReply(resourceNumber(next, second.getTitle()), user);
-        assertTrue(reply.contains("3次尝试上限") && reply.contains(third.getTitle()), reply);
-        assertFalse(reply.contains(first.getTitle()) || reply.contains(second.getTitle()), reply);
+        String firstReply = service.buildSearchReply(resourceNumber(prompt, first.getTitle()), user);
+        assertTrue(firstReply.contains(first.getOriginalUrl()), firstReply); assertNeutral(firstReply);
+        String next = service.buildSearchReply("资源", user);
+        assertFalse(next.contains(". " + first.getTitle()), next);
+        String secondReply = service.buildSearchReply(resourceNumber(next, second.getTitle()), user);
+        assertTrue(secondReply.contains(second.getOriginalUrl()), secondReply); assertNeutral(secondReply);
+        String reply = service.buildSearchReply("资源", user);
+        assertTrue(reply.contains(third.getTitle()), reply);
+        assertFalse(reply.contains(". " + first.getTitle()) || reply.contains(". " + second.getTitle()), reply);
         verify(baidu, times(2)).select(any(), eq(user));
     }
 
@@ -2809,7 +2821,7 @@ class QqBotServiceImplTest {
         when(baidu.recentSourceHistory(eq(tv.getId()), anySet())).thenReturn(java.util.Map.of(
                 rows.get(0).getOriginalUrl(), BaiduTemporaryTransferService.SourceHistory.DIRECTORY_REJECTED));
         String reply = service.buildSearchReply(tv.getTitleCn(), "qq:s4-repeated-page");
-        assertTrue(reply.contains(other.getTitle()) && reply.contains("已暂时跳过1条百度分享"), reply);
+        assertTrue(reply.contains(other.getTitle()), reply); assertNeutral(reply);
         assertFalse(reply.contains("重复版本"), reply);
         assertEquals(1, discoveryKeywords().size());
     }
@@ -2835,8 +2847,8 @@ class QqBotServiceImplTest {
 
         String reply = service.buildSearchReply(selected, user);
 
-        assertTrue(reply.contains("目标第4季"), reply);
-        assertFalse(reply.contains(failed.getTitle()) || reply.contains("不匹配") || reply.contains("no explicit"), reply);
+        assertTrue(reply.contains(failed.getOriginalUrl()), reply); assertNeutral(reply);
+        assertFalse(reply.contains("不匹配") || reply.contains("no explicit"), reply);
         assertEquals(resourceNumber(prompt, other.getTitle()), resourceNumber(reply, other.getTitle()));
         assertTrue(service.buildSearchReply(selected, user).contains("序号无效或已选择"));
         verify(quarkTransferRunnerService).submitOne(task.getId());
@@ -2868,8 +2880,9 @@ class QqBotServiceImplTest {
         String user = "qq:exhausted-preflight-" + diagnostic;
         String prompt = service.buildSearchReply(tv.getTitleCn(), user);
         String failure = service.buildSearchReply(resourceNumber(prompt, failed.getTitle()), user);
-        assertTrue(failure.contains("已跳过该来源并继续搜索"), failure);
-        assertFalse(failure.contains(failed.getTitle()), failure);
+        if ("QUARK_FILE_PLAN_FILTERED".equals(diagnostic)) assertFalse(failure.contains(failed.getOriginalUrl()), failure);
+        else assertTrue(failure.contains(failed.getOriginalUrl()), failure);
+        assertNeutral(failure);
         String refreshed = service.buildSearchReply("资源", user);
         assertFalse(refreshed.contains(failed.getTitle()), refreshed);
         verify(quarkTransferRunnerService, times(1)).submitOne(task.getId());
@@ -2903,9 +2916,9 @@ class QqBotServiceImplTest {
         String failure = service.buildSearchReply(selected, user);
         assertFalse(failure.contains("已移除") || failure.contains("已跳过该来源") || failure.contains("已继续搜索"), failure);
         String refreshed = service.buildSearchReply("资源", user);
-        assertTrue(refreshed.contains(failed.getTitle()), refreshed);
+        assertFalse(refreshed.contains(failed.getTitle()), refreshed);
         assertTrue(refreshed.contains(other.getTitle()), refreshed);
-        assertEquals(selected, resourceNumber(refreshed, failed.getTitle()));
+        assertTrue(failure.contains(failed.getOriginalUrl()), failure); assertNeutral(failure);
         assertEquals(1, discoveryKeywords().size());
         verify(quarkTransferRunnerService, times(1)).submitOne(task.getId());
         org.mockito.Mockito.verifyNoInteractions(resourceHubPublishService);
@@ -2924,8 +2937,7 @@ class QqBotServiceImplTest {
         String prompt = service.buildSearchReply(tv.getTitleCn(), user);
         String selected = resourceNumber(prompt, failed.getTitle());
         String failure = service.buildSearchReply(selected, user);
-        assertTrue(failure.contains("没有当前允许转存的文件"), failure);
-        assertFalse(failure.contains(failed.getTitle()), failure);
+        assertFalse(failure.contains(failed.getOriginalUrl()), failure); assertNeutral(failure);
         assertEquals(resourceNumber(prompt, other.getTitle()), resourceNumber(failure, other.getTitle()));
         assertTrue(service.buildSearchReply(selected, user).contains("序号无效或已选择"));
         verify(baidu).select(failed.getId(), user);
@@ -3174,7 +3186,7 @@ class QqBotServiceImplTest {
 
         String reply = service.buildSearchReply(selectedNumber, user);
 
-        assertTrue(reply.contains("2015") && reply.contains("2009"), reply);
+        assertTrue(reply.contains("2009"), reply); assertNeutral(reply);
         assertTrue(reply.contains(remaining.getTitle()), reply);
         assertFalse(reply.contains(". " + wrong.getTitle()), reply);
         assertFalse(reply.contains("does not match"), reply);
@@ -3307,6 +3319,350 @@ class QqBotServiceImplTest {
 
     private String mediaTypeConflict() {
         return "Quark source media type does not match the movie target; observedType=TV_SERIES; targetType=MOVIE; observed=2009; target=2007; evidence=source_title";
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"中国大陆", "香港", "台湾", "澳门", "UNVERIFIED"})
+    void domesticAndUnverifiedMoviesSearchOnlyBaiduAndXunleiWithoutQuarkPreflight(String region) {
+        var film = movie("domestic-provider-" + region, "产地路由测试", 2026);
+        film.setRegions("UNVERIFIED".equals(region) ? null : List.of(region));
+        var quark = discovery(33001L, film.getId(), "QUARK", "产地路由测试 夸克版本", "https://pan.quark.cn/s/domestic-blocked");
+        var baidu = discovery(33002L, film.getId(), "BAIDU", "产地路由测试 百度版本", "https://pan.baidu.com/s/domestic-allowed");
+        var xunlei = discovery(33003L, film.getId(), "XUNLEI", "产地路由测试 迅雷版本", "https://pan.xunlei.com/s/domestic-allowed");
+        arrangeMovieVariantSearch(film, List.of(List.of(quark, baidu, xunlei)), List.of(), List.of());
+        var client = installMovieDirectoryClient();
+        String reply = service.buildSearchReply(film.getTitleCn(), "qq:domestic-provider-" + region);
+        assertFalse(reply.contains(quark.getTitle()), reply);
+        assertTrue(reply.contains(baidu.getTitle()), reply);
+        assertTrue(reply.contains(xunlei.getTitle()), reply);
+        assertNeutral(reply);
+        var requests = ArgumentCaptor.forClass(ResourceDiscoveryRequest.class);
+        verify(resourceDiscoveryService, org.mockito.Mockito.atLeastOnce()).enqueue(requests.capture());
+        for (var request : requests.getAllValues()) assertEquals(List.of("BAIDU", "XUNLEI"), request.getProviders());
+        org.mockito.Mockito.verifyNoInteractions(client, quarkTransferTaskService, quarkTransferRunnerService, quarkShareService,
+                xunleiTransferTaskService, xunleiTransferRunnerService, resourceHubPublishService);
+    }
+
+    @Test
+    void domesticOwnedQuarkLinksAreHiddenWithoutChangingExistingResources() {
+        var film = movie("domestic-owned", "国产库存测试", 2026); film.setRegions(List.of("中国大陆"));
+        var quark = link("QUARK", "国产库存测试 夸克库存", "https://pan.quark.cn/s/domestic-owned");
+        quark.setMovieId(film.getId()); quark.setId(33011L); quark.setSource("RESOURCE_HUB");
+        var xunlei = link("XUNLEI", "国产库存测试 迅雷库存", "https://pan.xunlei.com/s/domestic-owned");
+        xunlei.setMovieId(film.getId()); xunlei.setId(33012L); xunlei.setSource("RESOURCE_HUB");
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(film));
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(List.of(quark, xunlei));
+        when(panSouClient.checkLink(xunlei.getUrl())).thenReturn(new LinkCheckResult(xunlei.getUrl(), true, true, "ok"));
+        String reply = service.buildSearchReply(film.getTitleCn(), "qq:domestic-owned");
+        assertFalse(reply.contains(quark.getUrl()), reply);
+        assertFalse(reply.contains(quark.getName()), reply);
+        assertTrue(reply.contains(xunlei.getUrl()), reply);
+        assertEquals("ACTIVE", quark.getStatus()); assertEquals("NORMAL", quark.getLinkStatus());
+        verify(resourceLinkService, never()).updateById(quark);
+        verify(resourceDiscoveryService, never()).enqueue(any());
+        verify(panSouClient, never()).checkLink(quark.getUrl());
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferTaskService, quarkTransferRunnerService, quarkShareService);
+    }
+
+    @Test
+    void aCachedQuarkNumberCannotTransferAfterMovieOriginBecomesDomesticAndOtherNumbersStayStable() {
+        var film = movie("cached-origin-change", "缓存产地测试", 2026);
+        var first = discovery(33021L, film.getId(), "QUARK", "缓存产地测试 夸克版本一", "https://pan.quark.cn/s/cached-one");
+        var second = discovery(33022L, film.getId(), "QUARK", "缓存产地测试 夸克版本二", "https://pan.quark.cn/s/cached-two");
+        var baidu = discovery(33023L, film.getId(), "BAIDU", "缓存产地测试 百度版本", "https://pan.baidu.com/s/cached-allowed");
+        arrangeMovieVariantSearch(film, List.of(List.of(first, second, baidu)), List.of(), List.of());
+        String user = "qq:cached-origin-change";
+        String prompt = service.buildSearchReply(film.getTitleCn(), user);
+        String firstNumber = resourceNumber(prompt, first.getTitle());
+        String secondNumber = resourceNumber(prompt, second.getTitle());
+        String baiduNumber = resourceNumber(prompt, baidu.getTitle());
+        film.setRegions(List.of("中国大陆"));
+        String reply = service.buildSearchReply(firstNumber, user);
+        assertNeutral(reply);
+        assertFalse(reply.contains(first.getTitle()), reply);
+        assertFalse(reply.contains(second.getTitle()), reply);
+        assertEquals(baiduNumber, resourceNumber(reply, baidu.getTitle()));
+        assertTrue(service.buildSearchReply(secondNumber, user).contains("序号无效或已选择"));
+        String refreshed = service.buildSearchReply("资源", user);
+        assertFalse(refreshed.contains(first.getTitle()), refreshed);
+        assertFalse(refreshed.contains(second.getTitle()), refreshed);
+        assertEquals(baiduNumber, resourceNumber(refreshed, baidu.getTitle()));
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferTaskService, quarkTransferRunnerService, quarkShareService,
+                xunleiTransferTaskService, xunleiTransferRunnerService, resourceHubPublishService);
+    }
+
+    @Test
+    void anExplicitQuarkFollowupForDomesticMovieRedirectsToAllowedProviderCandidates() {
+        var film = movie("domestic-provider-request", "国产指定网盘测试", 2026); film.setRegions(List.of("中国大陆"));
+        var quark = discovery(33031L, film.getId(), "QUARK", "国产指定网盘测试 夸克版", "https://pan.quark.cn/s/preference-blocked");
+        var baidu = discovery(33032L, film.getId(), "BAIDU", "国产指定网盘测试 百度版", "https://pan.baidu.com/s/preference-allowed");
+        arrangeMovieVariantSearch(film, List.of(List.of(quark, baidu)), List.of(), List.of());
+        String user = "qq:domestic-provider-request";
+        service.buildSearchReply(film.getTitleCn(), user);
+        String reply = service.buildSearchReply("夸克", user);
+        assertNeutral(reply);
+        assertTrue(reply.contains(baidu.getTitle()), reply);
+        assertFalse(reply.contains(quark.getTitle()), reply);
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferTaskService, quarkTransferRunnerService, quarkShareService,
+                xunleiTransferTaskService, xunleiTransferRunnerService, resourceHubPublishService);
+    }
+
+    @Test
+    void cachedPagesRecheckOriginAndCannotResurfaceBlockedQuarkResources() {
+        var film = movie("domestic-cached-page", "国产翻页测试", 2026);
+        var rows = new java.util.ArrayList<ResourceDiscoveryResult>();
+        for (int i = 0; i < 12; i++) rows.add(discovery(33040L + i, film.getId(), i < 8 ? "QUARK" : "BAIDU",
+                "国产翻页测试 版本" + i, i < 8 ? "https://pan.quark.cn/s/page-" + i : "https://pan.baidu.com/s/page-" + i));
+        arrangeMovieVariantSearch(film, List.of(rows), List.of(), List.of());
+        String user = "qq:domestic-cached-page";
+        service.buildSearchReply(film.getTitleCn(), user);
+        film.setRegions(List.of("中国大陆"));
+        String reply = service.buildSearchReply("下一页", user);
+        for (int i = 0; i < 8; i++) assertFalse(reply.contains(rows.get(i).getTitle() + " ["), reply);
+        assertTrue(reply.contains("[百度]"), reply);
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferTaskService, quarkTransferRunnerService, quarkShareService,
+                xunleiTransferTaskService, xunleiTransferRunnerService, resourceHubPublishService);
+    }
+
+
+    @Test
+    void originalLinkModeReturnsDomesticQuarkSourceAndPreservesItsPasswordWithoutAnyCloudWork() {
+        var cleanup = mock(QqTransferCleanupService.class);
+        service = qqServiceWithCleanup(cleanup);
+        var config = mock(com.gying.movie.service.ISysConfigService.class);
+        service.configureSearchLimits(config);
+        when(config.getConfigValue("qq.bot.original_links_only", "false")).thenReturn("true");
+        var film = movie("original-domestic", "原链模式国产测试", 2025);
+        film.setRegions(List.of("中国大陆"));
+        var source = discovery(34001L, film.getId(), "QUARK", "原链模式国产测试 4K", "https://pan.quark.cn/s/OrIgIn?pwd=aB12");
+        source.setSource("QQ_BOT_ORIGINAL_LINK"); source.setSourceRef("ORIGINAL:GYING:original-domestic");
+        source.setCode("aB12"); source.setStatus("DUPLICATE");
+        source.setShareUrl("https://pan.quark.cn/s/deleted-own-share");
+        source.setResourceLinkId(94001L); source.setTaskId(94002L);
+        var owned = link("QUARK", "过期自有库链接", source.getShareUrl());
+        owned.setMovieId(film.getId()); owned.setSource("RESOURCE_HUB");
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(List.of(owned));
+        arrangeMovieVariantSearch(film, List.of(List.of(source)), List.of(source), List.of(source));
+        when(discoveryResultService.getById(source.getId())).thenReturn(source);
+        var client = installMovieDirectoryClient();
+        var baidu = mock(BaiduTemporaryTransferService.class); service.configureBaiduSearch(baidu);
+
+        String prompt = service.buildSearchReply(film.getTitleCn(), "qq:raw-domestic");
+        assertTrue(prompt.contains(source.getTitle()), prompt);
+        assertFalse(prompt.contains("转存") || prompt.contains("账号") || prompt.contains("当前直接使用原始"), prompt);
+        assertFalse(prompt.contains("禁止国产"), prompt);
+        assertFalse(prompt.contains(owned.getName()) || prompt.contains(owned.getUrl()), prompt);
+        String reply = service.buildSearchReply(resourceNumber(prompt, source.getTitle()), "qq:raw-domestic");
+        assertTrue(reply.contains(source.getOriginalUrl()), reply);
+        assertTrue(reply.contains("aB12"), reply);
+        assertFalse(reply.contains(source.getShareUrl()), reply);
+        var requests = ArgumentCaptor.forClass(ResourceDiscoveryRequest.class);
+        verify(resourceDiscoveryService).enqueue(requests.capture());
+        assertEquals("QQ_BOT_ORIGINAL_LINK", requests.getValue().getSource());
+        assertTrue(requests.getValue().getDeferTransfer());
+        assertEquals(Set.of("QUARK", "BAIDU", "XUNLEI"), Set.copyOf(requests.getValue().getProviders()));
+        verify(resourceDiscoveryService, never()).ensureTransferTask(any());
+        org.mockito.Mockito.verifyNoInteractions(resourceLinkService, quarkTransferTaskService, quarkTransferRunnerService,
+                xunleiTransferTaskService, xunleiTransferRunnerService, resourceHubPublishService, quarkShareService,
+                client, baidu, cleanup);
+    }
+
+    @Test
+    void originalLinkModeReReadsASelectedDiscoveryAndNeverUsesCachedOwnedShareFields() {
+        var film = movie("original-cached", "原链缓存切换测试", 2025);
+        var source = discovery(34011L, film.getId(), "QUARK", "原链缓存切换测试 4K", "https://pan.quark.cn/s/old-source");
+        source.setShareUrl("https://pan.quark.cn/s/cached-own-share");
+        arrangeMovieVariantSearch(film, List.of(List.of(source)), List.of(), List.of());
+        String prompt = service.buildSearchReply(film.getTitleCn(), "qq:raw-cached");
+        var config = mock(com.gying.movie.service.ISysConfigService.class);
+        service.configureSearchLimits(config);
+        when(config.getConfigValue("qq.bot.original_links_only", "false")).thenReturn("true");
+        var latest = discovery(source.getId(), film.getId(), "QUARK", source.getTitle(), "https://pan.quark.cn/s/latest-source?pwd=Ab12");
+        latest.setShareUrl("https://pan.quark.cn/s/deleted-own-share");
+        when(discoveryResultService.getById(source.getId())).thenReturn(latest);
+        String reply = service.buildSearchReply(resourceNumber(prompt, source.getTitle()), "qq:raw-cached");
+        assertTrue(reply.contains(latest.getOriginalUrl()), reply);
+        assertFalse(reply.contains(source.getOriginalUrl()) || reply.contains(source.getShareUrl()) || reply.contains(latest.getShareUrl()), reply);
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferTaskService, quarkTransferRunnerService, xunleiTransferTaskService,
+                xunleiTransferRunnerService, quarkShareService, resourceHubPublishService);
+    }
+
+    @Test
+    void enablingOriginalLinkModeRefreshesAnOwnedCachedChoiceInsteadOfRestoringOrReturningIt() {
+        var film = movie("original-owned-cache", "原链自有候选测试", 2025);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(film));
+        var owned = link("QUARK", "原链自有候选测试 旧库版本", "https://pan.quark.cn/s/retired-owned");
+        owned.setMovieId(film.getId()); owned.setSource("RESOURCE_HUB");
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(List.of(owned));
+        when(panSouClient.checkLink(owned.getUrl())).thenReturn(new LinkCheckResult(owned.getUrl(), true, true, "ok"));
+        service.buildSearchReply(film.getTitleCn(), "qq:raw-owned-cache");
+        String prompt = service.buildSearchReply("资源", "qq:raw-owned-cache");
+        assertTrue(prompt.contains(owned.getName()), prompt);
+        var config = mock(com.gying.movie.service.ISysConfigService.class);
+        service.configureSearchLimits(config);
+        when(config.getConfigValue("qq.bot.original_links_only", "false")).thenReturn("true");
+        var original = discovery(34021L, film.getId(), "QUARK", "原链自有候选测试 原始版本", "https://pan.quark.cn/s/refreshed-original");
+        original.setSource("QQ_BOT_ORIGINAL_LINK");
+        arrangeMovieVariantSearch(film, List.of(List.of(original)), List.of(), List.of());
+        org.mockito.Mockito.clearInvocations(resourceLinkService, panSouClient, quarkShareService, quarkTransferTaskService);
+        String reply = service.buildSearchReply(resourceNumber(prompt, owned.getName()), "qq:raw-owned-cache");
+        assertFalse(reply.contains("转存") || reply.contains("账号") || reply.contains("资源模式已更新"), reply);
+        assertTrue(reply.contains(original.getTitle()), reply);
+        assertFalse(reply.contains(owned.getUrl()), reply);
+        org.mockito.Mockito.verifyNoInteractions(resourceLinkService, panSouClient, quarkShareService,
+                quarkTransferTaskService, quarkTransferRunnerService, xunleiTransferTaskService,
+                xunleiTransferRunnerService, resourceHubPublishService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void gyingSourcesArePrioritizedAndOtherSourcesRemainSelectable(boolean originalLinks) {
+        var film = movie("gying-priority-" + originalLinks, "来源权重测试", 2025);
+        var fallback = discovery(34031L, film.getId(), "QUARK", "来源权重测试 外部来源", "https://pan.quark.cn/s/fallback-source");
+        fallback.setSource("PANSOU");
+        var gying = discovery(34032L, film.getId(), "BAIDU", "来源权重测试 GYING来源", "https://pan.baidu.com/s/1GyingSource");
+        gying.setSource(originalLinks ? "QQ_BOT_ORIGINAL_LINK" : "GYING");
+        gying.setSourceRef(originalLinks ? "ORIGINAL:GYING:quality-source" : "quality-source");
+        arrangeMovieVariantSearch(film, List.of(List.of(fallback, gying)), List.of(), List.of());
+        if (originalLinks) {
+            var config = mock(com.gying.movie.service.ISysConfigService.class); service.configureSearchLimits(config);
+            when(config.getConfigValue("qq.bot.original_links_only", "false")).thenReturn("true");
+        }
+        String prompt = service.buildSearchReply(film.getTitleCn(), "qq:gying-priority-" + originalLinks);
+        assertTrue(prompt.contains(gying.getTitle()) && prompt.contains(fallback.getTitle()), prompt);
+        assertEquals("1", resourceNumber(prompt, gying.getTitle()));
+        assertEquals("2", resourceNumber(prompt, fallback.getTitle()));
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferTaskService, quarkTransferRunnerService,
+                xunleiTransferTaskService, xunleiTransferRunnerService, resourceHubPublishService);
+    }
+
+
+    private void useDomesticOriginalLinksOnly() {
+        var config = mock(com.gying.movie.service.ISysConfigService.class);
+        when(config.getConfigValue(anyString(), anyString())).thenAnswer(call ->
+                "qq.bot.domestic_original_links_only".equals(call.getArgument(0)) ? "true" : call.getArgument(1));
+        service.configureSearchLimits(config);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"中国大陆", "UNKNOWN"})
+    void domesticOriginalLinksModeShowsOriginalQuarkWhileBypassingAllOwnedAndTransferWork(String region) {
+        useDomesticOriginalLinksOnly();
+        var film = movie("domestic-only-" + region, "国产原链测试", 2025);
+        film.setRegions("UNKNOWN".equals(region) ? null : List.of(region));
+        var original = discovery(35001L, film.getId(), "QUARK", "国产原链测试 原始来源", "https://pan.quark.cn/s/domestic-original?pwd=AB12");
+        original.setSource("QQ_BOT_ORIGINAL_LINK"); original.setShareUrl("https://pan.quark.cn/s/deleted-owned");
+        arrangeMovieVariantSearch(film, List.of(List.of(original)), List.of(), List.of());
+        when(discoveryResultService.getById(original.getId())).thenReturn(original);
+        String user = "qq:domestic-only-" + region;
+        String prompt = service.buildSearchReply(film.getTitleCn(), user);
+        String reply = service.buildSearchReply(resourceNumber(prompt, original.getTitle()), user);
+        assertTrue(reply.contains(original.getOriginalUrl()), reply);
+        assertFalse(reply.contains(original.getShareUrl()), reply);
+        var request = ArgumentCaptor.forClass(ResourceDiscoveryRequest.class); verify(resourceDiscoveryService).enqueue(request.capture());
+        assertEquals("QQ_BOT_ORIGINAL_LINK", request.getValue().getSource());
+        org.mockito.Mockito.verifyNoInteractions(resourceLinkService, quarkTransferTaskService, quarkTransferRunnerService,
+                xunleiTransferTaskService, xunleiTransferRunnerService, quarkShareService, resourceHubPublishService);
+    }
+
+    @Test
+    void domesticOriginalLinksModeKeepsForeignOwnedSharesAndNormalWorkflow() {
+        useDomesticOriginalLinksOnly();
+        var film = movie("foreign-owned-mode", "国外原链策略测试", 2025);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(film));
+        var owned = link("QUARK", "国外原链策略测试 库存", "https://pan.quark.cn/s/foreign-owned");
+        owned.setMovieId(film.getId()); owned.setSource("RESOURCE_HUB");
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(List.of(owned));
+        String reply = service.buildSearchReply(film.getTitleCn(), "qq:foreign-owned-mode");
+        assertTrue(reply.contains(owned.getUrl()), reply); assertFalse(reply.contains("当前直接使用原始"), reply);
+        verify(resourceDiscoveryService, never()).enqueue(any());
+    }
+
+    @Test
+    void explicitOriginalQuarkRequestForForeignMoviePersistsRawSelectionAndBypassesItsOwnedShare() {
+        useDomesticOriginalLinksOnly();
+        var film = movie("foreign-explicit-original", "国外指定原链测试", 2025);
+        var original = discovery(35011L, film.getId(), "QUARK", "国外指定原链测试 原始版", "https://pan.quark.cn/s/foreign-original?pwd=AbCD");
+        original.setSource("QQ_BOT_ORIGINAL_LINK"); original.setShareUrl("https://pan.quark.cn/s/foreign-owned");
+        arrangeMovieVariantSearch(film, List.of(List.of(original)), List.of(), List.of());
+        when(discoveryResultService.getById(original.getId())).thenReturn(original);
+        String user = "qq:foreign-explicit-original";
+        String prompt = service.buildSearchReply(film.getTitleCn() + " 原始夸克链接", user);
+        assertTrue(prompt.contains(original.getTitle()), prompt);
+        String reply = service.buildSearchReply(resourceNumber(prompt, original.getTitle()), user);
+        assertTrue(reply.contains(original.getOriginalUrl()), reply);
+        assertFalse(reply.contains(original.getShareUrl()), reply);
+        var request = ArgumentCaptor.forClass(ResourceDiscoveryRequest.class); verify(resourceDiscoveryService).enqueue(request.capture());
+        assertEquals("QQ_BOT_ORIGINAL_LINK", request.getValue().getSource());
+        org.mockito.Mockito.verifyNoInteractions(resourceLinkService, quarkTransferTaskService, quarkTransferRunnerService,
+                xunleiTransferTaskService, xunleiTransferRunnerService, quarkShareService, resourceHubPublishService);
+    }
+
+    @Test
+    void disabledQuarkBackupHidesExistingSharesBoundToSecondAccountWithoutRebindingOrRestoring() {
+        var config = mock(com.gying.movie.service.ISysConfigService.class);
+        when(config.getConfigValue(anyString(), anyString())).thenAnswer(call ->
+                "qq.bot.quark_backup_enabled".equals(call.getArgument(0)) ? "false" : call.getArgument(1));
+        service.configureSearchLimits(config);
+        var film = movie("foreign-second-share", "国外第二账号库存测试", 2025);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(film));
+        var owned = link("QUARK", "国外第二账号库存测试 第二账号", "https://pan.quark.cn/s/second-owned");
+        owned.setMovieId(film.getId()); owned.setSource("RESOURCE_HUB"); owned.setId(35021L);
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(List.of(owned));
+        var discovery = discovery(35022L, film.getId(), "QUARK", film.getTitleCn(), "https://pan.quark.cn/s/original");
+        when(discoveryResultService.getOne(any(QueryWrapper.class), eq(false))).thenReturn(discovery);
+        var task = new QuarkTransferTask(); task.setRequestPayload("{\"quark_account_id\":\"" + "b".repeat(64) + "\"}");
+        when(quarkTransferTaskService.getOne(any(QueryWrapper.class), eq(false))).thenReturn(task);
+        var client = installMovieDirectoryClient(); when(client.getConfiguredAccountIds()).thenReturn(List.of("a".repeat(64), "b".repeat(64)));
+        String reply = service.buildSearchReply(film.getTitleCn(), "qq:foreign-second-share");
+        assertFalse(reply.contains(owned.getUrl()), reply);
+        assertEquals("{\"quark_account_id\":\"" + "b".repeat(64) + "\"}", task.getRequestPayload());
+        verify(quarkTransferTaskService, never()).updateById(any(QuarkTransferTask.class));
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, quarkShareService, panSouClient);
+    }
+
+
+    @ParameterizedTest
+    @ValueSource(strings = {"QUARK", "BAIDU"})
+    void foreignAccountFailureReturnsOriginalUrlWithoutExposingAccountOrTransferDetails(String provider) {
+        var film = movie("account-fallback-" + provider, "国外链接兜底测试", 2025);
+        var original = discovery(36001L, film.getId(), provider, "国外链接兜底测试 4K",
+                "QUARK".equals(provider) ? "https://pan.quark.cn/s/original-fallback?pwd=Ab12" : "https://pan.baidu.com/s/1OriginalFallback?pwd=Ab12");
+        original.setShareUrl("QUARK".equals(provider) ? "https://pan.quark.cn/s/deleted-own" : "https://pan.baidu.com/s/1DeletedOwn");
+        arrangeMovieVariantSearch(film, List.of(List.of(original)), List.of(), List.of());
+        when(discoveryResultService.getById(original.getId())).thenReturn(original);
+        if ("QUARK".equals(provider)) {
+            var task = new QuarkTransferTask(); task.setId(36002L); task.setStatus("PENDING");
+            when(quarkTransferTaskService.getOne(any(QueryWrapper.class), eq(false))).thenReturn(task);
+            when(quarkTransferRunnerService.submitOne(task.getId())).thenThrow(new IllegalStateException("QUARK_ACCOUNT_LOGIN_EXPIRED"));
+        } else {
+            var baidu = mock(BaiduTemporaryTransferService.class); service.configureBaiduSearch(baidu);
+            when(baidu.select(original.getId(), "qq:account-fallback-" + provider)).thenReturn(
+                    new BaiduTemporaryTransferService.SelectionResult(null, "LOGIN_REQUIRED", null, null));
+        }
+        String user = "qq:account-fallback-" + provider;
+        String prompt = service.buildSearchReply(film.getTitleCn(), user);
+        String reply = service.buildSearchReply(resourceNumber(prompt, original.getTitle()), user);
+        assertTrue(reply.contains(original.getOriginalUrl()), reply);
+        assertFalse(reply.contains(original.getShareUrl()), reply);
+        for (String hidden : List.of("账号", "账户", "转存", "自有", "AI辅助", "LOGIN", "ACCOUNT", "原始")) {
+            assertFalse(prompt.contains(hidden), prompt); assertFalse(reply.contains(hidden), reply);
+        }
+        org.mockito.Mockito.verifyNoInteractions(resourceHubPublishService, quarkShareService);
+    }
+
+    @Test
+    void unavailableOriginalUrlProducesNeutralMessageWithoutRetryingOrLeakingAccountFailure() {
+        var film = movie("account-fallback-missing", "无链接兜底测试", 2025);
+        var original = discovery(36011L, film.getId(), "BAIDU", "无链接兜底测试 4K", "https://pan.baidu.com/s/1MissingSource");
+        arrangeMovieVariantSearch(film, List.of(List.of(original)), List.of(), List.of());
+        var baidu = mock(BaiduTemporaryTransferService.class); service.configureBaiduSearch(baidu);
+        when(baidu.select(original.getId(), "qq:account-fallback-missing")).thenThrow(new IllegalStateException("ACCOUNT_CHANGED"));
+        String prompt = service.buildSearchReply(film.getTitleCn(), "qq:account-fallback-missing");
+        when(discoveryResultService.getById(original.getId())).thenReturn(null);
+        String reply = service.buildSearchReply(resourceNumber(prompt, original.getTitle()), "qq:account-fallback-missing");
+        assertTrue(reply.startsWith("暂未找到可用链接，请选择其他资源"), reply); assertNeutral(reply);
+        org.mockito.Mockito.verifyNoInteractions(resourceHubPublishService, quarkShareService, quarkTransferRunnerService, xunleiTransferRunnerService);
     }
 
 }

@@ -83,6 +83,7 @@ public class ResourceHubPublishServiceImpl implements IResourceHubPublishService
         List<ResourceDiscoveryResult> discoveries = discoveryResultService.list(
                 new QueryWrapper<ResourceDiscoveryResult>()
                         .and(q -> q.isNull("source_ref").or().notLikeRight("source_ref", BaiduTemporaryScope.DISCOVERY_PREFIX))
+                        .and(q -> q.isNull("source").or().ne("source", ResourceDiscoveryServiceImpl.ORIGINAL_LINK_SOURCE))
                         .eq("status", "DISCOVERED")
                         .isNotNull("share_url")
                         .isNull("resource_link_id")
@@ -97,6 +98,11 @@ public class ResourceHubPublishServiceImpl implements IResourceHubPublishService
     }
 
     private void publishOne(ResourceDiscoveryResult discovery, ResourceHubPublishResult result) {
+        if (ResourceDiscoveryServiceImpl.isOriginalLinkSource(discovery.getSource())) {
+            result.setFailed(result.getFailed() + 1);
+            addError(result, "discovery " + discovery.getId() + ": QQ_ORIGINAL_LINK_DISCOVERY_NOT_PUBLISHABLE");
+            return;
+        }
         if (BaiduTemporaryScope.isTemporaryDiscovery(discovery)) {
             result.setFailed(result.getFailed() + 1);
             addError(result, "discovery " + discovery.getId() + ": BAIDU_TEMPORARY_DISCOVERY_NOT_PUBLISHABLE");

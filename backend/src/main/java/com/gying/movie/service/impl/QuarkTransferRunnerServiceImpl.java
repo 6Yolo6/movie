@@ -20,6 +20,7 @@ import com.gying.movie.service.IQuarkTransferTaskService;
 import com.gying.movie.service.IResourceDiscoveryResultService;
 import com.gying.movie.service.IResourceHubTaskService;
 import com.gying.movie.service.ISysConfigService;
+import com.gying.movie.utils.DriveTransferPolicy;
 import com.gying.movie.utils.SeasonSearchUtils;
 import com.gying.movie.utils.ResourceNamingUtils;
 import com.gying.movie.utils.QqTransferMarker;
@@ -59,6 +60,11 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
     private String blockedKeywords() {
         return sysConfig == null ? defaultBlockedKeywords
                 : sysConfig.getConfigValue("qq.bot.blocked_keywords", defaultBlockedKeywords);
+    }
+
+    private boolean backupAccountEnabled() {
+        return sysConfig == null || !"false".equalsIgnoreCase(
+                sysConfig.getConfigValue("qq.bot.quark_backup_enabled", "true"));
     }
 
     public QuarkTransferRunnerServiceImpl(
@@ -128,7 +134,45 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
         boolean qqTemporary = QqTransferMarker.isTemporary(task.getRequestPayload());
         boolean previousExecution = task.getSavedPath() != null && !task.getSavedPath().isBlank();
         try {
+            MovieMetadata movie = movieService.getById(task.getMovieId());
+            boolean originalLinksOnly = qqTemporary && sysConfig != null
+                    && Boolean.parseBoolean(sysConfig.getConfigValue("qq.bot.original_links_only", "false"));
+            if (originalLinksOnly || !DriveTransferPolicy.allowed(movie, "QUARK")) {
+                String error = originalLinksOnly
+                        ? "QQ_ORIGINAL_LINKS_ONLY: 当前仅返回原始链接，已暂停临时转存和自有分享"
+                        : (DriveTransferPolicy.isDomestic(movie) ? DriveTransferPolicy.CODE : DriveTransferPolicy.REGION_UNKNOWN_CODE)
+                                + ": " + DriveTransferPolicy.userMessage(movie, "QUARK");
+                // Preserve remote intent, account ownership and saved paths for later review.
+                if (!originalLinksOnly && "PENDING".equalsIgnoreCase(task.getStatus())) task.setStatus("FAILED");
+                task.setLastError(error);
+                task.setUpdatedAt(now);
+                quarkTransferTaskService.updateById(task);
+                result.setSkipped(result.getSkipped() + 1);
+                addError(result, "task " + task.getId() + ": " + error);
+                return;
+            }
+            ResourceDiscoveryResult discovery = task.getDiscoveryResultId() == null
+                    ? null : discoveryResultService.getById(task.getDiscoveryResultId());
+            if (discovery != null && "QQ_BOT_ORIGINAL_LINK".equalsIgnoreCase(discovery.getSource())) {
+                task.setLastError("QQ_ORIGINAL_LINK_CANDIDATE_READ_ONLY: 原始链接候选不能转存或创建自有分享");
+                task.setUpdatedAt(now);
+                quarkTransferTaskService.updateById(task);
+                result.setSkipped(result.getSkipped() + 1);
+                addError(result, task.getLastError());
+                return;
+            }
             String initialOwner = qqTemporary ? QqTransferMarker.quarkAccountId(task.getRequestPayload()) : null;
+            if (initialOwner != null && !backupAccountEnabled()) {
+                List<String> accounts = quarkAutoSaveClient.getConfiguredAccountIds();
+                if (accounts.isEmpty() || !initialOwner.equals(accounts.get(0))) {
+                    task.setLastError("QUARK_BACKUP_ACCOUNT_PAUSED: 该任务属于整改暂停账号，请选择其他来源");
+                    task.setUpdatedAt(now);
+                    quarkTransferTaskService.updateById(task);
+                    result.setSkipped(result.getSkipped() + 1);
+                    addError(result, task.getLastError());
+                    return;
+                }
+            }
             String initialState = qqTemporary ? QqTransferMarker.quarkExecutionState(task.getRequestPayload()) : null;
             // A new pre-write refusal cannot erase the uncertainty of an older execution.
             boolean mayHaveWrittenPreviously = initialOwner != null && !"VERIFICATION".equals(initialState);
@@ -143,10 +187,6 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
             task.setUpdatedAt(now);
             quarkTransferTaskService.updateById(task);
 
-            MovieMetadata movie = movieService.getById(task.getMovieId());
-            ResourceDiscoveryResult discovery = task.getDiscoveryResultId() == null
-                    ? null
-                    : discoveryResultService.getById(task.getDiscoveryResultId());
             boolean accountBoundQq = qqTemporary && (initialOwner != null || !previousExecution || initialState != null);
             QuarkAutoSaveClient source = accountBoundQq ? quarkAutoSaveClient.forQqTransfer(blockedKeywords()) : quarkAutoSaveClient;
             String transferShareUrl = task.getOriginalUrl();
@@ -299,7 +339,7 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
         } catch (QuarkAutoSaveClient.AccountAuthenticationException primaryFailure) {
             if (writesMayHaveStarted) throw primaryFailure;
             if (!owner.equals(accounts.get(0))) throw primaryFailure;
-            String backup = accounts.size() > 1 ? accounts.get(1) : null;
+            String backup = backupAccountEnabled() && accounts.size() > 1 ? accounts.get(1) : null;
             if (backup == null) {
                 throw new IllegalStateException("QUARK_ACCOUNT_LOGIN_EXPIRED: 主账号登录失效，未配置可接管的备用账号");
             }

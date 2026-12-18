@@ -68,6 +68,10 @@ class QuarkTransferRunnerServiceImplTest {
         discovery.setSource("GYING");
         when(taskService.getById(task.getId())).thenReturn(task);
         when(discoveryService.getById(task.getDiscoveryResultId())).thenReturn(discovery);
+        var movie = new MovieMetadata(); movie.setRegions(List.of("美国"));
+        when(movieService.getById(task.getMovieId())).thenReturn(movie);
+        when(autoSaveClient.resolveMovieShareUrl(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new QuarkAutoSaveClient.MovieShareSelection(task.getOriginalUrl(), false));
         when(autoSaveClient.addTask(any())).thenThrow(new IllegalStateException("transfer failed"));
         when(hubTaskService.count(any())).thenReturn(0L);
 
@@ -89,7 +93,7 @@ class QuarkTransferRunnerServiceImplTest {
         var service = new QuarkTransferRunnerServiceImpl(properties, mock(QuarkAutoSaveClient.class),
                 mock(IQuarkShareService.class), mock(IQuarkTransferTaskService.class), discoveries,
                 mock(IResourceHubTaskService.class), mock(IMovieMetadataService.class), new ObjectMapper());
-        var movie = new MovieMetadata(); movie.setId("thunderbolts"); movie.setTitleCn("雷霆特攻队*");
+        var movie = new MovieMetadata(); movie.setRegions(java.util.List.of("美国")); movie.setId("thunderbolts"); movie.setTitleCn("雷霆特攻队*");
         movie.setCategory("mv"); movie.setTmdbType("movie"); movie.setSeason(1); movie.setYear(2025);
         movie.setGenres(List.of("剧情", "科幻", "动作"));
         var task = new QuarkTransferTask(); task.setMovieId(movie.getId()); task.setDiscoveryResultId(1L);
@@ -135,7 +139,7 @@ class QuarkTransferRunnerServiceImplTest {
                  "savepath":"/GYing Resource Hub/movie/揭秘日/第1季","update_subdir":".*"}
                 """);
 
-        MovieMetadata movie = new MovieMetadata();
+        MovieMetadata movie = new MovieMetadata(); movie.setRegions(java.util.List.of("美国"));
         movie.setId(task.getMovieId());
         movie.setTitleCn("揭秘日");
         movie.setYear(2026);
@@ -212,7 +216,7 @@ class QuarkTransferRunnerServiceImplTest {
                  "savepath":"/GYing Resource Hub/movie/人生七年8","update_subdir":""}
                 """);
 
-        MovieMetadata movie = new MovieMetadata();
+        MovieMetadata movie = new MovieMetadata(); movie.setRegions(java.util.List.of("美国"));
         movie.setId(task.getMovieId());
         movie.setTitleCn("人生七年8");
         movie.setTitleEn("56 Up");
@@ -269,7 +273,7 @@ class QuarkTransferRunnerServiceImplTest {
         task.setOriginalUrl("https://pan.quark.cn/s/all-seasons");
         task.setStatus("PENDING");
 
-        MovieMetadata movie = new MovieMetadata();
+        MovieMetadata movie = new MovieMetadata(); movie.setRegions(java.util.List.of("美国"));
         movie.setId(task.getMovieId());
         movie.setTitleCn("权力的游戏 第八季");
         movie.setCategory("tv");
@@ -386,7 +390,7 @@ class QuarkTransferRunnerServiceImplTest {
         task.setOriginalUrl("https://pan.quark.cn/s/five-season-fixture");
         task.setStatus("PENDING");
         task.setRequestPayload(QqTransferMarker.payload("/GYing QQ Temp/quark-25940"));
-        var movie = new MovieMetadata();
+        var movie = new MovieMetadata(); movie.setRegions(java.util.List.of("美国"));
         movie.setId("VPL8");
         movie.setTitleCn("单身即地狱第四季");
         movie.setSeriesName("单身即地狱");
@@ -431,8 +435,13 @@ class QuarkTransferRunnerServiceImplTest {
         var shares = mock(IQuarkShareService.class);
         var tasks = mock(IQuarkTransferTaskService.class);
         var hub = mock(IResourceHubTaskService.class);
+        var movies = mock(IMovieMetadataService.class);
+        var movie = new MovieMetadata(); movie.setRegions(List.of("美国"));
+        when(movies.getById(any())).thenReturn(movie);
+        when(client.resolveMovieShareUrl(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new QuarkAutoSaveClient.MovieShareSelection("https://pan.quark.cn/s/fixture", false));
         var service = new QuarkTransferRunnerServiceImpl(properties, client, shares, tasks,
-                mock(IResourceDiscoveryResultService.class), hub, mock(IMovieMetadataService.class), new ObjectMapper());
+                mock(IResourceDiscoveryResultService.class), hub, movies, new ObjectMapper());
         var task = new QuarkTransferTask();
         task.setId(51L); task.setMovieId("fixture"); task.setStatus("PENDING");
         task.setOriginalUrl("https://pan.quark.cn/s/fixture");
@@ -527,7 +536,7 @@ class QuarkTransferRunnerServiceImplTest {
         task.setDiscoveryResultId(11707L);
         task.setOriginalUrl("https://pan.quark.cn/s/series-part-fixture");
         task.setStatus("PENDING");
-        var movie = new MovieMetadata();
+        var movie = new MovieMetadata(); movie.setRegions(java.util.List.of("美国"));
         movie.setId("EbRy");
         movie.setTitleCn("唐朝诡事录");
         movie.setSeriesName("唐朝诡事录");
@@ -569,7 +578,7 @@ class QuarkTransferRunnerServiceImplTest {
         var service = new QuarkTransferRunnerServiceImpl(properties, client, shares, tasks, discoveries, hub, movies, new ObjectMapper());
         var task = new QuarkTransferTask(); task.setId(30001L); task.setMovieId("program-scope");
         task.setDiscoveryResultId(11753L); task.setStatus("PENDING"); task.setOriginalUrl("https://pan.quark.cn/s/media-scope");
-        var movie = new MovieMetadata(); movie.setId(task.getMovieId()); movie.setTitleCn("后会友期");
+        var movie = new MovieMetadata(); movie.setRegions(java.util.List.of("美国")); movie.setId(task.getMovieId()); movie.setTitleCn("后会友期");
         movie.setSeriesName("后会友期"); movie.setCategory(category); movie.setGenres(List.of(genre)); movie.setSeason(season); movie.setYear(2026);
         var discovery = new ResourceDiscoveryResult(); discovery.setId(11753L); discovery.setTitle("后会友期 (2026) 更新20261211期");
         when(tasks.getById(task.getId())).thenReturn(task);
@@ -626,7 +635,7 @@ class QuarkTransferRunnerServiceImplTest {
                 mock(IResourceHubTaskService.class), movies, new ObjectMapper());
         var task = new QuarkTransferTask(); task.setId(30005L); task.setMovieId("unspecified-series");
         task.setDiscoveryResultId(11005L); task.setStatus("PENDING"); task.setOriginalUrl("https://pan.quark.cn/s/fixture");
-        var movie = new MovieMetadata(); movie.setId(task.getMovieId()); movie.setTitleCn("云初令");
+        var movie = new MovieMetadata(); movie.setRegions(java.util.List.of("美国")); movie.setId(task.getMovieId()); movie.setTitleCn("云初令");
         movie.setCategory("tv"); movie.setTmdbType("tv"); movie.setGenres(List.of("剧情")); movie.setYear(2026);
         movie.setSeason(seasonText == null || seasonText.isEmpty() ? null : Integer.valueOf(seasonText));
         var discovery = new ResourceDiscoveryResult(); discovery.setId(11005L); discovery.setTitle("云初令(2026)更19集");

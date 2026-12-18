@@ -14,6 +14,7 @@ import com.gying.movie.dto.QuarkTransferRunResult;
 import com.gying.movie.entity.*;
 import com.gying.movie.service.*;
 import com.gying.movie.utils.ResourceHubHashUtils;
+import com.gying.movie.utils.DriveTransferPolicy;
 import com.gying.movie.utils.BaiduTemporaryScope;
 import com.gying.movie.utils.BaiduArchivePaths;
 import com.gying.movie.utils.SeasonSearchUtils;
@@ -57,7 +58,9 @@ public class P2pArchiveTaskService {
             throw new IllegalArgumentException("Invalid source movie identity");
         }
         String fingerprint = fingerprint(selected);
+        MovieMetadata movie = movies.getById(movieId);
         for (String provider : List.of("QUARK", "XUNLEI", "BAIDU")) {
+            if (!DriveTransferPolicy.allowed(movie, provider)) continue;
             if (!properties.isDriveDiscoveryEnabled(provider) || !properties.isDriveTorrentEnabled(provider)) continue;
             if ("BAIDU".equals(provider) && protectedArchive(movieId, provider) != null) continue;
             if (tasks.getOne(new QueryWrapper<ResourceHubTask>().eq("task_type", TYPE).eq("movie_id", movieId)
@@ -83,6 +86,7 @@ public class P2pArchiveTaskService {
     public synchronized ResourceHubTask enqueueForProvider(String movieId, String typeCode, String mid,
             List<ResourceLink> selected, String provider, Long parentId) {
         requireProvider(provider); validateSelection(movieId, selected);
+        DriveTransferPolicy.requireAllowed(movies.getById(movieId), provider);
         if (!canRunArchive(provider)) throw new IllegalStateException("P2P_ARCHIVE_DISABLED");
         if (parentId == null || parentId <= 0 || !Set.of("mv", "tv", "ac").contains(typeCode)
                 || mid == null || !mid.matches("[A-Za-z0-9]{1,100}")) throw new IllegalArgumentException("Invalid backfill identity");
@@ -149,6 +153,7 @@ public class P2pArchiveTaskService {
         if (!canRunArchive(provider)) throw new IllegalStateException("P2P_ARCHIVE_DISABLED");
         ResourceHubTask original = tasks.getById(existingId);
         if (original == null || !TYPE.equals(original.getTaskType())) throw new IllegalArgumentException("Invalid P2P archive reference");
+        DriveTransferPolicy.requireAllowed(movies.getById(original.getMovieId()), provider);
         if ("BAIDU".equals(provider)) {
             ResourceHubTask protectedChild = protectedArchive(original.getMovieId(), provider);
             if (protectedChild != null) return protectedChild;
@@ -188,6 +193,7 @@ public class P2pArchiveTaskService {
         requireProvider(provider);
         ResourceHubTask task = tasks.getById(id);
         if (task == null || !TYPE.equals(task.getTaskType()) || !provider.equals(task.getSource())) throw new IllegalArgumentException("Invalid P2P archive task");
+        if (!archiveDestinationAllowed(task.getMovieId(), provider)) return task;
         Map<String, Object> checkpoint = readPayload(task);
         Object owner = checkpoint.get("backfillParentId");
         if (owner != null && (parentId == null || !parentId.toString().equals(owner.toString()))) return task;
@@ -308,7 +314,7 @@ public class P2pArchiveTaskService {
         if (owner != null && (parentId == null || !parentId.toString().equals(owner.toString()))) return;
         if (parentId != null && owner == null) return;
         // Disabled queues remain pending/failed with their checkpoints and retry budget intact.
-        if (!canRunArchive(provider)) return;
+        if (!canRunArchive(provider) || !archiveDestinationAllowed(task.getMovieId(), provider)) return;
         int attempt = (task.getAttempts() == null ? 0 : task.getAttempts()) + 1;
         UpdateWrapper<ResourceHubTask> claim = new UpdateWrapper<ResourceHubTask>().eq("id", task.getId()).eq("task_type", TYPE).eq("source", provider)
                 .in("status", List.of("PENDING", "FAILED"));
@@ -336,6 +342,7 @@ public class P2pArchiveTaskService {
             if (movie == null || movie.getDeletedAt() != null || "DELETED".equals(movie.getStatus())) {
                 throw new IllegalStateException("Movie is not active");
             }
+            DriveTransferPolicy.requireAllowed(movie, provider);
             if (!properties.isDriveShareEnabled(provider)) {
                 throw new IllegalStateException("Provider sharing is disabled");
             }
@@ -670,6 +677,9 @@ public class P2pArchiveTaskService {
             }
             default -> throw new IllegalArgumentException("Unsupported P2P archive provider");
         };
+    }
+    private boolean archiveDestinationAllowed(String movieId, String provider) {
+        return !"QUARK".equals(provider) || DriveTransferPolicy.allowed(movies.getById(movieId), provider);
     }
     private boolean canRunArchive(String provider) {
         return properties.isEnabled() && properties.isDriveTorrentEnabled(provider) && properties.isDriveTransferEnabled(provider)

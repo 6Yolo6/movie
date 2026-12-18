@@ -690,4 +690,39 @@ class ResourceHubWorkerServiceImplTest {
         }
     }
 
+
+    @ParameterizedTest @ValueSource(strings = {"中国大陆", "UNKNOWN"})
+    void restrictedQuarkRetryNeverResetsHistoricalTaskTransfersOrPublishes(String region) {
+        var f = new BaiduRetryFixture();
+        var movies = mock(com.gying.movie.service.IMovieMetadataService.class);
+        var quarkTasks = mock(com.gying.movie.service.IQuarkTransferTaskService.class);
+        var quarkRunner = mock(IQuarkTransferRunnerService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(f.service, "movieService", movies);
+        org.springframework.test.util.ReflectionTestUtils.setField(f.service, "quarkTransferTaskService", quarkTasks);
+        org.springframework.test.util.ReflectionTestUtils.setField(f.service, "quarkTransferRunnerService", quarkRunner);
+        var movie = new com.gying.movie.entity.MovieMetadata(); movie.setId("movie1");
+        movie.setRegions("UNKNOWN".equals(region) ? List.of() : List.of(region));
+        when(movies.getById("movie1")).thenReturn(movie);
+        var row = f.candidate(); row.setProvider("QUARK"); row.setOriginalUrl("https://pan.quark.cn/s/source");
+        when(f.discoveries.list(any(Wrapper.class))).thenReturn(List.of(row));
+
+        var result = f.service.retryDiscoveredTransfers(true);
+
+        assertEquals(1, result.get("skipped")); assertEquals(0, result.get("failed"));
+        Mockito.verifyNoInteractions(quarkTasks, quarkRunner, f.baiduTasks, f.baiduRunner, f.publish);
+        verify(f.discoveries, never()).updateById(any());
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"QUARK", "XUNLEI", "BAIDU"})
+    void originalLinkMarkerIsNeverConsumedByForcedDiscoveredRetry(String provider) {
+        var f = new BaiduRetryFixture();
+        var row = f.candidate(); row.setProvider(provider); row.setSource("QQ_BOT_ORIGINAL_LINK");
+        when(f.discoveries.list(any(Wrapper.class))).thenReturn(List.of(row));
+
+        var result = f.service.retryDiscoveredTransfers(true);
+
+        assertEquals(0, result.get("succeeded")); assertEquals(0, result.get("failed"));
+        Mockito.verifyNoInteractions(f.baiduTasks, f.baiduRunner, f.publish);
+        verify(f.discoveries, never()).updateById(any());
+    }
 }

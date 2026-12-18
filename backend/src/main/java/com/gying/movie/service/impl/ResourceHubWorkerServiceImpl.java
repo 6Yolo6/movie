@@ -29,6 +29,7 @@ import com.gying.movie.service.IResourceHubWorkerService;
 import com.gying.movie.service.IResourceLinkService;
 import com.gying.movie.service.ITmdbMetadataSyncService;
 import com.gying.movie.utils.ResourceHubHashUtils;
+import com.gying.movie.utils.DriveTransferPolicy;
 import com.gying.movie.utils.BaiduTemporaryScope;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -66,6 +67,8 @@ public class ResourceHubWorkerServiceImpl implements IResourceHubWorkerService {
     private final IXunleiTransferTaskService xunleiTransferTaskService;
     private final IResourceDiscoveryResultService discoveryResultService;
     private final XunleiClient xunleiClient;
+    @Autowired(required = false)
+    private com.gying.movie.service.IMovieMetadataService movieService;
     @Autowired(required = false)
     private com.gying.movie.service.IBaiduTransferTaskService baiduTransferTaskService;
     @Autowired(required = false)
@@ -231,6 +234,7 @@ public class ResourceHubWorkerServiceImpl implements IResourceHubWorkerService {
             if (runnableProviders.isEmpty()) return skippedRetry(result, "所有网盘转存均已关闭");
             List<ResourceDiscoveryResult> rawDiscoveries = discoveryResultService.list(new QueryWrapper<ResourceDiscoveryResult>()
                     .and(q -> q.isNull("source_ref").or().notLikeRight("source_ref", BaiduTemporaryScope.DISCOVERY_PREFIX))
+                    .and(q -> q.isNull("source").or().ne("source", ResourceDiscoveryServiceImpl.ORIGINAL_LINK_SOURCE))
                     .eq("status", "DISCOVERED").isNull("resource_link_id")
                     .in("provider", runnableProviders)
                     .orderByAsc("updated_at").last("LIMIT " + limit));
@@ -238,7 +242,7 @@ public class ResourceHubWorkerServiceImpl implements IResourceHubWorkerService {
             if (rawDiscoveries != null) {
                 for (ResourceDiscoveryResult discovery : rawDiscoveries) {
                     if (discovery != null && !BaiduTemporaryScope.isTemporaryDiscovery(discovery)
-                            && discovery.getId() != null) {
+                            && !isOriginalLinkDiscovery(discovery) && discovery.getId() != null) {
                         uniqueDiscoveries.putIfAbsent(discovery.getId(), discovery);
                     }
                 }
@@ -302,6 +306,12 @@ public class ResourceHubWorkerServiceImpl implements IResourceHubWorkerService {
                         hasShare = checked.getFailed() == 0 && BaiduTemporaryScope.isPermanent(task)
                                 && "SUCCEEDED".equals(task.getStatus()) && hasText(task.getShareUrl());
                     } else if ("QUARK".equals(provider)) {
+                        var movie = movieService == null ? null : movieService.getById(discovery.getMovieId());
+                        if (!DriveTransferPolicy.allowed(movie, provider)) {
+                            skipped++; item.put("status", "SKIPPED");
+                            item.put("reason", DriveTransferPolicy.userMessage(movie, provider));
+                            items.add(item); continue;
+                        }
                         if (quarkTransferTaskService == null) throw new IllegalStateException("Quark transfer service unavailable");
                         QuarkTransferTask task = findQuarkTransferTask(discovery);
                         if (task == null) { skipped++; item.put("status", "SKIPPED"); item.put("reason", "No Quark transfer task"); items.add(item); continue; }
@@ -799,6 +809,12 @@ public class ResourceHubWorkerServiceImpl implements IResourceHubWorkerService {
 
     private int clamp(int value, int min, int max) {
         return Math.min(Math.max(value, min), max);
+    }
+
+    private boolean isOriginalLinkDiscovery(ResourceDiscoveryResult discovery) {
+        if (ResourceDiscoveryServiceImpl.isOriginalLinkSource(discovery.getSource())) return true;
+        ResourceHubTask origin = discovery.getTaskId() == null ? null : taskService.getById(discovery.getTaskId());
+        return origin != null && ResourceDiscoveryServiceImpl.isOriginalLinkSource(origin.getSource());
     }
 
     private boolean hasText(String value) {

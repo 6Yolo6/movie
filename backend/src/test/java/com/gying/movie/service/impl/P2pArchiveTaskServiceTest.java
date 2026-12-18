@@ -18,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 class P2pArchiveTaskServiceTest {
@@ -36,6 +37,8 @@ class P2pArchiveTaskServiceTest {
         properties.setEnabled(true); properties.getWorker().setEnabled(true);
         properties.getXunlei().setShareEnabled(true);
         when(cloud.isConfigured(anyString())).thenReturn(true);
+        var foreign = new MovieMetadata(); foreign.setId("movie1"); foreign.setTitleCn("测试电影"); foreign.setCategory("mv");
+        foreign.setRegions(List.of("美国")); when(movies.getById("movie1")).thenReturn(foreign);
         service = new P2pArchiveTaskService(properties, tasks, links, movies, quark, xunlei, baidu, source, cloud, mapper);
     }
     List<ResourceLink> selection() {
@@ -79,6 +82,7 @@ class P2pArchiveTaskServiceTest {
         var selected = selection();
         selected.forEach(link -> when(links.getById(link.getId())).thenReturn(link));
         MovieMetadata movie = new MovieMetadata(); movie.setId("movie1"); movie.setTitleCn("测试电影"); movie.setCategory("mv");
+        movie.setRegions(List.of("美国"));
         when(movies.getById("movie1")).thenReturn(movie);
         when(tasks.update(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class))).thenReturn(true);
         when(tasks.updateById(any(ResourceHubTask.class))).thenReturn(true);
@@ -1020,6 +1024,49 @@ class P2pArchiveTaskServiceTest {
         when(baidu.list(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class))).thenAnswer(call -> { permanentTaskQuery(call.getArgument(0)); return List.of(differentCategory, traversal); });
         String preferred = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "preferredLocation", "BAIDU", movie);
         assertNull(preferred); verifyNoInteractions(cloud);
+    }
+
+
+    @ParameterizedTest
+    @ValueSource(strings = {"中国大陆", "香港", "台湾", "澳门", "UNKNOWN"})
+    void domesticAndUnknownP2pFilesNeverQueueQuarkButRetainBaiduAndXunlei(String region) {
+        enableBaidu();
+        var movie = movies.getById("movie1"); movie.setRegions("UNKNOWN".equals(region) ? null : List.of(region));
+        when(tasks.enqueue(any())).thenAnswer(call -> { ResourceHubTask task = call.getArgument(0); task.setId(10L); return task; });
+        service.enqueue("movie1", "mv", "MID1", selection());
+        var queued = ArgumentCaptor.forClass(ResourceHubTask.class); verify(tasks, times(2)).enqueue(queued.capture());
+        assertEquals(List.of("XUNLEI", "BAIDU"), queued.getAllValues().stream().map(ResourceHubTask::getSource).toList());
+        verifyNoInteractions(cloud, source, quark, xunlei, baidu);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"中国大陆", "UNKNOWN", "MISSING"})
+    void directP2pQuarkEnqueueAndCloneRejectBlockedOriginsBeforeAnyQueueOrCloudWrite(String region) {
+        var movie = movies.getById("movie1"); movie.setRegions("UNKNOWN".equals(region) ? null : List.of("中国大陆"));
+        if ("MISSING".equals(region)) when(movies.getById("movie1")).thenReturn(null);
+        var original = new ResourceHubTask(); original.setId(100L); original.setTaskType("P2P_ARCHIVE"); original.setMovieId("movie1");
+        when(tasks.getById(original.getId())).thenReturn(original);
+        String code = "中国大陆".equals(region) ? "QUARK_DOMESTIC_TRANSFER_DISABLED" : "QUARK_REGION_UNVERIFIED";
+        assertTrue(assertThrows(IllegalStateException.class, () -> service.enqueueForProvider("movie1", "mv", "MID1", selection(), "QUARK", 1L)).getMessage().contains(code));
+        assertTrue(assertThrows(IllegalStateException.class, () -> service.cloneExistingForProvider(original.getId(), "QUARK", 1L)).getMessage().contains(code));
+        verify(tasks, never()).enqueue(any()); verify(tasks, never()).update(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class));
+        verifyNoInteractions(cloud, source, links, quark, xunlei, baidu);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"中国大陆", "UNKNOWN", "MISSING"})
+    void cachedP2pQuarkExecutionRechecksOriginAndPreservesAllCheckpointsAndRetryBudget(String region) throws Exception {
+        ResourceHubTask task = runnableTask();
+        var movie = movies.getById("movie1"); movie.setRegions("UNKNOWN".equals(region) ? null : List.of("中国大陆"));
+        if ("MISSING".equals(region)) when(movies.getById("movie1")).thenReturn(null);
+        task.setStatus("FAILED"); task.setAttempts(1); task.setLastError("old audit");
+        String checkpoint = task.getPayload(); when(tasks.getById(task.getId())).thenReturn(task);
+        service.runTask(task); assertSame(task, service.submitOne(task.getId(), "QUARK"));
+        assertEquals(checkpoint, task.getPayload()); assertEquals("FAILED", task.getStatus());
+        assertEquals(1, task.getAttempts()); assertEquals("old audit", task.getLastError());
+        verify(tasks, never()).update(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class));
+        verify(tasks, never()).updateById(any(ResourceHubTask.class));
+        verifyNoInteractions(cloud, source, links, quark, xunlei, baidu);
     }
 
 }

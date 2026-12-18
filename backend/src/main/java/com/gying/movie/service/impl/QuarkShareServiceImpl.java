@@ -9,6 +9,9 @@ import com.gying.movie.entity.QuarkTransferTask;
 import com.gying.movie.entity.ResourceDiscoveryResult;
 import com.gying.movie.entity.ResourceLink;
 import com.gying.movie.service.IMovieMetadataService;
+import com.gying.movie.service.ISysConfigService;
+import com.gying.movie.utils.DriveTransferPolicy;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.gying.movie.service.IResourceDiscoveryResultService;
 import com.gying.movie.service.IQuarkShareService;
 import com.gying.movie.service.IQuarkTransferTaskService;
@@ -28,6 +31,14 @@ public class QuarkShareServiceImpl implements IQuarkShareService {
     private final IResourceDiscoveryResultService discoveryResultService;
     private final IResourceLinkService resourceLinkService;
     private final IMovieMetadataService movieService;
+    private ISysConfigService sysConfig;
+    @Autowired(required = false)
+    private com.gying.movie.client.QuarkAutoSaveClient accountClient;
+
+    @Autowired(required = false)
+    void configureOriginalLinkMode(ISysConfigService config) {
+        this.sysConfig = config;
+    }
 
     public QuarkShareServiceImpl(ResourceHubProperties resourceHubProperties,
             QuarkShareClient quarkShareClient,
@@ -53,7 +64,25 @@ public class QuarkShareServiceImpl implements IQuarkShareService {
                         && !"FAILED".equalsIgnoreCase(task.getStatus()))) {
             return null;
         }
+        if (QqTransferMarker.isTemporary(task.getRequestPayload()) && sysConfig != null
+                && Boolean.parseBoolean(sysConfig.getConfigValue("qq.bot.original_links_only", "false"))) {
+            throw new IllegalStateException("QQ_ORIGINAL_LINKS_ONLY: 当前仅返回原始链接，已暂停自有分享和配图复制");
+        }
+        MovieMetadata movie = movieService.getById(task.getMovieId());
+        DriveTransferPolicy.requireAllowed(movie, "QUARK");
+        ResourceDiscoveryResult discovery = task.getDiscoveryResultId() == null
+                ? null : discoveryResultService.getById(task.getDiscoveryResultId());
+        if (discovery != null && "QQ_BOT_ORIGINAL_LINK".equalsIgnoreCase(discovery.getSource())) {
+            throw new IllegalStateException("QQ_ORIGINAL_LINK_CANDIDATE_READ_ONLY: 原始链接候选不能创建自有分享");
+        }
         String accountId = QqTransferMarker.quarkExecutionAccountId(task.getRequestPayload());
+        if (accountId != null && sysConfig != null
+                && "false".equalsIgnoreCase(sysConfig.getConfigValue("qq.bot.quark_backup_enabled", "true"))) {
+            java.util.List<String> accounts = accountClient == null ? java.util.List.of() : accountClient.getConfiguredAccountIds();
+            if (accounts.isEmpty() || !accountId.equals(accounts.get(0))) {
+                throw new IllegalStateException("QUARK_BACKUP_ACCOUNT_PAUSED: 该任务属于整改暂停账号，已停止自有分享");
+            }
+        }
         QuarkShareClient.FolderContentCheck contentCheck = accountId == null
                 ? quarkShareClient.waitForFolderContent(task.getSavedPath(),
                         resourceHubProperties.getQuark().getSharePollAttempts(), resourceHubProperties.getQuark().getSharePollIntervalMs())
@@ -73,7 +102,6 @@ public class QuarkShareServiceImpl implements IQuarkShareService {
             updateDiscoveryShare(task);
             return task.getShareUrl();
         }
-        MovieMetadata movie = movieService.getById(task.getMovieId());
         QuarkShareResult result = accountId == null
                 ? quarkShareClient.createShareForPath(task.getSavedPath(), buildShareTitle(movie, task))
                 : quarkShareClient.createShareForPath(task.getSavedPath(), buildShareTitle(movie, task), accountId);

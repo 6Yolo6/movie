@@ -28,6 +28,13 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class QuarkShareServiceImplTest {
+    private static IMovieMetadataService foreignMovies() {
+        var service = mock(IMovieMetadataService.class);
+        var movie = new MovieMetadata(); movie.setRegions(java.util.List.of("美国"));
+        when(service.getById(any())).thenReturn(movie);
+        return service;
+    }
+
 
     @Test
     void recoversFailedShareWhenSavedFolderHasContent() {
@@ -36,7 +43,7 @@ class QuarkShareServiceImplTest {
         QuarkShareClient shareClient = mock(QuarkShareClient.class);
         IQuarkTransferTaskService transferService = mock(IQuarkTransferTaskService.class);
         IResourceDiscoveryResultService discoveryService = mock(IResourceDiscoveryResultService.class);
-        IMovieMetadataService movieService = mock(IMovieMetadataService.class);
+        IMovieMetadataService movieService = foreignMovies();
         QuarkShareServiceImpl service = new QuarkShareServiceImpl(
                 properties,
                 shareClient,
@@ -55,7 +62,7 @@ class QuarkShareServiceImplTest {
         ResourceDiscoveryResult discovery = new ResourceDiscoveryResult();
         discovery.setId(585L);
         discovery.setStatus("FAILED");
-        MovieMetadata movie = new MovieMetadata();
+        MovieMetadata movie = new MovieMetadata(); movie.setRegions(java.util.List.of("美国"));
         movie.setId("tmdb_tv_312949");
         movie.setTitleCn("尼古喵喵");
         movie.setYear(2026);
@@ -98,7 +105,7 @@ class QuarkShareServiceImplTest {
                 mock(IQuarkTransferTaskService.class),
                 mock(IResourceDiscoveryResultService.class),
                 mock(IResourceLinkService.class),
-                mock(IMovieMetadataService.class));
+                foreignMovies());
         QuarkTransferTask task = new QuarkTransferTask();
         task.setId(601L);
         task.setMovieId("tmdb_movie_378064");
@@ -125,7 +132,7 @@ class QuarkShareServiceImplTest {
         QuarkShareClient client = mock(QuarkShareClient.class);
         QuarkShareServiceImpl service = new QuarkShareServiceImpl(properties, client,
                 mock(IQuarkTransferTaskService.class), mock(IResourceDiscoveryResultService.class),
-                mock(IResourceLinkService.class), mock(IMovieMetadataService.class));
+                mock(IResourceLinkService.class), foreignMovies());
         QuarkTransferTask task = new QuarkTransferTask();
         task.setStatus("SUBMITTED");
         task.setSavedPath(temporary ? "/QQ临时转存/movie" : "/GYing Resource Hub/movie");
@@ -148,7 +155,7 @@ class QuarkShareServiceImplTest {
         IQuarkTransferTaskService tasks = mock(IQuarkTransferTaskService.class);
         QuarkShareServiceImpl service = new QuarkShareServiceImpl(properties, client, tasks,
                 mock(IResourceDiscoveryResultService.class), mock(IResourceLinkService.class),
-                mock(IMovieMetadataService.class));
+                foreignMovies());
         QuarkTransferTask task = new QuarkTransferTask();
         task.setStatus("SUBMITTED");
         task.setSavedPath("/QQ临时转存/movie");

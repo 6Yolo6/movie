@@ -81,6 +81,7 @@ class ResourceDiscoveryServiceImplTest {
         movie.setId("tmdb_movie_278");
         movie.setTitleCn("肖申克的救赎");
         movie.setCategory("mv");
+        movie.setRegions(List.of("美国"));
         movie.setStatus("ACTIVE");
         task = new ResourceHubTask();
         task.setId(1L);
@@ -532,4 +533,150 @@ class ResourceDiscoveryServiceImplTest {
         assertFalse(duplicate);
     }
 
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"中国大陆", "香港", "台湾", "UNKNOWN"})
+    void restrictedRegionNeverSearchesChecksPersistsOrQueuesQuarkButCanUseXunlei(String region) {
+        movie.setRegions("UNKNOWN".equals(region) ? List.of() : List.of(region));
+        movie.setResourceStatus("AVAILABLE");
+        var quark = resource("肖申克的救赎 4K", "https://pan.quark.cn/s/restricted", "GYING");
+        var xunlei = resource("肖申克的救赎 1080P", "https://pan.xunlei.com/s/allowed", "GYING");
+        xunlei.setProvider("XUNLEI");
+        when(gyingWorkflow.discoverResources(movie, 10)).thenReturn(List.of(quark, xunlei));
+
+        var result = service.runTask(1L);
+
+        assertEquals(1, result.getDiscovered()); assertEquals(1, result.getTransferTasksCreated());
+        verify(panSouClient, never()).searchQuark(anyString(), anyInt());
+        verify(panSouClient, never()).checkLink(quark);
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferTaskService);
+        var saved = ArgumentCaptor.forClass(ResourceDiscoveryResult.class);
+        verify(discoveryService).save(saved.capture()); assertEquals("XUNLEI", saved.getValue().getProvider());
+        verify(xunleiTransferTaskService).save(any(XunleiTransferTask.class));
+        assertEquals("AVAILABLE", movie.getResourceStatus());
+        verify(movieService, never()).updateById(any(MovieMetadata.class));
+    }
+
+    @Test void domesticDiscoveryDoesNotEnableAlternativesOrDowngradeMovieWhenTheyAreClosed() {
+        movie.setRegions(List.of("中国大陆")); movie.setResourceStatus("AVAILABLE");
+        properties.getXunlei().setEnabled(false); properties.getXunlei().setDiscoveryEnabled(false);
+        properties.getBaidu().setEnabled(false); properties.getBaidu().setDiscoveryEnabled(false);
+
+        assertEquals(0, service.runTask(1L).getDiscovered());
+
+        assertEquals("AVAILABLE", movie.getResourceStatus());
+        assertFalse(properties.getBaidu().isEnabled()); assertFalse(properties.getXunlei().isEnabled());
+        org.mockito.Mockito.verifyNoInteractions(panSouClient, quarkTransferTaskService, xunleiTransferTaskService);
+        verify(movieService, never()).updateById(any(MovieMetadata.class));
+    }
+
+    @Test void domesticExplicitSelectionCannotReuseAnExistingQuarkTask() {
+        movie.setRegions(List.of("CN"));
+        var row = discovery(700L, "QUARK", "https://pan.quark.cn/s/old");
+        when(discoveryService.getById(700L)).thenReturn(row);
+
+        assertFalse(service.ensureTransferTask(700L));
+
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferTaskService, xunleiTransferTaskService);
+    }
+
+    @Test void domesticReconciliationDoesNotResetOrQueueHistoricalQuarkDiscovery() {
+        movie.setRegions(List.of("中国大陆", "美国"));
+        var row = discovery(701L, "QUARK", "https://pan.quark.cn/s/old");
+        row.setStatus("DISCOVERED"); row.setFailureReason("old failure");
+        when(discoveryService.list(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class))).thenReturn(List.of(row));
+
+        assertEquals(0, service.reconcileDiscoveredTransferTasks(10));
+
+        assertEquals("DISCOVERED", row.getStatus()); assertEquals("old failure", row.getFailureReason());
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferTaskService, xunleiTransferTaskService);
+        verify(discoveryService, never()).updateById(any());
+    }
+
+    @Test void originalLinkDiscoveryReturnsDomesticQuarkWithoutAnyTransferOrOwnedShareChecks() {
+        movie.setRegions(List.of("中国大陆")); movie.setResourceStatus("AVAILABLE");
+        properties.getQuark().setVideoEnabled(false); properties.getQuark().setTransferEnabled(false);
+        task.setSource(ResourceDiscoveryServiceImpl.ORIGINAL_LINK_SOURCE);
+        task.setPayload("""
+                {"movieId":"tmdb_movie_278","source":"QQ_BOT_ORIGINAL_LINK","deferTransfer":false}
+                """);
+        var candidate = resource("肖申克的救赎 4K", "https://pan.quark.cn/s/original", "GYING");
+        candidate.setSourceRef("SRC1");
+        when(gyingWorkflow.discoverOriginalResources(movie, 10)).thenReturn(List.of(candidate));
+
+        var result = service.runTask(1L);
+
+        assertEquals(1, result.getDiscovered()); assertEquals(0, result.getTransferTasksCreated());
+        var saved = ArgumentCaptor.forClass(ResourceDiscoveryResult.class);
+        verify(discoveryService).save(saved.capture());
+        assertEquals("QQ_BOT_ORIGINAL_LINK", saved.getValue().getSource());
+        assertEquals("ORIGINAL:GYING:SRC1", saved.getValue().getSourceRef());
+        assertEquals(candidate.getUrl(), saved.getValue().getOriginalUrl());
+        assertEquals("DISCOVERED", saved.getValue().getStatus());
+        verify(gyingWorkflow, never()).discoverResources(any(), anyInt());
+        verify(panSouClient, never()).checkLink(any(com.gying.movie.dto.DiscoveredResource.class));
+        org.mockito.Mockito.verifyNoInteractions(resourceLinkService, quarkTransferTaskService, xunleiTransferTaskService);
+        verify(movieService, never()).updateById(any(MovieMetadata.class));
+    }
+
+    @Test void originalLinkPayloadForcesDeferTransferEvenIfCallerAsksForAutomaticTransfer() throws Exception {
+        var request = new com.gying.movie.dto.ResourceDiscoveryRequest(); request.setMovieId(movie.getId());
+        request.setSource("QQ_BOT_ORIGINAL_LINK"); request.setDeferTransfer(false);
+        when(taskService.enqueue(any())).thenAnswer(call -> call.getArgument(0));
+
+        var queued = service.enqueue(request);
+
+        assertTrue(new ObjectMapper().readTree(queued.getPayload()).get("deferTransfer").asBoolean());
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferTaskService, xunleiTransferTaskService);
+    }
+
+    @Test void originalLinkTaskWithoutPayloadStillSearchesButCannotTransferOrChangeMovieStatus() {
+        movie.setResourceStatus("AVAILABLE");
+        task.setSource("QQ_BOT_ORIGINAL_LINK");
+        var candidate = resource("肖申克的救赎 1080P", "https://pan.quark.cn/s/pansou", "PANSOU");
+        when(panSouClient.searchQuark(anyString(), anyInt())).thenReturn(List.of(candidate));
+
+        var result = service.runTask(1L);
+
+        assertEquals(1, result.getDiscovered()); assertEquals(0, result.getTransferTasksCreated());
+        org.mockito.Mockito.verifyNoInteractions(resourceLinkService, quarkTransferTaskService, xunleiTransferTaskService);
+        verify(movieService, never()).updateById(any(MovieMetadata.class));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"QUARK", "XUNLEI", "BAIDU"})
+    void originalLinkMarkerAndOriginCannotCreateOrReuseAnyProviderTransfer(String provider) {
+        properties.getBaidu().setEnabled(true); properties.getBaidu().setVideoEnabled(true);
+        var baiduTasks = mock(com.gying.movie.service.IBaiduTransferTaskService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "baiduTransferTaskService", baiduTasks);
+        var marker = discovery(702L, provider, "https://example.invalid/original"); marker.setSource("QQ_BOT_ORIGINAL_LINK");
+        when(discoveryService.getById(702L)).thenReturn(marker);
+        assertFalse(service.ensureTransferTask(702L));
+        marker.setSource("GYING"); marker.setTaskId(1L); task.setSource("QQ_BOT_ORIGINAL_LINK");
+        assertFalse(service.ensureTransferTask(702L));
+        when(discoveryService.list(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class))).thenReturn(List.of(marker));
+        assertEquals(0, service.reconcileDiscoveredTransferTasks(10));
+        org.mockito.Mockito.verifyNoInteractions(baiduTasks, quarkTransferTaskService, xunleiTransferTaskService);
+        verify(discoveryService, never()).updateById(any());
+    }
+
+    @Test void originalLinkDiscoveryKeepsGyingAheadOfFallbackBeforeResultLimit() {
+        task.setSource("QQ_BOT_ORIGINAL_LINK");
+        task.setPayload("""
+                {"movieId":"tmdb_movie_278","source":"QQ_BOT_ORIGINAL_LINK","maxResults":2}
+                """);
+        var first = resource("肖申克的救赎 4K", "https://pan.quark.cn/s/gying1", "GYING");
+        var second = resource("肖申克的救赎 1080P", "https://pan.quark.cn/s/gying2", "GYING");
+        var fallback = resource("肖申克的救赎 4K", "https://pan.xunlei.com/s/fallback", "PANSOU");
+        fallback.setProvider("XUNLEI");
+        when(gyingWorkflow.discoverOriginalResources(movie, 2)).thenReturn(List.of(first, second));
+        when(panSouClient.searchClouds(anyString(), any(), anyInt())).thenReturn(List.of(fallback));
+
+        assertEquals(2, service.runTask(1L).getDiscovered());
+
+        var saved = ArgumentCaptor.forClass(ResourceDiscoveryResult.class);
+        verify(discoveryService, org.mockito.Mockito.times(2)).save(saved.capture());
+        assertEquals(List.of(first.getUrl(), second.getUrl()), saved.getAllValues().stream().map(ResourceDiscoveryResult::getOriginalUrl).toList());
+        assertTrue(saved.getAllValues().stream().allMatch(row -> row.getSourceRef().startsWith("ORIGINAL:GYING:")));
+    }
 }
