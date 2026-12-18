@@ -41,4 +41,15 @@ class DriveTransferPolicyTest {
         assertFalse(DriveTransferPolicy.allowed(new MovieMetadata(), "QUARK"));
         assertTrue(DriveTransferPolicy.allowed(null, "BAIDU"));
     }
+    @Test void qqTemporaryScopeAllowsDomesticWithoutChangingPermanentPolicy() {
+        var domestic = movie("中国大陆");
+        assertTrue(DriveTransferPolicy.allowedQqTemporary(domestic, "QUARK"));
+        assertDoesNotThrow(() -> DriveTransferPolicy.requireQqTemporaryAllowed(domestic, "QUARK"));
+        assertFalse(DriveTransferPolicy.allowed(domestic, "QUARK"));
+        assertTrue(DriveTransferPolicy.allowedQqTemporary(new MovieMetadata(), "QUARK"));
+        assertFalse(DriveTransferPolicy.allowedQqTemporary(null, "QUARK"));
+        domestic.setStatus("DELETED");
+        assertFalse(DriveTransferPolicy.allowedQqTemporary(domestic, "QUARK"));
+    }
+
 }

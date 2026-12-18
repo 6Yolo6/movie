@@ -2301,4 +2301,35 @@ class GyingSourceWorkflowServiceTest {
                 service, "thirdPartyResources", Map.of("resources", resources));
         assertEquals(resources, selected); verifyNoInteractions(panSouClient, gyingSourceClient, discoveryService, transferTaskService);
     }
+    @Test
+    void interactiveGyingDiscoveryKeepsAllSixtyFiveSameProviderSourcesWhileBackendStaysCurated() {
+        var movie = movie("gying_tv_selected-first-season", "指环王：力量之戒 第一季", "tv", "AVAILABLE");
+        movie.setSeason(1); movie.setYear(2022); movie.setRegions(List.of("美国"));
+        var identity = new MovieSourceIdentity(); identity.setMovieId(movie.getId()); identity.setSource("GYING");
+        identity.setSourceType("tv"); identity.setExternalId("SELECTED1"); identity.setSeason(1);
+        when(sourceIdentityService.getOne(any(Wrapper.class), eq(false))).thenReturn(identity);
+        var resources = new java.util.ArrayList<Map<String, Object>>();
+        for (int n = 1; n <= 65; n++) resources.add(Map.of("provider", "QUARK", "source_id", "SOURCE" + n,
+                "url", "https://pan.quark.cn/s/source-" + n, "title", "指环王：力量之戒 第一季 4K 版本" + n));
+        when(gyingSourceClient.get("/movie/tv/SELECTED1")).thenReturn(Map.of("title", movie.getTitleCn(), "resources", resources));
+
+        var interactive = service.discoverOriginalResources(movie, 300);
+
+        assertEquals(65, interactive.size());
+        assertEquals(65, interactive.stream().map(DiscoveredResource::getUrl).distinct().count());
+        assertTrue(interactive.stream().allMatch(row -> "GYING".equals(row.getSource()) && "QUARK".equals(row.getProvider())));
+        verifyNoInteractions(panSouClient, transferTaskService, transferRunnerService, shareService,
+                xunleiTransferTaskService, xunleiTransferRunnerService, publishService);
+
+        var backend = service.discoverResources(movie, 300);
+
+        assertEquals(5, backend.size());
+        var checked = ArgumentCaptor.forClass(Map.class);
+        verify(panSouClient).checkLinksByProvider(checked.capture());
+        assertEquals(20, checked.getValue().size());
+        verifyNoInteractions(transferTaskService, transferRunnerService, shareService,
+                xunleiTransferTaskService, xunleiTransferRunnerService, publishService);
+        verify(gyingSourceClient, never()).get(org.mockito.ArgumentMatchers.contains("SELECTED2"));
+    }
+
 }

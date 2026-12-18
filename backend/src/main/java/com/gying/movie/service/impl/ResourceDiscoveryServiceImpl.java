@@ -142,7 +142,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
             for (DiscoveredResource resource : resources) {
                 try {
                     if (!requestsProvider(payload, resource.getProvider())
-                            || (!isOriginalLinkDiscovery(payload) && !DriveTransferPolicy.allowed(movie, resource.getProvider()))
+                            || (!isInteractiveDiscovery(payload) && !DriveTransferPolicy.allowed(movie, resource.getProvider()))
                             || !isDiscoveryProviderEnabled(payload, resource.getProvider())) {
                         continue;
                     }
@@ -151,7 +151,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                         continue;
                     }
                     String urlHash = ResourceHubHashUtils.sha256(resource.getUrl());
-                    LinkCheckResult sourceCheck = isOriginalLinkDiscovery(payload)
+                    LinkCheckResult sourceCheck = isInteractiveDiscovery(payload)
                             ? new LinkCheckResult(resource.getUrl(), false, false, "Original-link discovery does not inspect owned shares")
                             : checkSourceLink(resource);
                     // PanSou's Xunlei checker can report "bad" for links that the
@@ -167,7 +167,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                         discoveryResultService.updateById(ignored);
                         continue;
                     }
-                    if (!isOriginalLinkDiscovery(payload) && isDuplicate(movie.getId(), urlHash, resource.getUrl())) {
+                    if (!isInteractiveDiscovery(payload) && isDuplicate(movie.getId(), urlHash, resource.getUrl())) {
                         saveDiscovery(task, movie, resource, urlHash, "DUPLICATE", now, isOriginalLinkDiscovery(payload));
                         result.setDuplicate(result.getDuplicate() + 1);
                         continue;
@@ -182,7 +182,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                     addError(result, itemError.getMessage());
                 }
             }
-            boolean completeDiscovery = !isOriginalLinkDiscovery(payload) && DriveTransferPolicy.allowed(movie, "QUARK") && payload.providers().isEmpty() && fetched.complete() && resourceHubProperties.isDriveShareCollectionEnabled("QUARK")
+            boolean completeDiscovery = !isInteractiveDiscovery(payload) && DriveTransferPolicy.allowed(movie, "QUARK") && payload.providers().isEmpty() && fetched.complete() && resourceHubProperties.isDriveShareCollectionEnabled("QUARK")
                     && resourceHubProperties.isDriveShareCollectionEnabled("XUNLEI");
             if (completeDiscovery && result.getDiscovered() + result.getDuplicate() == 0 && result.getFailed() == 0) {
                 refreshResourceStatus(movie, now);
@@ -223,7 +223,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                 ? ""
                 : discovery.getProvider().trim().toUpperCase();
         if (discovery == null || BaiduTemporaryScope.isTemporaryDiscovery(discovery)
-                || isOriginalLinkDiscovery(discovery)
+                || isInteractiveDiscovery(discovery)
                 || !hasText(discovery.getMovieId())
                 || !hasText(discovery.getOriginalUrl())
                 || !resourceHubProperties.isDriveShareTransferEnabled(normalizedProvider)) {
@@ -398,7 +398,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
             RuntimeException failure = null;
             if (!"PANSOU".equals(source) && resourceHubProperties.getGying().isDiscoveryEnabled()) {
                 try {
-                    gying = isOriginalLinkDiscovery(payload)
+                    gying = isInteractiveDiscovery(payload)
                             ? gyingSourceWorkflowService.discoverOriginalResources(movie, payload.maxResults())
                             : gyingSourceWorkflowService.discoverResources(movie, payload.maxResults());
                 } catch (RuntimeException error) {
@@ -412,20 +412,20 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
             List<DiscoveredResource> baidu = List.of();
             boolean available = !gying.isEmpty();
             if (requestsProvider(payload, "QUARK")
-                    && (isOriginalLinkDiscovery(payload) || DriveTransferPolicy.allowed(movie, "QUARK"))
-                    && isDiscoveryProviderEnabled(payload, "QUARK") && !hasProvider(gying, "QUARK")) {
+                    && (isInteractiveDiscovery(payload) || DriveTransferPolicy.allowed(movie, "QUARK"))
+                    && isDiscoveryProviderEnabled(payload, "QUARK") && (isInteractiveDiscovery(payload) || !hasProvider(gying, "QUARK"))) {
                 try {
                     quark = panSouClient.searchQuark(keyword, payload.maxResults());
                     available = true;
                 } catch (RuntimeException error) { failure = error; }
             }
-            if (requestsProvider(payload, "XUNLEI") && isDiscoveryProviderEnabled(payload, "XUNLEI") && !hasProvider(gying, "XUNLEI")) {
+            if (requestsProvider(payload, "XUNLEI") && isDiscoveryProviderEnabled(payload, "XUNLEI") && (isInteractiveDiscovery(payload) || !hasProvider(gying, "XUNLEI"))) {
                 try {
                     xunlei = panSouClient.searchClouds(keyword, Set.of("XUNLEI"), payload.maxResults());
                     available = true;
                 } catch (RuntimeException error) { failure = error; }
             }
-            if (requestsProvider(payload, "BAIDU") && isDiscoveryProviderEnabled(payload, "BAIDU") && !hasProvider(gying, "BAIDU")) {
+            if (requestsProvider(payload, "BAIDU") && isDiscoveryProviderEnabled(payload, "BAIDU") && (isInteractiveDiscovery(payload) || !hasProvider(gying, "BAIDU"))) {
                 try {
                     baidu = panSouClient.searchClouds(keyword, Set.of("BAIDU"), payload.maxResults());
                     available = true;
@@ -437,7 +437,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
             // Keep good results even when another provider's supplemental query fails.
             List<DiscoveredResource> fallback = mergeProviderResults(
                     mergeProviderResults(quark, xunlei, payload.maxResults()), baidu, payload.maxResults());
-            return new DiscoveryFetch(isOriginalLinkDiscovery(payload)
+            return new DiscoveryFetch(isInteractiveDiscovery(payload)
                     ? preferOriginalSourceResults(gying, fallback, payload.maxResults())
                     : mergeProviderResults(gying, fallback, payload.maxResults()), failure == null);
         }
@@ -447,11 +447,16 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
     private List<DiscoveredResource> preferOriginalSourceResults(
             List<DiscoveredResource> gying, List<DiscoveredResource> fallback, int maxResults) {
         Map<String, DiscoveredResource> merged = new LinkedHashMap<>();
-        for (int index = 0; gying != null && index < gying.size() && merged.size() < maxResults; index++) {
-            addProviderResult(merged, gying, index, maxResults);
+        int fallbackReserve = fallback == null || fallback.isEmpty() ? 0 : Math.min(3, Math.max(maxResults - 1, 0));
+        int preferredLimit = maxResults - fallbackReserve;
+        for (int index = 0; gying != null && index < gying.size() && merged.size() < preferredLimit; index++) {
+            addProviderResult(merged, gying, index, preferredLimit);
         }
         for (int index = 0; fallback != null && index < fallback.size() && merged.size() < maxResults; index++) {
             addProviderResult(merged, fallback, index, maxResults);
+        }
+        for (int index = 0; gying != null && index < gying.size() && merged.size() < maxResults; index++) {
+            addProviderResult(merged, gying, index, maxResults);
         }
         return List.copyOf(merged.values());
     }
@@ -540,7 +545,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
             String urlHash,
             LocalDateTime now) {
         if (BaiduTemporaryScope.isTemporaryDiscovery(discovery)
-                || isOriginalLinkDiscovery(discovery)
+                || isInteractiveDiscovery(discovery)
                 || !DriveTransferPolicy.allowed(movie, resource.getProvider())
                 || !resourceHubProperties.isDriveShareTransferEnabled(resource.getProvider())
                 || hasMovieTransferTask(discovery.getMovieId(), resource.getProvider())) {
@@ -583,7 +588,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
 
 
     private boolean saveBaiduTask(ResourceDiscoveryResult discovery, String urlHash, LocalDateTime now) {
-        if (BaiduTemporaryScope.isTemporaryDiscovery(discovery) || isOriginalLinkDiscovery(discovery)) return false;
+        if (BaiduTemporaryScope.isTemporaryDiscovery(discovery) || isInteractiveDiscovery(discovery)) return false;
         BaiduWebClient.normalizeShareUrl(discovery.getOriginalUrl(), discovery.getCode());
         var transfer = new BaiduTransferTask();
         transfer.setScopeKey(BaiduTemporaryScope.PERMANENT);
@@ -647,14 +652,14 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
         }
         int maxResults = Math.min(Math.max(request.getMaxResults() == null
                 ? DEFAULT_MAX_RESULTS
-                : request.getMaxResults(), 1), MAX_RESULTS_LIMIT);
+                : request.getMaxResults(), 1), (isOriginalLinkSource(source) || "QQ_BOT".equals(source)) ? 300 : MAX_RESULTS_LIMIT);
         String keyword = hasText(request.getKeyword()) ? request.getKeyword().trim() : null;
         return new DiscoveryPayload(
                 movieId,
                 keyword,
                 source,
                 maxResults,
-                isOriginalLinkSource(source) || Boolean.TRUE.equals(request.getDeferTransfer()),
+                isOriginalLinkSource(source) || "QQ_BOT".equals(source) || Boolean.TRUE.equals(request.getDeferTransfer()),
                 normalizeProviders(request.getProviders()));
     }
 
@@ -671,7 +676,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
     }
 
     private boolean isDiscoveryProviderEnabled(DiscoveryPayload payload, String provider) {
-        return isOriginalLinkDiscovery(payload) ? resourceHubProperties.isDriveDiscoveryEnabled(provider)
+        return isInteractiveDiscovery(payload) ? resourceHubProperties.isDriveDiscoveryEnabled(provider)
                 : resourceHubProperties.isDriveShareCollectionEnabled(provider);
     }
 
@@ -683,22 +688,26 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
     private List<DiscoveredResource> scoped(List<DiscoveredResource> resources, DiscoveryPayload payload, MovieMetadata movie) {
         return resources == null ? List.of() : resources.stream().filter(
                 resource -> resource != null && requestsProvider(payload, resource.getProvider())
-                        && (isOriginalLinkDiscovery(payload) || DriveTransferPolicy.allowed(movie, resource.getProvider()))).toList();
+                        && (isInteractiveDiscovery(payload) || DriveTransferPolicy.allowed(movie, resource.getProvider()))).toList();
     }
 
     static boolean isOriginalLinkSource(String source) {
         return ORIGINAL_LINK_SOURCE.equalsIgnoreCase(source == null ? "" : source.trim());
     }
 
+    private boolean isInteractiveDiscovery(DiscoveryPayload payload) {
+        return payload != null && (isOriginalLinkSource(payload.source()) || "QQ_BOT".equalsIgnoreCase(payload.source()));
+    }
+
     private boolean isOriginalLinkDiscovery(DiscoveryPayload payload) {
         return payload != null && isOriginalLinkSource(payload.source());
     }
 
-    private boolean isOriginalLinkDiscovery(ResourceDiscoveryResult discovery) {
+    private boolean isInteractiveDiscovery(ResourceDiscoveryResult discovery) {
         if (discovery == null) return false;
-        if (isOriginalLinkSource(discovery.getSource())) return true;
+        if (isOriginalLinkSource(discovery.getSource()) || "QQ_BOT".equalsIgnoreCase(discovery.getSource())) return true;
         ResourceHubTask origin = discovery.getTaskId() == null ? null : taskService.getById(discovery.getTaskId());
-        return origin != null && isOriginalLinkSource(origin.getSource());
+        return origin != null && (isOriginalLinkSource(origin.getSource()) || "QQ_BOT".equalsIgnoreCase(origin.getSource()));
     }
 
     private String resolveMovieId(ResourceDiscoveryRequest request) {
@@ -760,7 +769,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                     task.getKeyword(),
                     task.getSource(),
                     DEFAULT_MAX_RESULTS,
-                    isOriginalLinkSource(task.getSource()), List.of());
+                    isOriginalLinkSource(task.getSource()) || "QQ_BOT".equalsIgnoreCase(task.getSource()), List.of());
         }
         try {
             Map<String, Object> payload = objectMapper.readValue(task.getPayload(),
@@ -777,7 +786,8 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
             request.setMovieId(movieId);
             request.setMovieTitle(movieTitle);
             request.setKeyword(keyword);
-            request.setSource(isOriginalLinkSource(task.getSource()) ? ORIGINAL_LINK_SOURCE : source);
+            request.setSource(isOriginalLinkSource(task.getSource()) ? ORIGINAL_LINK_SOURCE
+                    : "QQ_BOT".equalsIgnoreCase(task.getSource()) ? "QQ_BOT" : source);
             request.setMaxResults(maxResults);
             request.setDeferTransfer(Boolean.TRUE.equals(payload.get("deferTransfer")));
             if (payload.containsKey("providers")) {

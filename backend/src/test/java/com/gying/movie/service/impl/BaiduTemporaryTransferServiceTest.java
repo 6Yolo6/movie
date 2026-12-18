@@ -49,7 +49,7 @@ class BaiduTemporaryTransferServiceTest {
         when(transactions.execute(any())).thenAnswer(i -> ((TransactionCallback<?>) i.getArgument(0)).doInTransaction(mock(TransactionStatus.class)));
         when(jdbc.queryForList(anyString(), eq(String.class), eq("movie1"))).thenReturn(List.of("movie1"));
         when(settings.baiduTarget(anyLong())).thenAnswer(i -> "/GYing QQ Temp/baidu-" + i.getArgument(0));
-        when(settings.delayMinutes()).thenReturn(10);
+        when(settings.delayMinutes()).thenReturn(1);
         inserted = new ArrayList<>();
         when(tasks.save(any())).thenAnswer(i -> {
             BaiduTransferTask task = i.getArgument(0); assertEquals("INITIALIZING", task.getStatus()); assertNull(task.getRequestPayload());
@@ -65,6 +65,7 @@ class BaiduTemporaryTransferServiceTest {
     @Test void temporaryInsertAndExactMarkerCompleteBeforeAnyRunnerOrCloudCall() {
         BaiduTransferTask task = service.findOrCreate(source, "web:1");
         assertTrue(BaiduTemporaryScope.isTemporary(task)); assertEquals("PENDING", task.getStatus()); assertNotNull(task.getDiscoveryResultId());
+        assertEquals(1, BaiduTemporaryScope.retentionMinutes(task));
         assertEquals("/GYing QQ Temp/baidu-100", BaiduTemporaryScope.requireTarget(task, settings.baiduTarget(task.getId())));
         verify(tasks).update(any(Wrapper.class));
         verifyNoInteractions(runner); verify(client, never()).planTransfer(anyString(), any(), anyString(), anyBoolean(), anyBoolean());
@@ -73,8 +74,9 @@ class BaiduTemporaryTransferServiceTest {
         assertNull(source.getShareUrl()); assertNull(source.getResourceLinkId()); assertEquals("DISCOVERED", source.getStatus());
     }
     @Test void repeatedSelectionAndRestartReuseTheUncleanedScopeWithoutTouchingPermanentTasks() {
+        when(settings.delayMinutes()).thenReturn(10);
         BaiduTransferTask first = service.findOrCreate(source, "qq:user1");
-        when(settings.delayMinutes()).thenReturn(60);
+        when(settings.delayMinutes()).thenReturn(1);
         when(tasks.getOne(any(QueryWrapper.class), eq(false))).thenReturn(first);
         assertSame(first, service.findOrCreate(source, "qq:user1"));
         assertEquals(10, BaiduTemporaryScope.retentionMinutes(first));

@@ -676,7 +676,87 @@ class ResourceDiscoveryServiceImplTest {
 
         var saved = ArgumentCaptor.forClass(ResourceDiscoveryResult.class);
         verify(discoveryService, org.mockito.Mockito.times(2)).save(saved.capture());
-        assertEquals(List.of(first.getUrl(), second.getUrl()), saved.getAllValues().stream().map(ResourceDiscoveryResult::getOriginalUrl).toList());
-        assertTrue(saved.getAllValues().stream().allMatch(row -> row.getSourceRef().startsWith("ORIGINAL:GYING:")));
+        assertEquals(List.of(first.getUrl(), fallback.getUrl()), saved.getAllValues().stream().map(ResourceDiscoveryResult::getOriginalUrl).toList());
+        assertTrue(saved.getAllValues().get(0).getSourceRef().startsWith("ORIGINAL:GYING:"));
+        assertTrue(saved.getAllValues().get(1).getSourceRef().startsWith("ORIGINAL:PANSOU:"));
     }
+    @Test
+    void qqTaskKeepsAllSameProviderGyingLinksAndBackupWithoutPreflightOrAutomaticTransfer() {
+        movie.setRegions(List.of("中国大陆"));
+        task.setSource("QQ_BOT");
+        task.setPayload("""
+                {"movieId":"tmdb_movie_278","source":"AUTO","maxResults":300,"deferTransfer":false}
+                """);
+        var gying = new java.util.ArrayList<DiscoveredResource>();
+        for (int n = 1; n <= 65; n++) {
+            var candidate = resource("肖申克的救赎 4K 版本" + n, "https://pan.quark.cn/s/qq-source-" + n, "GYING");
+            candidate.setSourceRef("QQSRC" + n); gying.add(candidate);
+        }
+        var backup = resource("肖申克的救赎 1080P 备用", "https://pan.quark.cn/s/qq-backup", "PANSOU");
+        when(gyingWorkflow.discoverOriginalResources(movie, 300)).thenReturn(gying);
+        when(panSouClient.searchQuark(anyString(), org.mockito.ArgumentMatchers.eq(300))).thenReturn(List.of(backup));
+
+        var result = service.runTask(1L);
+
+        assertEquals("QQ_BOT", result.getSource());
+        assertEquals(66, result.getDiscovered()); assertEquals(0, result.getTransferTasksCreated());
+        var saved = ArgumentCaptor.forClass(ResourceDiscoveryResult.class);
+        verify(discoveryService, org.mockito.Mockito.times(66)).save(saved.capture());
+        assertEquals(gying.stream().map(DiscoveredResource::getUrl).toList(),
+                saved.getAllValues().subList(0, 65).stream().map(ResourceDiscoveryResult::getOriginalUrl).toList());
+        assertEquals(backup.getUrl(), saved.getAllValues().get(65).getOriginalUrl());
+        assertTrue(saved.getAllValues().stream().allMatch(row -> movie.getId().equals(row.getMovieId()) && "DISCOVERED".equals(row.getStatus())));
+        assertTrue(saved.getAllValues().subList(0, 65).stream().allMatch(row -> "GYING".equals(row.getSource())));
+        verify(gyingWorkflow, never()).discoverResources(any(), anyInt());
+        verify(panSouClient, never()).checkLink(any(DiscoveredResource.class));
+        org.mockito.Mockito.verifyNoInteractions(resourceLinkService, quarkTransferTaskService, xunleiTransferTaskService);
+    }
+
+    @Test
+    void aLegacyQqTaskWithoutPayloadStillDefersTransferAndUsesInteractiveSources() {
+        task.setSource("QQ_BOT"); task.setPayload(null);
+        var candidate = resource("肖申克的救赎 4K", "https://pan.quark.cn/s/qq-legacy", "GYING");
+        when(gyingWorkflow.discoverOriginalResources(movie, 10)).thenReturn(List.of(candidate));
+
+        var result = service.runTask(1L);
+
+        assertEquals(1, result.getDiscovered()); assertEquals(0, result.getTransferTasksCreated());
+        verify(gyingWorkflow).discoverOriginalResources(movie, 10);
+        verify(gyingWorkflow, never()).discoverResources(any(), anyInt());
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferTaskService, xunleiTransferTaskService, resourceLinkService);
+    }
+
+    @Test
+    void qqEnqueueAndPayloadRereadKeepThreeHundredAndForceDeferWhileBackendStillClampsToFifty() throws Exception {
+        when(taskService.enqueue(any())).thenAnswer(call -> call.getArgument(0));
+        var request = new com.gying.movie.dto.ResourceDiscoveryRequest(); request.setMovieId(movie.getId());
+        request.setSource("QQ_BOT"); request.setMaxResults(300); request.setDeferTransfer(false);
+        var queued = service.enqueue(request);
+        var qqPayload = new ObjectMapper().readTree(queued.getPayload());
+        assertEquals(300, qqPayload.path("maxResults").asInt()); assertTrue(qqPayload.path("deferTransfer").asBoolean());
+        queued.setId(1L); when(taskService.getById(1L)).thenReturn(queued);
+        service.runTask(1L);
+        verify(gyingWorkflow).discoverOriginalResources(movie, 300);
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferTaskService, xunleiTransferTaskService);
+
+        request.setSource("AUTO");
+        var backend = service.enqueue(request);
+        var backendPayload = new ObjectMapper().readTree(backend.getPayload());
+        assertEquals(50, backendPayload.path("maxResults").asInt());
+        assertFalse(backendPayload.path("deferTransfer").asBoolean());
+    }
+
+    @Test
+    void interactiveQqDiscoveriesCannotBeReconciledIntoPermanentTransfers() {
+        task.setSource("QQ_BOT");
+        var row = discovery(703L, "QUARK", "https://pan.quark.cn/s/qq-only");
+        row.setTaskId(1L); row.setSource("GYING"); row.setStatus("DISCOVERED");
+        when(discoveryService.getById(row.getId())).thenReturn(row);
+        when(discoveryService.list(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class))).thenReturn(List.of(row));
+        assertFalse(service.ensureTransferTask(row.getId()));
+        assertEquals(0, service.reconcileDiscoveredTransferTasks(10));
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferTaskService, xunleiTransferTaskService);
+        verify(discoveryService, never()).updateById(any());
+    }
+
 }

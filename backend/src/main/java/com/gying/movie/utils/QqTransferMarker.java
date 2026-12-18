@@ -43,6 +43,17 @@ public final class QqTransferMarker {
         return text(payload, "targetPath");
     }
 
+    /** Only an explicit integer one grants the short-lived QQ policy exception. */
+    public static boolean hasOneMinuteRetention(String payload) {
+        if (!isTemporary(payload)) return false;
+        try {
+            JsonNode value = MAPPER.readTree(payload).path("cleanupRetentionMinutes");
+            return value.isIntegralNumber() && value.canConvertToInt() && value.intValue() == 1;
+        } catch (Exception invalid) {
+            return false;
+        }
+    }
+
     /** A missing owner is a legacy primary-account task; an invalid owner must never fall back to primary. */
     public static String quarkAccountId(String payload) {
         if (payload == null || payload.isBlank()) return null;

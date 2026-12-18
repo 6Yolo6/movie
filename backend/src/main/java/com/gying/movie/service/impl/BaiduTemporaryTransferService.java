@@ -102,7 +102,9 @@ public class BaiduTemporaryTransferService {
             ResourceLink resource = bindLocalResource(task);
             cleanup.bindResource(task.getId(), task.getDiscoveryResultId(), resource.getId(), task.getShareUrlHash());
             if (expired(task)) return outcome(task, "EXPIRED");
-            return new SelectionResult(resource, "SUCCEEDED", task.getId(), cleanup.expiresAt(task.getId()));
+            LocalDateTime expiresAt = cleanup.scheduledExpiresAt(task.getId());
+            if (expiresAt == null) return outcome(task, "WAITING_SHARE");
+            return new SelectionResult(resource, "SUCCEEDED", task.getId(), expiresAt);
         } catch (IllegalArgumentException invalid) {
             return outcome(task, task == null ? "SOURCE_FORMAT_INVALID" : "ACTION_REQUIRED");
         } catch (IllegalStateException invalid) {

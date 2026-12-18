@@ -248,7 +248,7 @@ public class GyingSourceWorkflowService {
         if (movie == null) {
             return List.of();
         }
-        int safeLimit = Math.min(Math.max(limit, 1), 20);
+        int safeLimit = Math.min(Math.max(limit, 1), originalLinksOnly ? 300 : 20);
         List<String> typeCodes = gyingTypeCodes(movie);
         MovieSourceIdentity identity = findGyingIdentity(movie.getId());
         if (identity == null) {
@@ -2835,7 +2835,7 @@ public class GyingSourceWorkflowService {
                 .filter(item -> hasText(stringValue(item.get("url"))))
                 .sorted((left, right) -> qualityScore(stringValue(right.get("title")))
                         - qualityScore(stringValue(left.get("title"))))
-                .limit(MAX_TRANSFER_CANDIDATES)
+                .limit(300)
                 .toList();
     }
 

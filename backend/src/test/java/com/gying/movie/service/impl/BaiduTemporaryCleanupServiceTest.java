@@ -17,6 +17,9 @@ import com.gying.movie.service.IResourceLinkService;
 import com.gying.movie.utils.BaiduTemporaryScope;
 import com.gying.movie.utils.ResourceHubHashUtils;
 import java.time.LocalDateTime;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import org.junit.jupiter.api.BeforeEach;
@@ -138,6 +141,48 @@ class BaiduTemporaryCleanupServiceTest {
         assertThrows(IllegalStateException.class,()->service.bindResource(7L,8L,9L,task.getShareUrlHash()));
         assertEquals("SUCCEEDED",stored().getStatus());assertEquals(deadline,stored().getDeleteAfter());verify(jobs).invalidateLink(argThat(j->Long.valueOf(9).equals(j.getResourceLinkId())),any());verifyNoInteractions(client);
     }
+    @Test void oneMinuteStartsFromFirstShareConfirmationAndNeverCleansAtFiftyNineSeconds() {
+        Instant confirmed=Instant.parse("2026-12-18T12:00:00Z");
+        Clock clock=mock(Clock.class);when(clock.getZone()).thenReturn(ZoneOffset.UTC);when(clock.instant()).thenReturn(confirmed.plusSeconds(59));
+        task.setShareConfirmedAt(LocalDateTime.ofInstant(confirmed,ZoneOffset.UTC));
+        task.setRequestPayload(BaiduTemporaryScope.payload(task.getScopeKey(),task.getSearchRequestHash(),1L,task.getSavedPath(),1));
+        service=new BaiduTemporaryCleanupService(settings,jobs,tasks,discoveries,links,client,json,clock);
+        service.scheduleConfirmed(task);
+        assertEquals(task.getShareConfirmedAt().plusMinutes(1),stored().getDeleteAfter());
+        assertEquals(stored().getDeleteAfter(),service.scheduledExpiresAt(7L));
+        service.cleanup(copy(stored()));verifyNoInteractions(client);
+        when(clock.instant()).thenReturn(confirmed.plusSeconds(60));
+        assertTrue(service.isExpired(7L));assertNull(service.scheduledExpiresAt(7L));
+        service.cleanup(copy(stored()));assertEquals("SUCCEEDED",stored().getStatus());
+        verify(client,times(1)).trashTemporaryDirectory(any());verify(client,times(1)).purgeTemporaryDirectory(any(),any());
+    }
+
+    @Test void historicalTenMinuteScheduleIsNotAdvertisedAsOneMinuteOrRetimed() {
+        Instant confirmed=Instant.parse("2026-12-18T12:00:00Z");
+        Clock clock=Clock.fixed(confirmed.plusSeconds(30),ZoneOffset.UTC);
+        task.setShareConfirmedAt(LocalDateTime.ofInstant(confirmed,ZoneOffset.UTC));
+        task.setRequestPayload(BaiduTemporaryScope.payload(task.getScopeKey(),task.getSearchRequestHash(),1L,task.getSavedPath(),10));
+        service=new BaiduTemporaryCleanupService(settings,jobs,tasks,discoveries,links,client,json,clock);
+        service.scheduleConfirmed(task);var deadline=stored().getDeleteAfter();
+        when(settings.delayMinutes()).thenReturn(1);
+        assertNull(service.scheduledExpiresAt(7L));service.scheduleConfirmed(task);
+        assertEquals(task.getShareConfirmedAt().plusMinutes(10),deadline);assertEquals(deadline,stored().getDeleteAfter());
+        assertEquals("PENDING",stored().getStatus());verify(jobs,times(1)).insert(any(BaiduTemporaryCleanupJob.class));verifyNoInteractions(client);
+    }
+
+    @Test void lateSchedulingUsesTheFrozenConfirmedDeadlineWithoutRenewingHistoricalUnknown() {
+        Instant confirmed=Instant.parse("2026-12-18T12:00:00Z");
+        Clock clock=Clock.fixed(confirmed.plusSeconds(300),ZoneOffset.UTC);
+        task.setShareConfirmedAt(LocalDateTime.ofInstant(confirmed,ZoneOffset.UTC));
+        task.setRequestPayload(BaiduTemporaryScope.payload(task.getScopeKey(),task.getSearchRequestHash(),1L,task.getSavedPath(),1));
+        service=new BaiduTemporaryCleanupService(settings,jobs,tasks,discoveries,links,client,json,clock);
+        service.scheduleConfirmed(task);var deadline=stored().getDeleteAfter();
+        assertEquals(task.getShareConfirmedAt().plusMinutes(1),deadline);assertTrue(service.isExpired(7L));
+        stored().setStatus("PURGE_UNKNOWN");when(settings.delayMinutes()).thenReturn(10);
+        service.scheduleConfirmed(task);assertEquals(deadline,stored().getDeleteAfter());assertEquals("PURGE_UNKNOWN",stored().getStatus());
+        assertNull(service.scheduledExpiresAt(7L));verifyNoInteractions(client);verify(jobs,times(1)).insert(any(BaiduTemporaryCleanupJob.class));
+    }
+
     private BaiduWebClient.RecycleEvidence recycle(){return new BaiduWebClient.RecycleEvidence("100",task.getSavedPath(),"20");}
     private BaiduTemporaryCleanupJob stored(){return database.get(1L);}
     private BaiduTemporaryCleanupJob copy(BaiduTemporaryCleanupJob job){if(job==null)return null;var result=new BaiduTemporaryCleanupJob();BeanUtils.copyProperties(job,result);return result;}

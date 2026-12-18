@@ -49,6 +49,8 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
     private final IMovieMetadataService movieService;
     private final ObjectMapper objectMapper;
     private ISysConfigService sysConfig;
+    @Autowired(required = false)
+    private QqTransferCleanupSettings cleanupSettings;
     private String defaultBlockedKeywords = "";
 
     @Autowired
@@ -137,7 +139,12 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
             MovieMetadata movie = movieService.getById(task.getMovieId());
             boolean originalLinksOnly = qqTemporary && sysConfig != null
                     && Boolean.parseBoolean(sysConfig.getConfigValue("qq.bot.original_links_only", "false"));
-            if (originalLinksOnly || !DriveTransferPolicy.allowed(movie, "QUARK")) {
+            boolean shortTemporary = qqTemporary && cleanupSettings != null && cleanupSettings.enabled()
+                    && cleanupSettings.delayMinutes() == 1 && QqTransferMarker.hasOneMinuteRetention(task.getRequestPayload())
+                    && task.getId() != null
+                    && cleanupSettings.quarkTarget(task.getId()).equals(QqTransferMarker.targetPath(task.getRequestPayload()));
+            if (originalLinksOnly || !(shortTemporary
+                    ? DriveTransferPolicy.allowedQqTemporary(movie, "QUARK") : DriveTransferPolicy.allowed(movie, "QUARK"))) {
                 String error = originalLinksOnly
                         ? "QQ_ORIGINAL_LINKS_ONLY: 当前仅返回原始链接，已暂停临时转存和自有分享"
                         : (DriveTransferPolicy.isDomestic(movie) ? DriveTransferPolicy.CODE : DriveTransferPolicy.REGION_UNKNOWN_CODE)
@@ -548,6 +555,12 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
         if (QqTransferMarker.isTemporary(task.getRequestPayload())) {
             payload.put("origin", QqTransferMarker.ORIGIN);
             payload.put("targetPath", QqTransferMarker.targetPath(task.getRequestPayload()));
+            try {
+                JsonNode retention = objectMapper.readTree(task.getRequestPayload()).get("cleanupRetentionMinutes");
+                if (retention != null) payload.put("cleanupRetentionMinutes", retention);
+            } catch (Exception invalid) {
+                throw new IllegalStateException("QQ cleanup retention marker cannot be preserved");
+            }
             String owner = QqTransferMarker.quarkAccountId(task.getRequestPayload());
             if (owner != null) payload.put(QqTransferMarker.QUARK_ACCOUNT_ID, owner);
             String state = QqTransferMarker.quarkExecutionState(task.getRequestPayload());

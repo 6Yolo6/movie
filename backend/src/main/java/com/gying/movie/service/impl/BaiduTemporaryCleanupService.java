@@ -11,7 +11,9 @@ import com.gying.movie.service.IResourceDiscoveryResultService;
 import com.gying.movie.service.IResourceLinkService;
 import com.gying.movie.utils.BaiduTemporaryScope;
 import com.gying.movie.utils.ResourceHubHashUtils;
+import java.time.Clock;
 import java.time.LocalDateTime;
+import org.springframework.beans.factory.annotation.Autowired;
 import java.util.Objects;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -24,6 +26,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class BaiduTemporaryCleanupService {
     private static final Logger log = LoggerFactory.getLogger(BaiduTemporaryCleanupService.class);
+    private final Clock clock;
     private final QqTransferCleanupSettings settings;
     private final BaiduTemporaryCleanupJobMapper jobs;
     private final IBaiduTransferTaskService tasks;
@@ -32,9 +35,17 @@ public class BaiduTemporaryCleanupService {
     private final BaiduWebClient client;
     private final ObjectMapper json;
 
+    @Autowired
     public BaiduTemporaryCleanupService(QqTransferCleanupSettings settings, BaiduTemporaryCleanupJobMapper jobs,
             IBaiduTransferTaskService tasks, IResourceDiscoveryResultService discoveries,
             IResourceLinkService links, BaiduWebClient client, ObjectMapper json) {
+        this(settings, jobs, tasks, discoveries, links, client, json, Clock.systemDefaultZone());
+    }
+
+    BaiduTemporaryCleanupService(QqTransferCleanupSettings settings, BaiduTemporaryCleanupJobMapper jobs,
+            IBaiduTransferTaskService tasks, IResourceDiscoveryResultService discoveries,
+            IResourceLinkService links, BaiduWebClient client, ObjectMapper json, Clock clock) {
+        this.clock=clock;
         this.settings=settings; this.jobs=jobs; this.tasks=tasks; this.discoveries=discoveries;
         this.links=links; this.client=client; this.json=json;
     }
@@ -52,7 +63,7 @@ public class BaiduTemporaryCleanupService {
             var evidence=json.readValue(task.getCleanupEvidence(),BaiduWebClient.DestinationEvidence.class);
             requireConfirmed(task,target,plan,evidence);
             requireTemporaryClone(task);
-            LocalDateTime now=LocalDateTime.now();
+            LocalDateTime now=LocalDateTime.now(clock);
             var job=new BaiduTemporaryCleanupJob();
             job.setTransferTaskId(task.getId()); job.setScopeKey(task.getScopeKey()); job.setMovieId(task.getMovieId());
             job.setDiscoveryResultId(task.getDiscoveryResultId()); job.setOriginalUrl(task.getOriginalUrl());
@@ -83,32 +94,45 @@ public class BaiduTemporaryCleanupService {
                 || !Objects.equals(task.getMovieId(),discovery.getMovieId()) || !Objects.equals(task.getMovieId(),link.getMovieId())) {
             throw new IllegalStateException("CLEANUP_BINDING_INVALID");
         }
-        if(jobs.bindResource(taskId,discoveryId,linkId,shareHash,LocalDateTime.now())!=1) throw new IllegalStateException("CLEANUP_BINDING_NOT_PERSISTED");
+        if(jobs.bindResource(taskId,discoveryId,linkId,shareHash,LocalDateTime.now(clock))!=1) throw new IllegalStateException("CLEANUP_BINDING_NOT_PERSISTED");
         var bound=jobs.findByTaskId(taskId);
         if(bound!=null && ("REMOTE_DELETED".equals(bound.getStatus()) || "SUCCEEDED".equals(bound.getStatus()))) {
             bound.setResourceLinkId(linkId);
-            jobs.invalidateLink(bound,LocalDateTime.now()); jobs.invalidateDiscovery(bound,LocalDateTime.now());
+            jobs.invalidateLink(bound,LocalDateTime.now(clock)); jobs.invalidateDiscovery(bound,LocalDateTime.now(clock));
             throw new IllegalStateException("CLEANUP_BINDING_EXPIRED");
         }
     }
 
+    /** A reply may advertise cleanup only after an immutable, live schedule has been persisted. */
+    public LocalDateTime scheduledExpiresAt(Long taskId) {
+        if (!settings.enabled() || !settings.baiduPermanentDeleteEnabled() || taskId == null) return null;
+        var job = jobs.findByTaskId(taskId);
+        if (job == null || !"PENDING".equals(job.getStatus()) || job.getDeleteAfter() == null
+                || !job.getDeleteAfter().isAfter(LocalDateTime.now(clock))) return null;
+        try {
+            var task = tasks.getById(taskId);
+            if (task == null || BaiduTemporaryScope.retentionMinutes(task) != 1) return null;
+            guard(job); return job.getDeleteAfter();
+        } catch (Exception changed) { return null; }
+    }
+
     public LocalDateTime expiresAt(Long taskId) { var job=taskId==null?null:jobs.findByTaskId(taskId); return job==null?null:job.getDeleteAfter(); }
-    public boolean isExpired(Long taskId) { var expiry=expiresAt(taskId); return expiry!=null && !expiry.isAfter(LocalDateTime.now()); }
+    public boolean isExpired(Long taskId) { var expiry=expiresAt(taskId); return expiry!=null && !expiry.isAfter(LocalDateTime.now(clock)); }
     public boolean isCleaned(Long taskId) { var job=taskId==null?null:jobs.findByTaskId(taskId); return job!=null && "SUCCEEDED".equals(job.getStatus()); }
 
-    @Scheduled(fixedDelayString="${qq-bot.baidu-temporary-cleanup-check-ms:60000}")
+    @Scheduled(fixedDelayString="${qq-bot.baidu-temporary-cleanup-check-ms:10000}")
     public void cleanupDueTransfers() {
         for(var task:jobs.findConfirmedMissingCleanup()) {
             try { scheduleConfirmed(task); }
             catch(Exception error) { log.warn("Baidu cleanup scheduling requires review for task {}",task.getId()); }
         }
         if(!settings.enabled() || !settings.baiduPermanentDeleteEnabled()) return;
-        for(var job:jobs.findDue(LocalDateTime.now())) cleanup(job);
+        for(var job:jobs.findDue(LocalDateTime.now(clock))) cleanup(job);
     }
 
     void cleanup(BaiduTemporaryCleanupJob candidate) {
         if(!settings.enabled() || !settings.baiduPermanentDeleteEnabled()) return;
-        String owner=UUID.randomUUID().toString(); LocalDateTime now=LocalDateTime.now();
+        String owner=UUID.randomUUID().toString(); LocalDateTime now=LocalDateTime.now(clock);
         if(jobs.claim(candidate.getId(),candidate.getStatus(),owner,now,now.plusMinutes(10))!=1) return;
         var job=jobs.selectById(candidate.getId());
         try {
@@ -204,7 +228,7 @@ public class BaiduTemporaryCleanupService {
         }
     }
     private void invalidate(BaiduTemporaryCleanupJob job,String owner) {
-        LocalDateTime now=LocalDateTime.now();
+        LocalDateTime now=LocalDateTime.now(clock);
         var current=jobs.selectById(job.getId());
         if(current!=null && owner.equals(current.getLeaseOwner())) job.setResourceLinkId(current.getResourceLinkId());
         // Both SQLs compare current task, scope, provider, clone association and share hash in the same statement.
@@ -214,7 +238,7 @@ public class BaiduTemporaryCleanupService {
         transition(job,owner,"SUCCEEDED",null,null);
     }
     private void transition(BaiduTemporaryCleanupJob job,String owner,String next,String error,String recycleEvidence) {
-        LocalDateTime now=LocalDateTime.now();
+        LocalDateTime now=LocalDateTime.now(clock);
         if(jobs.transition(job.getId(),owner,job.getStatus(),next,error,recycleEvidence,now,now.plusMinutes(10))!=1) {
             throw new IllegalStateException("CLEANUP_PROGRESS_NOT_PERSISTED");
         }

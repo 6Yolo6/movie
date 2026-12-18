@@ -38,6 +38,18 @@ public final class DriveTransferPolicy {
                 && !isDomestic(movie);
     }
 
+    /** QQ temporary tasks use their own short-lived scope; permanent collection keeps the region restriction. */
+    public static boolean allowedQqTemporary(MovieMetadata movie, String provider) {
+        if (!"QUARK".equalsIgnoreCase(provider == null ? "" : provider.trim())) return allowed(movie, provider);
+        return movie != null && movie.getDeletedAt() == null && !"DELETED".equalsIgnoreCase(movie.getStatus());
+    }
+
+    public static void requireQqTemporaryAllowed(MovieMetadata movie, String provider) {
+        if (!allowedQqTemporary(movie, provider)) {
+            throw new IllegalStateException("QQ_TEMPORARY_RESOURCE_UNAVAILABLE: resource metadata is unavailable");
+        }
+    }
+
     public static String userMessage(MovieMetadata movie, String provider) {
         if (allowed(movie, provider)) return "";
         return isDomestic(movie) ? MESSAGE : REGION_UNKNOWN_MESSAGE;

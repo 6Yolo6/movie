@@ -25,9 +25,9 @@ public class QqTransferCleanupSettings {
 
     public int delayMinutes() {
         try {
-            return Math.min(Math.max(Integer.parseInt(config.getConfigValue(KEY_DELAY_MINUTES, "10")), 1), 10080);
+            return Math.min(Math.max(Integer.parseInt(config.getConfigValue(KEY_DELAY_MINUTES, "1")), 1), 10080);
         } catch (NumberFormatException ignored) {
-            return 10;
+            return 1;
         }
     }
 

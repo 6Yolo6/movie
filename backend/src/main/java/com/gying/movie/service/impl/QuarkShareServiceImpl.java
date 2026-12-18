@@ -33,6 +33,8 @@ public class QuarkShareServiceImpl implements IQuarkShareService {
     private final IMovieMetadataService movieService;
     private ISysConfigService sysConfig;
     @Autowired(required = false)
+    private QqTransferCleanupSettings cleanupSettings;
+    @Autowired(required = false)
     private com.gying.movie.client.QuarkAutoSaveClient accountClient;
 
     @Autowired(required = false)
@@ -69,7 +71,13 @@ public class QuarkShareServiceImpl implements IQuarkShareService {
             throw new IllegalStateException("QQ_ORIGINAL_LINKS_ONLY: 当前仅返回原始链接，已暂停自有分享和配图复制");
         }
         MovieMetadata movie = movieService.getById(task.getMovieId());
-        DriveTransferPolicy.requireAllowed(movie, "QUARK");
+        boolean shortTemporary = QqTransferMarker.isTemporary(task.getRequestPayload()) && cleanupSettings != null
+                && cleanupSettings.enabled() && cleanupSettings.delayMinutes() == 1 && QqTransferMarker.hasOneMinuteRetention(task.getRequestPayload())
+                    && task.getId() != null
+                && cleanupSettings.quarkTarget(task.getId()).equals(QqTransferMarker.targetPath(task.getRequestPayload()))
+                && task.getSavedPath().equals(QqTransferMarker.targetPath(task.getRequestPayload()));
+        if (shortTemporary) DriveTransferPolicy.requireQqTemporaryAllowed(movie, "QUARK");
+        else DriveTransferPolicy.requireAllowed(movie, "QUARK");
         ResourceDiscoveryResult discovery = task.getDiscoveryResultId() == null
                 ? null : discoveryResultService.getById(task.getDiscoveryResultId());
         if (discovery != null && "QQ_BOT_ORIGINAL_LINK".equalsIgnoreCase(discovery.getSource())) {

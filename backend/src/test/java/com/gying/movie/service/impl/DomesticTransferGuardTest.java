@@ -127,4 +127,106 @@ class DomesticTransferGuardTest {
         verifyNoInteractions(auto, client, shares, hub, links);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"new", "legacy", "ten", "text", "decimal", "disabled", "settingTen", "wrongPath", "original"})
+    void domesticQqRunnerRequiresOneMinuteMarkerAndExactTemporaryScope(String mode) {
+        var properties = new ResourceHubProperties(); properties.setEnabled(true);
+        var client = mock(QuarkAutoSaveClient.class); var shares = mock(IQuarkShareService.class);
+        var tasks = mock(IQuarkTransferTaskService.class); var discoveries = mock(IResourceDiscoveryResultService.class);
+        var hub = mock(IResourceHubTaskService.class); var movies = mock(IMovieMetadataService.class);
+        var movie = new MovieMetadata(); movie.setRegions(List.of("中国大陆"));
+        var task = new QuarkTransferTask(); task.setId(81L); task.setMovieId("domestic");
+        task.setStatus("SUBMITTED"); task.setAttempts(2); task.setSavedPath("/GYing QQ Temp/quark-81");
+        task.setRequestPayload(shortMarker(mode));
+        when(tasks.getById(81L)).thenReturn(task); when(movies.getById("domestic")).thenReturn(movie);
+        var runner = new QuarkTransferRunnerServiceImpl(properties, client, shares, tasks, discoveries, hub, movies, new ObjectMapper());
+        org.springframework.test.util.ReflectionTestUtils.setField(runner, "cleanupSettings", shortSettings(mode));
+        if ("original".equals(mode)) {
+            var config = mock(ISysConfigService.class); when(config.getConfigValue("qq.bot.original_links_only", "false")).thenReturn("true");
+            runner.configureQqFilePolicy(config, new QqBotProperties());
+        }
+        if ("new".equals(mode)) when(shares.ensureShareUrl(task)).thenReturn("https://pan.quark.cn/s/own");
+        var result = runner.submitOne(81L);
+        if ("new".equals(mode)) {
+            assertEquals(1, result.getSubmitted()); verify(shares).ensureShareUrl(task);
+        } else {
+            assertEquals(1, result.getSkipped()); verifyNoInteractions(shares);
+        }
+        assertEquals(2, task.getAttempts()); assertEquals("SUBMITTED", task.getStatus());
+        assertEquals("/GYing QQ Temp/quark-81", task.getSavedPath());
+        verifyNoInteractions(client, hub);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"new", "legacy", "ten", "text", "decimal", "disabled", "settingTen", "wrongPath"})
+    void domesticQqShareRequiresExplicitOneMinuteTemporaryScope(String mode) {
+        var properties = new ResourceHubProperties(); properties.getQuark().setShareEnabled(true);
+        var client = mock(QuarkShareClient.class); var tasks = mock(IQuarkTransferTaskService.class);
+        var discoveries = mock(IResourceDiscoveryResultService.class); var links = mock(IResourceLinkService.class);
+        var movies = mock(IMovieMetadataService.class); var movie = new MovieMetadata(); movie.setRegions(List.of("中国大陆"));
+        when(movies.getById("domestic")).thenReturn(movie);
+        var task = new QuarkTransferTask(); task.setId(81L); task.setMovieId("domestic"); task.setStatus("SUBMITTED");
+        task.setSavedPath("/GYing QQ Temp/quark-81"); task.setShareUrl("https://pan.quark.cn/s/own");
+        task.setRequestPayload(shortMarker(mode));
+        var service = new QuarkShareServiceImpl(properties, client, tasks, discoveries, links, movies);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "cleanupSettings", shortSettings(mode));
+        if ("new".equals(mode)) {
+            when(client.waitForFolderContent(task.getSavedPath(), properties.getQuark().getSharePollAttempts(),
+                    properties.getQuark().getSharePollIntervalMs()))
+                    .thenReturn(new QuarkShareClient.FolderContentCheck("temp-fid", "temp", true, 1));
+            assertEquals(task.getShareUrl(), service.ensureShareUrl(task));
+            verify(client).ensureTransferImage("temp-fid");
+        } else {
+            assertThrows(IllegalStateException.class, () -> service.ensureShareUrl(task));
+            verifyNoInteractions(client, tasks, discoveries, links);
+        }
+    }
+
+    private QqTransferCleanupSettings shortSettings(String mode) {
+        var config = mock(ISysConfigService.class);
+        when(config.getConfigValue(anyString(), anyString())).thenAnswer(inv -> inv.getArgument(1));
+        when(config.getConfigValue(QqTransferCleanupSettings.KEY_ENABLED, "true")).thenReturn("disabled".equals(mode) ? "false" : "true");
+        when(config.getConfigValue(QqTransferCleanupSettings.KEY_DELAY_MINUTES, "1")).thenReturn("settingTen".equals(mode) ? "10" : "1");
+        return new QqTransferCleanupSettings(config);
+    }
+
+    private String shortMarker(String mode) {
+        try {
+            var mapper = new ObjectMapper();
+            var root = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(
+                    QqTransferMarker.payload("wrongPath".equals(mode) ? "/GYing Resource Hub/movie" : "/GYing QQ Temp/quark-81"));
+            switch (mode) {
+                case "legacy" -> { }
+                case "ten" -> root.put("cleanupRetentionMinutes", 10);
+                case "text" -> root.put("cleanupRetentionMinutes", "1");
+                case "decimal" -> root.put("cleanupRetentionMinutes", 1.0);
+                default -> root.put("cleanupRetentionMinutes", 1);
+            }
+            return mapper.writeValueAsString(root);
+        } catch (Exception failure) { throw new AssertionError(failure); }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rebuildingQuarkRequestPreservesFrozenRetention(boolean existingRequest) throws Exception {
+        var client = mock(QuarkAutoSaveClient.class);
+        var runner = new QuarkTransferRunnerServiceImpl(new ResourceHubProperties(), client,
+                mock(IQuarkShareService.class), mock(IQuarkTransferTaskService.class),
+                mock(IResourceDiscoveryResultService.class), mock(IResourceHubTaskService.class),
+                mock(IMovieMetadataService.class), new ObjectMapper());
+        var mapper = new ObjectMapper();
+        var marker = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(shortMarker("new"));
+        if (existingRequest) {
+            marker.put("taskname", "old"); marker.put("shareurl", "old"); marker.put("savepath", "old");
+        } else {
+            when(client.buildTaskPayload(anyString(), anyString(), anyString(), any()))
+                    .thenReturn(new java.util.LinkedHashMap<>());
+        }
+        var task = new QuarkTransferTask(); task.setRequestPayload(mapper.writeValueAsString(marker));
+        java.util.Map<?, ?> result = org.springframework.test.util.ReflectionTestUtils.invokeMethod(runner,
+                "resolveRequestPayload", task, "new", "https://pan.quark.cn/s/source", "/GYing QQ Temp/quark-81", null);
+        assertTrue(QqTransferMarker.hasOneMinuteRetention(mapper.writeValueAsString(result)));
+        assertEquals("/GYing QQ Temp/quark-81", result.get("targetPath"));
+    }
+
 }

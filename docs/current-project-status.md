@@ -21,7 +21,7 @@
 
 - **QQ / 频道**：QQBot每日推荐、原腾讯频道CLI（独立安装于 `LOCALAPPDATA/GYing/tools/tencent-channel-cli` 1.0.10，每日09:00/3篇/间隔300秒）、social-publisher分开维护；NapCat停用，旧secondary/qq-v3为 `enabled=0`。12月13日同镜像修复OpenClaw端口冲突后QQ READY，原登录恢复连续600秒稳定通过；群内新消息与下次频道发帖待自然验证。
 - **隧道与网络**：cloudflared 2026.11.1（`E:/gying-tools/cloudflared/config.yml`，产物 `E:/gying-tools/releases/tunnel-stability-20261123/`），规则模式独立固定美国V6666（30秒健康检查），仅此一条已验出站，有效备用线路待补；BrightData服务已停用并改为手动启动，11月28日13:04复核隧道4/4且公网首页/API均200。
-- **网盘主账号**：配置首位夸克账号继续处理已核实国外资源；第二账号内容已由用户清理且不参与QQ替补，Cookie数组保持。国内/未知影片在QQ返回原链；1,382条持久追更全部停用并保留记录。各盘开关、百度工作流/种子补全、迅雷原关闭及备用栏位保持。
+- **网盘主账号**：普通QQ国内/国外/未知产地均可使用第一夸克账号或现有百度账号生成自有临时分享，当前新任务保留1分钟；第二夸克账号不参与替补，Cookie数组保持。后台永久国内/未知产地夸克禁令及1,382条持久追更停用保持。各盘工作流、百度种子补全、迅雷原关和备用栏位保持。
 
 ## 已具备能力
 
@@ -50,7 +50,7 @@
 | TMDB→GYING资源跟进 | 独立预算每24小时10次，单项最多3次，失败至少24小时后再试 | 新TMDB元数据严格匹配GYING，再交既有P2P归档；未上映延后 |
 | 百度存量种子补全 | enabled=true，每10分钟1条 | 父17583；11月18日阻塞恢复，原deferred UNKNOWN保留 |
 | 迅雷网盘工作流 | 六开关全部false | 11月13日暂停，保持关闭 |
-| GYING视频转存发布 | 三类每日计划及各盘开关保留；夸克国外资源仅配置首账号 | 国内及未知产地不走夸克；百度独立工作流/种子补全保持，旧夸克追更1,382条全部停用 |
+| GYING视频转存发布 | 三类每日计划及各盘开关保留；夸克国外资源仅配置首账号 | 后台永久国内及未知产地不走夸克；QQ临时分享独立，百度种子补全及旧夸克追更1,382条停用保持 |
 
 12月5日保存并回读三类每日计划；下次到期均为12月6日00:01:31（Asia/Shanghai），Worker每60秒按类顺次领取，实际开始可能略晚。旧首轮失败审计18604/18605/18606保留，本次未立即触发转存或发布；首页最近更新真实读取电影/剧集/动漫各12部，新的自然发布结果待观察。
 
@@ -63,7 +63,9 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 ## 当前部署与恢复基线
 
-12月18日 国产夸克限制与QQ资源分流已上线：大陆、港澳台及国内参与合拍禁用夸克，产地未知也不使用夸克。QQ对国内/未知影片及显式原始夸克链接返回原链，国外影片使用配置首账号，处理失败回原链且不启用第二夸克账号；GYING候选权重提高，群内只展示资源结果，内部诊断留日志。各盘开关、百度种子补全、迅雷原关及每日计划保留；原1,364条和本次18条国内/未知追更均停用并保留记录。13套626项Java、真实入口、原链实际搜索与序号选择、QQ于20:47恢复READY、启动ERROR0与宿主PIN通过。第二账号已清内容，相关旧保存路径/分享需重新核实；Cookie数组保持。详见[规则](cloud-drive-workflows.md#国产资源与夸克整改规则)。
+12月18日 QQ完整召回与一分钟临时分享已上线：GYING按网盘召回数十条候选，跨页可选总上限300、优先本源并保留备用；普通QQ国内/国外恢复自有临时分享，第一夸克账号与百度保持、第二夸克禁用。新任务首次确认后固定1分钟，仅实际排程成功回复清理提醒；旧10分钟标记和已排deadline不重计、不复活，10秒检查夸克/百度到期清理任务。目录不确定或账号处理失败回真实原链，明确错片、失效及敏感过滤保留，群内不展示内部诊断。后台永久国内/未知禁令及18条新增追更暂停保持。12套567项Java、真实入口/QQ召回与回复核验/QQ READY/启动ERROR0/PIN通过，Gateway持续运行且身份未变。真实转存与到期删除待自然验证；1分钟不保证规避平台风控。详见[工作流](cloud-drive-workflows.md#qq-群和网站资源搜索)。
+
+12月18日上一轮国产夸克限制与QQ分流记录：后台永久国产/合拍/未知产地禁用夸克，原1,364条及后来18条追更停用并保留记录，第二账号不参与替补。该轮13套626项、入口/QQ READY/启动日志/PIN验收通过；当时国内QQ仅原链策略已由下述本轮临时分享策略替代，永久限制与追更暂停保持。[规则](cloud-drive-workflows.md#国产资源与夸克整改规则)。
 
 12月18日 后-H-Y-期混写目录识别已上线：`tmdb_tv_338938`《后会友期》按逐字汉字/拼音首字母对齐识别“后-H-Y期”等混写，完整核验节目日期、上下期及真心话版式、画质目录界面说明，该实际来源双工作流目录回放完整保留147个节目视频。29套975项Java回归、该影片backend/nginx/公网入口、QQ健康、启动ERROR0与宿主PIN通过。仅更新backend；其它缺身份/无视频来源仍按真实证据拒绝，未主动转存或分享。详见[工作流](cloud-drive-workflows.md#目录范围识别与失败恢复)及[复盘补充](history/transfer-failures-20261217.md)。
 
@@ -93,7 +95,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:c97f09bd3b4128aee831b5a2714ce8cb830b35a5b9d3dbfe238cf833f9b41cc0 | 2026-12-18 20:41:26 启动，JAR `fc7c1ea82404a6c8c87a9141bb254e2f10c6b740101d0e5dbc26221a02b7c81f`。[国产资源与QQ分流规则](cloud-drive-workflows.md#国产资源与夸克整改规则) |
+| backend | sha256:cb4d9540c70a0cc837ae25b55a13a2d3c9e4bc756dee2c08f327a0d04a666d29 | 2026-12-18 22:34:00 启动，JAR `d13936b93339990462fa35c32dfa4dc96f64f08a3e021e20a6e3cd3e133f399f`。[QQ召回与一分钟临时分享](cloud-drive-workflows.md#qq-群和网站资源搜索) |
 | quark-auto-save | sha256:3f7943df2091432359ded021c0c3d5af12a18226b421f5a34be36a9931a87207 | 2026-12-11 01:21:28；指定账号QQ执行、合法Cookie标识及写入前回执 |
 | frontend | sha256:ce5188528fcb4e565da8dc508562cdd69e2323bcaff698e45d38dc511b7c9157 | 2026-12-11 20:09:15；资源状态看板、完整分页与所选 GYING 修复发布；首页聚合保持 |
 | gying-source | sha256:f3d696551250c4078349abe48765c7e03e6fc8a16474f24a8a10f6d69143347d | 2026-12-15 23:32:46 启动。只更新[海报图源](service-activity.md#12月15日海报图源)，保留分钟观测、常驻模式、512 MiB 上限和原存储 |
@@ -103,6 +105,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 回退对象 | 保留材料 |
 | --- | --- |
+| 本次QQ召回与短期分享 | `gying-movie-backend:rollback-qq-recall-retention-20261218` 保留 `sha256:c97f09bd3b4128aee831b5a2714ce8cb830b35a5b9d3dbfe238cf833f9b41cc0`；`python -B -X utf8 E:/gying-tools/releases/qq-recall-retention-20261218/release.py rollback` 仅回退backend及宿主PIN，回退前按外部交付配置脚本进入全局原链模式；保留已排deadline、临时标记、UNKNOWN/删除意图，不启用第二账号或恢复追更 |
 | 本次国产转存与QQ分流 | `gying-movie-backend:rollback-domestic-drive-policy-20261218` 保留 `sha256:17cdb1adfdefcb47e58e8de2bc466878b32e278b1d0058a87f79fcfd39fa2884`；`python -B -X utf8 E:/gying-tools/releases/domestic-drive-policy-20261218/release.py rollback` 仅回退backend及宿主PIN，须按外部保护保持机器人离线。新QQ配置回退只恢复全局原链安全模式，不启用第二账号或恢复夸克追更；SQL/任务/账号意图保留 |
 | 本次混写节目目录 | `gying-movie-backend:rollback-mixed-title-20261218` 保留 `sha256:0e4fa340ffcb892e6bb3d6fd7d71abe7ef1b2d263a811578aa5299512385edff`；仓库根执行 `python -B -X utf8 E:/gying-tools/releases/mixed-title-20261218/release.py rollback`，沿现役Compose仅回退backend并同步宿主百度扫码助手PIN；保留任务、保存目录、账号绑定及UNKNOWN意图 |
 | 本次网盘目录识别 | `gying-movie-backend:rollback-drive-directory-20261217` 保留 `sha256:ca5189442a0b3a6f4195cc8a0788de610f86f8ee36401a03a2e331b5922d4674`；仓库根执行 `python -B -X utf8 E:/gying-tools/releases/drive-directory-20261217/release.py rollback`，沿现役Compose仅回退backend并同步宿主百度扫码助手PIN；保留当前SQL、任务、保存目录、账号绑定及UNKNOWN意图 |
@@ -134,7 +137,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 | 事项 | 下一步与边界 |
 | --- | --- |
 | 自然元数据轮次 | TVmaze真实6小时间隔、版本变化/积压，以及TMDB→GYING新资源上传仍待自然观测；11月19日22:37最后回读仍是18190，不能据预计时间补记次轮成功 |
-| 百度 | 当前专用账号INFO/TOKEN已验证正常；自动采集仅种子；临时搜索视频在清理开启时允许，成功后10分钟清理。22日QQ7/8仍CHALLENGE_REQUIRED需官方验证；来源格式误报已修。17584/17606/17622等deferred UNKNOWN保留 |
+| 百度 | 当前专用账号INFO/TOKEN已验证正常；自动采集仅种子；临时搜索视频在清理开启时允许；QQ新任务1分钟，旧10分钟标记和已排deadline保持。22日QQ7/8仍CHALLENGE_REQUIRED需官方验证；来源格式误报已修。17584/17606/17622等deferred UNKNOWN保留 |
 | 重复影片 | 11月11日66组、11月17日新增6组已成功；7组运行态/清理/身份阻塞及排除理由保留，候选不等于已确认重复 |
 | M1恢复预检 | 12月13日08:45独立空dockerd运行、私有API及限额/清理的语义回执经独立审查接纳：0镜像/0容器、6GiB文件上的ext4容量约6.249GB，0.5CPU/384MiB/swap0、峰值约87.93MiB/无OOM，四服务身份保持；cgroup/loop/native目录与原Windows磁盘对象已移除。原JSON的进程ID与PID namespace键重名，原`scopePassed=false`与自动预检未放行保持；字段修正仅为未执行的后续源，不重跑追认。官方支持的regular-cache排除过滤仍失败在同一qz记录/1254，不能绕过或记零。没有镜像导入/展开/应用恢复、生产部署或清理授权；[范围与后续门禁](performance-execution.md#近期可执行工作单) |
 | 主机/依赖 | 11月13日入口已恢复；内存压力、Quark2262远端结果及APP_TRUSTED_PROXIES精确地址失配未解决，MinIO/backend本进程完整业务链仍有验收边界 |
