@@ -3340,7 +3340,7 @@ class QqBotServiceImplTest {
         assertNeutral(reply);
         var requests = ArgumentCaptor.forClass(ResourceDiscoveryRequest.class);
         verify(resourceDiscoveryService, org.mockito.Mockito.atLeastOnce()).enqueue(requests.capture());
-        for (var request : requests.getAllValues()) assertEquals(List.of("BAIDU", "XUNLEI", "QUARK"), request.getProviders());
+        for (var request : requests.getAllValues()) assertEquals(List.of("BAIDU", "XUNLEI", "QUARK", "GUANGYA"), request.getProviders());
         org.mockito.Mockito.verifyNoInteractions(client, quarkTransferTaskService, quarkTransferRunnerService, quarkShareService,
                 xunleiTransferTaskService, xunleiTransferRunnerService, resourceHubPublishService);
     }
@@ -3452,7 +3452,7 @@ class QqBotServiceImplTest {
         verify(resourceDiscoveryService).enqueue(requests.capture());
         assertEquals("QQ_BOT_ORIGINAL_LINK", requests.getValue().getSource());
         assertTrue(requests.getValue().getDeferTransfer());
-        assertEquals(Set.of("QUARK", "BAIDU", "XUNLEI"), Set.copyOf(requests.getValue().getProviders()));
+        assertEquals(Set.of("QUARK", "BAIDU", "XUNLEI", "GUANGYA"), Set.copyOf(requests.getValue().getProviders()));
         verify(resourceDiscoveryService, never()).ensureTransferTask(any());
         org.mockito.Mockito.verifyNoInteractions(resourceLinkService, quarkTransferTaskService, quarkTransferRunnerService,
                 xunleiTransferTaskService, xunleiTransferRunnerService, resourceHubPublishService, quarkShareService,
@@ -3751,6 +3751,234 @@ class QqBotServiceImplTest {
         assertTrue(reply.contains("文件将于1分钟后清理，请及时保存"), reply);
         assertFalse(reply.contains(source.getOriginalUrl()), reply);
         assertNeutral(reply);
+    }
+
+
+    @Test
+    void qqGuangyaPreferenceSelectsOnlyTheOriginalSourceWithoutCloudWrites() {
+        var cleanup = mock(QqTransferCleanupService.class); service = qqServiceWithCleanup(cleanup);
+        var baidu = mock(BaiduTemporaryTransferService.class); service.configureBaiduSearch(baidu);
+        var film = movie("guangya-original-film", "光鸭原链接口测试", 2025);
+        film.setTmdbType("movie");
+        var source = discovery(38101L, film.getId(), "GUANGYA", "光鸭原链接口测试 4K 中文字幕",
+                "https://www.guangyapan.com/s/original-guangya-source");
+        source.setSource("PANSOU"); source.setCode("Gy12");
+        source.setShareUrl("https://www.guangyapan.com/s/retired-owned-guangya-source");
+        source.setTaskId(38102L); source.setResourceLinkId(38103L);
+        arrangeMovieVariantSearch(film, List.of(List.of(source)), List.of(), List.of());
+        var directories = installMovieDirectoryClient();
+        String user = "qq:guangya-original-film";
+
+        String initial = service.buildSearchReply(film.getTitleCn(), user);
+        String filtered = service.buildSearchReply("光鸭网盘", user);
+        assertTrue(initial.contains(source.getTitle()) && initial.contains("[光鸭]"), initial);
+        assertTrue(filtered.contains(source.getTitle()) && filtered.contains("[光鸭]"), filtered);
+        assertFalse(filtered.contains("暂不支持") || filtered.contains("没有光鸭"), filtered);
+        assertNeutral(filtered);
+
+        String selected = service.buildSearchReply(resourceNumber(filtered, source.getTitle()), user);
+        assertTrue(selected.contains(source.getOriginalUrl()) && selected.contains("Gy12"), selected);
+        assertFalse(selected.contains(source.getShareUrl()), selected);
+        assertFalse(selected.contains("文件将于1分钟后清理"), selected);
+        assertNeutral(selected);
+        verify(discoveryResultService).getById(source.getId());
+        var request = ArgumentCaptor.forClass(ResourceDiscoveryRequest.class);
+        verify(resourceDiscoveryService).enqueue(request.capture());
+        assertEquals("QQ_BOT", request.getValue().getSource());
+        assertTrue(request.getValue().getDeferTransfer());
+        assertEquals(Set.of("QUARK", "BAIDU", "XUNLEI", "GUANGYA"), Set.copyOf(request.getValue().getProviders()));
+        assertNoGuangyaCloudWork(baidu, cleanup, directories);
+    }
+
+    @Test
+    void qqGuangyaRawCandidatesSurviveProviderCacheSwitchesWithoutRediscovery() {
+        var cleanup = mock(QqTransferCleanupService.class); service = qqServiceWithCleanup(cleanup);
+        var baidu = mock(BaiduTemporaryTransferService.class); service.configureBaiduSearch(baidu);
+        var film = movie("guangya-cached-film", "光鸭缓存偏好测试", 2025);
+        var first = discovery(38201L, film.getId(), "GUANGYA", "光鸭缓存偏好测试 光鸭第一版",
+                "https://www.guangyapan.com/s/cached-guangya-one");
+        var second = discovery(38202L, film.getId(), "GUANGYA", "光鸭缓存偏好测试 光鸭第二版",
+                "https://www.guangyapan.com/s/cached-guangya-two");
+        first.setSource("PANSOU"); second.setSource("PANSOU");
+        var quark = discovery(38203L, film.getId(), "QUARK", "光鸭缓存偏好测试 夸克版",
+                "https://pan.quark.cn/s/cached-quark-source");
+        arrangeMovieVariantSearch(film, List.of(List.of(first, second, quark)), List.of(), List.of());
+        var directories = installMovieDirectoryClient();
+        String user = "qq:guangya-cached-film";
+
+        String initial = service.buildSearchReply(film.getTitleCn(), user);
+        assertTrue(initial.contains(first.getTitle()) && initial.contains(second.getTitle()) && initial.contains(quark.getTitle()), initial);
+        String onlyQuark = service.buildSearchReply("夸克", user);
+        assertTrue(onlyQuark.contains(quark.getTitle()), onlyQuark);
+        assertFalse(onlyQuark.contains(first.getTitle()) || onlyQuark.contains(second.getTitle()), onlyQuark);
+        String onlyGuangya = service.buildSearchReply("光鸭云盘", user);
+        assertTrue(onlyGuangya.contains(first.getTitle()) && onlyGuangya.contains(second.getTitle()) && onlyGuangya.contains("[光鸭]"), onlyGuangya);
+        assertFalse(onlyGuangya.contains(quark.getTitle()), onlyGuangya);
+        String all = service.buildSearchReply("资源", user);
+        assertTrue(all.contains(first.getTitle()) && all.contains(second.getTitle()) && all.contains(quark.getTitle()), all);
+        String again = service.buildSearchReply("guangya", user);
+        assertTrue(again.contains(first.getTitle()) && again.contains(second.getTitle()), again);
+        assertFalse(again.contains(quark.getTitle()) || again.contains("文件将于1分钟后清理"), again);
+        verify(resourceDiscoveryService).enqueue(any(ResourceDiscoveryRequest.class));
+        assertNoGuangyaCloudWork(baidu, cleanup, directories);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void qqGuangyaListsRejectBadHostsAndConfirmedExpiredSources(boolean originalOnly) {
+        var cleanup = mock(QqTransferCleanupService.class); service = qqServiceWithCleanup(cleanup);
+        var baidu = mock(BaiduTemporaryTransferService.class); service.configureBaiduSearch(baidu);
+        if (originalOnly) {
+            var config = mock(com.gying.movie.service.ISysConfigService.class); service.configureSearchLimits(config);
+            when(config.getConfigValue("qq.bot.original_links_only", "false")).thenReturn("true");
+        }
+        var film = movie("guangya-safe-film-" + originalOnly, "光鸭安全筛选测试", 2025);
+        var good = discovery(38301L, film.getId(), "GUANGYA", "光鸭安全筛选测试 可用版",
+                "https://www.guangyapan.com/s/good-guangya-source");
+        var expired = discovery(38302L, film.getId(), "GUANGYA", "光鸭安全筛选测试 已失效版",
+                "https://www.guangyapan.com/s/expired-guangya-source");
+        expired.setStatus("FAILED"); expired.setFailureReason("分享地址已失效");
+        var unsafe = discovery(38303L, film.getId(), "GUANGYA", "光鸭安全筛选测试 伪造域名版",
+                "https://www.guangyapan.com.evil.test/s/unsafe-source");
+        var wrongMovie = discovery(38304L, film.getId(), "GUANGYA", "另一部影片",
+                "https://www.guangyapan.com/s/wrong-movie-source");
+        wrongMovie.setStatus("FAILED"); wrongMovie.setFailureReason("Resource title does not match movie title");
+        arrangeMovieVariantSearch(film, List.of(List.of(good, expired, unsafe, wrongMovie)), List.of(), List.of());
+        var directories = installMovieDirectoryClient();
+        String user = "qq:guangya-safe-film-" + originalOnly;
+
+        String initial = service.buildSearchReply(film.getTitleCn(), user);
+        String filtered = service.buildSearchReply("光鸭", user);
+        for (String reply : List.of(initial, filtered)) {
+            assertTrue(reply.contains(good.getTitle()) && reply.contains("[光鸭]"), reply);
+            assertFalse(reply.contains(expired.getTitle()) || reply.contains(unsafe.getTitle()) || reply.contains(wrongMovie.getTitle()), reply);
+            assertFalse(reply.contains("evil.test") || reply.contains("文件将于1分钟后清理"), reply);
+        }
+        assertNoGuangyaCloudWork(baidu, cleanup, directories);
+    }
+
+    @Test
+    void qqGuangyaSelectionRechecksTheCurrentSourceAndKeepsAnotherValidChoice() {
+        var cleanup = mock(QqTransferCleanupService.class); service = qqServiceWithCleanup(cleanup);
+        var baidu = mock(BaiduTemporaryTransferService.class); service.configureBaiduSearch(baidu);
+        var film = movie("guangya-current-source", "光鸭选择复核测试", 2025);
+        var first = discovery(38401L, film.getId(), "GUANGYA", "光鸭选择复核测试 第一版",
+                "https://www.guangyapan.com/s/first-guangya-source");
+        var second = discovery(38402L, film.getId(), "GUANGYA", "光鸭选择复核测试 第二版",
+                "https://www.guangyapan.com/s/second-guangya-source");
+        first.setSource("PANSOU"); second.setSource("PANSOU"); second.setCode("Gs12");
+        arrangeMovieVariantSearch(film, List.of(List.of(first, second)), List.of(), List.of());
+        var directories = installMovieDirectoryClient();
+        String user = "qq:guangya-current-source";
+        String initial = service.buildSearchReply(film.getTitleCn(), user);
+        String firstNumber = resourceNumber(initial, first.getTitle());
+        first.setOriginalUrl("https://evil.test/s/replaced-guangya-source");
+        first.setStatus("FAILED"); first.setFailureReason("分享地址已失效");
+
+        String refreshed = service.buildSearchReply(firstNumber, user);
+        assertTrue(refreshed.contains(second.getTitle()), refreshed);
+        assertFalse(refreshed.contains(first.getTitle()) || refreshed.contains(first.getOriginalUrl()), refreshed);
+        String selected = service.buildSearchReply(resourceNumber(refreshed, second.getTitle()), user);
+        assertTrue(selected.contains(second.getOriginalUrl()) && selected.contains("Gs12"), selected);
+        assertFalse(selected.contains("文件将于1分钟后清理"), selected);
+        assertNeutral(selected);
+        verify(discoveryResultService).getById(first.getId());
+        verify(discoveryResultService).getById(second.getId());
+        assertNoGuangyaCloudWork(baidu, cleanup, directories);
+    }
+
+    @Test
+    void qqBroadFranchiseFiltersAliasOnlyTitlesBeforeTheyConsumeCandidateSlots() {
+        List<MovieSearchCandidate> gying = ringGyingRecallCandidates();
+        List<MovieMetadata> local = ringLocalRecallCandidatesWithAliasOnlyHobbits();
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(local);
+        var remote = new java.util.ArrayList<MovieSearchCandidate>();
+        remote.add(new MovieSearchCandidate(901L, "movie", "霍比特人：意外之旅", "The Hobbit: An Unexpected Journey", 2012, 999));
+        remote.add(new MovieSearchCandidate(902L, "movie", "霍比特人：史矛革之战", "The Hobbit: The Desolation of Smaug", 2013, 998));
+        remote.add(new MovieSearchCandidate(903L, "movie", "指环王动画版", null, 1978, 180));
+        remote.add(new MovieSearchCandidate(904L, "movie", "指环王：猎捕咕噜", null, 2027, 179));
+        remote.add(new MovieSearchCandidate(905L, "movie", "指环王：故事之外", null, 2028, 178));
+        when(tmdbMetadataSyncService.searchCandidatesByKeyword("指环王", 10)).thenReturn(remote);
+        var gyingWithAliasOnly = new java.util.ArrayList<>(gying);
+        gyingWithAliasOnly.add(new MovieSearchCandidate(null, "movie", "霍比特人：五军之战", "The Hobbit: The Battle of the Five Armies",
+                2014, 1000, "GYING", "movie", "alias-only-hobbit", null));
+        when(gyingSourceWorkflowService.suggestCandidates("指环王", 10)).thenReturn(gyingWithAliasOnly);
+
+        String reply = service.buildSearchReply("指环王", "qq:lotr-alias-quota");
+
+        assertEquals(10L, java.util.regex.Pattern.compile("(?m)^[0-9]+[.] (?:电影|剧集) ").matcher(reply).results().count(), reply);
+        assertFalse(reply.contains("霍比特人"), reply);
+        for (MovieSearchCandidate candidate : gying) {
+            assertTrue(reply.contains(candidate.getTitle() + " (" + candidate.getYear() + ") [GYING]"), reply);
+        }
+        assertTrue(reply.contains("指环王动画版 (1978)") && reply.contains("指环王：猎捕咕噜 (2027)")
+                && reply.contains("指环王：故事之外 (2028)"), reply);
+        assertTrue(reply.contains("剧集 指环王：力量之戒 第一季 (2022)") && reply.contains("剧集 指环王：力量之戒 第二季 (2024)")
+                && reply.contains("剧集 指环王：力量之戒 第三季 (2026)"), reply);
+        verify(resourceDiscoveryService, never()).enqueue(any());
+        verify(tmdbMetadataSyncService, never()).syncSelectedCandidate(any());
+        verify(gyingSourceWorkflowService, never()).ensureMovieMetadata(anyString(), anyString());
+    }
+
+    @Test
+    void qqBroadFranchiseKeepsLocalSeasonsWhenBothRemoteMetadataSourcesFail() {
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(ringLocalRecallCandidatesWithAliasOnlyHobbits());
+        when(tmdbMetadataSyncService.searchCandidatesByKeyword("指环王", 10))
+                .thenThrow(new IllegalStateException("TMDB temporarily unavailable"));
+        when(gyingSourceWorkflowService.suggestCandidates("指环王", 10))
+                .thenThrow(new IllegalStateException("GYING temporarily unavailable"));
+
+        String reply = service.buildSearchReply("指环王", "qq:lotr-remote-unavailable");
+
+        assertEquals(7L, java.util.regex.Pattern.compile("(?m)^[0-9]+[.] (?:电影|剧集) ").matcher(reply).results().count(), reply);
+        assertTrue(reply.contains("剧集 指环王：力量之戒 第一季 (2022)") && reply.contains("剧集 指环王：力量之戒 第二季 (2024)")
+                && reply.contains("剧集 指环王：力量之戒 第三季 (2026)"), reply);
+        assertFalse(reply.contains("霍比特人") || reply.contains("没有找到可信影片元数据"), reply);
+        verify(tmdbMetadataSyncService).searchCandidatesByKeyword("指环王", 10);
+        verify(gyingSourceWorkflowService).suggestCandidates("指环王", 10);
+        verify(resourceDiscoveryService, never()).enqueue(any());
+        verify(tmdbMetadataSyncService, never()).syncSelectedCandidate(any());
+    }
+
+    private List<MovieSearchCandidate> ringGyingRecallCandidates() {
+        return List.of(
+                new MovieSearchCandidate(null, "movie", "指环王", null, 1978, 200, "GYING", "movie", "lotr-animation", null),
+                new MovieSearchCandidate(null, "movie", "指环王1：护戒使者", null, 2001, 199, "GYING", "movie", "lotr-film-one", null),
+                new MovieSearchCandidate(null, "movie", "指环王2：双塔奇兵", null, 2002, 198, "GYING", "movie", "lotr-film-two", null),
+                new MovieSearchCandidate(null, "movie", "指环王3：王者无敌", null, 2003, 197, "GYING", "movie", "lotr-film-three", null),
+                new MovieSearchCandidate(84773L, "tv", "指环王：力量之戒 第一季", null, 2022, 100, "GYING", "tv", "lotr-season-one", null),
+                new MovieSearchCandidate(84773L, "tv", "指环王：力量之戒 第二季", null, 2024, 99, "GYING", "tv", "lotr-season-two", null),
+                new MovieSearchCandidate(84773L, "tv", "指环王：力量之戒 第三季", null, 2026, 98, "GYING", "tv", "lotr-season-three", null));
+    }
+
+    private List<MovieMetadata> ringLocalRecallCandidatesWithAliasOnlyHobbits() {
+        var local = new java.util.ArrayList<MovieMetadata>();
+        for (MovieSearchCandidate candidate : ringGyingRecallCandidates()) {
+            var row = movie("local-" + candidate.getSourceId(), candidate.getTitle(), candidate.getYear());
+            row.setTmdbType(candidate.getMediaType()); row.setCategory(candidate.getMediaType());
+            row.setTmdbId(candidate.getTmdbId() == null ? 1000L + local.size() : candidate.getTmdbId());
+            if ("tv".equals(candidate.getMediaType())) {
+                row.setSeriesName("指环王：力量之戒"); row.setSeason(local.size() - 3);
+            }
+            local.add(row);
+        }
+        String[] titles = {"霍比特人：意外之旅", "霍比特人：史矛革之战", "霍比特人：五军之战"};
+        for (int i = 0; i < titles.length; i++) {
+            var row = movie("local-hobbit-" + i, titles[i], 2012 + i);
+            row.setTmdbType("movie"); row.setCategory("movie"); row.setTmdbId(2000L + i);
+            row.setAliases("指环王前传,指环王系列");
+            local.add(row);
+        }
+        return local;
+    }
+
+    private void assertNoGuangyaCloudWork(Object... additionalMocks) {
+        verify(resourceDiscoveryService, never()).ensureTransferTask(any());
+        verify(resourceLinkService, never()).save(any(ResourceLink.class));
+        verify(resourceLinkService, never()).updateById(any(ResourceLink.class));
+        org.mockito.Mockito.verifyNoInteractions(panSouClient, quarkTransferTaskService, quarkTransferRunnerService, quarkShareService,
+                xunleiTransferTaskService, xunleiTransferRunnerService, resourceHubPublishService);
+        org.mockito.Mockito.verifyNoInteractions(additionalMocks);
     }
 
 }

@@ -25,6 +25,7 @@ public final class QqResourcePreferenceParser {
             Map.entry("PIKPAK", "PikPak"),
             Map.entry("TIANYI", "天翼"),
             Map.entry("MOBILE", "移动"),
+            Map.entry("GUANGYA", "光鸭"),
             Map.entry(ALL, "全部网盘"));
 
     private QqResourcePreferenceParser() {
@@ -59,7 +60,7 @@ public final class QqResourcePreferenceParser {
     public static Set<String> supportedProviders() {
         return new LinkedHashSet<>(List.of(
                 "QUARK", "BAIDU", "ALIYUN", "UC", "XUNLEI",
-                "115", "123PAN", "PIKPAK", "TIANYI", "MOBILE"));
+                "115", "123PAN", "PIKPAK", "TIANYI", "MOBILE", "GUANGYA"));
     }
 
     public static Set<String> fallbackProviders() {
@@ -104,6 +105,7 @@ public final class QqResourcePreferenceParser {
         addAliases(aliases, "PIKPAK", "pikpak");
         addAliases(aliases, "TIANYI", "天翼", "天翼网盘", "天翼云盘");
         addAliases(aliases, "MOBILE", "移动", "移动网盘", "移动云盘", "中国移动云盘");
+        addAliases(aliases, "GUANGYA", "光鸭", "光鸭云盘", "光鸭网盘", "guangya");
         addAliases(aliases, ALL, "全部", "所有", "任意", "综合", "资源", "更多", "all");
         return Map.copyOf(aliases);
     }

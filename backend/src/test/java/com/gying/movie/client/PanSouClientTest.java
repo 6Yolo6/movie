@@ -1,14 +1,18 @@
 package com.gying.movie.client;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gying.movie.client.PanSouClient.LinkCheckResult;
 import com.gying.movie.config.ResourceHubProperties;
+import com.gying.movie.dto.DiscoveredResource;
 import java.lang.reflect.Field;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.web.client.RestTemplateBuilder;
 import org.springframework.http.HttpMethod;
@@ -23,6 +27,137 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class PanSouClientTest {
+
+    @Test
+    void recognizesGuangyaSourcesByUrlAndFiltersBeforeLimit() throws Exception {
+        var root = new ObjectMapper().readTree("""
+                {"data":{"results":[
+                  {"title":"其他网盘","url":"https://pan.baidu.com/s/other","disk_type":"guangya"},
+                  {"title":"公开学习资料","unique_id":"source-ref","links":[
+                    {"url":"https://www.guangyapan.com/s/public-source?code=AB12",
+                     "disk_type":"quark","password":"AB12"}
+                  ]}
+                ]}}
+                """);
+
+        List<DiscoveredResource> results = PanSouSearchResultParser.parseProviders(root, 1, Set.of("GUANGYA"));
+
+        assertEquals(1, results.size());
+        DiscoveredResource result = results.get(0);
+        assertEquals("GUANGYA", result.getProvider());
+        assertEquals("公开学习资料", result.getTitle());
+        assertEquals("https://www.guangyapan.com/s/public-source?code=AB12", result.getUrl());
+        assertEquals("AB12", result.getCode());
+        assertEquals("PANSOU", result.getSource());
+        assertEquals("source-ref", result.getSourceRef());
+    }
+
+    @Test
+    void includesGuangyaInOtherCloudSourcesWithoutChangingQuarkOnlySearch() throws Exception {
+        var root = new ObjectMapper().readTree("""
+                {"data":{"merged_by_type":{
+                  "guangya":[{"url":"HTTPS://WWW.GUANGYAPAN.COM/s/public_source-1?code=AB12#share"}],
+                  "baidu":[{"url":"https://pan.baidu.com/s/baidu-source"}],
+                  "quark":[{"url":"https://pan.quark.cn/s/quark-source"}]
+                }}}
+                """);
+
+        List<DiscoveredResource> other = PanSouSearchResultParser.parseOtherClouds(root, 10);
+        assertEquals(List.of("GUANGYA", "BAIDU"), other.stream().map(DiscoveredResource::getProvider).toList());
+        assertTrue(PanSouSearchResultParser.otherCloudProviders().contains("GUANGYA"));
+        assertFalse(PanSouSearchResultParser.otherCloudProviders().contains("QUARK"));
+        assertEquals(List.of("QUARK"), PanSouSearchResultParser.parse(root, 10).stream()
+                .map(DiscoveredResource::getProvider).toList());
+    }
+
+    @Test
+    void rejectsGuangyaHostAndSharePathSpoofs() {
+        List<String> invalidUrls = List.of(
+                "http://www.guangyapan.com/s/source",
+                "https://www.guangyapan.com:80/s/source",
+                "https://www.guangyapan.com:444/s/source",
+                "https://www.guangyapan.com.evil.test/s/source",
+                "https://sub.www.guangyapan.com/s/source",
+                "https://evil.test/www.guangyapan.com/s/source",
+                "https://evil.test/?url=https://www.guangyapan.com/s/source",
+                "https://www.guangyapan.com@evil.test/s/source",
+                "https://user@www.guangyapan.com/s/source",
+                "https://www.guangyapan.com/#/s/source",
+                "https://www.guangyapan.com/?share=/s/source",
+                "https://www.guangyapan.com/s/",
+                "https://www.guangyapan.com/s/source/other",
+                "https://www.guangyapan.com/s/../other",
+                "https://www.guangyapan.com/s/%2Fsource",
+                "https://www.guangyapan.com/s/source?code=AB%0a12",
+                "https://www.guangyapan.com/s/source?code=AB%2f12",
+                "https://www.guangyapan.com/s/source%zz",
+                "https://www.guangyapan.com/s/ source",
+                "ftp://www.guangyapan.com/s/source",
+                "//www.guangyapan.com/s/source");
+        ObjectMapper mapper = new ObjectMapper();
+        List<Map<String, String>> entries = new ArrayList<>();
+        for (String url : invalidUrls) {
+            Map<String, String> entry = Map.of("url", url, "disk_type", "guangya");
+            entries.add(entry);
+            assertTrue(PanSouSearchResultParser.parseProviders(
+                    mapper.valueToTree(Map.of("results", List.of(entry))), 1, Set.of("GUANGYA")).isEmpty(), url);
+        }
+        String validUrl = "https://www.guangyapan.com/s/real-source/";
+        entries.add(Map.of("url", validUrl));
+        List<DiscoveredResource> results = PanSouSearchResultParser.parseProviders(
+                mapper.valueToTree(Map.of("results", entries)), 1, Set.of("GUANGYA"));
+        assertEquals(List.of(validUrl), results.stream().map(DiscoveredResource::getUrl).toList());
+    }
+
+    @Test
+    void preservesExistingDriveProvidersOnExactHosts() {
+        List<Map.Entry<String, String>> sources = List.of(
+                Map.entry("https://pan.quark.cn/s/source", "QUARK"),
+                Map.entry("https://pan.baidu.com/s/source", "BAIDU"),
+                Map.entry("https://www.aliyundrive.com/s/source", "ALIYUN"),
+                Map.entry("https://alipan.com/s/source", "ALIYUN"),
+                Map.entry("https://www.alipan.com/s/source", "ALIYUN"),
+                Map.entry("https://drive.uc.cn/s/source", "UC"),
+                Map.entry("https://pan.xunlei.com/s/source", "XUNLEI"),
+                Map.entry("https://115.com/s/source", "115"),
+                Map.entry("https://www.115.com/s/source", "115"),
+                Map.entry("https://123pan.com/s/source", "123PAN"),
+                Map.entry("https://www.123pan.com/s/source", "123PAN"),
+                Map.entry("https://123684.com/s/source", "123PAN"),
+                Map.entry("https://www.123684.com/s/source", "123PAN"),
+                Map.entry("https://mypikpak.com/s/source", "PIKPAK"),
+                Map.entry("https://toapp.mypikpak.com/s/source", "PIKPAK"),
+                Map.entry("https://cloud.189.cn/t/source", "TIANYI"),
+                Map.entry("https://h5.cloud.189.cn/share.html", "TIANYI"),
+                Map.entry("https://yun.139.com/shareweb/#source", "MOBILE"),
+                Map.entry("https://caiyun.139.com/share/source", "MOBILE"));
+        var entries = sources.stream().map(source -> Map.of("url", source.getKey())).toList();
+        List<DiscoveredResource> results = PanSouSearchResultParser.parseProviders(
+                new ObjectMapper().valueToTree(Map.of("list", entries)), 30, Set.of(
+                        "QUARK", "BAIDU", "ALIYUN", "UC", "XUNLEI",
+                        "115", "123PAN", "PIKPAK", "TIANYI", "MOBILE"));
+
+        assertEquals(sources.stream().map(Map.Entry::getValue).toList(),
+                results.stream().map(DiscoveredResource::getProvider).toList());
+    }
+
+    @Test
+    void rejectsProviderNamesInsideUntrustedUrls() {
+        ObjectMapper mapper = new ObjectMapper();
+        for (String target : List.of(
+                "pan.quark.cn/s/source", "pan.baidu.com/s/source", "www.alipan.com/s/source",
+                "drive.uc.cn/s/source", "pan.xunlei.com/s/source", "115.com/s/source",
+                "123pan.com/s/source", "mypikpak.com/s/source", "cloud.189.cn/t/source",
+                "yun.139.com/share/source")) {
+            for (String url : List.of(
+                    "https://evil.test/" + target, "https://evil.test/?redirect=https://" + target)) {
+                assertTrue(PanSouSearchResultParser.parseProviders(
+                        mapper.valueToTree(Map.of("results", List.of(Map.of("url", url)))), 1,
+                        Set.of("QUARK", "BAIDU", "ALIYUN", "UC", "XUNLEI",
+                                "115", "123PAN", "PIKPAK", "TIANYI", "MOBILE")).isEmpty(), url);
+            }
+        }
+    }
 
     @Test
     void recognizesPanSouOkAndBadLinkStates() throws Exception {

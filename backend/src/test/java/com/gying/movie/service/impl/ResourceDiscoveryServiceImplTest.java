@@ -8,10 +8,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -19,6 +22,7 @@ import com.gying.movie.client.PanSouClient;
 import com.gying.movie.client.PanSouClient.LinkCheckResult;
 import com.gying.movie.config.ResourceHubProperties;
 import com.gying.movie.dto.DiscoveredResource;
+import com.gying.movie.dto.ResourceDiscoveryRequest;
 import com.gying.movie.dto.ResourceDiscoveryRunResult;
 import com.gying.movie.entity.MovieMetadata;
 import com.gying.movie.entity.QuarkTransferTask;
@@ -32,6 +36,7 @@ import com.gying.movie.service.IResourceHubTaskService;
 import com.gying.movie.service.IResourceLinkService;
 import com.gying.movie.service.IXunleiTransferTaskService;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -757,6 +762,107 @@ class ResourceDiscoveryServiceImplTest {
         assertEquals(0, service.reconcileDiscoveredTransferTasks(10));
         org.mockito.Mockito.verifyNoInteractions(quarkTransferTaskService, xunleiTransferTaskService);
         verify(discoveryService, never()).updateById(any());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"QQ_BOT", "QQ_BOT_ORIGINAL_LINK"})
+    void scopedQqGuangyaDiscoveryPersistsOnlyOriginalSourceWithoutOwnedShareWork(String source) throws Exception {
+        movie.setRegions(List.of("中国大陆"));
+        var baiduTasks = mock(com.gying.movie.service.IBaiduTransferTaskService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "baiduTransferTaskService", baiduTasks);
+        when(taskService.enqueue(any())).thenAnswer(call -> call.getArgument(0));
+        ResourceDiscoveryRequest request = new ResourceDiscoveryRequest();
+        request.setMovieId(movie.getId()); request.setKeyword("肖申克的救赎 1994");
+        request.setSource(source); request.setProviders(List.of("guangya"));
+        request.setMaxResults(300); request.setDeferTransfer(false);
+        var queued = service.enqueue(request);
+        var payload = new ObjectMapper().readTree(queued.getPayload());
+        assertEquals(1, payload.path("providers").size());
+        assertEquals("GUANGYA", payload.path("providers").get(0).asText());
+        assertTrue(payload.path("deferTransfer").asBoolean());
+        queued.setId(1L); when(taskService.getById(1L)).thenReturn(queued);
+        var candidate = resource("肖申克的救赎 4K",
+                "https://www.guangyapan.com/s/qq-public-source?code=AB12", "PANSOU");
+        candidate.setProvider("GUANGYA"); candidate.setCode("AB12"); candidate.setSourceRef("raw-guangya-ref");
+        var malformed = resource("肖申克的救赎 4K",
+                "https://www.guangyapan.com.evil.test/s/invalid-source", "PANSOU");
+        malformed.setProvider("GUANGYA");
+        var otherProvider = resource("肖申克的救赎 4K", "https://pan.quark.cn/s/outside-scope", "PANSOU");
+        when(panSouClient.searchClouds(eq(request.getKeyword()), eq(Set.of("GUANGYA")), eq(300)))
+                .thenReturn(List.of(candidate, malformed, otherProvider));
+
+        var result = service.runTask(queued.getId());
+
+        assertEquals(source, result.getSource()); assertEquals("SUCCEEDED", result.getStatus());
+        assertEquals(1, result.getDiscovered()); assertEquals(0, result.getTransferTasksCreated());
+        assertEquals(0, result.getFailed());
+        var saved = ArgumentCaptor.forClass(ResourceDiscoveryResult.class);
+        verify(discoveryService).save(saved.capture());
+        ResourceDiscoveryResult row = saved.getValue();
+        assertEquals(movie.getId(), row.getMovieId()); assertEquals(queued.getId(), row.getTaskId());
+        assertEquals("GUANGYA", row.getProvider()); assertEquals("DISCOVERED", row.getStatus());
+        assertEquals(candidate.getUrl(), row.getOriginalUrl()); assertEquals("AB12", row.getCode());
+        assertEquals("QQ_BOT_ORIGINAL_LINK".equals(source) ? source : "PANSOU", row.getSource());
+        assertEquals("QQ_BOT_ORIGINAL_LINK".equals(source)
+                ? "ORIGINAL:PANSOU:raw-guangya-ref" : "raw-guangya-ref", row.getSourceRef());
+        verify(panSouClient).searchClouds(eq(request.getKeyword()), eq(Set.of("GUANGYA")), eq(300));
+        verifyNoMoreInteractions(panSouClient);
+        verify(gyingWorkflow).discoverOriginalResources(movie, 300);
+        verify(gyingWorkflow, never()).discoverResources(any(), anyInt());
+        verifyNoInteractions(resourceLinkService, quarkTransferTaskService, xunleiTransferTaskService, baiduTasks);
+        verify(movieService, never()).updateById(any(MovieMetadata.class));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"AUTO", "PANSOU", "GYING"})
+    void ordinaryBackendRejectsExplicitGuangyaScopeBeforeEnqueueOrExternalQuery(String source) {
+        ResourceDiscoveryRequest request = new ResourceDiscoveryRequest();
+        request.setMovieId(movie.getId()); request.setSource(source); request.setProviders(List.of("GUANGYA"));
+
+        var error = assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> service.enqueue(request));
+
+        assertEquals(org.springframework.http.HttpStatus.BAD_REQUEST, error.getStatusCode());
+        verifyNoInteractions(taskService, panSouClient, gyingWorkflow, discoveryService,
+                quarkTransferTaskService, xunleiTransferTaskService, resourceLinkService);
+    }
+
+    @Test
+    void ordinaryBackendDoesNotQueryOrPersistGuangyaReturnedByGying() {
+        movie.setResourceStatus("TRAILER");
+        var candidate = resource("肖申克的救赎 4K", "https://www.guangyapan.com/s/backend-source", "GYING");
+        candidate.setProvider("GUANGYA");
+        when(gyingWorkflow.discoverResources(movie, 10)).thenReturn(List.of(candidate));
+
+        var result = service.runTask(1L);
+
+        assertEquals("AUTO", result.getSource()); assertEquals("SUCCEEDED", result.getStatus());
+        assertEquals(0, result.getDiscovered()); assertEquals(0, result.getTransferTasksCreated());
+        verify(panSouClient, never()).searchClouds(anyString(),
+                org.mockito.ArgumentMatchers.argThat(providers -> providers != null && providers.contains("GUANGYA")), anyInt());
+        verify(panSouClient).searchQuark(anyString(), eq(10));
+        verify(panSouClient).searchClouds(anyString(), eq(Set.of("XUNLEI")), eq(10));
+        verify(panSouClient, never()).checkLink(candidate);
+        verify(discoveryService, never()).save(any(ResourceDiscoveryResult.class));
+        verify(resourceLinkService, never()).save(any());
+        verifyNoInteractions(quarkTransferTaskService, xunleiTransferTaskService);
+    }
+
+    @Test
+    void guangyaDiscoveryCannotCreateOrReconcilePermanentTransferWithoutQqMarker() {
+        var baiduTasks = mock(com.gying.movie.service.IBaiduTransferTaskService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "baiduTransferTaskService", baiduTasks);
+        var row = discovery(801L, "GUANGYA", "https://www.guangyapan.com/s/permanent-source");
+        row.setSource("PANSOU"); row.setTaskId(1L); row.setStatus("DISCOVERED");
+        when(discoveryService.getById(row.getId())).thenReturn(row);
+        when(discoveryService.list(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class))).thenReturn(List.of(row));
+
+        assertFalse(service.ensureTransferTask(row.getId()));
+        assertEquals(0, service.reconcileDiscoveredTransferTasks(10));
+
+        verifyNoInteractions(quarkTransferTaskService, xunleiTransferTaskService, baiduTasks);
+        verify(discoveryService, never()).updateById(any());
+        verifyNoInteractions(resourceLinkService);
     }
 
 }

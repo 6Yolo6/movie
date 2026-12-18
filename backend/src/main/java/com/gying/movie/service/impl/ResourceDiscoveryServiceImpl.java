@@ -143,7 +143,9 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                 try {
                     if (!requestsProvider(payload, resource.getProvider())
                             || (!isInteractiveDiscovery(payload) && !DriveTransferPolicy.allowed(movie, resource.getProvider()))
-                            || !isDiscoveryProviderEnabled(payload, resource.getProvider())) {
+                            || !isDiscoveryProviderEnabled(payload, resource.getProvider())
+                            || "GUANGYA".equalsIgnoreCase(resource.getProvider())
+                                    && !com.gying.movie.utils.GuangyaShareLinks.valid(resource.getUrl())) {
                         continue;
                     }
                     if (!ResourceTitleMatcher.isRelevant(movie, resource.getTitle(), payload.keyword())) {
@@ -410,6 +412,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
             List<DiscoveredResource> quark = List.of();
             List<DiscoveredResource> xunlei = List.of();
             List<DiscoveredResource> baidu = List.of();
+            List<DiscoveredResource> guangya = List.of();
             boolean available = !gying.isEmpty();
             if (requestsProvider(payload, "QUARK")
                     && (isInteractiveDiscovery(payload) || DriveTransferPolicy.allowed(movie, "QUARK"))
@@ -431,12 +434,20 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                     available = true;
                 } catch (RuntimeException error) { failure = error; }
             }
+            // Guangya is a source-only provider in QQ; permanent collectors have no account adapter.
+            if (isInteractiveDiscovery(payload) && requestsProvider(payload, "GUANGYA")) {
+                try {
+                    guangya = panSouClient.searchClouds(keyword, Set.of("GUANGYA"), payload.maxResults());
+                    available = true;
+                } catch (RuntimeException error) { failure = error; }
+            }
             if (!available && failure != null) {
                 throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "资源来源暂时不可用，请稍后重试");
             }
             // Keep good results even when another provider's supplemental query fails.
             List<DiscoveredResource> fallback = mergeProviderResults(
                     mergeProviderResults(quark, xunlei, payload.maxResults()), baidu, payload.maxResults());
+            fallback = mergeProviderResults(fallback, guangya, payload.maxResults());
             return new DiscoveryFetch(isInteractiveDiscovery(payload)
                     ? preferOriginalSourceResults(gying, fallback, payload.maxResults())
                     : mergeProviderResults(gying, fallback, payload.maxResults()), failure == null);
@@ -660,22 +671,23 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                 source,
                 maxResults,
                 isOriginalLinkSource(source) || "QQ_BOT".equals(source) || Boolean.TRUE.equals(request.getDeferTransfer()),
-                normalizeProviders(request.getProviders()));
+                normalizeProviders(request.getProviders(), isOriginalLinkSource(source) || "QQ_BOT".equals(source)));
     }
 
-    private List<String> normalizeProviders(List<String> values) {
+    private List<String> normalizeProviders(List<String> values, boolean interactive) {
         if (values == null) return List.of();
-        if (values.isEmpty() || values.size() > 3 || values.stream().anyMatch(value -> value == null || value.isBlank())) {
+        if (values.isEmpty() || values.size() > (interactive ? 4 : 3) || values.stream().anyMatch(value -> value == null || value.isBlank())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid provider scope");
         }
         List<String> normalized = values.stream().map(value -> value.trim().toUpperCase(java.util.Locale.ROOT)).distinct().toList();
-        if (normalized.stream().anyMatch(value -> !Set.of("QUARK", "XUNLEI", "BAIDU").contains(value))) {
+        if (normalized.stream().anyMatch(value -> !(interactive ? Set.of("QUARK", "XUNLEI", "BAIDU", "GUANGYA") : Set.of("QUARK", "XUNLEI", "BAIDU")).contains(value))) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported provider scope");
         }
         return normalized;
     }
 
     private boolean isDiscoveryProviderEnabled(DiscoveryPayload payload, String provider) {
+        if ("GUANGYA".equalsIgnoreCase(provider)) return isInteractiveDiscovery(payload);
         return isInteractiveDiscovery(payload) ? resourceHubProperties.isDriveDiscoveryEnabled(provider)
                 : resourceHubProperties.isDriveShareCollectionEnabled(provider);
     }

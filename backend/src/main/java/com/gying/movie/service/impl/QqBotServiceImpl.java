@@ -80,6 +80,7 @@ public class QqBotServiceImpl implements IQqBotService {
     private QuarkAutoSaveClient quarkCollectionClient;
 
     private static final Logger log = LoggerFactory.getLogger(QqBotServiceImpl.class);
+    private static final Set<String> SOURCE_SHARE_PROVIDERS = Set.of("QUARK", "XUNLEI", "BAIDU", "GUANGYA");
     private static final int MAX_REPLY_RESOURCES = 5;
     private static final int RESOURCE_PAGE_SIZE = 10;
     private static final int MAX_SELECTABLE_RESOURCES = 300;
@@ -902,9 +903,9 @@ public class QqBotServiceImpl implements IQqBotService {
                 && !DriveTransferPolicy.allowedQqTemporary(movie, preference.provider());
         String requestedProvider = redirectedByPolicy ? QqResourcePreferenceParser.ALL : preference.provider();
         boolean allProviders = QqResourcePreferenceParser.ALL.equals(requestedProvider);
-        if (!allProviders && !OWNED_SHARE_PROVIDERS.contains(preference.provider())) {
+        if (!allProviders && !SOURCE_SHARE_PROVIDERS.contains(preference.provider())) {
             return finishSearch(userKey, requestedCommand, "UNSUPPORTED_PROVIDER", movie.getId(), 0,
-                    "目前支持夸克、迅雷和百度自有分享链接。", "unsupported cloud provider");
+                    "目前支持夸克、迅雷、百度和光鸭资源链接。", "unsupported cloud provider");
         }
         List<String> searchNotes = new ArrayList<>();
         if (redirectedByPolicy) searchNotes.add(DriveTransferPolicy.userMessage(movie, preference.provider()));
@@ -1001,7 +1002,8 @@ public class QqBotServiceImpl implements IQqBotService {
             Set<String> movieCollectionKeys = new LinkedHashSet<>();
             for (ResourceDiscoveryResult discovery : discoveries) {
                 if (discovery == null || !DriveTransferPolicy.allowedQqTemporary(movie, discovery.getProvider())
-                        || BaiduTemporaryScope.isTemporaryDiscovery(discovery)) continue;
+                        || BaiduTemporaryScope.isTemporaryDiscovery(discovery)
+                        || "GUANGYA".equalsIgnoreCase(discovery.getProvider()) && !isUsableOriginalResource(movie, discovery)) continue;
                 String identity = candidateSourceIdentity(discovery);
                 if (movieChecks.confirmedUnavailableSources.containsKey(identity)) {
                     if (unavailableSourceKeys.add(identity)) unavailableSources++;
@@ -1122,7 +1124,7 @@ public class QqBotServiceImpl implements IQqBotService {
 
     private boolean isUsableOriginalResource(MovieMetadata movie, ResourceDiscoveryResult row) {
         if (row == null || !movie.getId().equals(row.getMovieId())
-                || !OWNED_SHARE_PROVIDERS.contains(java.util.Objects.toString(row.getProvider(), "").toUpperCase(Locale.ROOT))
+                || !SOURCE_SHARE_PROVIDERS.contains(java.util.Objects.toString(row.getProvider(), "").toUpperCase(Locale.ROOT))
                 || blocked(row.getTitle()) || !ResourceTitleMatcher.isCompatibleSeasonResource(movie, row.getTitle())
                 || transferFailureDiagnosis.isConfirmedSourceIdentityMismatch(row.getFailureReason())
                 || transferFailureDiagnosis.isConfirmedUnavailableSource(row.getProvider(), row.getFailureReason())
@@ -1137,6 +1139,7 @@ public class QqBotServiceImpl implements IQqBotService {
                 case "QUARK" -> host.equals("pan.quark.cn") || host.equals("drive.quark.cn");
                 case "BAIDU" -> host.equals("pan.baidu.com") || host.equals("yun.baidu.com");
                 case "XUNLEI" -> host.equals("pan.xunlei.com");
+                case "GUANGYA" -> com.gying.movie.utils.GuangyaShareLinks.valid(row.getOriginalUrl());
                 default -> false;
             };
         } catch (IllegalArgumentException invalid) {
@@ -1163,7 +1166,7 @@ public class QqBotServiceImpl implements IQqBotService {
         Set<Long> seenRows = new LinkedHashSet<>();
         for (int page = 0; page < MAX_DISCOVERY_PAGES; page++) {
             List<ResourceDiscoveryResult> rows = discoveryResultService.list(new QueryWrapper<ResourceDiscoveryResult>()
-                    .eq("movie_id", movie.getId()).in("provider", originalLinksOnly() ? OWNED_SHARE_PROVIDERS : allowedTransferProviders(movie))
+                    .eq("movie_id", movie.getId()).in("provider", originalLinksOnly() ? SOURCE_SHARE_PROVIDERS : allowedTransferProviders(movie))
                     .and(q -> q.isNull("source_ref").or().notLikeRight("source_ref", BaiduTemporaryScope.DISCOVERY_PREFIX))
                     .in("status", List.of("DISCOVERED", "FAILED", "DUPLICATE", "IGNORED"))
                     .orderByAsc("CASE WHEN source = 'GYING' OR source_ref LIKE 'ORIGINAL:GYING:%' THEN 0 ELSE 1 END")
@@ -1451,7 +1454,7 @@ public class QqBotServiceImpl implements IQqBotService {
                 request.setSource(originalLinksOnly() ? ORIGINAL_LINK_SOURCE : transferCleanupService == null ? "AUTO" : "QQ_BOT");
                 request.setMaxResults(MAX_SELECTABLE_RESOURCES);
                 request.setDeferTransfer(true);
-                request.setProviders(List.of("BAIDU", "XUNLEI", "QUARK").stream()
+                request.setProviders(List.of("BAIDU", "XUNLEI", "QUARK", "GUANGYA").stream()
                         .filter(provider -> originalLinksOnly() || DriveTransferPolicy.allowedQqTemporary(movie, provider)).toList());
                 ResourceHubTask task = resourceDiscoveryService.enqueue(request);
                 ResourceDiscoveryRunResult result = resourceDiscoveryService.runTask(task.getId());
@@ -2084,6 +2087,13 @@ public class QqBotServiceImpl implements IQqBotService {
             log.warn("TMDB candidate search failed for QQ keyword {}", keyword, e);
             tmdb = List.of();
         }
+        // The broad-title path filters these same rows again after expansion. Apply it before
+        // source quotas so aliases for unrelated titles cannot consume the available places.
+        if (isUnqualifiedFranchiseKeyword(keyword)) {
+            local = local.stream().filter(candidate -> isRelatedCandidate(candidate, keyword)).toList();
+            tmdb = tmdb.stream().filter(candidate -> isRelatedCandidate(candidate, keyword)).toList();
+            gying = gying.stream().filter(candidate -> isRelatedCandidate(candidate, keyword)).toList();
+        }
         List<MovieSearchCandidate> fallback = MovieSearchCandidateUtils.merge(
                 local, tmdb, MAX_CANDIDATE_SUGGESTIONS * 2);
         return MovieSearchCandidateUtils.mergeBalanced(
@@ -2196,6 +2206,8 @@ public class QqBotServiceImpl implements IQqBotService {
                 && (MovieTitleMatcher.normalizedEquals(candidateTitle(candidate), keyword)
                     || MovieTitleMatcher.normalizedEquals(candidate.getOriginalTitle(), keyword)
                     || MovieTitleMatcher.isExactMatch(exactLocalMovie, candidateTitle(candidate))
+                    || isUnqualifiedFranchiseKeyword(keyword) && isRelatedCandidate(candidate, keyword)
+                            && ("LOCAL".equalsIgnoreCase(candidate.getSource()) || "GYING".equalsIgnoreCase(candidate.getSource()))
                     || SeasonSearchUtils.parse(keyword) == null
                         && "tv".equals(normalizeCandidateMediaType(candidate.getMediaType()))
                         && (isSeriesBaseTitleMatch(candidateTitle(candidate), keyword)
@@ -2307,14 +2319,15 @@ public class QqBotServiceImpl implements IQqBotService {
     }
 
     private Set<String> allowedTransferProviders(MovieMetadata movie) {
-        return OWNED_SHARE_PROVIDERS.stream().filter(provider -> DriveTransferPolicy.allowedQqTemporary(movie, provider))
+        return SOURCE_SHARE_PROVIDERS.stream().filter(provider -> DriveTransferPolicy.allowedQqTemporary(movie, provider))
                 .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
     }
 
     private ResourceCandidates excludePolicyBlockedCandidates(ResourceCandidates candidates, MovieMetadata movie) {
         Set<String> excluded = new LinkedHashSet<>(candidates.selectedIdentities());
         for (ResourceChoice choice : candidates.allResources()) {
-            if (choice.originalOnly() || !DriveTransferPolicy.allowedQqTemporary(movie, choice.provider())) excluded.add(resourceChoiceIdentity(choice));
+            if (choice.originalOnly() && !"GUANGYA".equalsIgnoreCase(choice.provider())
+                    || !DriveTransferPolicy.allowedQqTemporary(movie, choice.provider())) excluded.add(resourceChoiceIdentity(choice));
         }
         String provider = hasText(candidates.providerFilter()) && !DriveTransferPolicy.allowedQqTemporary(movie, candidates.providerFilter())
                 ? null : candidates.providerFilter();
@@ -3630,7 +3643,8 @@ public class QqBotServiceImpl implements IQqBotService {
                     discovery.getId(),
                     "GYING".equalsIgnoreCase(discovery.getSource())
                             || java.util.Objects.toString(discovery.getSourceRef(), "").startsWith("ORIGINAL:GYING:"),
-                    ORIGINAL_LINK_SOURCE.equalsIgnoreCase(discovery.getSource()));
+                    ORIGINAL_LINK_SOURCE.equalsIgnoreCase(discovery.getSource())
+                            || "GUANGYA".equalsIgnoreCase(discovery.getProvider()));
         }
 
         static ResourceChoice originalDiscovery(ResourceDiscoveryResult discovery) {

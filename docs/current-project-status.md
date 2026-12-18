@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新时间：2026-12-18（Asia/Shanghai，GYING 新图源前三批下载的 25 张海报均已核对入库记录和公网文件。QQ年番/电影目录识别与12月13日机器人登录恢复已完成；B0单编译器整树源/JAR类归属闭环，新候选构建CPU增6.19%，停止资源准入及完整HTTP，未部署。source自然调用窗口仍不足七日，指定发布调用类与默认传输已核，但原响应预算/恢复及按需净收益未闭环。publisher观测、Research请求算法/推荐/全字段共享候选未通过正式性能门禁；搜索资源计数式季合集、QQ节目范围与日期期数、首季候选过滤及部合集核验、QQ指定账号替补与失败诊断、单季目录AI及资源全量分页监控已上线。各项运行事实保留各自观测日期，详见[发布台账](history/releases.md)）。
+更新时间：2026-12-19（Asia/Shanghai，GYING 新图源前三批下载的 25 张海报均已核对入库记录和公网文件。QQ年番/电影目录识别与12月13日机器人登录恢复已完成；B0单编译器整树源/JAR类归属闭环，新候选构建CPU增6.19%，停止资源准入及完整HTTP，未部署。source自然调用窗口仍不足七日，指定发布调用类与默认传输已核，但原响应预算/恢复及按需净收益未闭环。publisher观测、Research请求算法/推荐/全字段共享候选未通过正式性能门禁；搜索资源计数式季合集、QQ节目范围与日期期数、首季候选过滤及部合集核验、QQ指定账号替补与失败诊断、单季目录AI及资源全量分页监控已上线。各项运行事实保留各自观测日期，详见[发布台账](history/releases.md)）。
 
 [文档导航](README.md) · [部署与回退](deployment.md) · [发布台账](history/releases.md) · [问题台账](history/issues.md) · [模型配置](ai-model-providers.md)
 
@@ -63,6 +63,10 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 ## 当前部署与恢复基线
 
+12月19日 光鸭来源与系列影片候选已上线：PanSou光鸭来源加入QQ候选，可按光鸭偏好筛选并选择单条原链；严格核验HTTPS、官方主机及分享路径，不创建光鸭转存/分享/清理任务或附加一分钟提示。
+系列短名先过滤相关片名再分配来源名额，GYING替换本地同名后补齐空余名额；本地恰好同名电影不再吞掉相关剧集，指环王首轮保留力量之戒三季。夸克/百度一分钟新任务、第一账号、第二夸克禁用及历史意图保持。
+6套265项定向Java、三季影片候选/光鸭原链选择、77条资源候选全页（GYING 62条）、真实入口/QQ READY/启动ERROR0/PIN通过；Gateway同ID持续运行。光鸭账号接口完整流程另行实测，不与生产原链能力混写。[工作流](cloud-drive-workflows.md#光鸭来源与系列影片候选)。
+
 12月18日 QQ完整召回与一分钟临时分享已上线：GYING按网盘召回数十条候选，跨页可选总上限300、优先本源并保留备用；普通QQ国内/国外恢复自有临时分享，第一夸克账号与百度保持、第二夸克禁用。新任务首次确认后固定1分钟，仅实际排程成功回复清理提醒；旧10分钟标记和已排deadline不重计、不复活，10秒检查夸克/百度到期清理任务。目录不确定或账号处理失败回真实原链，明确错片、失效及敏感过滤保留，群内不展示内部诊断。后台永久国内/未知禁令及18条新增追更暂停保持。12套567项Java、真实入口/QQ召回与回复核验/QQ READY/启动ERROR0/PIN通过，Gateway持续运行且身份未变。真实转存与到期删除待自然验证；1分钟不保证规避平台风控。详见[工作流](cloud-drive-workflows.md#qq-群和网站资源搜索)。
 
 12月18日上一轮国产夸克限制与QQ分流记录：后台永久国产/合拍/未知产地禁用夸克，原1,364条及后来18条追更停用并保留记录，第二账号不参与替补。该轮13套626项、入口/QQ READY/启动日志/PIN验收通过；当时国内QQ仅原链策略已由下述本轮临时分享策略替代，永久限制与追更暂停保持。[规则](cloud-drive-workflows.md#国产资源与夸克整改规则)。
@@ -95,7 +99,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:cb4d9540c70a0cc837ae25b55a13a2d3c9e4bc756dee2c08f327a0d04a666d29 | 2026-12-18 22:34:00 启动，JAR `d13936b93339990462fa35c32dfa4dc96f64f08a3e021e20a6e3cd3e133f399f`。[QQ召回与一分钟临时分享](cloud-drive-workflows.md#qq-群和网站资源搜索) |
+| backend | sha256:dbd9c8f3d717a2d27e070816dfbce6a196f0f7ad3158008496960e86f5cb405f | 2026-12-19 00:51:36 启动，JAR `8893a992540bdf192a5a952b8407d4a52b831112311760c8701945be8e57f4f4`。[光鸭来源与系列影片候选](cloud-drive-workflows.md#光鸭来源与系列影片候选) |
 | quark-auto-save | sha256:3f7943df2091432359ded021c0c3d5af12a18226b421f5a34be36a9931a87207 | 2026-12-11 01:21:28；指定账号QQ执行、合法Cookie标识及写入前回执 |
 | frontend | sha256:ce5188528fcb4e565da8dc508562cdd69e2323bcaff698e45d38dc511b7c9157 | 2026-12-11 20:09:15；资源状态看板、完整分页与所选 GYING 修复发布；首页聚合保持 |
 | gying-source | sha256:f3d696551250c4078349abe48765c7e03e6fc8a16474f24a8a10f6d69143347d | 2026-12-15 23:32:46 启动。只更新[海报图源](service-activity.md#12月15日海报图源)，保留分钟观测、常驻模式、512 MiB 上限和原存储 |
@@ -105,6 +109,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 回退对象 | 保留材料 |
 | --- | --- |
+| 本次光鸭来源与系列候选 | `gying-movie-backend:rollback-guangya-source-20261218` 保留 `sha256:cb4d9540c70a0cc837ae25b55a13a2d3c9e4bc756dee2c08f327a0d04a666d29`；`python -B -X utf8 E:/gying-tools/releases/guangya-source-20261218/release.py rollback` 仅回退backend及宿主PIN，保留既有QQ配置、历史任务/清理意图和独立光鸭实验；不启用第二夸克账号或恢复追更 |
 | 本次QQ召回与短期分享 | `gying-movie-backend:rollback-qq-recall-retention-20261218` 保留 `sha256:c97f09bd3b4128aee831b5a2714ce8cb830b35a5b9d3dbfe238cf833f9b41cc0`；`python -B -X utf8 E:/gying-tools/releases/qq-recall-retention-20261218/release.py rollback` 仅回退backend及宿主PIN，回退前按外部交付配置脚本进入全局原链模式；保留已排deadline、临时标记、UNKNOWN/删除意图，不启用第二账号或恢复追更 |
 | 本次国产转存与QQ分流 | `gying-movie-backend:rollback-domestic-drive-policy-20261218` 保留 `sha256:17cdb1adfdefcb47e58e8de2bc466878b32e278b1d0058a87f79fcfd39fa2884`；`python -B -X utf8 E:/gying-tools/releases/domestic-drive-policy-20261218/release.py rollback` 仅回退backend及宿主PIN，须按外部保护保持机器人离线。新QQ配置回退只恢复全局原链安全模式，不启用第二账号或恢复夸克追更；SQL/任务/账号意图保留 |
 | 本次混写节目目录 | `gying-movie-backend:rollback-mixed-title-20261218` 保留 `sha256:0e4fa340ffcb892e6bb3d6fd7d71abe7ef1b2d263a811578aa5299512385edff`；仓库根执行 `python -B -X utf8 E:/gying-tools/releases/mixed-title-20261218/release.py rollback`，沿现役Compose仅回退backend并同步宿主百度扫码助手PIN；保留任务、保存目录、账号绑定及UNKNOWN意图 |

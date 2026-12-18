@@ -43,7 +43,6 @@ public final class MovieSearchCandidateUtils {
         List<MovieSearchCandidate> gying = unique.values().stream()
                 .filter(candidate -> "GYING".equalsIgnoreCase(candidate.getSource()))
                 .sorted(ordering)
-                .limit(safeGyingLimit)
                 .toList();
         List<MovieSearchCandidate> fallback = unique.values().stream()
                 .filter(candidate -> !"GYING".equalsIgnoreCase(candidate.getSource()))
@@ -53,13 +52,21 @@ public final class MovieSearchCandidateUtils {
         List<MovieSearchCandidate> result = new ArrayList<>();
         int gyingIndex = 0;
         int fallbackIndex = 0;
+        int initialGyingLimit = Math.min(safeGyingLimit, gying.size());
         while (result.size() < safeLimit
-                && (gyingIndex < gying.size() || fallbackIndex < fallback.size())) {
-            if (gyingIndex < gying.size()) {
+                && (gyingIndex < initialGyingLimit || fallbackIndex < fallback.size())) {
+            if (gyingIndex < initialGyingLimit) {
                 result.add(gying.get(gyingIndex++));
             }
             if (result.size() < safeLimit && fallbackIndex < fallback.size()) {
                 result.add(fallback.get(fallbackIndex++));
+            }
+        }
+        // The source quota reserves fallback slots. It must not discard known titles
+        // when duplicate replacement leaves too few distinct fallback candidates.
+        if (safeGyingLimit > 0) {
+            while (result.size() < safeLimit && gyingIndex < gying.size()) {
+                result.add(gying.get(gyingIndex++));
             }
         }
         return List.copyOf(result);
