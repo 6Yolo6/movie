@@ -123,9 +123,11 @@ public class QqBotServiceImpl implements IQqBotService {
     private final ThreadLocal<String> searchKeywordSnapshot = new ThreadLocal<>();
     private final ThreadLocal<MovieMetadata> originalLinkMovie = new ThreadLocal<>();
     private final ThreadLocal<Boolean> originalLinkRequested = new ThreadLocal<>();
+    private final ThreadLocal<Boolean> temporaryQqReply = new ThreadLocal<>();
     private final ThreadLocal<SearchTiming> searchTiming = new ThreadLocal<>();
     private final ThreadLocal<Map<String, Boolean>> baiduValidation = new ThreadLocal<>();
     private BaiduTemporaryTransferService baiduTransfers;
+    private GuangyaTemporaryTransferService guangyaTransfers;
     private TransferFailureDiagnosisService transferFailureDiagnosis = new TransferFailureDiagnosisService(null);
 
     @Autowired
@@ -136,6 +138,11 @@ public class QqBotServiceImpl implements IQqBotService {
     @Autowired
     public void configureBaiduSearch(BaiduTemporaryTransferService service) {
         this.baiduTransfers = service;
+    }
+
+    @Autowired
+    public void configureGuangyaSearch(GuangyaTemporaryTransferService service) {
+        this.guangyaTransfers = service;
     }
 
     @Autowired
@@ -324,6 +331,7 @@ public class QqBotServiceImpl implements IQqBotService {
                 : searchLimitConfig.getConfigValue("qq.bot.blocked_keywords", fallback);
         searchKeywordSnapshot.set(configured == null ? fallback : configured);
         originalLinkRequested.set(requestsOriginalQuarkLink(keyword));
+        temporaryQqReply.set(transferCleanupService != null && (userKey == null || !userKey.startsWith("web:")));
         SearchTiming timing = new SearchTiming();
         searchTiming.set(timing);
         baiduValidation.set(new java.util.HashMap<>());
@@ -337,6 +345,7 @@ public class QqBotServiceImpl implements IQqBotService {
             baiduValidation.remove();
             originalLinkMovie.remove();
             originalLinkRequested.remove();
+            temporaryQqReply.remove();
         }
     }
 
@@ -454,9 +463,8 @@ public class QqBotServiceImpl implements IQqBotService {
                     "搜索太频繁，请稍后再试。", "rate limited");
         }
         List<MovieMetadata> localCandidates = timedSearchStage("library_lookup", () -> findMovieCandidates(safeKeyword));
-        // Both QQ and website requests use approved library resources first.
-        // Explicit "资源" continuations have already branched above, so this
-        // read-only fast path never blocks a request for another version.
+        // Website and legacy callers may use the library directly. QQ temporary
+        // replies must select a source before any transfer or cleanup is scheduled.
         String libraryReply = timedSearchStage("library_resources",
                 () -> tryBuildLibraryReply(userKey, safeKeyword, selectedCandidate, localCandidates));
         if (libraryReply != null) return libraryReply;
@@ -555,7 +563,7 @@ public class QqBotServiceImpl implements IQqBotService {
 
     private String tryBuildLibraryReply(String userKey, String keyword,
             MovieSearchCandidate selected, List<MovieMetadata> localCandidates) {
-        if (originalLinksOnly()) return null;
+        if (originalLinksOnly() || temporarySelfShareMode()) return null;
         List<MovieMetadata> matches;
         if (selected != null && hasText(selected.getLocalMovieId())) {
             MovieMetadata local = movieService.getById(selected.getLocalMovieId());
@@ -774,6 +782,206 @@ public class QqBotServiceImpl implements IQqBotService {
                 introduction + MovieSearchCandidateUtils.formatReply(keyword, candidates), reason);
     }
 
+    private boolean temporarySelfShareMode() {
+        return transferCleanupService != null && Boolean.TRUE.equals(temporaryQqReply.get()) && !originalLinksOnly();
+    }
+
+    private List<ResourceLink> loadLibrarySourceCandidates(MovieMetadata movie) {
+        List<ResourceLink> rows = resourceLinkService.list(new QueryWrapper<ResourceLink>()
+                .eq("movie_id", movie.getId()).eq("audit_status", 1).eq("status", "ACTIVE")
+                .eq("type", "DISK").isNull("deleted_at").orderByDesc("created_at").last("LIMIT 100"));
+        if (rows == null) return List.of();
+        return rows.stream().filter(link -> link != null && link.getId() != null
+                && movie.getId().equals(link.getMovieId()) && Integer.valueOf(1).equals(link.getAuditStatus())
+                && "ACTIVE".equalsIgnoreCase(link.getStatus()) && link.getDeletedAt() == null
+                && !BaiduTemporaryScope.RESOURCE_SOURCE.equals(link.getSource())
+                && DriveTransferPolicy.allowedQqTemporary(movie, link.getProvider()) && isCloudDiskResource(link)
+                && !blocked(link.getName()) && ResourceTitleMatcher.isCompatibleSeasonResource(movie, link.getName()))
+                .toList();
+    }
+
+    /** A binding relates a share to a title; it does not prove ownership of that share. */
+    private ResourceDiscoveryResult resolveLibrarySource(MovieMetadata movie, ResourceLink selected) {
+        ResourceLink node = selected;
+        Set<Long> seen = new LinkedHashSet<>();
+        for (int depth = 0; node != null && depth < 16; depth++) {
+            if (node.getId() == null || !seen.add(node.getId())
+                    || !java.util.Objects.equals(selected.getProvider(), node.getProvider())
+                    || !sameLibraryShare(selected.getUrl(), node.getUrl())) return null;
+            ResourceDiscoveryResult discovery = findDiscovery(node);
+            if (discovery != null && java.util.Objects.equals(node.getId(), discovery.getResourceLinkId())
+                    && node.getProvider().equalsIgnoreCase(discovery.getProvider())) {
+                if (confirmedLibrarySourceFailure(discovery)) return null;
+                ResourceDiscoveryResult source = librarySource(movie, selected, discovery.getOriginalUrl(), discovery.getCode(),
+                        discovery.getFailureReason(), discovery.getSource());
+                if (source != null) return source;
+            }
+            if (hasText(node.getSourceUrl()) && !sameLibraryShare(node.getSourceUrl(), node.getUrl())) {
+                ResourceDiscoveryResult source = librarySource(movie, selected, node.getSourceUrl(), null, null, node.getSource());
+                if (source != null) return source;
+            }
+            if (Set.of("RESOURCE_BINDING", "COLLECTION_BINDING").contains(java.util.Objects.toString(node.getSource(), "").toUpperCase(Locale.ROOT))) {
+                try {
+                    long parent = Long.parseLong(firstText(node.getSourceRef(), "0"));
+                    if (parent <= 0) return null;
+                    node = resourceLinkService.getById(parent);
+                    continue;
+                } catch (NumberFormatException malformed) { return null; }
+            }
+            if ("QUARK".equalsIgnoreCase(node.getProvider())) {
+                QuarkTransferTask task = findTransferTask(node);
+                if (task != null && sameLibraryShare(node.getUrl(), task.getShareUrl())
+                        && !sameLibraryShare(task.getOriginalUrl(), task.getShareUrl())) {
+                    ResourceDiscoveryResult original = task.getDiscoveryResultId() == null ? null
+                            : discoveryResultService.getById(task.getDiscoveryResultId());
+                    if (original != null && node.getProvider().equalsIgnoreCase(original.getProvider())
+                            && sameLibraryShare(task.getOriginalUrl(), original.getOriginalUrl()))
+                        return librarySource(movie, selected, task.getOriginalUrl(), original.getCode(),
+                                original.getFailureReason(), original.getSource());
+                    return librarySource(movie, selected, task.getOriginalUrl(), null, task.getLastError(), node.getSource());
+                }
+            }
+            if (hasText(node.getSourceRef()) && Set.of("GYING", "GYING_PUBLISHED").contains(java.util.Objects.toString(node.getSource(), "").toUpperCase(Locale.ROOT))) {
+                ResourceDiscoveryResult byReference = discoveryResultService.getOne(new QueryWrapper<ResourceDiscoveryResult>()
+                        .eq("movie_id", node.getMovieId()).eq("provider", node.getProvider()).eq("source_ref", node.getSourceRef())
+                        .orderByDesc("updated_at", "id").last("LIMIT 1"), false);
+                if (byReference != null && node.getProvider().equalsIgnoreCase(byReference.getProvider())
+                        && (java.util.Objects.equals(node.getId(), byReference.getResourceLinkId())
+                        || sameLibraryShare(node.getUrl(), byReference.getShareUrl()))) {
+                    if (confirmedLibrarySourceFailure(byReference)) return null;
+                    ResourceDiscoveryResult source = librarySource(movie, selected, byReference.getOriginalUrl(), byReference.getCode(),
+                            byReference.getFailureReason(), byReference.getSource());
+                    if (source != null) return source;
+                }
+            }
+            // These sources store imported addresses. Published/RESOURCE_HUB labels
+            // alone cannot turn an old owned address into a new original source.
+            if (Set.of("GYING", "PANSOU", "USER", "ADMIN_MANUAL", ORIGINAL_LINK_SOURCE).contains(java.util.Objects.toString(node.getSource(), "").toUpperCase(Locale.ROOT)))
+                return librarySource(movie, selected, node.getUrl(), node.getCode(), null, node.getSource());
+            return null;
+        }
+        return null;
+    }
+
+    private boolean usableTransferDiscovery(MovieMetadata movie, ResourceDiscoveryResult source) {
+        if (source == null || source.getId() == null || source.getId() <= 0 || BaiduTemporaryScope.isTemporaryDiscovery(source)) return false;
+        boolean status = Set.of("DISCOVERED", "SAVED", "FAILED", "DUPLICATE").contains(java.util.Objects.toString(source.getStatus(), "").toUpperCase(Locale.ROOT))
+                || "IGNORED".equals(source.getStatus()) && "QQ 群临时转存已按计划清理".equals(source.getFailureReason());
+        return status && isUsableOriginalResource(movie, source);
+    }
+
+    /** Cached IDs must still describe the displayed source at the point of use. */
+    private boolean currentDiscoveryMatches(MovieMetadata movie, Long discoveryId, String provider,
+            String displayedName, ResourceDiscoveryResult source) {
+        return usableTransferDiscovery(movie, source) && java.util.Objects.equals(discoveryId, source.getId())
+                && java.util.Objects.toString(provider, "").equalsIgnoreCase(source.getProvider())
+                && java.util.Objects.equals(displayedName, ResourceChoice.discovery(source).name());
+    }
+
+    private boolean confirmedLibrarySourceFailure(ResourceDiscoveryResult source) {
+        return transferFailureDiagnosis.isConfirmedUnavailableSource(source.getProvider(), source.getFailureReason())
+                || transferFailureDiagnosis.isConfirmedSourceIdentityMismatch(source.getFailureReason())
+                || "SOURCE_NO_ALLOWED_FILES".equals(source.getFailureReason())
+                || "QUARK_FILE_PLAN_FILTERED".equals(source.getFailureReason());
+    }
+
+    private boolean sameLibraryShare(String first, String second) {
+        return hasText(first) && hasText(second) && first.trim().equals(second.trim());
+    }
+
+    private ResourceDiscoveryResult librarySource(MovieMetadata movie, ResourceLink selected, String url, String code,
+            String failure, String provenance) {
+        ResourceDiscoveryResult source = new ResourceDiscoveryResult();
+        source.setMovieId(movie.getId()); source.setProvider(selected.getProvider()); source.setResourceType("DISK");
+        source.setTitle(firstText(selected.getName(), title(movie))); source.setOriginalUrl(url); source.setCode(code);
+        source.setSource("GYING".equalsIgnoreCase(provenance) || "GYING_PUBLISHED".equalsIgnoreCase(provenance) ? "GYING" : "QQ_BOT");
+        source.setQuality(selected.getQuality()); source.setSubtitle(selected.getSubtitle()); source.setFileSize(selected.getFileSize());
+        source.setVersionNote(selected.getVersionNote()); source.setStatus("DISCOVERED"); source.setFailureReason(failure);
+        if (!isUsableOriginalResource(movie, source)) return null;
+        source.setOriginalUrlHash(com.gying.movie.utils.ResourceHubHashUtils.sha256(url));
+        return source;
+    }
+
+    /** The permanent resource and its discovery remain untouched by QQ publication and cleanup. */
+    private ResourceDiscoveryResult persistTemporaryLibrarySource(ResourceLink selected, ResourceDiscoveryResult source) {
+        String reference = "QQ_LIBRARY:" + selected.getId() + ":"
+                + com.gying.movie.utils.ResourceHubHashUtils.sha256(sourceAddress(source) + "\n"
+                        + java.util.Objects.toString(source.getCode(), "")).substring(0, 24);
+        ResourceDiscoveryResult existing = discoveryResultService.getOne(new QueryWrapper<ResourceDiscoveryResult>()
+                .eq("source", "QQ_BOT").eq("source_ref", reference).eq("movie_id", source.getMovieId())
+                .eq("provider", source.getProvider()).eq("original_url", source.getOriginalUrl())
+                .orderByDesc("id").last("LIMIT 1"), false);
+        if (existing != null && existing.getId() != null && existing.getId() > 0
+                && "QQ_BOT".equals(existing.getSource()) && reference.equals(existing.getSourceRef())
+                && source.getMovieId().equals(existing.getMovieId()) && source.getProvider().equalsIgnoreCase(existing.getProvider())
+                && source.getOriginalUrl().equals(existing.getOriginalUrl())
+                && java.util.Objects.equals(source.getCode(), existing.getCode())) return existing;
+        source.setSource("QQ_BOT"); source.setSourceRef(reference);
+        source.setCreatedAt(LocalDateTime.now()); source.setUpdatedAt(source.getCreatedAt());
+        if (!discoveryResultService.save(source) || source.getId() == null || source.getId() <= 0)
+            throw new IllegalStateException("QQ_LIBRARY_SOURCE_NOT_PERSISTED");
+        return source;
+    }
+
+    private ResourceDiscoveryResult confirmedTemporaryInventoryDiscovery(MovieMetadata movie, ResourceLink link) {
+        if (transferCleanupService == null || link == null || link.getId() == null
+                || !"QUARK".equalsIgnoreCase(link.getProvider()) || !movie.getId().equals(link.getMovieId())) return null;
+        ResourceDiscoveryResult discovery = findDiscovery(link);
+        if (discovery == null || discovery.getId() == null || !movie.getId().equals(discovery.getMovieId())
+                || !java.util.Objects.equals(link.getId(), discovery.getResourceLinkId())
+                || !sameLibraryShare(link.getUrl(), discovery.getShareUrl())) return null;
+        LocalDateTime deadline = transferCleanupService.scheduledExpiresAtForDiscovery(discovery.getId(), link.getId());
+        return deadline != null && deadline.isAfter(LocalDateTime.now()) ? discovery : null;
+    }
+
+    private String completeTemporaryLibrarySelection(String userKey, String keyword, ResourceCandidates candidates,
+            ResourceChoice choice, MovieMetadata movie) {
+        ResourceLink selected = choice.resourceLink();
+        ResourceLink current = selected.getId() == null ? null : resourceLinkService.getById(selected.getId());
+        if (current == null || !movie.getId().equals(current.getMovieId()) || !"ACTIVE".equalsIgnoreCase(current.getStatus())
+                || !Integer.valueOf(1).equals(current.getAuditStatus()) || !isCloudDiskResource(current)
+                || current.getDeletedAt() != null || !java.util.Objects.equals(choice.provider(), current.getProvider())
+                || !sameLibraryShare(selected.getUrl(), current.getUrl()) || blocked(current.getName())
+                || !java.util.Objects.equals(firstText(choice.name(), ""), firstText(current.getName(), title(movie)))
+                || !ResourceTitleMatcher.isCompatibleSeasonResource(movie, current.getName()))
+            return refreshTemporaryLibraryCandidates(userKey, keyword, candidates, choice, movie, "LIBRARY_RESOURCE_CHANGED");
+        ResourceDiscoveryResult confirmed = confirmedTemporaryInventoryDiscovery(movie, current);
+        if (confirmed != null && permittedQuarkOwnedAccount(current)) {
+            LinkCheckResult checked = checkLink(current.getUrl());
+            String notice = checked.checked() && checked.valid() && confirmedTemporaryInventoryDiscovery(movie, current) != null
+                    ? quarkCleanupNotice(confirmed.getId(), current) : "";
+            if (!notice.isEmpty()) {
+                ResourceCandidates remaining = removeSelectedResource(userKey, candidates, choice);
+                if (remaining == null) resourceCandidates.remove(candidateUserKey(userKey));
+                else resourceCandidates.put(candidateUserKey(userKey), remaining);
+                return finishSearch(userKey, keyword, "SUCCEEDED", movie.getId(), 1,
+                        buildSelectedResourceReply(movie.getId(), title(movie), current)
+                                + notice
+                                + (remaining == null ? "" : continuationReply(remaining)), null);
+            }
+        }
+        ResourceDiscoveryResult source = resolveLibrarySource(movie, current);
+        if (source == null)
+            return refreshTemporaryLibraryCandidates(userKey, keyword, candidates, choice, movie, "SOURCE_PROVENANCE_UNAVAILABLE");
+        ResourceDiscoveryResult scoped = persistTemporaryLibrarySource(current, source);
+        ResourceChoice transfer = new ResourceChoice(ResourceChoice.discovery(scoped).name(), choice.provider(), choice.identity(), null,
+                scoped.getId(), choice.gyingSource(), false);
+        return completeResourceSelectionWithTransfer(userKey, keyword, candidates, transfer);
+    }
+
+    private String refreshTemporaryLibraryCandidates(String userKey, String keyword, ResourceCandidates previous,
+            ResourceChoice choice, MovieMetadata movie, String diagnostic) {
+        Set<String> excluded = new LinkedHashSet<>(previous.selectedIdentities());
+        excluded.add(resourceChoiceIdentity(choice)); resourceCandidates.remove(candidateUserKey(userKey));
+        List<String> notes = new ArrayList<>();
+        List<ResourceChoice> alternatives = findResourceChoices(movie, title(movie), notes, excluded);
+        if (alternatives.isEmpty()) return finishSearch(userKey, keyword, "NO_RESOURCE", movie.getId(), 0,
+                buildNoResourceReply(movie, notes), diagnostic);
+        rememberResourceCandidates(userKey, movie, alternatives, excluded);
+        return finishSearch(userKey, keyword, "RESOURCE_SELECTION", movie.getId(), alternatives.size(),
+                "已更新可用资源，请选择：\n" + buildResourceSelectionReply(movie, activeResourceCandidates(userKey), notes), diagnostic);
+    }
+
     private List<ResourceLink> loadLibraryResources(MovieMetadata movie, boolean cloudDiskOnly) {
         String movieId = movie.getId();
         List<ResourceLink> stored = resourceLinkService.list(excludeExpiredTemporaryShares(new QueryWrapper<ResourceLink>()
@@ -911,7 +1119,8 @@ public class QqBotServiceImpl implements IQqBotService {
         if (redirectedByPolicy) searchNotes.add(DriveTransferPolicy.userMessage(movie, preference.provider()));
         // An explicit follow-up must not loop back to the library reply. A current
         // video cloud share can override stale release metadata; P2P archives cannot.
-        if (!rawLinks && isUpcoming(movie) && loadLibraryResources(movie, true).isEmpty()) {
+        if (!rawLinks && isUpcoming(movie) && (temporarySelfShareMode()
+                ? loadLibrarySourceCandidates(movie).isEmpty() : loadLibraryResources(movie, true).isEmpty())) {
             return finishSearch(userKey, context.keyword(), "TRAILER", movie.getId(), 0, buildUpcomingReply(movie), null);
         }
         ResourceCandidates candidates = activeResourceCandidates(userKey);
@@ -982,10 +1191,26 @@ public class QqBotServiceImpl implements IQqBotService {
         List<ResourceChoice> choices = new ArrayList<>();
         Set<ResourceChoice> deferred = new LinkedHashSet<>();
         if (!DriveTransferPolicy.allowedQqTemporary(movie, "QUARK")) searchNotes.add(DriveTransferPolicy.userMessage(movie, "QUARK"));
-        for (ResourceLink link : loadOwnedResourcesForReply(movie, allowedTransferProviders(movie), MAX_SELECTABLE_RESOURCES)) {
-            ResourceChoice owned = ResourceChoice.owned(link);
-            if (!excluded.contains(resourceChoiceIdentity(owned)) && ResourceTitleMatcher.isCompatibleSeasonResource(movie, link.getName())) {
-                choices.add(owned);
+        if (temporarySelfShareMode()) {
+            for (ResourceLink link : loadLibrarySourceCandidates(movie)) {
+                ResourceDiscoveryResult source = resolveLibrarySource(movie, link);
+                ResourceDiscoveryResult temporary = confirmedTemporaryInventoryDiscovery(movie, link);
+                if (source == null && temporary == null) {
+                    log.info("event=qq_library_source_unresolved provider={} resource_link_id={} code=SOURCE_PROVENANCE_UNAVAILABLE",
+                            link.getProvider(), link.getId());
+                    continue;
+                }
+                ResourceChoice choice = new ResourceChoice(link.getName(), link.getProvider(),
+                        source == null ? link.getUrl() : sourceAddress(source), link, null,
+                        "GYING".equalsIgnoreCase(source == null ? link.getSource() : source.getSource()), false);
+                if (!excluded.contains(resourceChoiceIdentity(choice))) choices.add(choice);
+            }
+        } else {
+            for (ResourceLink link : loadOwnedResourcesForReply(movie, allowedTransferProviders(movie), MAX_SELECTABLE_RESOURCES)) {
+                ResourceChoice owned = ResourceChoice.owned(link);
+                if (!excluded.contains(resourceChoiceIdentity(owned)) && ResourceTitleMatcher.isCompatibleSeasonResource(movie, link.getName())) {
+                    choices.add(owned);
+                }
             }
         }
         if (resourceHubProperties.isEnabled()) {
@@ -1003,6 +1228,7 @@ public class QqBotServiceImpl implements IQqBotService {
             for (ResourceDiscoveryResult discovery : discoveries) {
                 if (discovery == null || !DriveTransferPolicy.allowedQqTemporary(movie, discovery.getProvider())
                         || BaiduTemporaryScope.isTemporaryDiscovery(discovery)
+                        || temporarySelfShareMode() && !usableTransferDiscovery(movie, discovery)
                         || "GUANGYA".equalsIgnoreCase(discovery.getProvider()) && !isUsableOriginalResource(movie, discovery)) continue;
                 String identity = candidateSourceIdentity(discovery);
                 if (movieChecks.confirmedUnavailableSources.containsKey(identity)) {
@@ -1032,6 +1258,9 @@ public class QqBotServiceImpl implements IQqBotService {
                     continue;
                 }
                 ResourceChoice choice = ResourceChoice.discovery(discovery);
+                if (temporarySelfShareMode() && choice.originalOnly())
+                    choice = new ResourceChoice(choice.name(), choice.provider(), choice.identity(), null,
+                            choice.discoveryId(), choice.gyingSource(), false);
                 if (hasText(choice.name()) && identities.add(choice.identity())) {
                     choices.add(choice);
                     // An inconclusive first-season probe is not a rejection. Prefer fresh or reverified sources.
@@ -1501,6 +1730,12 @@ public class QqBotServiceImpl implements IQqBotService {
                     "目标影片信息已失效，请重新搜索并确认影片后选择资源。", "selected movie metadata unavailable");
         }
         originalLinkMovie.set(currentMovie);
+        if (choice.resourceLink() == null) {
+            ResourceDiscoveryResult current = choice.discoveryId() == null ? null : discoveryResultService.getById(choice.discoveryId());
+            if (!currentDiscoveryMatches(currentMovie, choice.discoveryId(), choice.provider(), choice.name(), current))
+                return skipFailedResourceSelection(userKey, requestedKeyword, candidates, choice,
+                        "暂未找到可用链接，请选择其他资源", "SOURCE_SELECTION_CHANGED", "NO_RESOURCE");
+        }
         if (originalLinksOnly() || choice.originalOnly())
             return completeOriginalResourceSelection(userKey, requestedKeyword, candidates, choice, currentMovie);
         if (!DriveTransferPolicy.allowedQqTemporary(currentMovie, choice.provider())) {
@@ -1512,6 +1747,8 @@ public class QqBotServiceImpl implements IQqBotService {
         if (!ResourceTitleMatcher.isCompatibleSeasonResource(currentMovie, choice.name()))
             return rejectMismatchedResourceSelection(userKey, requestedKeyword, candidates, choice,
                     "所选资源的年份、类型或季数与当前目标影片不一致，已停止处理。", "selected resource identity incompatible");
+        if (choice.resourceLink() != null && temporarySelfShareMode())
+            return completeTemporaryLibrarySelection(userKey, requestedKeyword, candidates, choice, currentMovie);
         if (choice.resourceLink() != null) {
             ResourceLink selected = choice.resourceLink();
             boolean stillAvailable = selected.getId() == null || resourceLinkService.count(
@@ -1542,9 +1779,19 @@ public class QqBotServiceImpl implements IQqBotService {
         if ("BAIDU".equalsIgnoreCase(choice.provider())) {
             return completeBaiduResourceSelection(userKey, requestedKeyword, candidates, choice);
         }
+        if ("GUANGYA".equalsIgnoreCase(choice.provider())) {
+            return completeGuangyaResourceSelection(userKey, requestedKeyword, candidates, choice);
+        }
         List<String> transferNotes = new ArrayList<>();
-        DiscoveryTransfer attempt = transferSelectedDiscovery(choice.discoveryId(), currentMovie, transferNotes);
+        DiscoveryTransfer attempt = transferSelectedDiscovery(choice.discoveryId(), currentMovie, choice.provider(), choice.name(), transferNotes);
+        if ("SOURCE_SELECTION_CHANGED".equals(attempt.sourceError()))
+            return skipFailedResourceSelection(userKey, requestedKeyword, candidates, choice,
+                    "暂未找到可用链接，请选择其他资源", "SOURCE_SELECTION_CHANGED", "NO_RESOURCE");
         ResourceLink transferred = attempt.resource();
+        String cleanupNotice = quarkCleanupNotice(choice.discoveryId(), transferred);
+        if (transferred != null && temporarySelfShareMode() && "QUARK".equalsIgnoreCase(transferred.getProvider())
+                && cleanupNotice.isEmpty())
+            return fallbackOriginalResourceSelection(userKey, requestedKeyword, candidates, choice, "TEMPORARY_SHARE_UNCONFIRMED");
         if (transferred != null) {
             ResourceCandidates remaining = removeSelectedResource(userKey, candidates, choice);
             if (remaining == null) {
@@ -1554,7 +1801,7 @@ public class QqBotServiceImpl implements IQqBotService {
             }
             return finishSearch(userKey, requestedKeyword, "SUCCEEDED", candidates.movieId(), 1,
                     buildSelectedResourceReply(candidates.movieId(), candidates.movieTitle(), transferred)
-                            + quarkCleanupNotice(choice.discoveryId(), transferred)
+                            + cleanupNotice
                             + (remaining == null ? "" : continuationReply(remaining)), null);
         }
         String diagnostic = hasText(attempt.sourceError()) ? attempt.sourceError() : String.join("; ", transferNotes);
@@ -1646,7 +1893,10 @@ public class QqBotServiceImpl implements IQqBotService {
         BaiduTemporaryTransferService.SelectionResult selected = baiduTransfers == null
                 ? new BaiduTemporaryTransferService.SelectionResult(null, "BAIDU_NOT_READY", null, null)
                 : baiduTransfers.select(choice.discoveryId(), userKey);
-        if (selected.resource() != null && selected.expiresAt() != null) {
+        if (selected.resource() != null && selected.expiresAt() != null
+                && (!temporarySelfShareMode() || "SUCCEEDED".equals(selected.status()) && selected.taskId() != null
+                    && selected.expiresAt().isAfter(LocalDateTime.now())
+                    && "BAIDU".equalsIgnoreCase(selected.resource().getProvider()))) {
             ResourceCandidates remaining = removeSelectedResource(userKey, candidates, choice);
             if (remaining == null) resourceCandidates.remove(candidateUserKey(userKey));
             else resourceCandidates.put(candidateUserKey(userKey), remaining);
@@ -1657,6 +1907,41 @@ public class QqBotServiceImpl implements IQqBotService {
         }
         String status = firstText(selected.status(), "BAIDU_LINK_UNAVAILABLE");
         if ("SOURCE_NO_ALLOWED_FILES".equals(status) || "SHARE_EXPIRED".equals(status) || "SOURCE_INVALID".equals(status))
+            return skipFailedResourceSelection(userKey, keyword, candidates, choice,
+                    "暂未找到可用链接，请选择其他资源", status, "NO_RESOURCE");
+        return fallbackOriginalResourceSelection(userKey, keyword, candidates, choice, status);
+    }
+
+    private String completeGuangyaResourceSelection(String userKey, String keyword,
+            ResourceCandidates candidates, ResourceChoice choice) {
+        MovieMetadata movie = originalLinkMovie.get();
+        if (movie == null) movie = movieService.getById(candidates.movieId());
+        if (guangyaTransfers == null)
+            return completeOriginalResourceSelection(userKey, keyword, candidates, choice, movie);
+        ResourceDiscoveryResult current = discoveryResultService.getById(choice.discoveryId());
+        if (!isUsableOriginalResource(movie, current)
+                || !"GUANGYA".equalsIgnoreCase(current.getProvider()))
+            return refreshOriginalResourceCandidates(userKey, keyword, candidates, movie);
+        GuangyaTemporaryTransferService.SelectionResult selected = guangyaTransfers.select(choice.discoveryId(), userKey);
+        if (selected != null && "SUCCEEDED".equals(selected.status()) && selected.taskId() != null
+                && selected.resource() != null && selected.expiresAt() != null
+                && selected.expiresAt().isAfter(LocalDateTime.now())
+                && "GUANGYA".equalsIgnoreCase(selected.resource().getProvider())
+                && com.gying.movie.utils.GuangyaShareLinks.valid(selected.resource().getUrl())) {
+            ResourceCandidates remaining = removeSelectedResource(userKey, candidates, choice);
+            if (remaining == null) resourceCandidates.remove(candidateUserKey(userKey));
+            else resourceCandidates.put(candidateUserKey(userKey), remaining);
+            return finishSearch(userKey, keyword, "SUCCEEDED", candidates.movieId(), 1,
+                    buildSelectedResourceReply(candidates.movieId(), candidates.movieTitle(), selected.resource())
+                            + "\n文件将于1分钟后清理，请及时保存"
+                            + (remaining == null ? "" : continuationReply(remaining)), null);
+        }
+        String status = selected == null ? "GUANGYA_NOT_READY"
+                : firstText(selected.status(), "GUANGYA_LINK_UNAVAILABLE");
+        if ("SOURCE_IDENTITY_MISMATCH".equals(status))
+            return rejectMismatchedResourceSelection(userKey, keyword, candidates, choice,
+                    "该链接与所选影片不匹配，请选择其他资源。", status);
+        if ("SOURCE_NO_ALLOWED_FILES".equals(status) || "SOURCE_INVALID".equals(status))
             return skipFailedResourceSelection(userKey, keyword, candidates, choice,
                     "暂未找到可用链接，请选择其他资源", status, "NO_RESOURCE");
         return fallbackOriginalResourceSelection(userKey, keyword, candidates, choice, status);
@@ -1731,16 +2016,15 @@ public class QqBotServiceImpl implements IQqBotService {
         return null;
     }
 
-    private DiscoveryTransfer transferSelectedDiscovery(Long discoveryId, MovieMetadata movie, List<String> transferNotes) {
+    private DiscoveryTransfer transferSelectedDiscovery(Long discoveryId, MovieMetadata movie,
+            String expectedProvider, String expectedName, List<String> transferNotes) {
         if (discoveryId == null) {
             transferNotes.add("资源记录已失效");
             return DiscoveryTransfer.UNAVAILABLE;
         }
         ResourceDiscoveryResult discovery = discoveryResultService.getById(discoveryId);
-        if (discovery == null) {
-            transferNotes.add("资源记录已失效");
-            return DiscoveryTransfer.UNAVAILABLE;
-        }
+        if (!currentDiscoveryMatches(movie, discoveryId, expectedProvider, expectedName, discovery))
+            return new DiscoveryTransfer(null, "SOURCE_SELECTION_CHANGED");
         if (!DriveTransferPolicy.allowedQqTemporary(movie, discovery.getProvider())) {
             transferNotes.add(DriveTransferPolicy.userMessage(movie, discovery.getProvider()));
             return DiscoveryTransfer.UNAVAILABLE;
@@ -3226,7 +3510,7 @@ public class QqBotServiceImpl implements IQqBotService {
         appendLine(reply, "地区", join(movie.getRegions()));
         appendLine(reply, "评分", rating(movie));
         appendLine(reply, "简介", trim(movie.getSummary(), 180));
-        List<ResourceChoice> ownedChoices = links == null ? List.of() : links.stream()
+        List<ResourceChoice> ownedChoices = temporarySelfShareMode() || links == null ? List.of() : links.stream()
                 .filter(choice -> choice != null && choice.resourceLink() != null)
                 .toList();
         if (!ownedChoices.isEmpty()) {
@@ -3643,8 +3927,7 @@ public class QqBotServiceImpl implements IQqBotService {
                     discovery.getId(),
                     "GYING".equalsIgnoreCase(discovery.getSource())
                             || java.util.Objects.toString(discovery.getSourceRef(), "").startsWith("ORIGINAL:GYING:"),
-                    ORIGINAL_LINK_SOURCE.equalsIgnoreCase(discovery.getSource())
-                            || "GUANGYA".equalsIgnoreCase(discovery.getProvider()));
+                    ORIGINAL_LINK_SOURCE.equalsIgnoreCase(discovery.getSource()));
         }
 
         static ResourceChoice originalDiscovery(ResourceDiscoveryResult discovery) {

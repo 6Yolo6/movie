@@ -21,7 +21,7 @@
 
 - **QQ / 频道**：QQBot每日推荐、原腾讯频道CLI（独立安装于 `LOCALAPPDATA/GYing/tools/tencent-channel-cli` 1.0.10，每日09:00/3篇/间隔300秒）、social-publisher分开维护；NapCat停用，旧secondary/qq-v3为 `enabled=0`。12月13日同镜像修复OpenClaw端口冲突后QQ READY，原登录恢复连续600秒稳定通过；群内新消息与下次频道发帖待自然验证。
 - **隧道与网络**：cloudflared 2026.11.1（`E:/gying-tools/cloudflared/config.yml`，产物 `E:/gying-tools/releases/tunnel-stability-20261123/`），规则模式独立固定美国V6666（30秒健康检查），仅此一条已验出站，有效备用线路待补；BrightData服务已停用并改为手动启动，11月28日13:04复核隧道4/4且公网首页/API均200。
-- **网盘主账号**：普通QQ国内/国外/未知产地均可使用第一夸克账号或现有百度账号生成自有临时分享，当前新任务保留1分钟；第二夸克账号不参与替补，Cookie数组保持。后台永久国内/未知产地夸克禁令及1,382条持久追更停用保持。各盘工作流、百度种子补全、迅雷原关和备用栏位保持。
+- **网盘主账号**：普通QQ国内/国外/未知产地均可使用第一夸克账号或现有百度账号生成自有临时分享，光鸭独立QQ临时流程已上线，当前新任务保留1分钟；第二夸克账号不参与替补，Cookie数组保持。后台永久国内/未知产地夸克禁令及1,382条持久追更停用保持。各盘工作流、百度种子补全、迅雷原关和备用栏位保持。
 
 ## 已具备能力
 
@@ -63,9 +63,8 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 
 ## 当前部署与恢复基线
 
-12月19日 光鸭来源与系列影片候选已上线：PanSou光鸭来源加入QQ候选，可按光鸭偏好筛选并选择单条原链；严格核验HTTPS、官方主机及分享路径，不创建光鸭转存/分享/清理任务或附加一分钟提示。
+12月19日 QQ自有临时分享与光鸭完整流程已上线：修复片库快返、候选页及库存选择直出原链，库存按来源回溯进入专用任务；成功确认自有分享和真实60秒排程才提示及时保存，原链要求及失败兜底保留。光鸭整目录转存、自有分享及到期回收/取消已实测；旧清理任务沿已提交操作恢复，回收行不再误要求dirType=4。6套330项Java（复用未变检查）、真实QQ首次自有分享/60秒清理、洛基和奇异博士候选入口、旧任务CLEANED、backend/nginx/公网及启动日志/PIN通过；Gateway同ID持续运行，未发群消息或发布网站。详见[工作流](cloud-drive-workflows.md#qq-群和网站资源搜索)。
 系列短名先过滤相关片名再分配来源名额，GYING替换本地同名后补齐空余名额；本地恰好同名电影不再吞掉相关剧集，指环王首轮保留力量之戒三季。夸克/百度一分钟新任务、第一账号、第二夸克禁用及历史意图保持。
-6套265项定向Java、三季影片候选/光鸭原链选择、77条资源候选全页（GYING 62条）、真实入口/QQ READY/启动ERROR0/PIN通过；Gateway同ID持续运行。光鸭账号接口完整流程另行实测，不与生产原链能力混写。[工作流](cloud-drive-workflows.md#光鸭来源与系列影片候选)。
 
 12月18日 QQ完整召回与一分钟临时分享已上线：GYING按网盘召回数十条候选，跨页可选总上限300、优先本源并保留备用；普通QQ国内/国外恢复自有临时分享，第一夸克账号与百度保持、第二夸克禁用。新任务首次确认后固定1分钟，仅实际排程成功回复清理提醒；旧10分钟标记和已排deadline不重计、不复活，10秒检查夸克/百度到期清理任务。目录不确定或账号处理失败回真实原链，明确错片、失效及敏感过滤保留，群内不展示内部诊断。后台永久国内/未知禁令及18条新增追更暂停保持。12套567项Java、真实入口/QQ召回与回复核验/QQ READY/启动ERROR0/PIN通过，Gateway持续运行且身份未变。真实转存与到期删除待自然验证；1分钟不保证规避平台风控。详见[工作流](cloud-drive-workflows.md#qq-群和网站资源搜索)。
 
@@ -99,7 +98,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:dbd9c8f3d717a2d27e070816dfbce6a196f0f7ad3158008496960e86f5cb405f | 2026-12-19 00:51:36 启动，JAR `8893a992540bdf192a5a952b8407d4a52b831112311760c8701945be8e57f4f4`。[光鸭来源与系列影片候选](cloud-drive-workflows.md#光鸭来源与系列影片候选) |
+| backend | sha256:45a105821df9b8c788d8a7324d9fb75ee96d8941571e8cc6452eeb5c36c2706a | 2026-12-19T21:36:22+08:00 上线，JAR `9f7e99245fe49909e48d8652e3c4699239c542bba1d0b08caaf57ef0887c794b`。[QQ自有临时分享与光鸭流程](cloud-drive-workflows.md#qq-群和网站资源搜索) |
 | quark-auto-save | sha256:3f7943df2091432359ded021c0c3d5af12a18226b421f5a34be36a9931a87207 | 2026-12-11 01:21:28；指定账号QQ执行、合法Cookie标识及写入前回执 |
 | frontend | sha256:ce5188528fcb4e565da8dc508562cdd69e2323bcaff698e45d38dc511b7c9157 | 2026-12-11 20:09:15；资源状态看板、完整分页与所选 GYING 修复发布；首页聚合保持 |
 | gying-source | sha256:f3d696551250c4078349abe48765c7e03e6fc8a16474f24a8a10f6d69143347d | 2026-12-15 23:32:46 启动。只更新[海报图源](service-activity.md#12月15日海报图源)，保留分钟观测、常驻模式、512 MiB 上限和原存储 |
@@ -109,6 +108,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 回退对象 | 保留材料 |
 | --- | --- |
+| 本次QQ自有临时分享与光鸭流程 | `gying-movie-backend:rollback-qq-owned-share-final-20261219`保留b11自有临时分享兼容基线；`python -B -X utf8 E:/gying-tools/releases/qq-owned-share-final-20261219/release.py rollback`仅恢复backend及宿主PIN，保留payload v1、账号、目录和所有提交/清理意图。回退恢复光鸭旧任务状态读取策略，QQ库存回复与回收修复保留，存在未完成光鸭任务时不退到更早不支持该任务的镜像 |
 | 本次光鸭来源与系列候选 | `gying-movie-backend:rollback-guangya-source-20261218` 保留 `sha256:cb4d9540c70a0cc837ae25b55a13a2d3c9e4bc756dee2c08f327a0d04a666d29`；`python -B -X utf8 E:/gying-tools/releases/guangya-source-20261218/release.py rollback` 仅回退backend及宿主PIN，保留既有QQ配置、历史任务/清理意图和独立光鸭实验；不启用第二夸克账号或恢复追更 |
 | 本次QQ召回与短期分享 | `gying-movie-backend:rollback-qq-recall-retention-20261218` 保留 `sha256:c97f09bd3b4128aee831b5a2714ce8cb830b35a5b9d3dbfe238cf833f9b41cc0`；`python -B -X utf8 E:/gying-tools/releases/qq-recall-retention-20261218/release.py rollback` 仅回退backend及宿主PIN，回退前按外部交付配置脚本进入全局原链模式；保留已排deadline、临时标记、UNKNOWN/删除意图，不启用第二账号或恢复追更 |
 | 本次国产转存与QQ分流 | `gying-movie-backend:rollback-domestic-drive-policy-20261218` 保留 `sha256:17cdb1adfdefcb47e58e8de2bc466878b32e278b1d0058a87f79fcfd39fa2884`；`python -B -X utf8 E:/gying-tools/releases/domestic-drive-policy-20261218/release.py rollback` 仅回退backend及宿主PIN，须按外部保护保持机器人离线。新QQ配置回退只恢复全局原链安全模式，不启用第二账号或恢复夸克追更；SQL/任务/账号意图保留 |
