@@ -49,6 +49,8 @@
 
 基础 `/api/admin/resource-hub`，完整方法见[路由清单](security/api-inventory.md)。
 
+失败复盘接口：`GET /api/admin/monitoring/transfer-failures`（ADMIN、no-store）。支持 `provider/category/kind/movieId/q/from/to/page/size` 筛选，返回历史失败事件、当前状态、原因分类、网盘/来源/记录类型/日期聚合、采集状态与分页信息。该接口只读，不触发网盘、AI、重试、清理或发布。
+
 本轮候选实现支持 QUARK/XUNLEI/BAIDU；生产部署与真实账号验收记录另见项目状态。`config.driveWorkflows` 按网盘独立配置发现、转存、分享、GYING 发布和 `videoEnabled/torrentEnabled`。夸克、迅雷缺省沿用两类文件均开启，百度缺省两类均关闭；两类都关闭仍可保存配置和采集影片元数据。种子归档只保存小型 `.torrent` 与磁力文本，不触发离线视频下载。字段、兼容和回退见[网盘工作流](cloud-drive-workflows.md)。
 
 `POST transfers/run` 要求 ADMIN，body 为 `{provider:"QUARK"|"XUNLEI"|"BAIDU",limit?:1–20}`，按已保存的阶段与文件类型配置执行一批单盘任务；结果合并 `submitted/skipped/failed/errors`，同批数量不超过 limit。未知 provider、非整数/越界 limit、额外字段、重复键和尾随 JSON 均拒绝；资源中心或该盘转存关闭、两类文件都关闭时返回 409。配置保存、扫码登录完成均不自动执行转存或发布。
