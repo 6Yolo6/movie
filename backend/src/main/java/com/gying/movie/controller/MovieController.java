@@ -9,6 +9,7 @@ import com.gying.movie.entity.ResourceLink;
 import com.gying.movie.service.IMovieMetadataService;
 import com.gying.movie.service.IResourceLinkService;
 import com.gying.movie.service.impl.CatalogSearchIndexService;
+import com.gying.movie.utils.BackgroundRefreshExecutor;
 import com.gying.movie.utils.BoundedTtlCache;
 import com.gying.movie.utils.PosterUrlUtils;
 import com.gying.movie.service.impl.MonitoringService;
@@ -116,8 +117,9 @@ public class MovieController {
         ListKey cacheKey = catalogSearchIndexService == null ? null : new ListKey(currentPage, pageSize,
                 category, keyword, genre, region, language, year, sort, view);
         Page<MovieMetadata> result = cacheKey != null
-                ? listCache.getOrCompute(cacheKey, () -> loadMovieList(
-                        currentPage, pageSize, category, keyword, genre, region, language, year, sort, view))
+                ? listCache.getOrComputeAsyncRefresh(cacheKey, Duration.ofMinutes(2), () -> loadMovieList(
+                        currentPage, pageSize, category, keyword, genre, region, language, year, sort, view),
+                        BackgroundRefreshExecutor.shared())
                 : loadMovieList(currentPage, pageSize, category, keyword, genre, region, language, year, sort, view);
         if (keyword != null && !keyword.isBlank()) {
             monitoringService.search(keyword, result.getTotal(), request);

@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -34,12 +35,14 @@ public class MonitoringService {
     private static final String RESOURCE_OP_SQL = "INSERT INTO resource_operation_log(visitor_hash,movie_id,resource_link_id,operation_type,provider,status,error_message) VALUES (?,?,?,?,?,?,?)";
     private static final int BATCH_CAPACITY = 2048;
     private static final int BATCH_DRAIN_LIMIT = 256;
+    private static final int HOT_SEARCH_BUFFER_CAPACITY = 2048;
     private final JdbcTemplate jdbc;
     private final StringRedisTemplate redis;
     private final BoundedTtlCache<String, List<Map<String, Object>>> hotKeywordsCache = new BoundedTtlCache<>(Duration.ofSeconds(60), 64);
     private final ArrayBlockingQueue<Object[]> accessQueue = new ArrayBlockingQueue<>(BATCH_CAPACITY);
     private final ArrayBlockingQueue<Object[]> searchQueue = new ArrayBlockingQueue<>(BATCH_CAPACITY);
     private final ArrayBlockingQueue<Object[]> resourceOpQueue = new ArrayBlockingQueue<>(BATCH_CAPACITY);
+    private final ConcurrentHashMap<String, Long> hotSearchPending = new ConcurrentHashMap<>();
     private volatile boolean asyncBatching;
     private ScheduledExecutorService flusher;
     public MonitoringService(JdbcTemplate jdbc, StringRedisTemplate redis) { this.jdbc=jdbc; this.redis=redis; }
@@ -73,6 +76,27 @@ public class MonitoringService {
         flushQueue(accessQueue, ACCESS_SQL, "access batch");
         flushQueue(searchQueue, SEARCH_SQL, "search batch");
         flushQueue(resourceOpQueue, RESOURCE_OP_SQL, "resource operation batch");
+        flushHotSearches();
+    }
+
+    private void flushHotSearches() {
+        if (hotSearchPending.isEmpty()) return;
+        Set<String> touchedDays = new java.util.HashSet<>();
+        for (String compositeKey : hotSearchPending.keySet()) {
+            Long delta = hotSearchPending.remove(compositeKey);
+            if (delta == null || delta <= 0L) continue;
+            int sep = compositeKey.indexOf('\0');
+            if (sep <= 0 || sep + 1 >= compositeKey.length()) continue;
+            String day = compositeKey.substring(0, sep);
+            String keyword = compositeKey.substring(sep + 1);
+            String redisKey = "hot:search:" + day;
+            double increment = delta.doubleValue();
+            recordBestEffort("search cache", () -> redis.opsForZSet().incrementScore(redisKey, keyword, increment));
+            touchedDays.add(redisKey);
+        }
+        for (String redisKey : touchedDays) {
+            recordBestEffort("search cache ttl", () -> redis.expire(redisKey, 32, TimeUnit.DAYS));
+        }
     }
 
     private void flushQueue(ArrayBlockingQueue<Object[]> queue, String sql, String label) {
@@ -107,14 +131,18 @@ public class MonitoringService {
         // Neither telemetry store is a prerequisite for returning the movie query.
         if (asyncBatching) {
             searchQueue.offer(row);
+            String compositeKey = LocalDate.now() + "\0" + normalized;
+            if (hotSearchPending.containsKey(compositeKey) || hotSearchPending.size() < HOT_SEARCH_BUFFER_CAPACITY) {
+                hotSearchPending.merge(compositeKey, 1L, Long::sum);
+            }
         } else {
             recordBestEffort("search database", () -> jdbc.update(SEARCH_SQL, normalized, row[1], boundedCount));
+            recordBestEffort("search cache", () -> {
+                String key = "hot:search:" + LocalDate.now();
+                redis.opsForZSet().incrementScore(key, normalized, 1D);
+                redis.expire(key, 32, TimeUnit.DAYS);
+            });
         }
-        recordBestEffort("search cache", () -> {
-            String key = "hot:search:" + LocalDate.now();
-            redis.opsForZSet().incrementScore(key, normalized, 1D);
-            redis.expire(key, 32, TimeUnit.DAYS);
-        });
     }
     public void resourceOperation(String movieId,Long resourceId,String type,String provider,String status,String error,HttpServletRequest request) {
         Object[] row = new Object[] {
@@ -340,9 +368,12 @@ public class MonitoringService {
         int safeLimit=Math.min(Math.max(limit,1),20);
         String cacheKey = safeDays + ":" + safeLimit;
         if (asyncBatching) {
-            List<Map<String, Object>> cached = hotKeywordsCache.get(cacheKey);
-            if (cached != null) return cached;
+            return hotKeywordsCache.getOrCompute(cacheKey, () -> computeHotKeywords(safeDays, safeLimit));
         }
+        return computeHotKeywords(safeDays, safeLimit);
+    }
+
+    private List<Map<String, Object>> computeHotKeywords(int safeDays, int safeLimit) {
         Map<String,Double> merged=new LinkedHashMap<>();
         try {
             LocalDate today=LocalDate.now();
@@ -375,9 +406,6 @@ public class MonitoringService {
                 .limit(safeLimit)
                 .map(entry->Map.<String,Object>of("keyword",entry.getKey(),"count",entry.getValue().longValue()))
                 .toList();
-        if (asyncBatching) {
-            hotKeywordsCache.put(cacheKey, result);
-        }
         return result;
     }
     public Map<String,Object> logs(String q,int page,int size) {

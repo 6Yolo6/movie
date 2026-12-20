@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
@@ -82,6 +83,52 @@ public final class BoundedTtlCache<K, V> {
             if (cause instanceof Error err) throw err;
             throw error;
         }
+    }
+
+    /**
+     * Stale-while-revalidate read: returns fresh entries immediately, serves recently expired entries
+     * within {@code maxStale} while triggering at most one coalesced background refresh, and falls back
+     * to synchronous single-flight loading on cold misses or expired entries past {@code maxStale}.
+     */
+    public V getOrComputeAsyncRefresh(K key, Duration maxStale, Supplier<V> loader, Executor executor) {
+        if (key == null || maxStale == null || maxStale.isZero() || maxStale.isNegative() || executor == null) {
+            return getOrCompute(key, loader);
+        }
+        Entry<V> entry = entries.get(key);
+        if (entry == null) {
+            return getOrCompute(key, loader);
+        }
+        long now = System.nanoTime();
+        if (!entry.expired(now)) {
+            return entry.value();
+        }
+        if ((now - entry.expiresAtNanos()) >= maxStale.toNanos()) {
+            entries.remove(key, entry);
+            return getOrCompute(key, loader);
+        }
+        CompletableFuture<V> created = new CompletableFuture<>();
+        if (inflight.putIfAbsent(key, created) == null) {
+            long loadGeneration = generation.get();
+            try {
+                executor.execute(() -> {
+                    try {
+                        V computed = loader.get();
+                        if (computed != null && generation.get() == loadGeneration) {
+                            put(key, computed);
+                        }
+                        created.complete(computed);
+                    } catch (Throwable error) {
+                        created.completeExceptionally(error);
+                    } finally {
+                        inflight.remove(key, created);
+                    }
+                });
+            } catch (RuntimeException rejected) {
+                inflight.remove(key, created);
+                created.completeExceptionally(rejected);
+            }
+        }
+        return entry.value();
     }
 
     public void put(K key, V value) {

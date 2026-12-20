@@ -112,4 +112,24 @@ class MonitoringServiceHotKeywordsTest {
         org.mockito.Mockito.verify(zset, org.mockito.Mockito.times(1))
                 .reverseRangeWithScores(eq("hot:search:" + java.time.LocalDate.now()), eq(0L), eq(49L));
     }
+
+    @Test
+    void asyncBatchingCoalescesHotSearchRedisIncrementsUntilFlush() {
+        var request = new org.springframework.mock.web.MockHttpServletRequest();
+        service.startAsyncFlush();
+        try {
+            service.search("流浪地球", 5, request);
+            service.search("流浪地球", 5, request);
+            service.search("流浪地球", 5, request);
+            org.mockito.Mockito.verify(zset, org.mockito.Mockito.never())
+                    .incrementScore(anyString(), anyString(), org.mockito.ArgumentMatchers.anyDouble());
+        } finally {
+            service.stopAsyncFlush();
+        }
+        String todayKey = "hot:search:" + java.time.LocalDate.now();
+        org.mockito.Mockito.verify(zset, org.mockito.Mockito.times(1))
+                .incrementScore(todayKey, "流浪地球", 3.0);
+        org.mockito.Mockito.verify(redis, org.mockito.Mockito.times(1))
+                .expire(todayKey, 32, java.util.concurrent.TimeUnit.DAYS);
+    }
 }

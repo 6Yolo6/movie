@@ -118,4 +118,61 @@ class BoundedTtlCacheTest {
             pool.shutdownNow();
         }
     }
+
+    @Test
+    void asyncRefreshServesStaleImmediatelyAndCoalescesBackgroundReload() throws Exception {
+        BoundedTtlCache<String, String> cache = new BoundedTtlCache<>(Duration.ofMillis(30), 16);
+        cache.put("home", "v1");
+        Thread.sleep(45);
+
+        AtomicInteger reloads = new AtomicInteger();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(1);
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            String first = cache.getOrComputeAsyncRefresh("home", Duration.ofSeconds(5), () -> {
+                reloads.incrementAndGet();
+                entered.countDown();
+                try {
+                    assertTrue(release.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    done.countDown();
+                }
+                return "v2";
+            }, pool);
+            assertEquals("v1", first);
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+
+            String second = cache.getOrComputeAsyncRefresh("home", Duration.ofSeconds(5), () -> {
+                reloads.incrementAndGet();
+                return "unexpected";
+            }, pool);
+            assertEquals("v1", second);
+            release.countDown();
+            assertTrue(done.await(5, TimeUnit.SECONDS));
+
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (!"v2".equals(cache.get("home")) && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertEquals("v2", cache.get("home"));
+            assertEquals(1, reloads.get());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void asyncRefreshFallsBackToSynchronousLoadAfterMaxStaleWindow() throws Exception {
+        BoundedTtlCache<String, String> cache = new BoundedTtlCache<>(Duration.ofMillis(20), 16);
+        cache.put("home", "expired");
+        Thread.sleep(60);
+
+        String reloaded = cache.getOrComputeAsyncRefresh("home", Duration.ofMillis(20), () -> "fresh", Runnable::run);
+        assertEquals("fresh", reloaded);
+        assertEquals("fresh", cache.get("home"));
+    }
 }

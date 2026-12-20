@@ -1,8 +1,9 @@
 package com.gying.movie.service.impl;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.gying.movie.utils.BackgroundRefreshExecutor;
 import com.gying.movie.utils.BoundedTtlCache;
+import com.gying.movie.utils.JsonStringListParser;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -13,6 +14,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -26,7 +28,6 @@ import org.springframework.stereotype.Service;
 public class CatalogSearchIndexService {
     private static final Logger log = LoggerFactory.getLogger(CatalogSearchIndexService.class);
     private static final long WATERMARK_TTL_NANOS = 30_000_000_000L;
-    private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {};
 
     private record Entry(String id, String searchText) { }
 
@@ -45,8 +46,10 @@ public class CatalogSearchIndexService {
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
     private final BoundedTtlCache<String, List<String>> keywordCache = new BoundedTtlCache<>(Duration.ofSeconds(60), 512);
+    private final AtomicBoolean refreshing = new AtomicBoolean();
     private volatile Snapshot snapshot;
     private volatile long lastWatermarkCheckNanos;
+    private volatile boolean invalidated;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private CatalogSnapshotService sharedCatalog;
 
@@ -62,17 +65,15 @@ public class CatalogSearchIndexService {
         Snapshot current = currentSnapshot();
         if (current == null) return null;
         String cacheKey = current.watermark + "|" + lowered;
-        List<String> cached = keywordCache.get(cacheKey);
-        if (cached != null) return cached;
-        List<String> matched = new ArrayList<>();
-        for (Entry entry : current.entries) {
-            if (entry.searchText().contains(lowered)) {
-                matched.add(entry.id());
+        return keywordCache.getOrCompute(cacheKey, () -> {
+            List<String> matched = new ArrayList<>();
+            for (Entry entry : current.entries) {
+                if (entry.searchText().contains(lowered)) {
+                    matched.add(entry.id());
+                }
             }
-        }
-        List<String> frozen = List.copyOf(matched);
-        keywordCache.put(cacheKey, frozen);
-        return frozen;
+            return List.copyOf(matched);
+        });
     }
 
     public Map<String, List<String>> filterOptions(String category) {
@@ -87,6 +88,7 @@ public class CatalogSearchIndexService {
 
     public void invalidate() {
         if (sharedCatalog != null) sharedCatalog.invalidate();
+        invalidated = true;
         lastWatermarkCheckNanos = 0L;
         keywordCache.invalidateAll();
     }
@@ -94,23 +96,47 @@ public class CatalogSearchIndexService {
     private Snapshot currentSnapshot() {
         Snapshot current = snapshot;
         long now = System.nanoTime();
-        if (current != null && (now - lastWatermarkCheckNanos) < WATERMARK_TTL_NANOS) {
+        if (current != null && !invalidated && (now - lastWatermarkCheckNanos) < WATERMARK_TTL_NANOS) {
             return current;
         }
+        if (current != null && !invalidated) {
+            triggerBackgroundRefresh();
+            return current;
+        }
+        return refreshSnapshotSync();
+    }
+
+    private void triggerBackgroundRefresh() {
+        if (!refreshing.compareAndSet(false, true)) return;
+        try {
+            BackgroundRefreshExecutor.shared().execute(() -> {
+                try {
+                    refreshSnapshotSync();
+                } finally {
+                    refreshing.set(false);
+                }
+            });
+        } catch (RuntimeException rejected) {
+            refreshing.set(false);
+        }
+    }
+
+    private Snapshot refreshSnapshotSync() {
         synchronized (this) {
-            current = snapshot;
-            now = System.nanoTime();
-            if (current != null && (now - lastWatermarkCheckNanos) < WATERMARK_TTL_NANOS) {
+            Snapshot current = snapshot;
+            long now = System.nanoTime();
+            if (current != null && !invalidated && (now - lastWatermarkCheckNanos) < WATERMARK_TTL_NANOS) {
                 return current;
             }
             try {
                 String watermark = readWatermark();
-                if (current != null && watermark != null && watermark.equals(current.watermark)) {
+                if (current != null && !invalidated && watermark != null && watermark.equals(current.watermark)) {
                     lastWatermarkCheckNanos = System.nanoTime();
                     return current;
                 }
                 Snapshot rebuilt = loadSnapshot(watermark);
                 snapshot = rebuilt;
+                invalidated = false;
                 lastWatermarkCheckNanos = System.nanoTime();
                 keywordCache.invalidateAll();
                 return rebuilt;
@@ -194,18 +220,16 @@ public class CatalogSearchIndexService {
 
     private void addJsonItems(Map<String, Set<String>> target, String allKey, String catKey, String rawJson) {
         if (rawJson == null || rawJson.isBlank()) return;
-        try {
-            List<String> items = mapper.readValue(rawJson, STRING_LIST);
-            if (items == null || items.isEmpty()) return;
-            Set<String> allSet = target.computeIfAbsent(allKey, k -> new TreeSet<>());
-            Set<String> catSet = catKey.isEmpty() ? null : target.computeIfAbsent(catKey, k -> new TreeSet<>());
-            for (String item : items) {
-                if (item != null && !item.isBlank()) {
-                    allSet.add(item);
-                    if (catSet != null) catSet.add(item);
-                }
+        List<String> items = JsonStringListParser.parseLenient(rawJson, mapper, true);
+        if (items.isEmpty()) return;
+        Set<String> allSet = target.computeIfAbsent(allKey, k -> new TreeSet<>());
+        Set<String> catSet = catKey.isEmpty() ? null : target.computeIfAbsent(catKey, k -> new TreeSet<>());
+        for (String item : items) {
+            if (item != null && !item.isBlank()) {
+                allSet.add(item);
+                if (catSet != null) catSet.add(item);
             }
-        } catch (Exception ignored) { }
+        }
     }
 
     private static void appendLower(StringBuilder sb, String value) {

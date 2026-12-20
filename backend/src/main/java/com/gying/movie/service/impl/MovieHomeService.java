@@ -1,12 +1,13 @@
 package com.gying.movie.service.impl;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gying.movie.dto.MovieCardDTO;
 import com.gying.movie.dto.MovieHomeDTO;
 import com.gying.movie.mapper.MovieMetadataMapper;
+import com.gying.movie.utils.BackgroundRefreshExecutor;
 import com.gying.movie.utils.BoundedTtlCache;
+import com.gying.movie.utils.JsonStringListParser;
 import com.gying.movie.utils.PosterUrlUtils;
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -18,7 +19,6 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class MovieHomeService {
-    private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() { };
     private final MovieMetadataMapper movies;
     private final ObjectMapper mapper;
     private final String posterPrefix;
@@ -31,13 +31,15 @@ public class MovieHomeService {
     }
 
     public MovieHomeDTO home() {
-        return cache.getOrCompute("home", () -> {
-            List<Map<String, Object>> rows = movies.selectHomeCards();
-            List<Map<String, Object>> recent = rows.stream().filter(row -> number(row, "overall_rank") <= 8)
-                    .sorted(Comparator.comparingLong(row -> number(row, "overall_rank"))).toList();
-            Page<MovieCardDTO> recentHot = page(recent, 8, recent.isEmpty() ? 0 : number(recent.get(0), "overall_total"), true);
-            return new MovieHomeDTO(recentHot, category(rows, "mv"), category(rows, "tv"), category(rows, "ac"));
-        });
+        return cache.getOrComputeAsyncRefresh("home", Duration.ofMinutes(2), this::loadHome, BackgroundRefreshExecutor.shared());
+    }
+
+    private MovieHomeDTO loadHome() {
+        List<Map<String, Object>> rows = movies.selectHomeCards();
+        List<Map<String, Object>> recent = rows.stream().filter(row -> number(row, "overall_rank") <= 8)
+                .sorted(Comparator.comparingLong(row -> number(row, "overall_rank"))).toList();
+        Page<MovieCardDTO> recentHot = page(recent, 8, recent.isEmpty() ? 0 : number(recent.get(0), "overall_total"), true);
+        return new MovieHomeDTO(recentHot, category(rows, "mv"), category(rows, "tv"), category(rows, "ac"));
     }
 
     private Page<MovieCardDTO> category(List<Map<String, Object>> rows, String category) {
@@ -63,7 +65,7 @@ public class MovieHomeService {
 
     private List<String> list(Object value) {
         if (value == null) return null;
-        try { return mapper.readValue(value.toString(), STRING_LIST); }
+        try { return JsonStringListParser.parseStrict(value.toString(), mapper, true); }
         catch (java.io.IOException error) { throw new IllegalStateException("Invalid catalog array", error); }
     }
 }

@@ -1,29 +1,33 @@
 package com.gying.movie.service.impl;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.gying.movie.utils.BackgroundRefreshExecutor;
 import com.gying.movie.utils.BoundedTtlCache;
+import com.gying.movie.utils.JsonStringListParser;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import java.text.Normalizer;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import static com.gying.movie.service.impl.CatalogRecommendationEngine.*;
 
 /** Retrieval/recommendation owns the complete result set; the small model never truncates recall. */
 @Service
 public class CatalogAiService {
-    private static final TypeReference<List<String>> STRING_LIST_TYPE = new TypeReference<>() {};
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(CatalogAiService.class);
+    private static final long SNAPSHOT_TTL_MS = 60_000L;
+    private static final long SNAPSHOT_RETRY_BACKOFF_MS = 15_000L;
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private CatalogSnapshotService sharedCatalog;
     static final class Snapshot {
         private final List<Film> films;
-        private volatile Map<String, Film> filmsById;
+        private final Map<String, Film> filmsById;
         private volatile FeatureIndex features;
         private final CatalogSnapshotService.Snapshot shared;
         private volatile CatalogTextIndex text;
@@ -31,24 +35,25 @@ public class CatalogAiService {
         private final BoundedTtlCache<String, List<ObjectNode>> relatedCache = new BoundedTtlCache<>(Duration.ofSeconds(60), 512);
         private final long generation;
         private final String watermark;
-        private Snapshot(List<Film> films, String watermark) {this.films=films;this.shared=null;this.generation=System.currentTimeMillis();this.watermark=watermark;}
-        Snapshot(CatalogSnapshotService.Snapshot shared) {this.shared=shared;this.films=shared.films();this.generation=shared.generation();this.watermark=null;}
+        private Snapshot(List<Film> films, String watermark) {
+            this.films = films;
+            this.shared = null;
+            this.generation = System.currentTimeMillis();
+            this.watermark = watermark;
+            Map<String, Film> built = new HashMap<>(Math.max(16, (int) (films.size() / 0.75f) + 1));
+            for (Film film : films) built.put(film.id(), film);
+            this.filmsById = Map.copyOf(built);
+        }
+        Snapshot(CatalogSnapshotService.Snapshot shared) {
+            this.shared = shared;
+            this.films = shared.films();
+            this.filmsById = shared.filmById();
+            this.generation = shared.generation();
+            this.watermark = null;
+        }
         private List<Film> films() {return films;}
         private Film filmById(String movieId) {
-            if (shared != null) return shared.filmById().get(movieId);
-            Map<String, Film> index = filmsById;
-            if (index == null) {
-                synchronized (this) {
-                    index = filmsById;
-                    if (index == null) {
-                        Map<String, Film> built = new HashMap<>(Math.max(16, (int) (films.size() / 0.75f) + 1));
-                        for (Film film : films) built.put(film.id(), film);
-                        index = Map.copyOf(built);
-                        filmsById = index;
-                    }
-                }
-            }
-            return index.get(movieId);
+            return filmsById.get(movieId);
         }
         private CategoryBucket bucketForCategory(String category) {
             String key = category == null ? "" : category;
@@ -78,6 +83,8 @@ public class CatalogAiService {
         }
     }
     private record CategoryBucket(List<Film> films, FilmSets[] sets) { }
+    private final Object snapshotLock = new Object();
+    private final AtomicBoolean refreshing = new AtomicBoolean();
     private volatile Snapshot cached;
     private volatile long refreshed;
     @org.springframework.beans.factory.annotation.Value("${minio.url-prefix:}")
@@ -190,22 +197,67 @@ public class CatalogAiService {
         });
     }
     private List<Film> catalog() { return snapshot().films(); }
-    private synchronized Snapshot snapshot() {
-        if(sharedCatalog!=null) {
+    private Snapshot snapshot() {
+        if (sharedCatalog != null) {
             return sharedCatalog.current().aiView();
         }
-        if(System.currentTimeMillis()-refreshed<60000&&cached!=null)return cached;
-        String watermark = catalogWatermark();
-        if (cached != null && watermark != null && watermark.equals(cached.watermark)) {
-            refreshed = System.currentTimeMillis();
-            return cached;
+        Snapshot current = cached;
+        long now = System.currentTimeMillis();
+        if (current != null && (now - refreshed) < SNAPSHOT_TTL_MS) {
+            return current;
         }
-        List<Film> films=List.copyOf(jdbc.query("SELECT "+columnsWithJoin()+" FROM movie_metadata m "
+        if (current != null) {
+            triggerBackgroundRefresh();
+            return current;
+        }
+        synchronized (snapshotLock) {
+            current = cached;
+            now = System.currentTimeMillis();
+            if (current != null && (now - refreshed) < SNAPSHOT_TTL_MS) {
+                return current;
+            }
+            return reloadSnapshotLocked(current);
+        }
+    }
+
+    private void triggerBackgroundRefresh() {
+        if (!refreshing.compareAndSet(false, true)) return;
+        try {
+            BackgroundRefreshExecutor.shared().execute(() -> {
+                try {
+                    synchronized (snapshotLock) {
+                        Snapshot current = cached;
+                        if (current != null && (System.currentTimeMillis() - refreshed) < SNAPSHOT_TTL_MS) {
+                            return;
+                        }
+                        reloadSnapshotLocked(current);
+                    }
+                } catch (RuntimeException error) {
+                    log.warn("CatalogAiService background refresh skipped: type={}", error.getClass().getSimpleName());
+                    refreshed = System.currentTimeMillis() - (SNAPSHOT_TTL_MS - SNAPSHOT_RETRY_BACKOFF_MS);
+                } finally {
+                    refreshing.set(false);
+                }
+            });
+        } catch (RuntimeException rejected) {
+            refreshing.set(false);
+        }
+    }
+
+    private Snapshot reloadSnapshotLocked(Snapshot current) {
+        String watermark = catalogWatermark();
+        if (current != null && watermark != null && watermark.equals(current.watermark)) {
+            refreshed = System.currentTimeMillis();
+            return current;
+        }
+        List<Film> films = List.copyOf(jdbc.query("SELECT " + columnsWithJoin() + " FROM movie_metadata m "
                 + "LEFT JOIN (SELECT movie_id, COUNT(*) cnt FROM resource_link WHERE status='ACTIVE' AND audit_status=1 AND deleted_at IS NULL AND link_status='NORMAL' GROUP BY movie_id) rc ON rc.movie_id = m.id "
-                + "WHERE m.status='ACTIVE' AND m.deleted_at IS NULL ORDER BY m.id LIMIT 50000",this::film));
+                + "WHERE m.status='ACTIVE' AND m.deleted_at IS NULL ORDER BY m.id LIMIT 50000", this::film));
         // Preserve a built text index when a TTL refresh returns identical catalog data.
-        Snapshot next=cached!=null&&cached.films().equals(films)?cached:new Snapshot(films, watermark);
-        cached=next;refreshed=System.currentTimeMillis();return next;
+        Snapshot next = current != null && current.films().equals(films) ? current : new Snapshot(films, watermark);
+        cached = next;
+        refreshed = System.currentTimeMillis();
+        return next;
     }
     private String catalogWatermark() {
         try {
@@ -240,9 +292,11 @@ public class CatalogAiService {
         return "m.id,m.title_cn,m.title_en,m.year,m.category,m.poster_url,m.series_name,m.genres,m.directors,m.actors,m.summary,m.aliases,m.regions,m.languages,m.runtime,GREATEST(COALESCE(m.douban_score,0),COALESCE(m.imdb_score,0),COALESCE(m.tmdb_vote_average,0)) rating,COALESCE(m.tmdb_popularity,0)+COALESCE(m.popularity,0) heat,COALESCE(rc.cnt,0) resources";
     }
     private Film film(java.sql.ResultSet rs,int n)throws java.sql.SQLException {
-        return new Film(rs.getString("id"),rs.getString("title_cn"),rs.getString("title_en"),(Integer)rs.getObject("year"),rs.getString("category"),rs.getString("poster_url"),rs.getString("series_name"),list(rs.getString("genres")),list(rs.getString("directors")),list(rs.getString("actors")),rs.getDouble("rating"),rs.getDouble("heat"),rs.getInt("resources"),rs.getString("summary"),rs.getString("aliases"),list(rs.getString("regions")),list(rs.getString("languages")),NaturalMovieQuery.runtimeMinutes(rs.getString("runtime")));
+        return new Film(rs.getString("id"),rs.getString("title_cn"),rs.getString("title_en"),(Integer)rs.getObject("year"),JsonStringListParser.canonicalize(rs.getString("category")),rs.getString("poster_url"),rs.getString("series_name"),list(rs.getString("genres"),true),list(rs.getString("directors"),false),list(rs.getString("actors"),false),rs.getDouble("rating"),rs.getDouble("heat"),rs.getInt("resources"),rs.getString("summary"),rs.getString("aliases"),list(rs.getString("regions"),true),list(rs.getString("languages"),true),NaturalMovieQuery.runtimeMinutes(rs.getString("runtime")));
     }
-    private List<String> list(String value) {try {return value==null?List.of():mapper.readValue(value,STRING_LIST_TYPE);}catch(Exception e){return List.of();}}
+    private List<String> list(String value, boolean canonicalize) {
+        return JsonStringListParser.parseLenient(value, mapper, canonicalize);
+    }
     private ObjectNode view(Film f) {
         ObjectNode item=mapper.createObjectNode().put("id",f.id()).put("titleCn",f.title()).put("category",Objects.toString(f.category(),"")).put("rating",f.rating()).put("resourceCount",f.resources());
         if(f.year()!=null)item.put("year",f.year());if(f.posterUrl()!=null)item.put("posterUrl",com.gying.movie.utils.PosterUrlUtils.toPublicUrl(f.posterUrl(),posterPrefix));item.set("genres",mapper.valueToTree(f.genres()));return item;

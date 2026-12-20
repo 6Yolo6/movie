@@ -1,0 +1,52 @@
+package com.gying.movie.utils;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+class JsonStringListParserTest {
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {};
+
+    @Test
+    void matchesJacksonAcrossSimpleEscapedAndWhitespaceInputs() throws Exception {
+        List<String> samples = List.of(
+                "[]",
+                " [ ] ",
+                "[\"科幻\"]",
+                "[\"剧情\",\"科幻\",\"动作\"]",
+                " [ \"美国\" , \"中国大陆\" , \"\" ] ",
+                "[\"Sci-Fi \\\"Classic\\\"\",\"Line\\\\Break\"]",
+                "[\"\\u79d1\\u5e7b\",\"\\u52a8\\u4f5c\"]");
+        for (String sample : samples) {
+            List<String> expected = MAPPER.readValue(sample, STRING_LIST);
+            assertEquals(expected, JsonStringListParser.parseLenient(sample, MAPPER, false), sample);
+            assertEquals(expected, JsonStringListParser.parseLenient(sample, MAPPER, true), sample);
+            assertEquals(expected, JsonStringListParser.parseStrict(sample, MAPPER, true), sample);
+        }
+    }
+
+    @Test
+    void lenientAndStrictHandleNullAndMalformedJsonDistinctly() throws Exception {
+        assertEquals(List.of(), JsonStringListParser.parseLenient(null, MAPPER, true));
+        assertEquals(List.of(), JsonStringListParser.parseLenient("", MAPPER, true));
+        assertEquals(List.of(), JsonStringListParser.parseLenient("not-json", MAPPER, true));
+        assertEquals(List.of(), JsonStringListParser.parseLenient("[\"unclosed]", MAPPER, true));
+
+        assertNull(JsonStringListParser.parseStrict(null, MAPPER, true));
+        assertThrows(IOException.class, () -> JsonStringListParser.parseStrict("not-json", MAPPER, true));
+        assertThrows(IOException.class, () -> JsonStringListParser.parseStrict("[\"a\",]", MAPPER, true));
+    }
+
+    @Test
+    void canonicalizeDeduplicatesRepeatedVocabularyInstances() {
+        List<String> first = JsonStringListParser.parseLenient("[\"科幻\",\"动作\"]", MAPPER, true);
+        List<String> second = JsonStringListParser.parseLenient("[\"科幻\",\"动作\"]", MAPPER, true);
+        assertSame(first.get(0), second.get(0));
+        assertSame(first.get(1), second.get(1));
+    }
+}
