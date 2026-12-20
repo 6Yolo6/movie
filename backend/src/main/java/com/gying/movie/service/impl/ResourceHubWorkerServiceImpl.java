@@ -128,8 +128,16 @@ public class ResourceHubWorkerServiceImpl implements IResourceHubWorkerService {
         }
         result.setStartedAt(LocalDateTime.now());
         try {
-            enqueueTmdbAutoSyncTasks(result);
-            enqueueGyingAutoSyncTasks(result);
+            try {
+                enqueueTmdbAutoSyncTasks(result);
+            } catch (Exception error) {
+                addError(result, "TMDB auto sync: " + error.getClass().getSimpleName());
+            }
+            try {
+                enqueueGyingAutoSyncTasks(result);
+            } catch (Exception error) {
+                addError(result, "GYING auto sync: " + error.getClass().getSimpleName());
+            }
             if (tvmazeMetadataSyncService != null) {
                 try {
                     if (tvmazeMetadataSyncService.enqueueAutomatic() != null)
@@ -461,7 +469,7 @@ public class ResourceHubWorkerServiceImpl implements IResourceHubWorkerService {
         if (sources.isEmpty()) return;
         var active = updatesQuery(provider).in("status", List.of("PENDING", "RUNNING"));
         if (taskService.count(active) > 0) return;
-        ResourceHubTask latest = taskService.getOne(updatesQuery(provider).orderByDesc("created_at")
+        ResourceHubTask latest = taskService.getOne(updatesQuery(provider).select("id", "created_at").orderByDesc("created_at")
                 .orderByDesc("id").last("LIMIT 1"), false);
         LocalDateTime since = LocalDateTime.now().minusHours(Math.max(configuredHours, 24));
         if (latest != null && latest.getCreatedAt() != null && !latest.getCreatedAt().isBefore(since)) return;
@@ -490,6 +498,7 @@ public class ResourceHubWorkerServiceImpl implements IResourceHubWorkerService {
 
     private ResourceHubTask latestGyingMetadataSyncTask(List<String> sources) {
         return taskService.getOne(new QueryWrapper<ResourceHubTask>()
+                .select("id", "keyword", "created_at")
                 .eq("task_type", "METADATA_SYNC")
                 .eq("source", "GYING")
                 .in("keyword", sources)
@@ -500,6 +509,7 @@ public class ResourceHubWorkerServiceImpl implements IResourceHubWorkerService {
 
     private ResourceHubTask latestMetadataSyncTask(List<String> sources) {
         return taskService.getOne(new QueryWrapper<ResourceHubTask>()
+                .select("id", "keyword", "created_at")
                 .eq("task_type", "METADATA_SYNC")
                 .eq("source", "TMDB")
                 .in("keyword", sources)

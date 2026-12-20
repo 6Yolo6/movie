@@ -14,4 +14,6 @@ public class ResourceDiscoveryRequest {
     private Boolean deferTransfer;
     /** Optional provider scope; omitted requests retain the existing multi-provider behavior. */
     private java.util.List<String> providers;
+    /** Optional internal hint to skip redundant GYING page fetches within the same multi-keyword request. */
+    private Boolean skipGying;
 }

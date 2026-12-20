@@ -236,7 +236,7 @@ public class BaiduWebClient {
         TransferPlan fresh = scopedPlan(plan.sourceUrl(), plan.code(), plan.destination(), source,
                 sharedInventory(source, auth), plan.sourceRootFsids());
         if (!sameSource(plan, fresh)) throw action("SOURCE_CHANGED", false, true, false);
-        if (verifyDestination(plan)) return new Submission(null, "REUSED");
+        if (verifyDestination(plan, auth)) return new Submission(null, "REUSED");
         try { ensureDirectory(plan.destination(), auth); }
         catch (BaiduActionException error) {
             // Directory creation uses rtype=2 and is idempotent. No transfer POST has been sent yet.
@@ -244,15 +244,14 @@ public class BaiduWebClient {
         }
         List<RemoteFile> existing = listOwned(plan.destination(), auth, true);
         if (!existing.isEmpty()) throw action("DESTINATION_CONFLICT", false, true, false);
-        ShareContext context = openShare(plan.sourceUrl(), plan.code(), auth);
-        if (!plan.shareId().equals(context.shareId()) || !plan.fromUid().equals(context.fromUid()))
+        if (!plan.shareId().equals(source.shareId()) || !plan.fromUid().equals(source.fromUid()))
             throw action("SOURCE_CHANGED", false, true, false);
         Map<String, String> query = new LinkedHashMap<>(Map.of("shareid", plan.shareId(), "from", plan.fromUid(), "bdstoken", auth.bdstoken(), "ondup", "fail", "async", "1"));
         Map<String, String> form = new LinkedHashMap<>();
         form.put("fsidlist", encodeJson(plan.sourceRootFsids().stream().map(BigInteger::new).toList()));
         form.put("path", plan.destination());
-        if (context.sekey() != null) form.put("sekey", context.sekey());
-        JsonNode response = json("POST", "/share/transfer", query, form, context.cookies(), plan.sourceUrl(), true);
+        if (source.sekey() != null) form.put("sekey", source.sekey());
+        JsonNode response = json("POST", "/share/transfer", query, form, source.cookies(), plan.sourceUrl(), true);
         String taskId = firstText(response.path("taskid"), response.path("task_id"), response.path("data").path("taskid"), response.path("data").path("task_id"));
         if (taskId != null && !taskId.matches("[A-Za-z0-9_-]{1,100}")) throw action("TRANSFER_RESPONSE_INVALID", false, false, true);
         return new Submission(taskId, taskId == null ? "ACCEPTED" : "PENDING");
@@ -261,7 +260,10 @@ public class BaiduWebClient {
     /** Exact tree verification: partial, extra or renamed content never counts as success. */
     public boolean verifyDestination(TransferPlan plan) {
         validatePlan(plan);
-        Auth auth = currentAuth();
+        return verifyDestination(plan, currentAuth());
+    }
+
+    private boolean verifyDestination(TransferPlan plan, Auth auth) {
         List<RemoteFile> roots;
         try { roots = listOwned(plan.destination(), auth, true); }
         catch (BaiduActionException error) { if ("PATH_NOT_FOUND".equals(error.code())) return false; throw error; }
@@ -459,7 +461,10 @@ public class BaiduWebClient {
     /** Null only after a complete bounded own-record search proves no active matching share. */
     public String findOwnShare(String path) {
         String destination = safeDirectory(path);
-        Auth auth = currentAuth();
+        return findOwnShare(destination, currentAuth());
+    }
+
+    private String findOwnShare(String destination, Auth auth) {
         for (int page = 1; page <= MAX_PAGES; page++) {
             JsonNode response = json("GET", "/share/record", Map.of("page", Integer.toString(page), "desc", "1", "order", "time"), null, auth.cookies(), null, false);
             JsonNode list = response.path("list");
@@ -522,9 +527,9 @@ public class BaiduWebClient {
 
     public String createOwnShare(String path) {
         String destination = safeDirectory(path);
-        String existing = findOwnShare(destination);
-        if (existing != null) return existing;
         Auth auth = currentAuth();
+        String existing = findOwnShare(destination, auth);
+        if (existing != null) return existing;
         RemoteFile directory = findOwnedEntry(destination, auth);
         if (directory == null || !directory.directory()) throw action("PATH_NOT_FOUND", false, true, false);
         String code = randomCode();

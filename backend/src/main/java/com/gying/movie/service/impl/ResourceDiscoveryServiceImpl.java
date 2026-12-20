@@ -37,6 +37,14 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
+import jakarta.annotation.PreDestroy;
 import org.springframework.http.HttpStatus;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -61,6 +69,27 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
     private final ObjectMapper objectMapper;
     @Autowired(required = false)
     private IBaiduTransferTaskService baiduTransferTaskService;
+    private final ExecutorService discoveryExecutor = createDiscoveryExecutor();
+
+    private static ExecutorService createDiscoveryExecutor() {
+        AtomicInteger counter = new AtomicInteger(1);
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(
+                5, 8, 60L, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(64),
+                runnable -> {
+                    Thread thread = new Thread(runnable, "resource-discovery-io-" + counter.getAndIncrement());
+                    thread.setDaemon(true);
+                    return thread;
+                },
+                new ThreadPoolExecutor.CallerRunsPolicy());
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
+    }
+
+    @PreDestroy
+    public void shutdownDiscoveryExecutor() {
+        discoveryExecutor.shutdownNow();
+    }
 
     @Autowired
     public ResourceDiscoveryServiceImpl(
@@ -396,50 +425,98 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
         }
         if ("AUTO".equals(source) || "QQ_BOT".equals(source) || "PANSOU".equals(source)
                 || isOriginalLinkDiscovery(payload)) {
+            boolean interactive = isInteractiveDiscovery(payload);
+            boolean runGying = !"PANSOU".equals(source) && !payload.skipGying()
+                    && resourceHubProperties.getGying().isDiscoveryEnabled();
+            String keyword = resolveKeyword(payload, movie);
             List<DiscoveredResource> gying = List.of();
+            List<DiscoveredResource> quark = List.of();
+            List<DiscoveredResource> xunlei = List.of();
+            List<DiscoveredResource> baidu = List.of();
+            List<DiscoveredResource> guangya = List.of();
             RuntimeException failure = null;
-            if (!"PANSOU".equals(source) && resourceHubProperties.getGying().isDiscoveryEnabled()) {
+            if (interactive) {
+                boolean runQuark = requestsProvider(payload, "QUARK") && isDiscoveryProviderEnabled(payload, "QUARK");
+                boolean runXunlei = requestsProvider(payload, "XUNLEI") && isDiscoveryProviderEnabled(payload, "XUNLEI");
+                boolean runBaidu = requestsProvider(payload, "BAIDU") && isDiscoveryProviderEnabled(payload, "BAIDU");
+                boolean runGuangya = requestsProvider(payload, "GUANGYA");
+                int enabledCount = (runGying ? 1 : 0) + (runQuark ? 1 : 0) + (runXunlei ? 1 : 0)
+                        + (runBaidu ? 1 : 0) + (runGuangya ? 1 : 0);
+                boolean parallel = enabledCount > 1;
+                CompletableFuture<ProviderOutcome> gyingFuture = runGying
+                        ? runProvider(parallel, () -> gyingSourceWorkflowService.discoverOriginalResources(movie, payload.maxResults()))
+                        : null;
+                CompletableFuture<ProviderOutcome> quarkFuture = runQuark
+                        ? runProvider(parallel, () -> panSouClient.searchQuark(keyword, payload.maxResults()))
+                        : null;
+                CompletableFuture<ProviderOutcome> xunleiFuture = runXunlei
+                        ? runProvider(parallel, () -> panSouClient.searchClouds(keyword, Set.of("XUNLEI"), payload.maxResults()))
+                        : null;
+                CompletableFuture<ProviderOutcome> baiduFuture = runBaidu
+                        ? runProvider(parallel, () -> panSouClient.searchClouds(keyword, Set.of("BAIDU"), payload.maxResults()))
+                        : null;
+                CompletableFuture<ProviderOutcome> guangyaFuture = runGuangya
+                        ? runProvider(parallel, () -> panSouClient.searchClouds(keyword, Set.of("GUANGYA"), payload.maxResults()))
+                        : null;
+                ProviderOutcome gyingOutcome = awaitProvider(gyingFuture);
+                ProviderOutcome quarkOutcome = awaitProvider(quarkFuture);
+                ProviderOutcome xunleiOutcome = awaitProvider(xunleiFuture);
+                ProviderOutcome baiduOutcome = awaitProvider(baiduFuture);
+                ProviderOutcome guangyaOutcome = awaitProvider(guangyaFuture);
+                gying = scoped(gyingOutcome.items(), payload, movie);
+                quark = quarkOutcome.items();
+                xunlei = xunleiOutcome.items();
+                baidu = baiduOutcome.items();
+                guangya = guangyaOutcome.items();
+                boolean available = !gying.isEmpty() || quarkOutcome.succeeded() || xunleiOutcome.succeeded()
+                        || baiduOutcome.succeeded() || guangyaOutcome.succeeded();
+                for (ProviderOutcome outcome : List.of(gyingOutcome, quarkOutcome, xunleiOutcome, baiduOutcome, guangyaOutcome)) {
+                    if (outcome.error() != null) failure = outcome.error();
+                }
+                if (!available && failure != null) {
+                    throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "资源来源暂时不可用，请稍后重试");
+                }
+                List<DiscoveredResource> fallback = mergeProviderResults(
+                        mergeProviderResults(quark, xunlei, payload.maxResults()), baidu, payload.maxResults());
+                fallback = mergeProviderResults(fallback, guangya, payload.maxResults());
+                return new DiscoveryFetch(preferOriginalSourceResults(gying, fallback, payload.maxResults()), failure == null);
+            }
+            if (runGying) {
                 try {
-                    gying = isInteractiveDiscovery(payload)
-                            ? gyingSourceWorkflowService.discoverOriginalResources(movie, payload.maxResults())
-                            : gyingSourceWorkflowService.discoverResources(movie, payload.maxResults());
+                    gying = gyingSourceWorkflowService.discoverResources(movie, payload.maxResults());
                 } catch (RuntimeException error) {
                     failure = error;
                 }
             }
             gying = scoped(gying, payload, movie);
-            String keyword = resolveKeyword(payload, movie);
-            List<DiscoveredResource> quark = List.of();
-            List<DiscoveredResource> xunlei = List.of();
-            List<DiscoveredResource> baidu = List.of();
-            List<DiscoveredResource> guangya = List.of();
             boolean available = !gying.isEmpty();
-            if (requestsProvider(payload, "QUARK")
-                    && (isInteractiveDiscovery(payload) || DriveTransferPolicy.allowed(movie, "QUARK"))
-                    && isDiscoveryProviderEnabled(payload, "QUARK") && (isInteractiveDiscovery(payload) || !hasProvider(gying, "QUARK"))) {
-                try {
-                    quark = panSouClient.searchQuark(keyword, payload.maxResults());
-                    available = true;
-                } catch (RuntimeException error) { failure = error; }
-            }
-            if (requestsProvider(payload, "XUNLEI") && isDiscoveryProviderEnabled(payload, "XUNLEI") && (isInteractiveDiscovery(payload) || !hasProvider(gying, "XUNLEI"))) {
-                try {
-                    xunlei = panSouClient.searchClouds(keyword, Set.of("XUNLEI"), payload.maxResults());
-                    available = true;
-                } catch (RuntimeException error) { failure = error; }
-            }
-            if (requestsProvider(payload, "BAIDU") && isDiscoveryProviderEnabled(payload, "BAIDU") && (isInteractiveDiscovery(payload) || !hasProvider(gying, "BAIDU"))) {
-                try {
-                    baidu = panSouClient.searchClouds(keyword, Set.of("BAIDU"), payload.maxResults());
-                    available = true;
-                } catch (RuntimeException error) { failure = error; }
-            }
-            // Guangya is a source-only provider in QQ; permanent collectors have no account adapter.
-            if (isInteractiveDiscovery(payload) && requestsProvider(payload, "GUANGYA")) {
-                try {
-                    guangya = panSouClient.searchClouds(keyword, Set.of("GUANGYA"), payload.maxResults());
-                    available = true;
-                } catch (RuntimeException error) { failure = error; }
+            boolean runQuark = requestsProvider(payload, "QUARK")
+                    && DriveTransferPolicy.allowed(movie, "QUARK")
+                    && isDiscoveryProviderEnabled(payload, "QUARK") && !hasProvider(gying, "QUARK");
+            boolean runXunlei = requestsProvider(payload, "XUNLEI")
+                    && isDiscoveryProviderEnabled(payload, "XUNLEI") && !hasProvider(gying, "XUNLEI");
+            boolean runBaidu = requestsProvider(payload, "BAIDU")
+                    && isDiscoveryProviderEnabled(payload, "BAIDU") && !hasProvider(gying, "BAIDU");
+            int enabledCount = (runQuark ? 1 : 0) + (runXunlei ? 1 : 0) + (runBaidu ? 1 : 0);
+            boolean parallel = enabledCount > 1;
+            CompletableFuture<ProviderOutcome> quarkFuture = runQuark
+                    ? runProvider(parallel, () -> panSouClient.searchQuark(keyword, payload.maxResults()))
+                    : null;
+            CompletableFuture<ProviderOutcome> xunleiFuture = runXunlei
+                    ? runProvider(parallel, () -> panSouClient.searchClouds(keyword, Set.of("XUNLEI"), payload.maxResults()))
+                    : null;
+            CompletableFuture<ProviderOutcome> baiduFuture = runBaidu
+                    ? runProvider(parallel, () -> panSouClient.searchClouds(keyword, Set.of("BAIDU"), payload.maxResults()))
+                    : null;
+            ProviderOutcome quarkOutcome = awaitProvider(quarkFuture);
+            ProviderOutcome xunleiOutcome = awaitProvider(xunleiFuture);
+            ProviderOutcome baiduOutcome = awaitProvider(baiduFuture);
+            quark = quarkOutcome.items();
+            xunlei = xunleiOutcome.items();
+            baidu = baiduOutcome.items();
+            available = available || quarkOutcome.succeeded() || xunleiOutcome.succeeded() || baiduOutcome.succeeded();
+            for (ProviderOutcome outcome : List.of(quarkOutcome, xunleiOutcome, baiduOutcome)) {
+                if (outcome.error() != null) failure = outcome.error();
             }
             if (!available && failure != null) {
                 throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "资源来源暂时不可用，请稍后重试");
@@ -447,12 +524,39 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
             // Keep good results even when another provider's supplemental query fails.
             List<DiscoveredResource> fallback = mergeProviderResults(
                     mergeProviderResults(quark, xunlei, payload.maxResults()), baidu, payload.maxResults());
-            fallback = mergeProviderResults(fallback, guangya, payload.maxResults());
-            return new DiscoveryFetch(isInteractiveDiscovery(payload)
-                    ? preferOriginalSourceResults(gying, fallback, payload.maxResults())
-                    : mergeProviderResults(gying, fallback, payload.maxResults()), failure == null);
+            return new DiscoveryFetch(mergeProviderResults(gying, fallback, payload.maxResults()), failure == null);
         }
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported discovery source");
+    }
+
+    private CompletableFuture<ProviderOutcome> runProvider(boolean parallel, Supplier<List<DiscoveredResource>> supplier) {
+        Supplier<ProviderOutcome> task = () -> {
+            try {
+                List<DiscoveredResource> result = supplier.get();
+                return new ProviderOutcome(result == null ? List.of() : result, true, null);
+            } catch (RuntimeException error) {
+                return new ProviderOutcome(List.of(), false, error);
+            }
+        };
+        return parallel ? CompletableFuture.supplyAsync(task, discoveryExecutor) : CompletableFuture.completedFuture(task.get());
+    }
+
+    private ProviderOutcome awaitProvider(CompletableFuture<ProviderOutcome> future) {
+        if (future == null) return ProviderOutcome.SKIPPED;
+        try {
+            return future.get(30, TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return new ProviderOutcome(List.of(), false, new IllegalStateException("Discovery provider interrupted", interrupted));
+        } catch (Exception error) {
+            Throwable cause = error.getCause();
+            RuntimeException runtime = cause instanceof RuntimeException re ? re : new IllegalStateException("Discovery provider failed", error);
+            return new ProviderOutcome(List.of(), false, runtime);
+        }
+    }
+
+    private record ProviderOutcome(List<DiscoveredResource> items, boolean succeeded, RuntimeException error) {
+        private static final ProviderOutcome SKIPPED = new ProviderOutcome(List.of(), false, null);
     }
 
     private List<DiscoveredResource> preferOriginalSourceResults(
@@ -671,7 +775,8 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                 source,
                 maxResults,
                 isOriginalLinkSource(source) || "QQ_BOT".equals(source) || Boolean.TRUE.equals(request.getDeferTransfer()),
-                normalizeProviders(request.getProviders(), isOriginalLinkSource(source) || "QQ_BOT".equals(source)));
+                normalizeProviders(request.getProviders(), isOriginalLinkSource(source) || "QQ_BOT".equals(source)),
+                Boolean.TRUE.equals(request.getSkipGying()));
     }
 
     private List<String> normalizeProviders(List<String> values, boolean interactive) {
@@ -781,7 +886,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                     task.getKeyword(),
                     task.getSource(),
                     DEFAULT_MAX_RESULTS,
-                    isOriginalLinkSource(task.getSource()) || "QQ_BOT".equalsIgnoreCase(task.getSource()), List.of());
+                    isOriginalLinkSource(task.getSource()) || "QQ_BOT".equalsIgnoreCase(task.getSource()), List.of(), false);
         }
         try {
             Map<String, Object> payload = objectMapper.readValue(task.getPayload(),
@@ -802,6 +907,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                     : "QQ_BOT".equalsIgnoreCase(task.getSource()) ? "QQ_BOT" : source);
             request.setMaxResults(maxResults);
             request.setDeferTransfer(Boolean.TRUE.equals(payload.get("deferTransfer")));
+            request.setSkipGying(Boolean.TRUE.equals(payload.get("skipGying")));
             if (payload.containsKey("providers")) {
                 if (!(payload.get("providers") instanceof List<?> values)
                         || values.stream().anyMatch(value -> !(value instanceof String))) {
@@ -824,6 +930,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
             value.put("maxResults", payload.maxResults());
             value.put("deferTransfer", payload.deferTransfer());
             if (!payload.providers().isEmpty()) value.put("providers", payload.providers());
+            if (payload.skipGying()) value.put("skipGying", true);
             return objectMapper.writeValueAsString(value);
         } catch (Exception e) {
             throw new IllegalStateException("Failed to serialize task payload", e);
@@ -914,6 +1021,6 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
             String keyword,
             String source,
             int maxResults,
-            boolean deferTransfer, List<String> providers) {
+            boolean deferTransfer, List<String> providers, boolean skipGying) {
     }
 }

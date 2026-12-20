@@ -100,7 +100,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:7209bab39aa74b0a0b176610641223b1f0a0da5b4419cb53b0aeae3d05e3bc14 | 2026-12-20T22:03:01+08:00 上线，JAR e13bfe91f4667285b7a729d47ae33a82e12c05fe8efb37ed1fa6f1a599a49bae；夸克多季/系列电影合集放行与真实目录树识别增强已验收，Baidu PIN 已同步，回退标签 gying-movie-backend:rollback-quark-collection-20261220。 |
+| backend | sha256:3fb43a1df324fdfbff0f9222aa5005b3f1b21551bcf0de9185cca4b5dc248419 | 2026-12-21T00:08:28+08:00 上线；Phase 0–1 性能与稳定性优化（ResourceHubWorker 窄列投影与异常隔离、QQ 候选并发与多源发现并发、网盘客户端去重与退避、失败归档内存索引与批量 fsync、G1 并发周期 GC 300s）已验收，Baidu PIN 已同步，回退标签 `gying-movie-backend:rollback-perf-phase0-1-20261220`。 |
 | quark-auto-save | sha256:3f7943df2091432359ded021c0c3d5af12a18226b421f5a34be36a9931a87207 | 2026-12-11 01:21:28；指定账号QQ执行、合法Cookie标识及写入前回执 |
 | frontend | sha256:76c5ecd49df755ee6f14d7ee33a084a736795edd563ad1403a776a48752dbc04 | 2026-12-20T22:02:41+08:00 上线；GYING 数据源操作结果按成功/警告/失败区分提示并展示最多10条异常明细已验收，回退标签 gying-movie-frontend:rollback-quark-collection-20261220。 |
 | gying-source | sha256:f3d696551250c4078349abe48765c7e03e6fc8a16474f24a8a10f6d69143347d | 2026-12-15 23:32:46 启动。只更新[海报图源](service-activity.md#12月15日海报图源)，保留分钟观测、常驻模式、512 MiB 上限和原存储 |

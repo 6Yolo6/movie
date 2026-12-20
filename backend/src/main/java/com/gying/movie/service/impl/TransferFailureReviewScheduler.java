@@ -24,7 +24,7 @@ public class TransferFailureReviewScheduler {
     public TransferFailureReviewScheduler(TransferFailureReviewService service) { this.service = service; }
 
     @PostConstruct
-    public void start() { executor.schedule(this::submit, 5, TimeUnit.SECONDS); }
+    public void start() { executor.schedule(this::submit, 60, TimeUnit.SECONDS); }
 
     @Scheduled(fixedDelayString = "${resource-failure-review.scan-delay-ms:900000}",
             initialDelayString = "${resource-failure-review.scan-delay-ms:900000}")

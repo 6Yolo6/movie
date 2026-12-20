@@ -43,6 +43,9 @@ public class TransferFailureReviewService {
     private volatile String collectionStatus = "COLLECTING";
     private volatile String lastRefreshAt;
     private volatile String lastErrorType;
+    private volatile CachedAggregate cachedAggregate;
+
+    private record CachedAggregate(String fingerprint, Map<String, Object> aggregate, long total) { }
 
     public TransferFailureReviewService(TransferFailureReviewRepository repository,
             TransferFailureReviewClassifier classifier, TransferFailureReviewArchive archive,
@@ -139,11 +142,10 @@ public class TransferFailureReviewService {
                 sourceStatuses = List.copyOf(states);
             }
             drainInbox();
-            TransferFailureReviewCounts counts = new TransferFailureReviewCounts();
-            archive.visitEvents(counts::add);
+            CachedAggregate summarySnapshot = loadUnfilteredAggregate();
             String state = failed || archive.unreadableRecords() > 0 ? "PARTIAL" : more ? "COLLECTING" : "OK";
             LocalDateTime now = LocalDateTime.now(ZONE);
-            Map<String, Object> persisted = counts.aggregate();
+            Map<String, Object> persisted = new LinkedHashMap<>(summarySnapshot.aggregate());
             persisted.put("lastRefreshAt", now.toString());
             persisted.put("collectionStatus", state);
             persisted.put("sourceStatuses", states);
@@ -156,7 +158,7 @@ public class TransferFailureReviewService {
             lastRefreshAt = now.toString();
             collectionStatus = state;
             lastErrorType = null;
-            log.info("Failure review census completed: eventCount={}, state={}", counts.total(), state);
+            log.info("Failure review census completed: eventCount={}, state={}", summarySnapshot.total(), state);
         } catch (IOException | RuntimeException error) {
             collectionStatus = "DEGRADED";
             lastErrorType = error.getClass().getSimpleName();
@@ -169,27 +171,61 @@ public class TransferFailureReviewService {
             String keyword, LocalDate from, LocalDate to, int page, int size) {
         validate(provider, category, kind, movieId, keyword, from, to, page, size);
         long offset = ((long) page - 1) * size;
-        TransferFailureReviewCounts counts = new TransferFailureReviewCounts();
         List<TransferFailureReviewEvent> selected = new ArrayList<>(size);
+        Map<String, Object> aggregate;
+        long total;
         try {
-            archive.visitEvents(event -> {
-                if (!filter(provider, event.provider()) || !filter(category, event.category())
-                        || !filter(kind, event.kind()) || !filter(movieId, event.movieId())
-                        || !dateMatches(event, from, to) || !searchMatches(event, keyword)) return;
-                long position = counts.total();
-                counts.add(event);
-                if (position >= offset && selected.size() < size) selected.add(event);
-            });
+            boolean unfiltered = isBlankOrAll(provider) && isBlankOrAll(category) && isBlankOrAll(kind)
+                    && isBlankOrAll(movieId) && (keyword == null || keyword.isBlank()) && from == null && to == null;
+            if (unfiltered) {
+                String fingerprint = archive.archiveFingerprint();
+                CachedAggregate cached = cachedAggregate;
+                if (cached != null && fingerprint.equals(cached.fingerprint())) {
+                    long[] position = {0L};
+                    long stopAfter = offset + size;
+                    archive.visitEventsWhile(null, null, event -> {
+                        long current = position[0]++;
+                        if (current >= offset && selected.size() < size) selected.add(event);
+                        return position[0] < stopAfter;
+                    });
+                    aggregate = new LinkedHashMap<>(cached.aggregate());
+                    total = cached.total();
+                } else {
+                    TransferFailureReviewCounts counts = new TransferFailureReviewCounts();
+                    archive.visitEvents(event -> {
+                        long position = counts.total();
+                        counts.add(event);
+                        if (position >= offset && selected.size() < size) selected.add(event);
+                    });
+                    Map<String, Object> computed = counts.aggregate();
+                    cachedAggregate = new CachedAggregate(archive.archiveFingerprint(), computed, counts.total());
+                    aggregate = new LinkedHashMap<>(computed);
+                    total = counts.total();
+                }
+            } else {
+                TransferFailureReviewCounts counts = new TransferFailureReviewCounts();
+                archive.visitEventsWhile(from, to, event -> {
+                    if (!filter(provider, event.provider()) || !filter(category, event.category())
+                            || !filter(kind, event.kind()) || !filter(movieId, event.movieId())
+                            || !dateMatches(event, from, to) || !searchMatches(event, keyword)) return true;
+                    long position = counts.total();
+                    counts.add(event);
+                    if (position >= offset && selected.size() < size) selected.add(event);
+                    return true;
+                });
+                aggregate = counts.aggregate();
+                total = counts.total();
+            }
         } catch (IOException | RuntimeException unavailable) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Failure review archive temporarily unavailable");
         }
         Map<String, String> statuses = repository.currentStatuses(selected);
-        Map<String, Object> response = counts.aggregate();
+        Map<String, Object> response = aggregate;
         response.put("records", selected.stream().map(event -> row(event,
                 statuses.getOrDefault(event.kind() + ":" + event.recordId(), "UNAVAILABLE"))).toList());
-        response.put("total", counts.total());
+        response.put("total", total);
         response.put("page", page); response.put("size", size);
-        response.put("pages", (counts.total() + size - 1L) / size);
+        response.put("pages", (total + size - 1L) / size);
         response.put("lastRefreshAt", lastRefreshAt);
         response.put("refreshIntervalSeconds", refreshIntervalSeconds);
         response.put("archiveStartedAt", archive.startedAt());
@@ -216,6 +252,17 @@ public class TransferFailureReviewService {
 
     /** Keep fsync-heavy archive work out of the request path; the next scheduled pass continues the backlog. */
     private void drainInbox() { for (int batch = 0; batch < 2; batch++) if (archive.drain(100) == 0) break; }
+    private CachedAggregate loadUnfilteredAggregate() throws IOException {
+        String fingerprint = archive.archiveFingerprint();
+        CachedAggregate cached = cachedAggregate;
+        if (cached != null && fingerprint.equals(cached.fingerprint())) return cached;
+        TransferFailureReviewCounts counts = new TransferFailureReviewCounts();
+        archive.visitEvents(counts::add);
+        CachedAggregate fresh = new CachedAggregate(archive.archiveFingerprint(), counts.aggregate(), counts.total());
+        cachedAggregate = fresh;
+        return fresh;
+    }
+    private boolean isBlankOrAll(String value) { return value == null || value.isBlank() || "all".equalsIgnoreCase(value.trim()); }
     private boolean filter(String expected, String actual) { return expected == null || expected.isBlank()
             || "all".equalsIgnoreCase(expected.trim()) || expected.trim().equalsIgnoreCase(actual); }
     private boolean dateMatches(TransferFailureReviewEvent event, LocalDate from, LocalDate to) {

@@ -4508,4 +4508,58 @@ class QqBotServiceImplTest {
         org.mockito.Mockito.verifyNoInteractions(additionalMocks);
     }
 
+    @Test
+    void usableOriginalDiscoverySkipsWastedQuarkDirectoryChecksBeforeSelection() {
+        resourceHubProperties.setEnabled(true);
+        com.gying.movie.client.QuarkAutoSaveClient quarkClient = mock(com.gying.movie.client.QuarkAutoSaveClient.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "quarkCollectionClient", quarkClient);
+        MovieMetadata series = movie("tmdb_tv_88001", "黑袍纠察队 第一季", 2019);
+        series.setCategory("tv");
+        series.setTmdbType("tv");
+        series.setSeason(1);
+        series.setSeriesName("黑袍纠察队");
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(series));
+        ResourceDiscoveryResult collection = discovery(88001L, series.getId(), "QUARK",
+                "黑袍纠察队 第1-4季 全集 合集 4K", "https://pan.quark.cn/s/usable-original-shortcircuit");
+        collection.setStatus("DISCOVERED");
+        when(discoveryResultService.list(any(QueryWrapper.class))).thenReturn(List.of(collection));
+        when(resourceDiscoveryService.enqueue(any())).thenReturn(task(88002L));
+        when(resourceDiscoveryService.runTask(88002L)).thenReturn(emptyDiscovery(88002L));
+
+        String reply = service.buildSearchReply("黑袍纠察队 第一季", "short-circuit-user");
+
+        assertTrue(reply.contains(collection.getTitle()), reply);
+        org.mockito.Mockito.verifyNoInteractions(quarkClient);
+    }
+
+    @Test
+    void confirmedEmptySavedFolderIsRejectedEvenWhenPanSouValidationIsUnavailable() {
+        MovieMetadata movie = movie("tmdb_movie_88009", "星际探险", 2026);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(movie));
+        ResourceLink published = link("QUARK", "星际探险 2026", "https://pan.quark.cn/s/empty-folder-offline");
+        published.setId(88009L);
+        published.setSource("GYING_PUBLISHED");
+        published.setUrlHash("hash-empty-folder-offline");
+        QuarkTransferTask transferTask = new QuarkTransferTask();
+        transferTask.setId(88010L);
+        transferTask.setMovieId(movie.getId());
+        transferTask.setStatus("SUBMITTED");
+        transferTask.setSavedPath("/GYing QQ Temp/quark-88010");
+        transferTask.setShareUrl(published.getUrl());
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(List.of(published));
+        when(panSouClient.checkLink(published.getUrl()))
+                .thenReturn(new LinkCheckResult(published.getUrl(), false, false, "service timeout"));
+        when(quarkTransferTaskService.getOne(any(QueryWrapper.class), eq(false))).thenReturn(transferTask);
+        org.mockito.Mockito.doThrow(new IllegalStateException(
+                "Saved Quark folder has no transferred media files: " + transferTask.getSavedPath()))
+                .when(quarkShareService).ensureShareUrl(transferTask);
+
+        String reply = service.buildSearchReply("星际探险", "offline-empty-folder-user");
+
+        assertFalse(reply.contains(published.getUrl()), reply);
+        assertEquals("INVALID", published.getLinkStatus());
+        assertEquals("FAILED", transferTask.getStatus());
+        verify(quarkShareService).ensureShareUrl(transferTask);
+    }
+
 }

@@ -102,7 +102,8 @@ public class GuangyaTemporaryTransferService {
             boolean verified=run(taskId,deadline);task=store.get(taskId);var state=store.read(task);
             // Continue only the accepted task, including a transient task-status read rejection, within its original budget.
             for(int poll=1;!verified && poll<MAX_SELECTION_POLLS && awaitable(state);poll++) {
-                long interval=Math.max(1,Math.min(1000,properties.getPollIntervalMs()));
+                long configured=Math.max(1,Math.min(1000,properties.getPollIntervalMs()));
+                long interval=configured<=250?configured:(poll==1?250:(poll==2?500:configured));
                 if(deadline-clock.millis()<=interval)break;
                 try { Thread.sleep(interval); }
                 catch(InterruptedException interrupted) { Thread.currentThread().interrupt();break; }
@@ -189,7 +190,7 @@ public class GuangyaTemporaryTransferService {
         var s=claim.state();
         switch(s.getPhase()) {
             case "NEW" -> {
-                var plan=sourcePlan(s);s.setSourceRootIds(plan.roots());s.setExpectedFiles(plan.expected());s.setSourceInventoryHash(plan.inventoryHash());
+                var plan=sourcePlanWithToken(s).plan();s.setSourceRootIds(plan.roots());s.setExpectedFiles(plan.expected());s.setSourceInventoryHash(plan.inventoryHash());
                 s.setPhase("PREPARED");store.save(claim);
             }
             case "PREPARED" -> {
@@ -203,9 +204,10 @@ public class GuangyaTemporaryTransferService {
             case "DIRECTORY_READY" -> {
                 if(!properties.isEnabled()){orphan(claim,"GUANGYA_ADMISSION_PAUSED");return;}
                 requireDirectory(s);if(!client.listOwned(s.getDirectoryId(),false).isEmpty())throw error("GUANGYA_DESTINATION_NOT_EMPTY");
-                var plan=sourcePlan(s);
+                var sourcePlan=sourcePlanWithToken(s);
+                var plan=sourcePlan.plan();
                 if(!plan.inventoryHash().equals(s.getSourceInventoryHash()) || !plan.roots().equals(s.getSourceRootIds()) || !plan.expected().equals(s.getExpectedFiles())){orphan(claim,"SOURCE_CHANGED");return;}
-                String access=access(s.getSourceShareId(),s.getSourceCode());
+                String access=sourcePlan.accessToken();
                 s.setTransferIntent(true);s.setPhase("TRANSFER_SUBMITTING");store.save(claim);
                 JsonNode response=mutation(TRANSFER,ids(object().put("accessToken",access).put("parentId",s.getDirectoryId()),"fileIds",s.getSourceRootIds()));
                 s.setTransferTaskId(taskId(response));s.setPhase("TRANSFER_WAIT");store.save(claim);
@@ -218,8 +220,9 @@ public class GuangyaTemporaryTransferService {
             }
             case "TRANSFERRED" -> {
                 if(!properties.isEnabled()){orphan(claim,"GUANGYA_ADMISSION_PAUSED");return;}
-                requireDirectory(s);if(!destinationMatches(s,false))throw error("GUANGYA_DESTINATION_CHANGED");
-                s.setOwnedRootIds(client.listOwned(s.getDirectoryId(),false).stream().map(row->opaque(text(row,"fileId"))).toList());
+                List<JsonNode> rootRows=destinationRootsIfMatching(s,false);
+                if(rootRows==null)throw error("GUANGYA_DESTINATION_CHANGED");
+                s.setOwnedRootIds(rootRows.stream().map(row->opaque(text(row,"fileId"))).toList());
                 if(s.getOwnedRootIds().isEmpty())throw error("GUANGYA_DESTINATION_EMPTY");
                 s.setShareIntent(true);s.setShareIntentAt(clock.millis());s.setOrphanDeleteAfter(clock.millis()+ORPHAN_RETENTION);s.setPhase("SHARE_SUBMITTING");store.save(claim);
                 JsonNode response=mutation(SHARE,ids(object().put("title",s.getShareTitle()).put("shareType",1).put("validateDuration",86400)
@@ -239,7 +242,8 @@ public class GuangyaTemporaryTransferService {
     private void reconcileDirectory(GuangyaTemporaryTaskStore.Claimed claim) {
         var s=claim.state();var rows=directories(s);if(rows.size()!=1)return;String id=opaque(text(rows.get(0),"fileId"));
         if(s.getDirectoryId()!=null && !id.equals(s.getDirectoryId()))throw error("GUANGYA_DIRECTORY_CHANGED");
-        s.setDirectoryId(id);requireDirectory(s);if(!client.listOwned(id,false).isEmpty())throw error("GUANGYA_DESTINATION_NOT_EMPTY");
+        if(rows.get(0).path("dirType").asInt(0)==4)throw error("GUANGYA_DIRECTORY_CHANGED");
+        s.setDirectoryId(id);if(!client.listOwned(id,false).isEmpty())throw error("GUANGYA_DESTINATION_NOT_EMPTY");
         s.setPhase("DIRECTORY_READY");s.setFailureCode(null);store.save(claim);
     }
     private void confirmShare(GuangyaTemporaryTaskStore.Claimed claim) {
@@ -248,7 +252,7 @@ public class GuangyaTemporaryTransferService {
             int status=taskState(claim,s.getShareTaskId());if(status==-1 || status==3){orphan(claim,"GUANGYA_SHARE_REJECTED");return;}if(status!=2)return;
         }
         var rows=shareRows(s);if(rows.size()!=1)return;adoptShare(s,rows.get(0));
-        if(!destinationMatches(s,false) || !shareMatches(s))return;
+        if(!destinationMatches(s,false) || !shareContentMatches(s))return;
         if(s.getShareConfirmedAt()==0){s.setShareConfirmedAt(clock.millis());s.setDeleteAfter(s.getShareConfirmedAt()+RETENTION);}
         if(s.getDeleteAfter()!=s.getShareConfirmedAt()+RETENTION)throw error("GUANGYA_DEADLINE_CHANGED");
         s.setOrphanDeleteAfter(0);s.setPhase("SHARED");s.setFailureCode(null);store.save(claim);
@@ -341,11 +345,22 @@ public class GuangyaTemporaryTransferService {
     private void requireDirectory(GuangyaTemporaryTaskState s){var rows=directories(s);if(rows.size()!=1 || !Objects.equals(s.getDirectoryId(),firstText(rows.get(0),"fileId")) || rows.get(0).path("dirType").asInt(0)==4)throw error("GUANGYA_DIRECTORY_CHANGED");}
     // dirType=4 scopes the trash query; returned directories can retain dirType=1.
     private boolean inTrash(GuangyaTemporaryTaskState s){return client.listOwned("",true).stream().anyMatch(row->s.getDirectoryId().equals(firstText(row,"fileId")) && s.getDirectoryName().equals(firstText(row,"fileName")) && directory(row));}
-    private GuangyaTemporaryFilePlan.Plan sourcePlan(GuangyaTemporaryTaskState s){String token=access(s.getSourceShareId(),s.getSourceCode());return plans.source(parent->client.listShareChildren(token,parent));}
+    private record SourcePlanWithToken(GuangyaTemporaryFilePlan.Plan plan,String accessToken) { }
+    private SourcePlanWithToken sourcePlanWithToken(GuangyaTemporaryTaskState s){String token=access(s.getSourceShareId(),s.getSourceCode());return new SourcePlanWithToken(plans.source(parent->client.listShareChildren(token,parent)),token);}
     private boolean destinationMatches(GuangyaTemporaryTaskState s,boolean subset){requireDirectory(s);return plans.matches(parent->client.listOwned(parent,false),s.getDirectoryId(),s.getExpectedFiles(),subset);}
+    private List<JsonNode> destinationRootsIfMatching(GuangyaTemporaryTaskState s,boolean subset){
+        requireDirectory(s);
+        List<JsonNode> topRows=client.listOwned(s.getDirectoryId(),false);
+        boolean matched=plans.matches(parent->s.getDirectoryId().equals(parent)?topRows:client.listOwned(parent,false),s.getDirectoryId(),s.getExpectedFiles(),subset);
+        return matched?topRows:null;
+    }
     private boolean shareMatches(GuangyaTemporaryTaskState s) {
         if(s.getShareId()==null || s.getShareRecordId()==null || !GuangyaShareLinks.valid(s.getShareUrl()))return false;
         var rows=shareRows(s);if(rows.size()!=1 || !s.getShareRecordId().equals(firstText(rows.get(0),"id")) || !s.getShareUrl().equals(firstText(rows.get(0),"shareUrl")))return false;
+        return shareContentMatches(s);
+    }
+    private boolean shareContentMatches(GuangyaTemporaryTaskState s) {
+        if(s.getShareId()==null || s.getShareRecordId()==null || !GuangyaShareLinks.valid(s.getShareUrl()))return false;
         String token=access(s.getShareId(),s.getShareCode());return plans.matches(parent->client.listShareChildren(token,parent),"",s.getExpectedFiles(),false);
     }
     private boolean unavailable(GuangyaTemporaryTaskState s){try{access(s.getShareId(),s.getShareCode());return false;}catch(GuangyaWebClient.ActionException failure){return !failure.unknown() && !failure.authUnavailable() && Integer.valueOf(201).equals(failure.code());}}

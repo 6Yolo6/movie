@@ -272,10 +272,12 @@ public class BaiduTransferRunnerServiceImpl implements IBaiduTransferRunnerServi
 
     private boolean awaitDestination(BaiduWebClient.TransferPlan plan) {
         int attempts = Math.min(Math.max(properties.getBaidu().getPollAttempts(), 1), 30);
+        long configured = Math.min(Math.max(properties.getBaidu().getPollIntervalMs(), 0), 2000);
         for (int i = 0; i < attempts; i++) {
             if (client.verifyDestination(plan)) return true;
             if (i + 1 < attempts) {
-                try { Thread.sleep(Math.min(Math.max(properties.getBaidu().getPollIntervalMs(), 0), 2000)); }
+                long interval = configured <= 250 ? configured : (i == 0 ? 250 : (i == 1 ? 500 : configured));
+                try { Thread.sleep(interval); }
                 catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); return false; }
             }
         }

@@ -865,4 +865,28 @@ class ResourceDiscoveryServiceImplTest {
         verifyNoInteractions(resourceLinkService);
     }
 
+    @Test
+    void skipGyingSkipsRedundantGyingFetchWhileRunningInteractivePanSouProviders() {
+        ResourceDiscoveryRequest request = new ResourceDiscoveryRequest();
+        request.setMovieId(movie.getId());
+        request.setKeyword("肖申克的救赎");
+        request.setSource("QQ_BOT");
+        request.setSkipGying(true);
+        request.setProviders(List.of("QUARK", "XUNLEI"));
+        when(taskService.enqueue(any(ResourceHubTask.class))).thenAnswer(inv -> inv.getArgument(0));
+        ResourceHubTask enqueued = service.enqueue(request);
+        enqueued.setId(99L);
+        when(taskService.getById(99L)).thenReturn(enqueued);
+        when(panSouClient.searchQuark("肖申克的救赎", 10)).thenReturn(List.of());
+        when(panSouClient.searchClouds("肖申克的救赎", Set.of("XUNLEI"), 10)).thenReturn(List.of());
+
+        var result = service.runTask(99L);
+
+        assertEquals("SUCCEEDED", result.getStatus());
+        verify(gyingWorkflow, never()).discoverOriginalResources(any(), anyInt());
+        verify(gyingWorkflow, never()).discoverResources(any(), anyInt());
+        verify(panSouClient).searchQuark("肖申克的救赎", 10);
+        verify(panSouClient).searchClouds("肖申克的救赎", Set.of("XUNLEI"), 10);
+    }
+
 }

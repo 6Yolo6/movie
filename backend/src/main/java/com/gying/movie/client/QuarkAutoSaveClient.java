@@ -40,6 +40,7 @@ public class QuarkAutoSaveClient {
             "Quark source title does not match the target; evidence=movie_collection";
     private static final int CONFIG_CHECK_ATTEMPTS = 3;
     private static final long CONFIG_CHECK_RETRY_INTERVAL_MS = 200;
+    private static final long CONFIG_CACHE_TTL_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(2);
     private static final int MOVIE_DIRECTORY_MAX_DEPTH = 6;
     private static final int MOVIE_DIRECTORY_MAX_COUNT = 64;
     private static final int SEASON_DIRECTORY_MAX_DEPTH = 3;
@@ -72,6 +73,9 @@ public class QuarkAutoSaveClient {
     private final ResourceHubProperties properties;
     private final QuarkMovieDirectoryAiClient directoryAi;
     private final TmdbClient tmdb;
+    private final java.util.concurrent.atomic.AtomicReference<CachedConfigData> configCache;
+
+    private record CachedConfigData(String cacheKey, JsonNode data, long expiresAtNanos) { }
 
     public QuarkAutoSaveClient(RestTemplateBuilder restTemplateBuilder, ObjectMapper objectMapper,
             ResourceHubProperties properties) {
@@ -87,13 +91,26 @@ public class QuarkAutoSaveClient {
     public QuarkAutoSaveClient(RestTemplateBuilder restTemplateBuilder, ObjectMapper objectMapper,
             ResourceHubProperties properties, QuarkMovieDirectoryAiClient directoryAi, TmdbClient tmdb) {
         this.tmdb = tmdb;
-        this.restTemplate = restTemplateBuilder.build();
+        this.restTemplate = buildRestTemplate(restTemplateBuilder, Duration.ofSeconds(10), Duration.ofSeconds(30));
         this.accountVerificationTemplate = new RestTemplateBuilder()
                 .setConnectTimeout(Duration.ofSeconds(5)).setReadTimeout(Duration.ofSeconds(8)).build();
         this.qqFilePlan = null;
         this.objectMapper = objectMapper;
         this.properties = properties;
         this.directoryAi = directoryAi;
+        this.configCache = null;
+    }
+
+    private static RestTemplate buildRestTemplate(RestTemplateBuilder builder, Duration connectTimeout, Duration readTimeout) {
+        RestTemplateBuilder configured = builder.setConnectTimeout(connectTimeout);
+        if (configured != null) {
+            RestTemplateBuilder withRead = configured.setReadTimeout(readTimeout);
+            if (withRead != null) {
+                RestTemplate built = withRead.build();
+                if (built != null) return built;
+            }
+        }
+        return builder.build();
     }
 
     // Keep the filtered view and original inventories scoped to one temporary transfer.
@@ -104,6 +121,7 @@ public class QuarkAutoSaveClient {
         this.properties = base.properties;
         this.directoryAi = base.directoryAi;
         this.tmdb = base.tmdb;
+        this.configCache = new java.util.concurrent.atomic.AtomicReference<>();
         this.qqFilePlan = new QuarkQqFilePlan(base::loadShareDetailData, blockedKeywords,
                 properties.isDriveTorrentEnabled("QUARK"));
     }
@@ -2972,6 +2990,7 @@ public class QuarkAutoSaveClient {
             JsonNode body = objectMapper.readTree(response.getBody());
             int code = body == null ? -1 : body.path("code").asInt(-1);
             if (code == 31004 || code == 50051) {
+                if (configCache != null) configCache.set(null);
                 throw new AccountAuthenticationException("QUARK_ACCOUNT_LOGIN_EXPIRED: account verification rejected; upstream code " + code);
             }
             if (code != 0 || !body.path("data").path("list").isArray()) {
@@ -2979,7 +2998,10 @@ public class QuarkAutoSaveClient {
             }
         } catch (RestClientResponseException error) {
             int status = error.getStatusCode().value();
-            if (status == 401) throw new AccountAuthenticationException("QUARK_ACCOUNT_LOGIN_EXPIRED: account verification failed; HTTP 401");
+            if (status == 401) {
+                if (configCache != null) configCache.set(null);
+                throw new AccountAuthenticationException("QUARK_ACCOUNT_LOGIN_EXPIRED: account verification failed; HTTP 401");
+            }
             throw new IllegalStateException("QUARK_ACCOUNT_VERIFICATION_FAILED: HTTP " + status);
         } catch (RestClientException error) {
             throw new IllegalStateException("QUARK_ACCOUNT_VERIFICATION_FAILED: account verification request failed (" + error.getClass().getSimpleName() + ")");
@@ -3022,6 +3044,13 @@ public class QuarkAutoSaveClient {
     }
 
     private JsonNode loadConfigData() {
+        String cacheKey = configCache == null ? null : properties.getQuark().getBaseUrl() + "|" + properties.getQuark().getToken();
+        if (configCache != null) {
+            CachedConfigData cached = configCache.get();
+            if (cached != null && cacheKey.equals(cached.cacheKey()) && System.nanoTime() < cached.expiresAtNanos()) {
+                return cached.data();
+            }
+        }
         String url = UriComponentsBuilder.fromUriString(properties.getQuark().getBaseUrl())
                 .path("/data")
                 .queryParam("token", properties.getQuark().getToken())
@@ -3032,9 +3061,14 @@ public class QuarkAutoSaveClient {
                 ResponseEntity<byte[]> response = restTemplate.getForEntity(url, byte[].class);
                 JsonNode body = objectMapper.readTree(response.getBody());
                 if (!body.path("success").asBoolean(false)) {
+                    if (configCache != null) configCache.set(null);
                     throw new IllegalStateException(body.path("message").asText("quark-auto-save is not logged in"));
                 }
-                return body.path("data");
+                JsonNode data = body.path("data");
+                if (configCache != null) {
+                    configCache.set(new CachedConfigData(cacheKey, data, System.nanoTime() + CONFIG_CACHE_TTL_NANOS));
+                }
+                return data;
             } catch (RestClientException e) {
                 lastRequestError = e;
                 if (attempt < CONFIG_CHECK_ATTEMPTS) {

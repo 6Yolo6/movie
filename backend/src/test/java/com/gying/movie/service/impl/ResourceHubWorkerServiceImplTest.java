@@ -725,4 +725,45 @@ class ResourceHubWorkerServiceImplTest {
         Mockito.verifyNoInteractions(f.baiduTasks, f.baiduRunner, f.publish);
         verify(f.discoveries, never()).updateById(any());
     }
+
+    @Test
+    void enqueueUpdatesProjectsOnlyIdAndCreatedAtAndIsolatesAutoSyncErrorsFromDueTasks() {
+        ResourceHubProperties properties = new ResourceHubProperties();
+        properties.setEnabled(true);
+        properties.getWorker().setEnabled(true);
+        properties.getGying().setAutoSyncEnabled(true);
+        properties.getGying().setAutoSyncUpdatesOnly(true);
+        IResourceHubTaskService taskService = mock(IResourceHubTaskService.class);
+        ITmdbMetadataSyncService tmdbSync = mock(ITmdbMetadataSyncService.class);
+        IGyingMetadataSyncService gyingSync = mock(IGyingMetadataSyncService.class);
+        IResourceDiscoveryService discoveryService = mock(IResourceDiscoveryService.class);
+        IQuarkTransferRunnerService quarkRunner = mock(IQuarkTransferRunnerService.class);
+        IResourceHubPublishService publishService = mock(IResourceHubPublishService.class);
+        IResourceHubConfigService configService = mock(IResourceHubConfigService.class);
+        TvmazeMetadataSyncService tvmazeSync = mock(TvmazeMetadataSyncService.class);
+        ResourceHubWorkerServiceImpl service = new ResourceHubWorkerServiceImpl(
+                properties, taskService, tmdbSync, gyingSync, discoveryService, quarkRunner,
+                publishService, configService);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "tvmazeMetadataSyncService", tvmazeSync);
+
+        when(taskService.count(any(Wrapper.class))).thenReturn(0L);
+        org.mockito.ArgumentCaptor<com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<ResourceHubTask>> captor =
+                org.mockito.ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.query.QueryWrapper.class);
+        ResourceHubTask recent = new ResourceHubTask();
+        recent.setId(42L);
+        recent.setCreatedAt(LocalDateTime.now());
+        when(taskService.getOne(captor.capture(), eq(false))).thenReturn(recent);
+        when(taskService.list(any(Wrapper.class))).thenReturn(List.of());
+
+        service.runOnce(true);
+
+        assertEquals("id,created_at", captor.getValue().getSqlSelect());
+
+        when(taskService.count(any(Wrapper.class))).thenThrow(new IllegalStateException("sort buffer simulated failure"));
+        var isolated = service.runOnce(true);
+
+        assertTrue(isolated.getErrors().stream().anyMatch(msg -> msg.contains("GYING auto sync")));
+        verify(tvmazeSync, org.mockito.Mockito.times(2)).enqueueAutomatic();
+        verify(taskService, org.mockito.Mockito.atLeast(2)).list(any(Wrapper.class));
+    }
 }

@@ -21,8 +21,11 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -37,6 +40,7 @@ public class TransferFailureReviewArchive {
     private final Path root;
     private final Object inboxLock = new Object();
     private final Object eventsLock = new Object();
+    private final Set<String> archivedIds = ConcurrentHashMap.newKeySet();
     private volatile boolean initialized;
     private volatile int unreadableRecords;
 
@@ -47,10 +51,14 @@ public class TransferFailureReviewArchive {
 
     public boolean capture(TransferFailureReviewEvent event) {
         if (!valid(event)) throw new IllegalArgumentException("Invalid failure review event");
+        if (archivedIds.contains(event.eventId())) return false;
         synchronized (inboxLock) {
             try {
                 prepare();
-                if (Files.exists(marker(event.eventId()))) return false;
+                if (archivedIds.contains(event.eventId()) || Files.exists(marker(event.eventId()))) {
+                    archivedIds.add(event.eventId());
+                    return false;
+                }
                 Path target = root.resolve("pending").resolve(event.eventId() + ".json");
                 if (Files.exists(target)) return false;
                 atomicWrite(target, mapper.writeValueAsString(event), false);
@@ -81,6 +89,7 @@ public class TransferFailureReviewArchive {
                     .limit(Math.min(Math.max(limit, 1), 1000)).sorted().toList();
         } catch (IOException error) { throw new IllegalStateException("Failure review inbox listing failed", error); }
         int processed = 0;
+        Map<LocalDate, List<PendingRecord>> byDate = new LinkedHashMap<>();
         for (Path path : pending) {
             TransferFailureReviewEvent event;
             try {
@@ -96,14 +105,43 @@ public class TransferFailureReviewArchive {
                 continue;
             }
             try {
-                if (!Files.exists(marker(event.eventId()))) {
-                    synchronized (eventsLock) { append(event); markArchived(event.eventId()); }
+                if (archivedIds.contains(event.eventId()) || Files.exists(marker(event.eventId()))) {
+                    archivedIds.add(event.eventId());
+                    Files.deleteIfExists(path);
+                    processed++;
+                    continue;
                 }
-                // Create the marker only after the JSONL has been forced to disk.
-                Files.deleteIfExists(path);
-                processed++;
+                LocalDate date = event.occurredAt() == null ? event.observedAt().toLocalDate() : event.occurredAt().toLocalDate();
+                byDate.computeIfAbsent(date, ignored -> new ArrayList<>()).add(new PendingRecord(path, event));
             } catch (IOException error) {
-                // Append may already be durable while its marker failed. Rebuild before retrying the inbox.
+                initialized = false;
+                throw new IllegalStateException("Failure review archive append failed", error);
+            }
+        }
+        for (var entry : byDate.entrySet()) {
+            try {
+                synchronized (eventsLock) {
+                    List<PendingRecord> toAppend = new ArrayList<>();
+                    for (PendingRecord record : entry.getValue()) {
+                        if (archivedIds.contains(record.event().eventId()) || Files.exists(marker(record.event().eventId()))) {
+                            archivedIds.add(record.event().eventId());
+                            Files.deleteIfExists(record.path());
+                            processed++;
+                        } else {
+                            toAppend.add(record);
+                        }
+                    }
+                    if (!toAppend.isEmpty()) {
+                        appendBatch(entry.getKey(), toAppend);
+                        // Create markers only after the JSONL batch has been forced to disk.
+                        for (PendingRecord record : toAppend) {
+                            markArchived(record.event().eventId());
+                            Files.deleteIfExists(record.path());
+                            processed++;
+                        }
+                    }
+                }
+            } catch (IOException error) {
                 initialized = false;
                 throw new IllegalStateException("Failure review archive append failed", error);
             }
@@ -114,7 +152,29 @@ public class TransferFailureReviewArchive {
     /** Day descending, then newest appended record first within that day; pinned file prefixes. */
     public void visitEvents(Consumer<TransferFailureReviewEvent> consumer) throws IOException {
         initialize();
-        visit(true, consumer);
+        visit(true, null, null, event -> {
+            consumer.accept(event);
+            return true;
+        });
+    }
+
+    /** Date-pruned, early-stop streaming visitor; never materializes the full archive. */
+    public void visitEventsWhile(LocalDate from, LocalDate to, Predicate<TransferFailureReviewEvent> visitor) throws IOException {
+        initialize();
+        visit(true, from, to, visitor);
+    }
+
+    /** Lightweight fingerprint of archived JSONL file sizes and quarantine count. */
+    public String archiveFingerprint() throws IOException {
+        initialize();
+        StringBuilder fingerprint = new StringBuilder();
+        synchronized (eventsLock) {
+            for (Path path : eventFiles(true)) {
+                fingerprint.append(path.getFileName()).append(':').append(Files.size(path)).append(';');
+            }
+        }
+        fingerprint.append("q=").append(quarantineCount());
+        return fingerprint.toString();
     }
 
     /** Small fixture helper. Production pagination never materializes the whole history. */
@@ -125,23 +185,52 @@ public class TransferFailureReviewArchive {
     }
 
     private void visit(boolean reverse, Consumer<TransferFailureReviewEvent> consumer) throws IOException {
+        visit(reverse, null, null, event -> {
+            consumer.accept(event);
+            return true;
+        });
+    }
+
+    private void visit(boolean reverse, LocalDate from, LocalDate to, Predicate<TransferFailureReviewEvent> visitor) throws IOException {
         List<FilePrefix> prefixes = new ArrayList<>();
         synchronized (eventsLock) {
-            for (Path path : eventFiles(reverse)) prefixes.add(new FilePrefix(path, Files.size(path)));
+            for (Path path : eventFiles(reverse)) {
+                if (!fileDateInRange(path, from, to)) continue;
+                prefixes.add(new FilePrefix(path, Files.size(path)));
+            }
         }
         int[] bad = {0};
+        boolean completedAll = true;
         for (FilePrefix prefix : prefixes) {
-            TransferFailureReviewReader.read(prefix.path(), prefix.length(), reverse, line -> {
+            boolean keepGoing = TransferFailureReviewReader.readWhile(prefix.path(), prefix.length(), reverse, line -> {
                 TransferFailureReviewEvent event;
                 try {
                     if (line == null) throw new IOException("Failure review archive line exceeds budget");
                     event = mapper.readValue(line, TransferFailureReviewEvent.class);
                     if (!valid(event)) throw new IOException("Incomplete archived failure event");
-                } catch (IOException malformed) { bad[0]++; return; }
-                consumer.accept(event);
+                } catch (IOException malformed) { bad[0]++; return true; }
+                return visitor.test(event);
             });
+            if (!keepGoing) {
+                completedAll = false;
+                break;
+            }
         }
-        unreadableRecords = bad[0] + quarantineCount();
+        if (completedAll && from == null && to == null) {
+            unreadableRecords = bad[0] + quarantineCount();
+        }
+    }
+
+    private static boolean fileDateInRange(Path path, LocalDate from, LocalDate to) {
+        if (from == null && to == null) return true;
+        String name = path.getFileName().toString();
+        if (name.length() < 17) return true;
+        try {
+            LocalDate fileDate = LocalDate.parse(name.substring(7, 17));
+            return (from == null || !fileDate.isBefore(from)) && (to == null || !fileDate.isAfter(to));
+        } catch (RuntimeException ignored) {
+            return true;
+        }
     }
 
     public synchronized void writeState(Object summary, Map<String, Object> cursor) {
@@ -213,6 +302,7 @@ public class TransferFailureReviewArchive {
             try { atomicWrite(target, "1\n", false); }
             catch (FileAlreadyExistsException concurrent) { /* same immutable event */ }
         }
+        archivedIds.add(id);
     }
 
     private void quarantine(Path source) throws IOException {
@@ -230,6 +320,21 @@ public class TransferFailureReviewArchive {
         Path target = root.resolve("events").resolve("events-" + date + ".jsonl");
         if (Files.exists(target)) recoverLastLine(target);
         byte[] bytes = (mapper.writeValueAsString(event) + "\n").getBytes(StandardCharsets.UTF_8);
+        try (FileChannel channel = FileChannel.open(target, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.APPEND)) {
+            ByteBuffer buffer = ByteBuffer.wrap(bytes);
+            while (buffer.hasRemaining()) channel.write(buffer);
+            channel.force(true);
+        }
+    }
+
+    private void appendBatch(LocalDate date, List<PendingRecord> records) throws IOException {
+        Path target = root.resolve("events").resolve("events-" + date + ".jsonl");
+        if (Files.exists(target)) recoverLastLine(target);
+        StringBuilder joined = new StringBuilder(records.size() * 512);
+        for (PendingRecord record : records) {
+            joined.append(mapper.writeValueAsString(record.event())).append('\n');
+        }
+        byte[] bytes = joined.toString().getBytes(StandardCharsets.UTF_8);
         try (FileChannel channel = FileChannel.open(target, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.APPEND)) {
             ByteBuffer buffer = ByteBuffer.wrap(bytes);
             while (buffer.hasRemaining()) channel.write(buffer);
@@ -295,4 +400,5 @@ public class TransferFailureReviewArchive {
     }
 
     private record FilePrefix(Path path, long length) { }
+    private record PendingRecord(Path path, TransferFailureReviewEvent event) { }
 }

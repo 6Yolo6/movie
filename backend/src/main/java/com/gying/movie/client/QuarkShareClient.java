@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gying.movie.config.ResourceHubProperties;
 import com.gying.movie.dto.QuarkShareResult;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -46,10 +47,30 @@ public class QuarkShareClient {
             ObjectMapper objectMapper,
             ResourceHubProperties properties,
             QuarkAutoSaveClient quarkAutoSaveClient) {
-        this.restTemplate = restTemplateBuilder.build();
+        this.restTemplate = buildRestTemplate(restTemplateBuilder, Duration.ofSeconds(10), Duration.ofSeconds(30));
         this.objectMapper = objectMapper;
         this.properties = properties;
         this.quarkAutoSaveClient = quarkAutoSaveClient;
+    }
+
+    private static RestTemplate buildRestTemplate(RestTemplateBuilder builder, Duration connectTimeout, Duration readTimeout) {
+        RestTemplateBuilder configured = builder.setConnectTimeout(connectTimeout);
+        if (configured != null) {
+            RestTemplateBuilder withRead = configured.setReadTimeout(readTimeout);
+            if (withRead != null) {
+                RestTemplate built = withRead.build();
+                if (built != null) return built;
+            }
+        }
+        return builder.build();
+    }
+
+    private static long backoffInterval(int attemptIndex, long configuredMs) {
+        long bounded = Math.max(configuredMs, 100);
+        if (bounded <= 250) return bounded;
+        if (attemptIndex == 0) return 250;
+        if (attemptIndex == 1) return 500;
+        return bounded;
     }
 
     JsonNode p2pRequest(String path, Map<String, Object> body) {
@@ -206,7 +227,7 @@ public class QuarkShareClient {
                 return;
             }
             if (index + 1 < attempts) {
-                sleep(intervalMs);
+                sleep(backoffInterval(index, intervalMs));
             }
         }
         throw new IllegalStateException("Quark transfer image was not copied to the destination: "
@@ -260,7 +281,7 @@ public class QuarkShareClient {
                 return lastCheck;
             }
             if (index + 1 < safeAttempts) {
-                sleep(Math.max(intervalMs, 100));
+                sleep(backoffInterval(index, intervalMs));
             }
         }
         return lastCheck;
@@ -431,7 +452,7 @@ public class QuarkShareClient {
                         findTextArrayByField(body, "invalid_fids"));
             }
             if (i + 1 < attempts) {
-                sleep(intervalMs);
+                sleep(backoffInterval(i, intervalMs));
             }
         }
         throw new IllegalStateException("Quark share task did not return share_id");
