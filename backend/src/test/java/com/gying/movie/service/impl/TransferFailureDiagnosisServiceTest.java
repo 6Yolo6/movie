@@ -694,4 +694,22 @@ class TransferFailureDiagnosisServiceTest {
         verifyNoInteractions(client);
     }
 
+    @Test
+    void quarkMissingSourceFileIsConfirmedExpiredWithoutAffectingDestinationChecks() {
+        var client = mock(TransferFailureDiagnosisClient.class);
+        var service = new TransferFailureDiagnosisService(client);
+        String missingSource = "read Quark share directory failed: 文件不存在";
+        var diagnosis = service.diagnose("QUARK", missingSource);
+        assertEquals(Category.SOURCE_EXPIRED, diagnosis.category());
+        assertEquals(Stage.SOURCE_DIRECTORY, diagnosis.stage());
+        assertEquals(Status.NOT_NEEDED, diagnosis.aiStatus());
+        assertTrue(service.isConfirmedUnavailableSource("QUARK", missingSource));
+
+        String missingDestination = "保存目录不存在: /GYing QQ Temp";
+        var destDiagnosis = service.diagnose("QUARK", missingDestination);
+        assertEquals(Category.DESTINATION_UNAVAILABLE, destDiagnosis.category());
+        assertFalse(service.isConfirmedUnavailableSource("QUARK", missingDestination));
+        verifyNoInteractions(client);
+    }
+
 }

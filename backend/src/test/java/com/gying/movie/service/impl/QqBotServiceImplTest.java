@@ -4562,4 +4562,65 @@ class QqBotServiceImplTest {
         verify(quarkShareService).ensureShareUrl(transferTask);
     }
 
+    @Test
+    void temporarySelfSharePrioritizesUserLibraryResourceAheadOfFreshGyingDiscoveries() {
+        var cleanup = useTemporaryLibraryService();
+        var tv = libraryLoki();
+        var libraryQuark = link("QUARK", "洛基全系列合集 4K", "https://pan.quark.cn/s/user-library-quark");
+        libraryQuark.setId(51201L);
+        libraryQuark.setMovieId(tv.getId());
+        libraryQuark.setSource("USER");
+        var freshGying = discovery(51202L, tv.getId(), "QUARK", "洛基 第一季 GYING新发现",
+                "https://pan.quark.cn/s/fresh-gying-discovery");
+        freshGying.setSource("GYING");
+        arrangeTemporaryLibraryLookup(tv, libraryQuark, List.of(freshGying));
+        var owned = link("QUARK", tv.getTitleCn(), "https://pan.quark.cn/s/owned-temp-library-share");
+        owned.setId(51203L);
+        completeLibraryQuarkTransfer(cleanup, 51204L, owned);
+        String user = "qq:library-priority-user-source";
+
+        String prompt = service.buildSearchReply(tv.getTitleCn(), user);
+        assertEquals("1", resourceNumber(prompt, libraryQuark.getName()), prompt);
+        assertEquals("2", resourceNumber(prompt, freshGying.getTitle()), prompt);
+
+        String reply = service.buildSearchReply("1", user);
+        assertTrue(reply.contains(owned.getUrl()), reply);
+        assertTrue(reply.contains("1分钟后清理"), reply);
+        assertFalse(reply.contains(libraryQuark.getUrl()), reply);
+    }
+
+    @Test
+    void quarkMissingSourceFileSkipsAsUnavailableInsteadOfFallingBackToBrokenOriginalLink() {
+        useTemporaryLibraryService();
+        var film = movie("tmdb_movie_566525_test", "尚气与十环传奇", 2021);
+        var broken = discovery(51301L, film.getId(), "QUARK", "尚气与十环传奇 4K",
+                "https://pan.quark.cn/s/broken-missing-file");
+        broken.setSource("GYING");
+        arrangeMovieVariantSearch(film, List.of(List.of(broken)), List.of(), List.of());
+        when(discoveryResultService.getById(broken.getId())).thenReturn(broken);
+        var current = new java.util.concurrent.atomic.AtomicReference<QuarkTransferTask>();
+        when(quarkTransferTaskService.save(any(QuarkTransferTask.class))).thenAnswer(call -> {
+            QuarkTransferTask task = call.getArgument(0);
+            task.setId(51302L);
+            current.set(task);
+            return true;
+        });
+        when(quarkTransferTaskService.getById(51302L)).thenAnswer(call -> current.get());
+        when(quarkTransferRunnerService.submitOne(51302L)).thenAnswer(call -> {
+            QuarkTransferTask task = current.get();
+            task.setStatus("FAILED");
+            task.setLastError("read Quark share directory failed: 文件不存在");
+            QuarkTransferRunResult result = new QuarkTransferRunResult();
+            result.setFailed(1);
+            return result;
+        });
+        String user = "qq:quark-missing-file";
+
+        String prompt = service.buildSearchReply(film.getTitleCn(), user);
+        String reply = service.buildSearchReply(resourceNumber(prompt, broken.getTitle()), user);
+
+        assertFalse(reply.contains(broken.getOriginalUrl()), reply);
+        assertTrue(reply.contains("暂未找到可用链接"), reply);
+    }
+
 }

@@ -244,4 +244,17 @@ class SeasonSearchUtilsTest {
         org.junit.jupiter.api.Assertions.assertFalse(SeasonSearchUtils.isSeasonScoped(null));
     }
 
+    @org.junit.jupiter.api.Test
+    void countedCompleteSeasonsRecognizeSuffixAllWithoutConfusingOrdinalsOrRanges() {
+        assertEquals(Set.of(1, 2, 3, 4, 5), SeasonSearchUtils.collectionSeasons("绝命毒师 5季全+续命之徒"));
+        assertTrue(SeasonSearchUtils.hasSeasonCollection("绝命毒师 5季全+续命之徒"));
+        assertTrue(SeasonSearchUtils.isCollectionResource("绝命毒师 5季全+续命之徒"));
+        assertFalse(SeasonSearchUtils.requiresSeriesCollectionVerification("绝命毒师 5季全+续命之徒"));
+        assertEquals(Set.of(1, 2, 3, 4, 5), SeasonSearchUtils.collectionSeasons("绝命毒师 5季全集"));
+        assertTrue(SeasonSearchUtils.collectionSeasons("绝命毒师 第5季全集").isEmpty());
+        assertTrue(SeasonSearchUtils.collectionSeasons("绝命毒师 第5季全").isEmpty());
+        assertEquals(Set.of(2, 3, 4, 5), SeasonSearchUtils.collectionSeasons("绝命毒师 2-5季全"));
+        assertTrue(SeasonSearchUtils.collectionSeasons("绝命毒师 5季全高清").isEmpty());
+    }
+
 }

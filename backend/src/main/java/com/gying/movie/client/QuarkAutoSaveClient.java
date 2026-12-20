@@ -1029,6 +1029,10 @@ public class QuarkAutoSaveClient {
             "(?<![0-9〇零一二两三四五六七八九十])(?:第\\s*)?(?:[0-9]{1,3}|[〇零一二两三四五六七八九十]{1,6})\\s*(?:期|集)");
     private static final Pattern MEDIA_PROGRAM_EDITION = Pattern.compile(
             "(?:还有加更|超前彩蛋|沉浸版|正片加码|加码版|加更版|抢鲜版|纯享版|会员版|超前版|展演版|超长版|完整版|先导片|花絮特辑|真心话|加码|加更|抢鲜|纯享|衍生|番外|未播|花絮|彩蛋|正片)");
+    private static final Pattern SERIES_COMPANION_MARKER = Pattern.compile(
+            "(?i)(?:大?电影|剧场版|番外篇?|特别篇|纪录片|制作记录|制作特辑|花絮|(?<![a-z0-9])(?:movie|film|special|documentary|ova)(?![a-z0-9]))");
+    private static final Pattern SERIES_EPISODE_NUMBER_MARKER = Pattern.compile(
+            "(?i)(?:^|[^a-z0-9])(?:episode|ep|e)[. _-]*[0-9]{1,3}(?![0-9])|第?\\s*[0-9]{1,3}\\s*集");
     private record MediaDateEvidence(String remaining, boolean present, boolean valid) { }
 
     private String verifySeriesCollection(String shareUrl, int season, String sourceTitle, String seriesTitle,
@@ -1056,18 +1060,31 @@ public class QuarkAutoSaveClient {
                 Integer videoSeason = SeasonSearchUtils.explicitVideoSeason(video);
                 if (explicitEpisode && videoSeason == null) throw unverifiedSeriesCollection();
                 String prefix = explicitEpisode ? video.substring(0, episode.start()) : seriesVideoPrefix(video);
-                boolean generic = prefix.isBlank() || isGenericEpisodeName(video);
-                SeriesIdentity identity = generic ? null : seriesIdentity(prefix, family, primary);
-                if (!generic && identity == null || identity == null && path.identity() == null) throw unverifiedSeriesCollection();
                 Integer videoYear = seriesEvidenceYear(video, family);
                 if (videoYear != null && path.year() != null && !videoYear.equals(path.year())) throw unverifiedSeriesCollection();
                 Integer observedYear = videoYear == null ? path.year() : videoYear;
-                if (!mediaHeaderYearMatches(video, family, observedYear)) throw unverifiedSeriesCollection();
+                if (path.companion() || !explicitEpisode && videoSeason == null && isSeriesCompanionMedia(video, primary)) {
+                    if (explicitEpisode || videoSeason != null || SERIES_EPISODE_NUMBER_MARKER.matcher(video).find())
+                        throw unverifiedSeriesCollection();
+                    if (!isSeriesCompanionMedia(video, primary) && seriesIdentity(prefix, family, primary) == null)
+                        throw unverifiedSeriesCollection();
+                    if (!mediaHeaderYearMatches(video, family, observedYear)) throw unverifiedSeriesCollection();
+                    if (season == 1 && observedYear != null && observedYear < year) throw unverifiedSeriesCollection();
+                    continue;
+                }
+                boolean generic = prefix.isBlank() || isGenericEpisodeName(video);
+                SeriesIdentity identity = generic ? null : seriesIdentity(prefix, family, primary);
+                if (!generic && identity == null || identity == null && path.identity() == null) throw unverifiedSeriesCollection();
                 Integer part = path.part() == null ? videoSeason : path.part();
                 if (path.part() != null && videoSeason != null && !path.part().equals(videoSeason)
                         && !(videoSeason == 1 && path.identity() != null && !path.identity().primary())) throw unverifiedSeriesCollection();
                 boolean primaryIdentity = (identity == null || identity.primary())
                         && (path.identity() == null || path.identity().primary());
+                if (observedYear == null && primaryIdentity && Integer.valueOf(1).equals(part)
+                        && path.premiereYear() != null) {
+                    observedYear = path.premiereYear();
+                }
+                if (!mediaHeaderYearMatches(video, family, observedYear)) throw unverifiedSeriesCollection();
                 if (part == null && primaryIdentity && year.equals(observedYear)) part = season;
                 if (part == null && observedYear == null) throw unverifiedSeriesCollection();
                 if (season == 1 && observedYear != null && observedYear < year) throw unverifiedSeriesCollection();
@@ -1096,14 +1113,34 @@ public class QuarkAutoSaveClient {
         SeriesIdentity identity = null;
         Integer year = null;
         Integer part = null;
+        SeriesIdentity containerIdentity = null;
+        Integer containerPremiereYear = null;
+        boolean companion = false;
         SeasonDirectorySnapshot current = leaf;
         while (current != null) {
             if (!current.name().isBlank()) {
                 SeriesIdentity observed = seriesIdentity(current.name(), family, primary);
                 boolean container = isSeriesCollectionContainer(current, family);
-                if (observed == null && !isSeriesWrapper(current.name())) throw unverifiedSeriesCollection();
+                if (observed == null && !isSeriesWrapper(current.name())) {
+                    if (!container && part == null && isSeriesCompanionMedia(current.name(), primary)) {
+                        companion = true;
+                    } else {
+                        throw unverifiedSeriesCollection();
+                    }
+                }
                 if (observed != null && !container && identity == null) identity = observed;
-                if (!container) {
+                if (container) {
+                    Integer observedYear = seriesEvidenceYear(current.name(), family);
+                    Integer observedPart = seriesPartNumber(current.name());
+                    if (observed != null && observed.primary() && observedPart == null) {
+                        if (containerIdentity == null) containerIdentity = observed;
+                        if (containerPremiereYear == null && observedYear != null
+                                && !SeasonSearchUtils.requiresSeriesCollectionVerification(current.name())
+                                && !SeasonSearchUtils.isCollectionResource(current.name())) {
+                            containerPremiereYear = observedYear;
+                        }
+                    }
+                } else {
                     Integer observedYear = seriesEvidenceYear(current.name(), family);
                     if (year != null && observedYear != null && !year.equals(observedYear)) throw unverifiedSeriesCollection();
                     if (year == null) year = observedYear;
@@ -1123,7 +1160,8 @@ public class QuarkAutoSaveClient {
             current = parent == null ? null : scan.directories.stream()
                     .filter(directory -> parent.equals(directory.shareUrl())).findFirst().orElseThrow(this::unverifiedSeriesCollection);
         }
-        return new SeriesPathEvidence(identity, part, year);
+        if (identity == null && containerIdentity != null) identity = containerIdentity;
+        return new SeriesPathEvidence(identity, part, year, containerPremiereYear, companion);
     }
 
     private boolean isSeriesCollectionContainer(SeasonDirectorySnapshot snapshot, Set<String> family) {
@@ -1160,13 +1198,14 @@ public class QuarkAutoSaveClient {
                 .replaceFirst("^[0-9]{1,3}[.、 _-]+", "").replaceFirst("^[A-Za-z]\\s+", "");
         Integer year = seriesEvidenceYear(name, family);
         if (year != null) name = name.replaceAll("(?<![0-9])" + year + "(?![0-9])", " ");
-        name = name.replaceAll("全\\s*[0-9〇零一二两三四五六七八九十]+\\s*(?:部|季|集)", " ")
+        name = name.replaceAll("(?i)(?:[+＋&]|含|附|带|送)\\s*(?:大?电影|剧场版|番外篇?|特别篇|纪录片|制作记录|制作特辑|花絮|sp|ova)(?![a-z\\p{IsHan}])", " ")
+                .replaceAll("全\\s*[0-9〇零一二两三四五六七八九十]+\\s*(?:部|季|集)", " ")
                 .replaceAll("(?:第\\s*)?[0-9〇零一二两三四五六七八九十]+\\s*[-~～至到]\\s*[0-9〇零一二两三四五六七八九十]+\\s*部", " ")
                 .replaceAll("第\\s*[0-9〇零一二两三四五六七八九十]+\\s*(?:季|部)", " ")
                 .replaceAll("[0-9〇零一二两三四五六七八九十]+\\s*季", " ")
                 .replaceAll("(?:合集|全集|全季|多季)", " ")
-                .replaceAll("(?i)(?<![a-z0-9])(?:season|s|part)\\s*0*[0-9]{1,2}(?![a-z0-9])", " ")
-                .replaceAll("(?i)(?<![a-z0-9])(?:4k|8k|1080p|2160p|720p|uhd|hdtv|web[. _-]*dl|bluray|remux|hevc|h26[45]|x26[45])(?![a-z0-9])", " ");
+                .replaceAll("(?i)(?<![a-z0-9])(?:season|s|part)\\s*0*[0-9]{1,2}(?![a-z0-9])", " ");
+        name = stripSeriesTechnicalTokens(name, family);
         String normalized = normalizeDirectoryTitle(name).replaceAll("[\\p{S}]", "");
         for (String title : family.stream().sorted(Comparator.comparingInt(String::length).reversed()).toList()) {
             if (normalized.equals(title)) return new SeriesIdentity(title, isPrimarySeriesAlias(title, primary));
@@ -1177,13 +1216,41 @@ public class QuarkAutoSaveClient {
         return null;
     }
 
+    private String stripSeriesTechnicalTokens(String value, Set<String> titles) {
+        String cleaned = stripMediaTechnicalTokens(value)
+                .replaceAll("(?i)(?<![a-z0-9])(?:truehd|atmos|flac|dv|dolby[. _-]*vision|10bit|8bit|bdremux|bdrip|brrip|webrip"
+                        + "|[0-9]+(?:\\.[0-9]+)?\\s*(?:tb|gb|mb))(?![a-z0-9])", " ")
+                .replaceAll("(?i)(?:蓝光原盘|原盘|珍藏版|典藏版|完整版|未删减版?|无删减|内封双语字幕|内封中英双字|双语字幕|外挂字幕|国英双语|英语中字|国语中字|韩语中字|日语中字|粤语中字|中英)", " ");
+        if (titles == null || !titles.contains("2160") && !titles.contains("1080") && !titles.contains("720")) {
+            cleaned = cleaned.replaceAll("(?<![0-9])(?:2160|1080|720)(?![0-9])", " ");
+        }
+        return cleaned;
+    }
+
+    private boolean isSeriesCompanionMedia(String value, Set<String> primary) {
+        if (value == null || value.isBlank() || primary == null || primary.isEmpty()) return false;
+        if (SeasonSearchUtils.hasSeasonMarker(value) || SEASON_VIDEO_MARKER.matcher(value).find()
+                || SERIES_EPISODE_NUMBER_MARKER.matcher(value).find() || seriesPartNumber(value) != null) {
+            return false;
+        }
+        if (!SERIES_COMPANION_MARKER.matcher(value).find()) return false;
+        String normalized = normalizeDirectoryTitle(value);
+        for (String title : primary) {
+            if (title != null && title.length() >= 2 && normalized.contains(title)) return true;
+        }
+        return false;
+    }
+
     private String stripSeriesDescriptionBlocks(String value) {
         Matcher blocks = Pattern.compile("[\\[【]([^\\]】]*)[\\]】]").matcher(value);
         StringBuilder result = new StringBuilder();
         while (blocks.find()) {
             String description = blocks.group(1).replaceAll("(?i)(?:4k|8k|1080p|2160p|720p|uhd|hdtv|web[. _-]*dl"
-                    + "|bluray|remux|hevc|h26[45]|x26[45]|hdr10?|dolby[. _-]*vision|高码率|高码|高清|超清|蓝光"
-                    + "|国语|粤语|英语|韩语|日语|中字|中文字幕|中英双字|中英字幕|简体|繁体|双语|内封字幕|多音轨"
+                    + "|bluray|blu[. _-]*ray|remux|hevc|avc|h[. _-]?26[45]|x26[45]|hdr10\\+?|hdr|dv|dolby[. _-]*vision"
+                    + "|dts(?:[. _-]*hd)?(?:[. _-]*ma)?(?:[. _-]*[257]\\.[01])?|aac(?:[. _-]*[257]\\.[01])?|eac3|ac3|ddp?(?:[. _-]*[257]\\.[01])?|truehd|atmos|flac"
+                    + "|[0-9]+(?:\\.[0-9]+)?\\s*(?:tb|gb|mb|[tgm])(?![a-z0-9])|(?<![0-9])(?:2160|1080|720)(?![0-9])"
+                    + "|蓝光原盘|原盘|高码率|高码|高清|超清|蓝光|珍藏版|典藏版|完整版|未删减版?|无删减"
+                    + "|国语|粤语|英语|韩语|日语|中字|中文字幕|中英双字|中英字幕|内封双语字幕|内封中英双字|双语字幕|外挂字幕|英语中字|国语中字|中英|简体|繁体|双语|内封字幕|多音轨"
                     + "|剧情|动作|奇幻|悬疑|古装|爱情|喜剧|犯罪|惊悚|冒险|科幻|历史|战争|纪录片)", "")
                     .replaceAll("[\\s\\p{P}\\p{S}]+", "");
             blocks.appendReplacement(result, Matcher.quoteReplacement(description.isBlank() ? " " : blocks.group()));
@@ -1220,10 +1287,14 @@ public class QuarkAutoSaveClient {
 
     private boolean isSeriesWrapper(String value) {
         String name = value.trim();
-        return name.matches("(?i)(?:4k|8k|1080p|2160p|720p|uhd|字幕|subtitles?|s0*[1-9][0-9]?|season\\s*[1-9][0-9]?"
+        if (name.replaceAll("[\\s\\p{P}\\p{S}]+", "").isBlank()) return false;
+        String stripped = stripSeriesTechnicalTokens(stripSeriesDescriptionBlocks(name), Set.of())
+                .replaceAll("(?i)(?:字幕|subtitles?|(?<![a-z0-9])s0*[1-9][0-9]?(?![a-z0-9])|(?<![a-z0-9])season\\s*0*[1-9][0-9]?(?![a-z0-9])"
                 + "|第\\s*[0-9〇零一二两三四五六七八九十]+\\s*(?:季|部)|合集|全集|全季|多季"
-                + "|全\\s*[0-9〇零一二两三四五六七八九十]+\\s*部|[0-9〇零一二两三四五六七八九十]+\\s*季"
-                + "|(?:第\\s*)?[0-9〇零一二两三四五六七八九十]+\\s*[-~～至到]\\s*[0-9〇零一二两三四五六七八九十]+\\s*部)");
+                + "|全\\s*[0-9〇零一二两三四五六七八九十]+\\s*(?:季|部)|[0-9〇零一二两三四五六七八九十]+\\s*季"
+                + "|(?:第\\s*)?[0-9〇零一二两三四五六七八九十]+\\s*[-~～至到]\\s*[0-9〇零一二两三四五六七八九十]+\\s*(?:季|部))", " ")
+                .replaceAll("[\\s\\p{P}\\p{S}]+", "");
+        return stripped.isBlank();
     }
 
     private IllegalStateException unverifiedSeriesCollection() {
@@ -2206,7 +2277,8 @@ public class QuarkAutoSaveClient {
 
     private record SeriesIdentity(String title, boolean primary) { }
 
-    private record SeriesPathEvidence(SeriesIdentity identity, Integer part, Integer year) { }
+    private record SeriesPathEvidence(SeriesIdentity identity, Integer part, Integer year,
+            Integer premiereYear, boolean companion) { }
 
     private record MovieDirectorySnapshot(String shareUrl, String parentShareUrl, String name,
             String path, JsonNode list, boolean collectionParent) { }

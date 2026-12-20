@@ -32,7 +32,7 @@ public final class SeasonSearchUtils {
             "全\\s*(" + NUMBER_TOKEN + ")\\s*季",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern COUNTED_SEASON_COLLECTION = Pattern.compile(
-            "(?<![0-9〇零一二两三四五六七八九十])(" + NUMBER_TOKEN + ")\\s*季\\s*合(?:集|(?![\\p{IsHan}]))",
+            "(?<![0-9〇零一二两三四五六七八九十])(" + NUMBER_TOKEN + ")\\s*季\\s*(?:合(?:集|(?![\\p{IsHan}]))|全(?:集|(?![\\p{IsHan}])))",
             Pattern.CASE_INSENSITIVE);
     // English markers may be attached; a title's final "s" before a spaced count is not a marker.
     private static final Pattern ORDINAL_SEASON_PREFIX = Pattern.compile(

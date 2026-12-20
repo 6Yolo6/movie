@@ -3039,7 +3039,8 @@ public class QqBotServiceImpl implements IQqBotService {
     private List<ResourceChoice> prioritizeResourceChoices(List<ResourceChoice> candidates, Set<ResourceChoice> deferred) {
         Map<String, ResourceChoice> unique = new LinkedHashMap<>();
         for (ResourceChoice candidate : candidates.stream().filter(java.util.Objects::nonNull)
-                .sorted(Comparator.comparing(choice -> !choice.gyingSource())).toList()) {
+                .sorted(Comparator.comparing((ResourceChoice choice) -> choice.resourceLink() == null)
+                        .thenComparing(choice -> !choice.gyingSource())).toList()) {
             if (hasText(candidate.identity())) {
                 unique.putIfAbsent(resourceIdentity(candidate.provider(), candidate.identity()), candidate);
             }
@@ -3051,10 +3052,18 @@ public class QqBotServiceImpl implements IQqBotService {
                 .filter(choice -> !"QUARK".equalsIgnoreCase(choice.provider()))
                 .toList();
         List<ResourceChoice> result = new ArrayList<>();
-        long fallbackSlots = unique.values().stream().anyMatch(choice -> !choice.gyingSource() && !deferred.contains(choice)) ? 1 : 0;
-        unique.values().stream().filter(choice -> choice.gyingSource() && !deferred.contains(choice))
-                .limit(MAX_SELECTABLE_RESOURCES - fallbackSlots).forEach(result::add);
-        if (fallbackSlots > 0 && !result.isEmpty()) unique.values().stream().filter(choice -> !choice.gyingSource() && !deferred.contains(choice))
+        unique.values().stream()
+                .filter(choice -> choice.resourceLink() != null && !deferred.contains(choice))
+                .limit(MAX_SELECTABLE_RESOURCES)
+                .forEach(result::add);
+        long fallbackSlots = unique.values().stream()
+                .anyMatch(choice -> choice.resourceLink() == null && !choice.gyingSource() && !deferred.contains(choice)) ? 1 : 0;
+        long gyingLimit = Math.max(MAX_SELECTABLE_RESOURCES - result.size() - fallbackSlots, 0);
+        unique.values().stream()
+                .filter(choice -> choice.resourceLink() == null && choice.gyingSource() && !deferred.contains(choice))
+                .limit(gyingLimit).forEach(result::add);
+        if (fallbackSlots > 0 && result.size() < MAX_SELECTABLE_RESOURCES && !result.isEmpty()) unique.values().stream()
+                .filter(choice -> choice.resourceLink() == null && !choice.gyingSource() && !deferred.contains(choice))
                 .findFirst().ifPresent(result::add);
         quark.stream().filter(choice -> !result.contains(choice)).limit(Math.min(PREFERRED_QUARK_RESOURCE_COUNT, MAX_SELECTABLE_RESOURCES - result.size())).forEach(result::add);
         other.stream().filter(choice -> !result.contains(choice)).limit(Math.max(MAX_SELECTABLE_RESOURCES - result.size(), 0)).forEach(result::add);
@@ -3913,7 +3922,8 @@ public class QqBotServiceImpl implements IQqBotService {
                 || lower.contains("分享不存在")
                 || lower.contains("分享已过期")
                 || lower.contains("share expired")
-                || lower.contains("invalid share");
+                || lower.contains("invalid share")
+                || (lower.contains("文件不存在") || lower.contains("目录不存在")) && (lower.contains("share") || lower.contains("分享"));
     }
 
     private void trySend(Long groupId, Long userId, String message) {

@@ -250,7 +250,9 @@ public class TransferFailureDiagnosisService {
         if (contains(value, "分享者用户封禁", "链接查看受限", "share owner banned", "source share restricted", "source_restricted")
                 || contains(value, "分享者", "原分享", "source owner") && contains(value, "封禁", "受限", "restricted", "banned"))
             return Category.SOURCE_RESTRICTED;
-        if (contains(value, "好友已取消", "分享已取消", "分享已失效", "分享地址已失效", "链接已失效", "分享已被删除", "分享不存在", "share expired", "source_expired"))
+        if (contains(value, "好友已取消", "分享已取消", "分享已失效", "分享地址已失效", "链接已失效", "分享已被删除", "分享不存在", "share expired", "source_expired")
+                || stage == Stage.SOURCE_DIRECTORY && !contains(value, "保存目录", "save path", "saved folder")
+                        && contains(value, "文件不存在", "目录不存在", "file not found"))
             return Category.SOURCE_EXPIRED;
         if (contains(value, "提取码错误", "提取码不正确", "请输入提取码", "需要提取码", "passcode required", "invalid passcode", "missing passcode"))
             return Category.PASSCODE_REQUIRED;
@@ -299,8 +301,8 @@ public class TransferFailureDiagnosisService {
         return switch (category) {
             case SOURCE_RESTRICTED -> contains(evidence, "分享者", "原分享", "source", "share owner", "link", "链接")
                     && contains(evidence, "受限", "封禁", "限制", "restricted", "denied", "blocked", "banned", "forbidden");
-            case SOURCE_EXPIRED -> contains(evidence, "原分享", "分享", "source", "link", "链接")
-                    && contains(evidence, "失效", "取消", "删除", "停用", "expired", "cancelled", "removed", "disabled");
+            case SOURCE_EXPIRED -> contains(evidence, "原分享", "分享", "source", "link", "链接", "文件", "目录")
+                    && contains(evidence, "失效", "取消", "删除", "停用", "不存在", "expired", "cancelled", "removed", "disabled", "not found");
             case LOGIN_EXPIRED -> contains(evidence, "session", "cookie", "login", "authorization", "账号", "会话", "登录")
                     && contains(evidence, "inactive", "expired", "invalidated", "invalid", "失效", "过期", "未登录");
             case PASSCODE_REQUIRED -> contains(evidence, "passcode", "提取码")

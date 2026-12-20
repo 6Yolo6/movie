@@ -274,4 +274,35 @@ class QuarkRealTreeAndCollectionTest {
         assertEquals(URL, seriesSelection.shareUrl());
         assertTrue(seriesSelection.recursive());
     }
+
+    @Test void multiSeasonRemuxCollectionWithPremiereRootAndCompanionMovieIsVerified() {
+        var tree = Map.of(
+                "root", list(dir("series", "绝命毒师 (2008)")),
+                "series", list(
+                        dir("movie", "[续命之徒：绝命毒师电影][2019][内封双语字幕][1080P蓝光原盘REMUX][21.5G]"),
+                        dir("s1", "第 1 季 - 1080p BluRay REMUX AVC DTS-HD MA 5.1"),
+                        dir("s2", "第 2 季 - 1080p BluRay REMUX AVC DTS-HD MA 5.1"),
+                        dir("s3", "第 3 季 - 1080p BluRay REMUX AVC DTS-HD MA 5.1"),
+                        dir("s4", "第 4 季 - 1080p BluRay REMUX AVC DTS-HD MA 5.1"),
+                        dir("s5", "第 5 季 - 1080p BluRay REMUX AVC DTS-HD MA 5.1")),
+                "movie", list(video("El.Camino.A.Breaking.Bad.Movie.2019.1080p.BluRay.Remux.AVC.DTS-HD.MA.5.1-SONYHD.mkv")),
+                "s1", list(video("Breaking Bad 1080p BluRay REMUX AVC DTS-HD MA 5.1 S01E01 - 第 1 集.mkv")),
+                "s2", list(video("Breaking Bad 1080p BluRay REMUX AVC DTS-HD MA 5.1 S02E01 - 第 1 集.mkv")),
+                "s3", list(video("Breaking Bad 1080p BluRay REMUX AVC DTS-HD MA 5.1 S03E01 - 第 1 集.mkv")),
+                "s4", list(video("Breaking Bad 1080p BluRay REMUX AVC DTS-HD MA 5.1 S04E01 - 第 1 集.mkv")),
+                "s5", list(video("Breaking Bad 1080p BluRay REMUX AVC DTS-HD MA 5.1 S05E01 - 第 1 集.mkv")));
+        var verified = fixture(tree);
+        assertEquals(URL, verified.client().resolveSeasonShareUrl(
+                URL, 1, "✅✅✅绝命毒师（5季+电影）1080.REMUX蓝光原盘 英语中字【504G】",
+                "绝命毒师", "绝命毒师 第一季", " Breaking Bad Season 1", null, 2008));
+        verifyNoInteractions(verified.ai());
+
+        var unrelatedCompanion = new java.util.HashMap<>(tree);
+        unrelatedCompanion.put("movie", list(video("Other.Random.Film.2019.1080p.mkv")));
+        var rejected = fixture(unrelatedCompanion);
+        assertThrows(IllegalStateException.class, () -> rejected.client().resolveSeasonShareUrl(
+                URL, 1, "✅✅✅绝命毒师（5季+电影）1080.REMUX蓝光原盘 英语中字【504G】",
+                "绝命毒师", "绝命毒师 第一季", " Breaking Bad Season 1", null, 2008));
+        verifyNoInteractions(rejected.ai());
+    }
 }

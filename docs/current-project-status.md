@@ -100,7 +100,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:4c6c993b1d474bd9b4fccef23abcbf314208867f31d4ad42703c3162e4f5fc51 | 2026-12-21T01:02:25+08:00 上线：Phase 3A 热路径优化（FilmSets 预计算 languages/regions/权重/quality/heat，CatalogAiService.related 快照内 O(1) filmById 与 60s 单飞缓存，MovieHomeService.home 移除粗粒度 synchronized）；相关推荐热响应 55–67ms→11.9–18.1ms 且 8 ID 完全一致，home 热命中 15.9ms，Baidu PIN 已同步，回退标签 `gying-movie-backend:rollback-perf-phase3a-20261221`；同步交付待 DBA 会话执行的幂等索引脚本 `migration_perf_hot_indexes.sql`。 |
+| backend | sha256:13491b75c66eeb58324f4571a522363474c53416c1bf0371ef25890d4d343371 | 2026-12-21T01:20:43+08:00 上线：修复 QQ 临时自有分享模式下库内非 GYING 资源被外部候选淹没、夸克多季合集核验误拒带蓝光/音轨/容量标签及衍生电影分支的真实分享（如“绝命毒师”）、以及夸克 `文件不存在` 未识别为失效来源回退死链的问题；6 套 468 项 Java 定向测试通过，启动 16.3s、0 ERROR，本机影片接口 HTTP 200，`openclaw-openclaw-gateway-1` healthy，Baidu PIN 已同步；回退标签 `gying-movie-backend:rollback-qq-library-collection-20261221`（指向 `sha256:4c6c993b...`）。 |
 | quark-auto-save | sha256:3f7943df2091432359ded021c0c3d5af12a18226b421f5a34be36a9931a87207 | 2026-12-11 01:21:28；指定账号QQ执行、合法Cookie标识及写入前回执 |
 | frontend | sha256:76c5ecd49df755ee6f14d7ee33a084a736795edd563ad1403a776a48752dbc04 | 2026-12-20T22:02:41+08:00 上线；GYING 数据源操作结果按成功/警告/失败区分提示并展示最多10条异常明细已验收，回退标签 gying-movie-frontend:rollback-quark-collection-20261220。 |
 | gying-source | sha256:f3d696551250c4078349abe48765c7e03e6fc8a16474f24a8a10f6d69143347d | 2026-12-15 23:32:46 启动。只更新[海报图源](service-activity.md#12月15日海报图源)，保留分钟观测、常驻模式、512 MiB 上限和原存储 |
