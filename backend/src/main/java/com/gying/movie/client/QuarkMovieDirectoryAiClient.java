@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.gying.movie.config.ResourceHubProperties;
+import com.gying.movie.config.SharedHttpClients;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
@@ -78,8 +79,7 @@ public class QuarkMovieDirectoryAiClient {
 
     @Autowired
     public QuarkMovieDirectoryAiClient(ObjectMapper mapper, ResourceHubProperties properties) {
-        this(mapper, properties, HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3))
-                .followRedirects(HttpClient.Redirect.NEVER).proxy(HttpClient.Builder.NO_PROXY).build());
+        this(mapper, properties, null);
     }
 
     QuarkMovieDirectoryAiClient(ObjectMapper mapper, ResourceHubProperties properties, HttpClient http) {
@@ -390,7 +390,8 @@ public class QuarkMovieDirectoryAiClient {
                 .header("User-Agent", "GYing-Movie/1.0");
         if (!site.getApiKey().isBlank()) builder.header("Authorization", "Bearer " + site.getApiKey());
         var request = builder.POST(HttpRequest.BodyPublishers.ofString((responses ? DirectoryResponsesProtocol.request(payload) : payload).toString(), StandardCharsets.UTF_8)).build();
-        CompletableFuture<HttpResponse<byte[]>> pending = http.sendAsync(request, info -> new LimitedBodySubscriber(MAX_RESPONSE_BYTES));
+        HttpClient client = http != null ? http : SharedHttpClients.get(Duration.ofSeconds(3), HttpClient.Redirect.NEVER, true);
+        CompletableFuture<HttpResponse<byte[]>> pending = client.sendAsync(request, info -> new LimitedBodySubscriber(MAX_RESPONSE_BYTES));
         try { return pending.get(Math.max(1, budget), TimeUnit.NANOSECONDS); }
         finally { if (!pending.isDone()) pending.cancel(true); }
     }

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.gying.movie.config.ResourceHubProperties;
+import com.gying.movie.config.SharedHttpClients;
 import com.gying.movie.service.impl.AiModelSettingsService;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -244,9 +245,8 @@ public class TransferFailureDiagnosisClient {
     }
 
     private static Transport httpTransport() {
-        HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).followRedirects(HttpClient.Redirect.NEVER)
-                .proxy(HttpClient.Builder.NO_PROXY).build();
         return request -> {
+            HttpClient http = SharedHttpClients.get(Duration.ofSeconds(3), HttpClient.Redirect.NEVER, true);
             CompletableFuture<HttpResponse<byte[]>> pending = http.sendAsync(request, info -> new LimitedBodySubscriber());
             CompletableFuture<Reply> result = new CompletableFuture<>();
             pending.whenComplete((response, error) -> {

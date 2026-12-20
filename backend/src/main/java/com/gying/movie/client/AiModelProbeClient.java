@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.gying.movie.config.SharedHttpClients;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
@@ -40,8 +41,6 @@ public class AiModelProbeClient {
     private final String localHost;
     private final Duration timeout;
     private final Semaphore active = new Semaphore(1);
-    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
-            .followRedirects(HttpClient.Redirect.NEVER).build();
 
     @Autowired
     public AiModelProbeClient(ObjectMapper mapper,
@@ -161,7 +160,8 @@ public class AiModelProbeClient {
 
     private HttpResponse<byte[]> send(HttpRequest request, long budget, AtomicInteger status)
             throws ExecutionException, InterruptedException, TimeoutException {
-        var pending = http.sendAsync(request, info -> {
+        var pending = SharedHttpClients.get(Duration.ofSeconds(5), HttpClient.Redirect.NEVER, false)
+                .sendAsync(request, info -> {
             status.set(info.statusCode());
             return new LimitedBodySubscriber();
         });

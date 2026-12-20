@@ -115,15 +115,19 @@ public class MovieController {
         int pageSize = Math.min(Math.max(size, 1), 60);
         ListKey cacheKey = catalogSearchIndexService == null ? null : new ListKey(currentPage, pageSize,
                 category, keyword, genre, region, language, year, sort, view);
-        if (cacheKey != null) {
-            Page<MovieMetadata> cached = listCache.get(cacheKey);
-            if (cached != null) {
-                if (keyword != null && !keyword.isBlank()) {
-                    monitoringService.search(keyword, cached.getTotal(), request);
-                }
-                return cached;
-            }
+        Page<MovieMetadata> result = cacheKey != null
+                ? listCache.getOrCompute(cacheKey, () -> loadMovieList(
+                        currentPage, pageSize, category, keyword, genre, region, language, year, sort, view))
+                : loadMovieList(currentPage, pageSize, category, keyword, genre, region, language, year, sort, view);
+        if (keyword != null && !keyword.isBlank()) {
+            monitoringService.search(keyword, result.getTotal(), request);
         }
+        return result;
+    }
+
+    private Page<MovieMetadata> loadMovieList(int currentPage, int pageSize, String category, String keyword,
+                                              String genre, String region, String language, Integer year,
+                                              String sort, ListView view) {
         Page<MovieMetadata> pageParam = new Page<>(currentPage, pageSize);
         var query = movieService.lambdaQuery()
                 .eq(MovieMetadata::getStatus, "ACTIVE")
@@ -143,10 +147,6 @@ public class MovieController {
             if (matchedIds != null && matchedIds.isEmpty()) {
                 pageParam.setTotal(0);
                 pageParam.setRecords(List.of());
-                if (cacheKey != null) listCache.put(cacheKey, pageParam);
-                if (!keyword.isBlank()) {
-                    monitoringService.search(keyword, 0, request);
-                }
                 return pageParam;
             }
             if (matchedIds != null && matchedIds.size() <= 500) {
@@ -188,12 +188,6 @@ public class MovieController {
 
         Page<MovieMetadata> result = featured ? movieService.getFeaturedPage(pageParam, query.getWrapper()) : query.page(pageParam);
         result.getRecords().forEach(this::processMovieUrl);
-        if (cacheKey != null) {
-            listCache.put(cacheKey, result);
-        }
-        if (keyword != null && !keyword.isBlank()) {
-            monitoringService.search(keyword, result.getTotal(), request);
-        }
         return result;
     }
 

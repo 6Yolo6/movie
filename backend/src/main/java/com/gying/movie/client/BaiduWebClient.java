@@ -3,6 +3,7 @@ package com.gying.movie.client;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gying.movie.config.ResourceHubProperties;
+import com.gying.movie.config.SharedHttpClients;
 import com.gying.movie.utils.BaiduTemporaryPaths;
 import java.io.IOException;
 import java.math.BigInteger;
@@ -81,9 +82,10 @@ public class BaiduWebClient {
         ResponseBodyTooLargeException() { super("Baidu response exceeds bound"); }
     }
     private static final class JdkTransport implements Transport {
-        private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).followRedirects(HttpClient.Redirect.NEVER).build();
         @Override public WebResponse exchange(HttpRequest request) throws IOException, InterruptedException {
-            HttpResponse<java.io.InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            HttpResponse<java.io.InputStream> response = SharedHttpClients
+                    .get(Duration.ofSeconds(15), HttpClient.Redirect.NEVER, false)
+                    .send(request, HttpResponse.BodyHandlers.ofInputStream());
             try (var input = response.body()) {
                 byte[] body = input.readNBytes(MAX_RESPONSE + 1);
                 if (body.length > MAX_RESPONSE) throw new ResponseBodyTooLargeException();

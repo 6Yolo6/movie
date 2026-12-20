@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.gying.movie.config.GuangyaProperties;
+import com.gying.movie.config.SharedHttpClients;
 import com.gying.movie.utils.GuangyaShareLinks;
 import java.io.IOException;
 import java.net.URI;
@@ -84,14 +85,14 @@ public class GuangyaWebClient {
         WebResponse exchange(HttpRequest request) throws IOException, InterruptedException;
     }
     static final class JdkTransport implements Transport {
-        private final HttpClient client;
+        private final java.util.function.Supplier<HttpClient> clientSupplier;
         JdkTransport() {
-            this(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15))
-                    .followRedirects(HttpClient.Redirect.NEVER).build());
+            this.clientSupplier = () -> SharedHttpClients.get(
+                    Duration.ofSeconds(15), HttpClient.Redirect.NEVER, false);
         }
-        JdkTransport(HttpClient client) { this.client = client; }
+        JdkTransport(HttpClient client) { this.clientSupplier = () -> client; }
         @Override public WebResponse exchange(HttpRequest request) throws IOException, InterruptedException {
-            var pending = client.sendAsync(request, ignored -> new LimitedBodySubscriber(MAX_RESPONSE));
+            var pending = clientSupplier.get().sendAsync(request, ignored -> new LimitedBodySubscriber(MAX_RESPONSE));
             try {
                 HttpResponse<byte[]> response = pending.get(request.timeout().orElse(Duration.ofSeconds(20)).toNanos(),
                         java.util.concurrent.TimeUnit.NANOSECONDS);

@@ -58,4 +58,54 @@ class CatalogRecommendationEngineTest {
         var c=NaturalMovieQuery.parse("近几年科幻电影，不要恐怖，不超过两小时").constraints();
         assertEquals(List.of("valid"),recommend(List.of(valid,missing,horror),Map.of(),Set.of(),List.of(),c,12).stream().map(r->r.movie().id()).toList());
     }
+
+    @Test void recommendRelatedMatchesFullRecommendAcrossRichFixtures() {
+        Film seed = new Film("seed", "星际探索", null, 2021, "mv", null, "星际",
+                List.of("科幻", "冒险"), List.of("诺兰"), List.of("马修", "安妮"),
+                8.6, 50, 1, "", "", List.of("美国"), List.of("英语"), 150);
+        List<Film> candidates = List.of(
+                seed,
+                new Film("c1", "星际穿越", null, 2014, "mv", null, "星际",
+                        List.of("科幻", "冒险"), List.of("诺兰"), List.of("马修", "安妮"),
+                        9.3, 80, 1, "", "", List.of("美国"), List.of("英语"), 169),
+                new Film("c2", "火星救援", null, 2015, "mv", null, "太空",
+                        List.of("科幻", "冒险"), List.of("雷德利"), List.of("马特"),
+                        8.5, 65, 1, "", "", List.of("美国"), List.of("英语"), 144),
+                new Film("c3", "盗梦空间", null, 2010, "mv", null, "梦境",
+                        List.of("科幻", "悬疑"), List.of("诺兰"), List.of("莱昂纳多"),
+                        9.4, 90, 1, "", "", List.of("美国"), List.of("英语"), 148),
+                new Film("c4", "星际迷航", null, 2020, "mv", null, "星际",
+                        List.of("科幻", "动作"), List.of("艾布拉姆斯"), List.of("克里斯"),
+                        8.0, 45, 1, "", "", List.of("美国"), List.of("英语"), 127),
+                new Film("c5", "流浪地球", null, 2023, "mv", null, "流浪",
+                        List.of("科幻", "冒险"), List.of("郭帆"), List.of("吴京"),
+                        8.3, 70, 1, "", "", List.of("中国大陆"), List.of("汉语普通话"), 173),
+                new Film("c6", "同分甲", null, 2021, "mv", null, null,
+                        List.of("科幻"), List.of("导演甲"), List.of("安妮"),
+                        8.0, 40, 0, "", "", List.of("美国"), List.of("英语"), 120),
+                new Film("c7", "同分乙", null, 2021, "mv", null, null,
+                        List.of("科幻"), List.of("导演乙"), List.of("安妮"),
+                        8.0, 40, 0, "", "", List.of("美国"), List.of("英语"), 120),
+                new Film("c8", "浪漫假日", null, 2022, "mv", null, null,
+                        List.of("爱情", "喜剧"), List.of("导演丙"), List.of("演员丙"),
+                        9.0, 85, 1, "", "", List.of("法国"), List.of("法语"), 110)
+        );
+        FilmSets[] sets = candidates.stream().map(FilmSets::of).toArray(FilmSets[]::new);
+        List<Film> prefiltered = new ArrayList<>();
+        prefiltered.add(seed);
+        for (Film candidate : candidates) {
+            if (!candidate.id().equals(seed.id())
+                    && (similarity(seed, candidate) > .10 || Objects.equals(seed.seriesName(), candidate.seriesName()))) {
+                prefiltered.add(candidate);
+            }
+        }
+        List<String> expected = recommend(prefiltered, Map.of(seed.id(), 3D), Set.of(seed.id()),
+                List.of(), Constraints.none(), 8).stream().map(r -> r.movie().id()).toList();
+        List<String> fastWithSets = recommendRelated(seed, candidates, sets, 8).stream().map(Film::id).toList();
+        List<String> fastWithoutSets = recommendRelated(seed, candidates, null, 8).stream().map(Film::id).toList();
+        assertEquals(expected, fastWithSets);
+        assertEquals(expected, fastWithoutSets);
+        assertFalse(fastWithSets.contains("c8"));
+        assertEquals(fastWithSets, recommendRelated(seed, candidates, sets, 8).stream().map(Film::id).toList());
+    }
 }

@@ -24,11 +24,28 @@ public class CatalogAiService {
         private volatile FeatureIndex features;
         private final CatalogSnapshotService.Snapshot shared;
         private volatile CatalogTextIndex text;
+        private final java.util.concurrent.ConcurrentHashMap<String, CategoryBucket> categoryBuckets = new java.util.concurrent.ConcurrentHashMap<>();
         private final long generation;
         private final String watermark;
         private Snapshot(List<Film> films, String watermark) {this.films=films;this.shared=null;this.generation=System.currentTimeMillis();this.watermark=watermark;}
         Snapshot(CatalogSnapshotService.Snapshot shared) {this.shared=shared;this.films=shared.films();this.generation=shared.generation();this.watermark=null;}
         private List<Film> films() {return films;}
+        private CategoryBucket bucketForCategory(String category) {
+            String key = category == null ? "" : category;
+            return categoryBuckets.computeIfAbsent(key, ignored -> {
+                List<Film> matched = new ArrayList<>();
+                for (Film film : films) {
+                    if (Objects.equals(film.category(), category)) {
+                        matched.add(film);
+                    }
+                }
+                FilmSets[] sets = new FilmSets[matched.size()];
+                for (int index = 0; index < matched.size(); index++) {
+                    sets[index] = FilmSets.of(matched.get(index));
+                }
+                return new CategoryBucket(List.copyOf(matched), sets);
+            });
+        }
         private synchronized FeatureIndex features() {
             if(shared!=null)return shared.features();
             if(features==null)features=new FeatureIndex(films);
@@ -40,6 +57,7 @@ public class CatalogAiService {
             return text;
         }
     }
+    private record CategoryBucket(List<Film> films, FilmSets[] sets) { }
     private volatile Snapshot cached;
     private volatile long refreshed;
     @org.springframework.beans.factory.annotation.Value("${minio.url-prefix:}")
@@ -136,14 +154,9 @@ public class CatalogAiService {
         if (seeds.isEmpty())
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND, "Movie not found");
         Film seed = seeds.get(0);
-        List<Film> candidates = new ArrayList<>(catalog().stream()
-                .filter(f -> !f.id().equals(seed.id()) && Objects.equals(f.category(), seed.category()))
-                .filter(f -> similarity(seed, f) > .10 || seed.seriesName() != null && !seed.seriesName().isBlank() && seed.seriesName().equals(f.seriesName()))
-                .toList());
-        candidates.add(seed);
-        return recommend(candidates, Map.of(seed.id(), 3D), Set.of(seed.id()), List.of(),
-                Constraints.none(), Math.max(1, Math.min(12, limit))).stream()
-                .map(r -> view(r.movie())).toList();
+        CategoryBucket bucket = snapshot().bucketForCategory(seed.category());
+        return recommendRelated(seed, bucket.films(), bucket.sets(), Math.max(1, Math.min(12, limit))).stream()
+                .map(this::view).toList();
     }
     private List<Film> catalog() { return snapshot().films(); }
     private synchronized Snapshot snapshot() {

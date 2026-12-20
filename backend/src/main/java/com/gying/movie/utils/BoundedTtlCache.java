@@ -3,7 +3,10 @@ package com.gying.movie.utils;
 import java.time.Duration;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 /** Lightweight bounded in-memory TTL cache with zero external dependencies. */
@@ -15,6 +18,8 @@ public final class BoundedTtlCache<K, V> {
     }
 
     private final ConcurrentHashMap<K, Entry<V>> entries = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<K, CompletableFuture<V>> inflight = new ConcurrentHashMap<>();
+    private final AtomicLong generation = new AtomicLong();
     private final long ttlNanos;
     private final int maxSize;
 
@@ -41,13 +46,42 @@ public final class BoundedTtlCache<K, V> {
     }
 
     public V getOrCompute(K key, Supplier<V> loader) {
+        if (key == null) return loader.get();
         V existing = get(key);
         if (existing != null) return existing;
-        V computed = loader.get();
-        if (computed != null) {
-            put(key, computed);
+        CompletableFuture<V> created = new CompletableFuture<>();
+        CompletableFuture<V> prior = inflight.putIfAbsent(key, created);
+        if (prior == null) {
+            try {
+                V rechecked = get(key);
+                if (rechecked != null) {
+                    created.complete(rechecked);
+                    return rechecked;
+                }
+                long loadGeneration = generation.get();
+                V computed = loader.get();
+                if (computed != null && generation.get() == loadGeneration) {
+                    put(key, computed);
+                }
+                created.complete(computed);
+                return computed;
+            } catch (Throwable error) {
+                created.completeExceptionally(error);
+                if (error instanceof RuntimeException runtime) throw runtime;
+                if (error instanceof Error err) throw err;
+                throw new RuntimeException(error);
+            } finally {
+                inflight.remove(key, created);
+            }
         }
-        return computed;
+        try {
+            return prior.join();
+        } catch (CompletionException error) {
+            Throwable cause = error.getCause();
+            if (cause instanceof RuntimeException runtime) throw runtime;
+            if (cause instanceof Error err) throw err;
+            throw error;
+        }
     }
 
     public void put(K key, V value) {
@@ -60,10 +94,14 @@ public final class BoundedTtlCache<K, V> {
     }
 
     public void invalidate(K key) {
-        if (key != null) entries.remove(key);
+        if (key != null) {
+            generation.incrementAndGet();
+            entries.remove(key);
+        }
     }
 
     public void invalidateAll() {
+        generation.incrementAndGet();
         entries.clear();
     }
 

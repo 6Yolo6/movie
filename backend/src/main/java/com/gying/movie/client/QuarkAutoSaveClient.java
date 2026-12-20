@@ -3,6 +3,7 @@ package com.gying.movie.client;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gying.movie.config.ResourceHubProperties;
+import com.gying.movie.config.SharedHttpClients;
 import com.gying.movie.utils.SeasonSearchUtils;
 import com.gying.movie.utils.QqTransferMarker;
 import com.gying.movie.utils.ResourceHubHashUtils;
@@ -92,8 +93,8 @@ public class QuarkAutoSaveClient {
             ResourceHubProperties properties, QuarkMovieDirectoryAiClient directoryAi, TmdbClient tmdb) {
         this.tmdb = tmdb;
         this.restTemplate = buildRestTemplate(restTemplateBuilder, Duration.ofSeconds(10), Duration.ofSeconds(30));
-        this.accountVerificationTemplate = new RestTemplateBuilder()
-                .setConnectTimeout(Duration.ofSeconds(5)).setReadTimeout(Duration.ofSeconds(8)).build();
+        this.accountVerificationTemplate = new RestTemplate(
+                SharedHttpClients.requestFactory(Duration.ofSeconds(5), Duration.ofSeconds(8)));
         this.qqFilePlan = null;
         this.objectMapper = objectMapper;
         this.properties = properties;
