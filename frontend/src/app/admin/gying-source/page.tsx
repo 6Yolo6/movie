@@ -101,12 +101,70 @@ type AccountFormValues = {
 
 const delay = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
+const FAILURE_STATUSES = new Set(['FAILED', 'ERROR']);
+const WARNING_STATUSES = new Set([
+    'PARTIAL',
+    'CHECK_REQUIRED',
+    'NO_TRANSFERABLE_RESOURCE',
+    'NO_CANDIDATE',
+    'DISABLED',
+    'SKIPPED',
+    'UNAVAILABLE',
+]);
+
+const formatFailedItem = (entry: unknown): string | null => {
+    if (!entry || typeof entry !== 'object') return null;
+    const item = entry as Record<string, unknown>;
+    const status = typeof item.status === 'string' ? item.status.toUpperCase() : '';
+    const error = typeof item.error === 'string' ? item.error.trim() : '';
+    const transferErrors = Array.isArray(item.transferErrors)
+        ? item.transferErrors.map((err) => String(err ?? '').trim()).filter(Boolean)
+        : [];
+    const isIssue = FAILURE_STATUSES.has(status)
+        || WARNING_STATUSES.has(status)
+        || Boolean(error)
+        || transferErrors.length > 0;
+    if (!isIssue) return null;
+    const labelParts = [
+        typeof item.mid === 'string' && item.mid.trim() ? `[${item.mid.trim()}]` : '',
+        typeof item.title === 'string' && item.title.trim() ? item.title.trim() : '',
+        status ? `(${status})` : '',
+    ].filter(Boolean);
+    const detailParts = [
+        error,
+        transferErrors.length > 0 ? transferErrors.slice(0, 2).join('; ') : '',
+    ].filter(Boolean);
+    const prefix = labelParts.join(' ') || 'Item';
+    return detailParts.length > 0 ? `${prefix}: ${detailParts.join(' | ')}` : prefix;
+};
+
 const summarizeResult = (value: Record<string, unknown>) => {
     const { items, ...summary } = value;
-    return Array.isArray(items) ? { ...summary, itemCount: items.length } : summary;
+    if (!Array.isArray(items)) return summary;
+    const failedItems = items
+        .map(formatFailedItem)
+        .filter((line): line is string => Boolean(line))
+        .slice(0, 10);
+    return failedItems.length > 0
+        ? { ...summary, itemCount: items.length, failedItems }
+        : { ...summary, itemCount: items.length };
+};
+
+const classifyResultOutcome = (summary: Record<string, unknown>): 'error' | 'warning' | 'success' => {
+    const status = typeof summary.status === 'string' ? summary.status.toUpperCase() : '';
+    if (FAILURE_STATUSES.has(status) || Number(summary.failed || 0) > 0) return 'error';
+    if (
+        WARNING_STATUSES.has(status)
+        || Number(summary.partial || 0) > 0
+        || (Array.isArray(summary.failedItems) && summary.failedItems.length > 0)
+    ) {
+        return 'warning';
+    }
+    return 'success';
 };
 
 const resultFieldKeys: Record<string, string> = {
+    status: 'gyingResultStatus',
     checked: 'gyingResultChecked',
     valid: 'gyingResultValid',
     invalid: 'gyingResultInvalid',
@@ -116,11 +174,14 @@ const resultFieldKeys: Record<string, string> = {
     retransferred: 'gyingResultRetransferred',
     skipped: 'gyingResultSkipped',
     imported: 'gyingResultImported',
+    partial: 'gyingResultPartial',
     failed: 'gyingResultFailed',
     requested: 'gyingResultRequested',
     notFound: 'gyingResultNotFound',
     itemCount: 'gyingResultItemCount',
+    failedItems: 'gyingResultFailedItems',
     errors: 'gyingResultErrors',
+    transferErrors: 'gyingResultTransferErrors',
 };
 
 export default function GyingSourcePage() {
@@ -268,8 +329,16 @@ export default function GyingSourcePage() {
         try {
             const started = await requestJson<WorkflowJob>(path, { method: 'POST', ...options });
             const completed = await waitForJob(started.jobId);
-            setResult(summarizeResult(completed.result || {}));
-            message.success(t('gyingSourceActionSucceeded'));
+            const summary = summarizeResult(completed.result || {});
+            setResult(summary);
+            const outcome = classifyResultOutcome(summary);
+            if (outcome === 'error') {
+                message.error(t('gyingSourceActionFailed'));
+            } else if (outcome === 'warning') {
+                message.warning(t('gyingSourceActionPartial'));
+            } else {
+                message.success(t('gyingSourceActionSucceeded'));
+            }
             await loadCandidates();
             return completed;
         } catch (error) {
@@ -837,7 +906,7 @@ export default function GyingSourcePage() {
                     {result && (
                         <Alert
                             className="mt-6"
-                            type={Number(result.failed || 0) > 0 ? 'error' : 'success'}
+                            type={classifyResultOutcome(result)}
                             showIcon
                             message={t('gyingSourceLastResult')}
                             description={(

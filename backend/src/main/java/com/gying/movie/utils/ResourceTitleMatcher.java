@@ -70,7 +70,9 @@ public final class ResourceTitleMatcher {
             addCandidate(expectedTitles, normalizeTitle(requestedSeason.baseTitle()));
         }
         addCandidate(expectedTitles, normalizeTitle(movie.getTitleCn()));
-        addCandidate(expectedTitles, normalizeTitle(movie.getTitleEn()));
+        for (String englishTitle : splitEnglishTitles(movie.getTitleEn())) {
+            addCandidate(expectedTitles, normalizeTitle(englishTitle));
+        }
         addCandidate(expectedTitles, normalizeTitle(movie.getSeriesName()));
         for (String alias : splitAliases(movie.getAliases())) {
             addCandidate(expectedTitles, normalizeTitle(alias));
@@ -135,7 +137,9 @@ public final class ResourceTitleMatcher {
         String headline = extractHeadline(resourceTitle);
         Set<String> primaryTitles = new LinkedHashSet<>();
         addCandidate(primaryTitles, normalizeTitle(movie.getTitleCn()));
-        addCandidate(primaryTitles, normalizeTitle(movie.getTitleEn()));
+        for (String englishTitle : splitEnglishTitles(movie.getTitleEn())) {
+            addCandidate(primaryTitles, normalizeTitle(englishTitle));
+        }
         String metadata = stripResourceTitles(headline, primaryTitles);
         if (SeasonSearchUtils.hasSeasonMarker(metadata) || TELEVISION_RESOURCE.matcher(metadata).find()) return false;
         Integer sourceYear = resourceYear(movie, headline);
@@ -149,7 +153,9 @@ public final class ResourceTitleMatcher {
         String remaining = extractHeadline(resourceTitle);
         Set<String> titles = new LinkedHashSet<>();
         addCandidate(titles, normalizeTitle(movie.getTitleCn()));
-        addCandidate(titles, normalizeTitle(movie.getTitleEn()));
+        for (String englishTitle : splitEnglishTitles(movie.getTitleEn())) {
+            addCandidate(titles, normalizeTitle(englishTitle));
+        }
         addCandidate(titles, normalizeTitle(movie.getSeriesName()));
         for (String alias : splitAliases(movie.getAliases())) addCandidate(titles, normalizeTitle(alias));
         remaining = stripResourceTitles(remaining, titles);
@@ -210,7 +216,11 @@ public final class ResourceTitleMatcher {
         if (!hasText(value)) {
             return "";
         }
-        return value.toLowerCase()
+        String normalized = java.text.Normalizer.normalize(
+                ObfuscatedTitleMatcher.normalizeIdeographs(value), java.text.Normalizer.Form.NFKC);
+        normalized = java.text.Normalizer.normalize(normalized, java.text.Normalizer.Form.NFD)
+                .replaceAll("(?<=\\p{IsLatin})\\p{M}+", "");
+        return java.text.Normalizer.normalize(normalized, java.text.Normalizer.Form.NFC).toLowerCase()
                 .replaceAll("[\\s\\p{Punct}，。！？、：；（）《》【】「」『』·]+", "");
     }
 
@@ -244,6 +254,16 @@ public final class ResourceTitleMatcher {
             return List.of();
         }
         return java.util.Arrays.stream(aliases.split("[/|,，;；]+"))
+                .map(String::trim)
+                .filter(ResourceTitleMatcher::hasText)
+                .toList();
+    }
+
+    private static List<String> splitEnglishTitles(String titleEn) {
+        if (!hasText(titleEn)) {
+            return List.of();
+        }
+        return java.util.Arrays.stream(titleEn.split("[/|]+"))
                 .map(String::trim)
                 .filter(ResourceTitleMatcher::hasText)
                 .toList();

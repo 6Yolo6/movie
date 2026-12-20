@@ -100,9 +100,9 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:96f1ede7d66fc9012b25e0d5e1f45a709d07ca36515bf5a4429d9281fe8c249 | 2026-12-20T19:56:34+08:00 上线，JAR 4cd76b5a09b2d71f8ad1684efd4e76dc45c72113a0c00e7a2a2d3804acd71461；失败统计归档与后台接口已验收，回退标签 gying-movie-backend:rollback-transfer-failure-stats-20261220-r2。 |
+| backend | sha256:7209bab39aa74b0a0b176610641223b1f0a0da5b4419cb53b0aeae3d05e3bc14 | 2026-12-20T22:03:01+08:00 上线，JAR e13bfe91f4667285b7a729d47ae33a82e12c05fe8efb37ed1fa6f1a599a49bae；夸克多季/系列电影合集放行与真实目录树识别增强已验收，Baidu PIN 已同步，回退标签 gying-movie-backend:rollback-quark-collection-20261220。 |
 | quark-auto-save | sha256:3f7943df2091432359ded021c0c3d5af12a18226b421f5a34be36a9931a87207 | 2026-12-11 01:21:28；指定账号QQ执行、合法Cookie标识及写入前回执 |
-| frontend | sha256:fb1bd0739cc7ab667d3198fe5dbb8e432766ee3ff5be8d0aba00d72ef0bc36f7 | 2026-12-20T19:45:16+08:00 上线；失败统计看板、筛选、分页、脱敏来源引用和响应异常路径已验收，原资源看板保持。 |
+| frontend | sha256:76c5ecd49df755ee6f14d7ee33a084a736795edd563ad1403a776a48752dbc04 | 2026-12-20T22:02:41+08:00 上线；GYING 数据源操作结果按成功/警告/失败区分提示并展示最多10条异常明细已验收，回退标签 gying-movie-frontend:rollback-quark-collection-20261220。 |
 | gying-source | sha256:f3d696551250c4078349abe48765c7e03e6fc8a16474f24a8a10f6d69143347d | 2026-12-15 23:32:46 启动。只更新[海报图源](service-activity.md#12月15日海报图源)，保留分钟观测、常驻模式、512 MiB 上限和原存储 |
 | 本机Agent | JAR 8a055bff84a1181e169aa2179d5b77be0fda0906d40583d4c5d7a4852684e022 | 2026-12-08 21:58:12；Keep-Alive/长轮询；正常排空后独立受管PID25608 |
 | social-publisher | sha256:355833bd5dc9546dc21ad2b4da8852988e756b512d7e7284dbc4c1af50a623ee | 2026-12-07 23:25:40；V8堆约束与HTTP连接复用 |

@@ -3,6 +3,7 @@ package com.gying.movie.client;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.gying.movie.client.QuarkAutoSaveClient.SeasonDirectorySnapshot;
 import com.gying.movie.utils.IcuPool;
+import com.gying.movie.utils.ObfuscatedTitleMatcher;
 import com.gying.movie.utils.SeasonSearchUtils;
 import java.text.Normalizer;
 import java.util.ArrayList;
@@ -23,9 +24,12 @@ final class QuarkEpisodeScope {
     private static final Pattern COUNT = Pattern.compile("(?:更(?:新)?(?:至|到)?\\s*第?|全)\\s*([0-9]{1,3})\\s*集|([0-9]{1,3})\\s*集\\s*全");
     private static final Pattern SE = Pattern.compile("(?i)(?:^|[^a-z0-9])(?:s|season)[. _-]*0*([0-9]{1,2})[. _-]*e(?:p)?[. _-]*0*([0-9]{1,3})(?![0-9])");
     private static final Pattern EP = Pattern.compile("(?i)(?:^|[^a-z0-9])(?:episode|ep|e)[. _-]*0*([0-9]{1,3})(?![0-9])");
+    private static final Pattern FANSUB_EP = Pattern.compile("^(.*)\\s+[-–—]\\s+0*([0-9]{1,3})(?:v[0-9])?(?=\\s*(?:\\[|\\(|（|$))");
     private static final Pattern NUMBER = Pattern.compile("^(?:第\\s*)?0*([0-9]{1,3})(?![0-9])(?:\\s*集)?(.*)$");
     private static final Pattern EXTRA = Pattern.compile("(?i)(?:片头尾|片头|片尾|预告|花絮|特辑|幕后|trailer|extras?|opening|ending|credits?)");
-    private static final Pattern QUALITY = Pattern.compile("(?i)(?:[0-9]{3,4}[. _-]*[x×][. _-]*[0-9]{3,4}|4320p|2160p|1080[pi]|720p|480p|4k|8k|web[. _-]*(?:dl|rip)|blu[. _-]*ray|bluray|remux|hdtv|uhd|sdr|hdr10\\+?|hdr|dv|dolby[. _-]*vision|hevc|avc|h[. _-]?26[45]|x26[45]|aac(?:[. _-]*[257]\\.[01])?|eac3|ac3|ddp?(?:[. _-]*[257]\\.[01])?|dts(?:[. _-]*hd)?(?:[. _-]*ma)?(?:[. _-]*[257]\\.[01])?|[0-9]{1,3}[. _-]*fps|高码率|高码|高清|超清|蓝光|杜比视界|国语|粤语|英语|韩语|日语|中文字幕|中英双字|中英字幕|中字|双语|内封|软字幕|硬字幕|字幕|简体|繁体|原盘|国英|多国|多音轨|2audio|精修|简中|繁中|特效|sup|srt|ass|5\\.1|7\\.1|2\\.0|dts[. _-]*hd[. _-]*ma|(?<![a-z0-9])[0-9]{1,2}ch(?![a-z0-9]))");
+    private static final Pattern QUALITY = Pattern.compile("(?i)(?:[0-9]{3,4}[. _-]*[x×][. _-]*[0-9]{3,4}|4320p|2160p|1080[pi]|720p|480p|4k|8k|web[. _-]*(?:dl|rip)|blu[. _-]*ray|bluray|remux|hdtv|uhd|sdr|hdr10\\+?|hdr|dv|dolby[. _-]*vision|hevc|avc|h[. _-]?26[45]|x26[45]|10bit|8bit|aac(?:[. _-]*[257]\\.[01])?|eac3|ac3|ddp?(?:[. _-]*[257]\\.[01])?|dts(?:[. _-]*hd)?(?:[. _-]*ma)?(?:[. _-]*[257]\\.[01])?|[0-9]{1,3}[. _-]*fps|高码率|高码|高清|超清|蓝光|杜比视界|国语|粤语|英语|韩语|日语|中文字幕|中英双字|中英字幕|中字|双语|双字|内封|内嵌|外挂|软字幕|硬字幕|字幕|简体|繁体|原盘|国英|多国|多音轨|2audio|精修|简繁|简日|繁日|简中|繁中|特效|assx[0-9]|sup|srt|ass|5\\.1|7\\.1|2\\.0|dts[. _-]*hd[. _-]*ma|(?<![a-z0-9])[0-9]{1,2}ch(?![a-z0-9]))");
+    private static final Pattern LEADING_SUBGROUP = Pattern.compile("^\\s*\\[[^\\]]{1,40}\\]\\s*(.+)$");
+    private static final Pattern KANA_RUN = Pattern.compile("[\\p{IsKatakana}\\p{IsHiragana}ー]+");
 
     record Result(SeasonDirectorySnapshot selected, List<SeasonDirectorySnapshot> verified, String reason) {
         static Result refused(String reason) { return new Result(null, List.of(), reason); }
@@ -40,13 +44,14 @@ final class QuarkEpisodeScope {
     private final Integer ordinal;
     private final int year;
     private final int declared;
-    private final String english;
+    private final Set<String> englishTitles = new LinkedHashSet<>();
     private final boolean filtered;
     private final boolean torrentAllowed;
     private final boolean sourceSeason;
     private final boolean unscoped;
     private final boolean sourceCollection;
     private static final java.util.concurrent.ArrayBlockingQueue<com.ibm.icu.text.Transliterator> KOREAN = new java.util.concurrent.ArrayBlockingQueue<>(2);
+    private static final java.util.concurrent.ArrayBlockingQueue<com.ibm.icu.text.Transliterator> JAPANESE = new java.util.concurrent.ArrayBlockingQueue<>(2);
 
     private QuarkEpisodeScope(List<SeasonDirectorySnapshot> directories, int requested, String titleCn,
             String titleEn, String aliases, int year, int declared, boolean filtered, boolean torrentAllowed, String sourceTitle) {
@@ -62,11 +67,19 @@ final class QuarkEpisodeScope {
         this.filtered = filtered;
         this.torrentAllowed = torrentAllowed;
         this.sourceSeason = SeasonSearchUtils.explicitlyMatchesSeason(sourceTitle, season);
-        this.english = titleEn != null && titleEn.matches("[a-zA-Z0-9\\s\\p{Punct}]+")
-                ? compact(SeasonSearchUtils.baseTitle(titleEn)) : "";
         add(primary, SeasonSearchUtils.baseTitle(titleCn));
-        add(primary, SeasonSearchUtils.baseTitle(titleEn));
-        if (aliases != null) for (String alias : aliases.split("[,，;；|\\n]")) add(primary, SeasonSearchUtils.baseTitle(alias));
+        if (titleEn != null) {
+            for (String part : titleEn.split("[/|\\n]+")) {
+                String trimmed = part.trim();
+                if (trimmed.isBlank()) continue;
+                add(primary, SeasonSearchUtils.baseTitle(trimmed));
+                if (trimmed.matches("[a-zA-Z0-9\\s\\p{Punct}]+")) {
+                    String normalized = compact(SeasonSearchUtils.baseTitle(trimmed));
+                    if (!normalized.isBlank()) this.englishTitles.add(normalized);
+                }
+            }
+        }
+        if (aliases != null) for (String alias : aliases.split("[/,，;；|\\n]")) add(primary, SeasonSearchUtils.baseTitle(alias));
         if (ordinal != null) {
             for (String title : List.copyOf(primary)) {
                 add(primary, title.replaceFirst("^第([二三四五六七八九2-9])个", "第$1"));
@@ -149,8 +162,9 @@ final class QuarkEpisodeScope {
                 String prefix = cleanPrefix(episode.prefix());
                 boolean known = prefix.isBlank() || matches(prefix, primary) || ordinal != null && matches(prefix, family);
                 String releaseStem = known ? "" : foreignReleaseStem(prefix);
-                if (releaseStem == null || !english.isBlank() && !known && !releaseStem.equals(english)
-                        || !english.isBlank() && compact(prefix).matches("[a-z][a-z0-9]{1,100}") && !compact(prefix).equals(english)) return Result.refused("IDENTITY");
+                if (releaseStem == null || !englishTitles.isEmpty() && !known && !englishTitles.contains(releaseStem) && !matchesTransliteratedKnown(releaseStem)
+                        || !englishTitles.isEmpty() && compact(prefix).matches("[a-z][a-z0-9]{1,100}")
+                                && !englishTitles.contains(compact(prefix)) && !matchesTransliteratedKnown(compact(prefix))) return Result.refused("IDENTITY");
                 if (unscoped || part == season) {
                     if (episode.number() > declared + 2) return Result.refused("CONFLICT");
                     target.add(episode.number());
@@ -226,6 +240,14 @@ final class QuarkEpisodeScope {
             if (ep.find() || number < 1) return null;
             return new Episode(number, null, prefix, date);
         }
+        Matcher fansub = FANSUB_EP.matcher(name);
+        if (fansub.find()) {
+            int number = Integer.parseInt(fansub.group(2));
+            String prefix = fansub.group(1).strip();
+            if (!prefix.isBlank() && number >= 1 && number <= 300) {
+                return new Episode(number, null, prefix, date);
+            }
+        }
         Matcher number = NUMBER.matcher(name);
         if (number.matches() && quality(number.group(2))) {
             int value = Integer.parseInt(number.group(1));
@@ -265,10 +287,20 @@ final class QuarkEpisodeScope {
     }
 
     private static boolean quality(String name) {
+        if (qualityCore(name) || companionFolder(name)) return true;
+        Matcher subgroup = LEADING_SUBGROUP.matcher(text(name));
+        if (subgroup.matches()) {
+            String rest = subgroup.group(1).strip();
+            if (!rest.isBlank() && qualityCore(rest)) return true;
+        }
+        return false;
+    }
+
+    private static boolean qualityCore(String name) {
         String remaining = QUALITY.matcher(YEAR.matcher(text(name)).replaceAll(" ")).replaceAll(" ")
                 .replaceAll("(?i)(?:season|s)[. _-]*0*[0-9]{1,2}(?![0-9])|第[0-9一二两三四五六七八九十]+季", " ")
                 .replaceAll("(?i)(?<![a-z])(?:[257]\\.[01]|[0-9]{1,3}mbps)(?![a-z])", " ");
-        return compact(remaining).isBlank() || companionFolder(name);
+        return compact(remaining).isBlank();
     }
 
     private static Integer singleSeason(String name) {
@@ -333,14 +365,75 @@ final class QuarkEpisodeScope {
             if (key.length() >= 2) stem = stem.replace(key, "");
         }
         if (!stem.matches("[a-z][a-z0-9]{1,100}")) return null;
-        if (!english.isBlank()) return stem.equals(english) ? stem : null;
+        if (!englishTitles.isEmpty()) {
+            if (englishTitles.contains(stem)) return stem;
+            return matchesTransliteratedKnown(stem) ? stem : null;
+        }
         for (String title : known) {
             if (compact(title).equals(stem) || compact(IcuPool.toPinyin(title)).equals(stem)
                     || englishNumberTitle(title).equals(stem)) return stem;
             if (title.codePoints().anyMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HANGUL)
                     && koreanLoanwordMatches(title, stem)) return stem;
+            if (title.codePoints().anyMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.KATAKANA
+                    || Character.UnicodeScript.of(c) == Character.UnicodeScript.HIRAGANA)
+                    && japaneseKanaMatches(title, stem)) return stem;
         }
         return null;
+    }
+
+    private boolean matchesTransliteratedKnown(String stem) {
+        List<String> known = new ArrayList<>(primary);
+        if (ordinal != null) known.addAll(family);
+        for (String title : known) {
+            if (title.codePoints().anyMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HANGUL)
+                    && koreanLoanwordMatches(title, stem)) return true;
+            if (title.codePoints().anyMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.KATAKANA
+                    || Character.UnicodeScript.of(c) == Character.UnicodeScript.HIRAGANA)
+                    && japaneseKanaMatches(title, stem)) return true;
+        }
+        return false;
+    }
+
+    static boolean matchesFansubOrTransliteratedEpisode(String videoName, Set<String> normalizedTitles,
+            String titleCn, String titleEn, String aliases) {
+        if (videoName == null || videoName.isBlank()) return false;
+        String name = text(videoName).replaceFirst("(?i)\\.(?:mp4|mkv|avi|mov|wmv|flv|ts|m4v|webm|rmvb|iso)$", "");
+        if (SeasonSearchUtils.hasSeasonMarker(name)) return false;
+        String prefix = null;
+        Matcher ep = EP.matcher(name);
+        if (ep.find()) {
+            prefix = name.substring(0, ep.start());
+        } else {
+            Matcher fansub = FANSUB_EP.matcher(name);
+            if (fansub.find()) {
+                int number = Integer.parseInt(fansub.group(2));
+                if (number >= 1 && number <= 300) prefix = fansub.group(1);
+            }
+        }
+        if (prefix == null || prefix.isBlank()) return false;
+        String cleaned = cleanPrefix(prefix);
+        String stem = compact(cleaned);
+        if (stem.isBlank()) return false;
+        if (normalizedTitles.contains(stem)) return true;
+        List<String> known = new ArrayList<>();
+        add(known, SeasonSearchUtils.baseTitle(titleCn));
+        if (titleEn != null) for (String part : titleEn.split("[/|\\n]+")) add(known, SeasonSearchUtils.baseTitle(part));
+        if (aliases != null) for (String alias : aliases.split("[/,，;；|\\n]")) add(known, SeasonSearchUtils.baseTitle(alias));
+        if (matches(cleaned, known)) return true;
+        if (!stem.matches("[a-z][a-z0-9]{1,100}")) return false;
+        for (String title : known) {
+            if (compact(title).equals(stem) || compact(IcuPool.toPinyin(title)).equals(stem)) return true;
+            if (title.codePoints().anyMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HANGUL)
+                    && koreanLoanwordMatches(title, stem)) return true;
+            if (title.codePoints().anyMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.KATAKANA
+                    || Character.UnicodeScript.of(c) == Character.UnicodeScript.HIRAGANA)
+                    && japaneseKanaMatches(title, stem)) return true;
+        }
+        return false;
+    }
+
+    static boolean isQualityDirectory(String name) {
+        return name != null && !name.isBlank() && quality(name);
     }
 
     static boolean hasIndependentSequelEvidence(List<SeasonDirectorySnapshot> directories, Integer ordinal,
@@ -348,8 +441,8 @@ final class QuarkEpisodeScope {
         if (ordinal == null) return false;
         List<String> identities = new ArrayList<>();
         add(identities, SeasonSearchUtils.baseTitle(titleCn));
-        add(identities, SeasonSearchUtils.baseTitle(titleEn));
-        if (aliases != null) for (String alias : aliases.split("[,，;；|\\n]")) add(identities, alias);
+        if (titleEn != null) for (String part : titleEn.split("[/|\\n]+")) add(identities, SeasonSearchUtils.baseTitle(part));
+        if (aliases != null) for (String alias : aliases.split("[/,，;；|\\n]")) add(identities, alias);
         for (String title : List.copyOf(identities)) {
             add(identities, title.replaceFirst("^第([二三四五六七八九2-9])个", "第$1"));
             add(identities, title.replaceFirst("^第[二三四五六七八九2-9]个?", "")
@@ -385,6 +478,46 @@ final class QuarkEpisodeScope {
         }
     }
 
+    private static boolean japaneseKanaMatches(String title, String release) {
+        String releaseConsonants = foldJapaneseConsonants(release);
+        if (release.length() < 4 || releaseConsonants.length() < 4) return false;
+        com.ibm.icu.text.Transliterator engine = JAPANESE.poll();
+        if (engine == null) {
+            engine = com.ibm.icu.text.Transliterator.getInstance(
+                    "Katakana-Latin; Hiragana-Latin; NFD; [:Nonspacing Mark:] Remove; NFC");
+        }
+        try {
+            Matcher runs = KANA_RUN.matcher(title);
+            List<String> skeletons = new ArrayList<>();
+            int total = 0;
+            while (runs.find()) {
+                String skeleton = foldJapaneseConsonants(compact(engine.transliterate(runs.group())));
+                if (!skeleton.isEmpty()) {
+                    skeletons.add(skeleton);
+                    total += skeleton.length();
+                }
+            }
+            if (skeletons.isEmpty() || total < 4 || skeletons.get(0).length() < 3) return false;
+            if (!releaseConsonants.startsWith(skeletons.get(0))) return false;
+            int cursor = skeletons.get(0).length();
+            for (int index = 1; index < skeletons.size(); index++) {
+                int found = releaseConsonants.indexOf(skeletons.get(index), cursor);
+                if (found < 0) return false;
+                cursor = found + skeletons.get(index).length();
+            }
+            return true;
+        } finally {
+            JAPANESE.offer(engine);
+        }
+    }
+
+    private static String foldJapaneseConsonants(String value) {
+        return value.toLowerCase(Locale.ROOT)
+                .replace('l', 'r')
+                .replace('v', 'b')
+                .replaceAll("[aeiouy]", "");
+    }
+
     private static String englishNumberTitle(String title) {
         if (!title.matches("[一二两三四五六七八九十]{1,3}")) return "";
         String digits = "零一二三四五六七八九";
@@ -410,7 +543,13 @@ final class QuarkEpisodeScope {
         if (title != null && !title.isBlank() && !titles.contains(text(title))) titles.add(text(title));
     }
     private static String text(String value) {
-        return value == null ? "" : Normalizer.normalize(value, Normalizer.Form.NFKC).replaceAll("[\\p{Cf}]", "").toLowerCase(Locale.ROOT);
+        if (value == null) return "";
+        String normalized = IcuPool.toSimplified(Normalizer.normalize(
+                ObfuscatedTitleMatcher.normalizeIdeographs(value), Normalizer.Form.NFKC));
+        normalized = Normalizer.normalize(normalized, Normalizer.Form.NFD)
+                .replaceAll("(?<=\\p{IsLatin})\\p{M}+", "");
+        return Normalizer.normalize(normalized, Normalizer.Form.NFC)
+                .replaceAll("[\\p{Cf}]", "").toLowerCase(Locale.ROOT);
     }
     private static String compact(String value) { return text(value).replaceAll("[\\s\\p{P}\\p{S}]+", ""); }
 }

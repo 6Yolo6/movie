@@ -261,6 +261,10 @@ public class QuarkAutoSaveClient {
             verifyEpisodeScopeUnchanged(scan, episodeScope);
             return episodeScope.selected().shareUrl();
         }
+        String multiSeason = selectMultiSeasonCollection(scan, season, sourceTitle, titles, year);
+        if (multiSeason != null) {
+            return multiSeason;
+        }
         if (Set.of("UNSAFE", "IDENTITY", "CONFLICT").contains(episodeScope.reason() == null ? "" : episodeScope.reason())) throw new IllegalStateException(
                 "Quark source has no explicit season " + season + " directory or verified episode scope; scope=" + episodeScope.reason());
         // Do not fall through and select the predecessor's S01 for an independently catalogued sequel.
@@ -276,8 +280,10 @@ public class QuarkAutoSaveClient {
                 .filter(snapshot -> seasonVideoDatesMatch(snapshot.list(), titles, year))
                 .filter(snapshot -> seasonPathMatchesTitle(scan, snapshot, titles) || snapshot.parentShareUrl() == null
                         && hasTargetTitle(sourceTitle, titles)
+                        || hasTargetTitle(sourceTitle, titles) && QuarkEpisodeScope.isQualityDirectory(snapshot.name())
+                                && hasDirectTransliteratedOrTitledVideo(snapshot.list(), titles, titleCn, titleEn, aliases)
                         || hasVerifiedProgramSeasonPath(scan, snapshot, sourceTitle, season, titles, year))
-                .filter(snapshot -> videosAreTargetOrGeneric(snapshot.list(), titles, year, season))
+                .filter(snapshot -> videosAreTargetOrGeneric(snapshot.list(), titles, titleCn, titleEn, aliases, year, season))
                 .filter(snapshot -> hasExplicitSeasonVideos(snapshot.list(), season)
                         || season == 1 || seasonPathHasMarker(scan, snapshot, season, titles)
                         || snapshot.parentShareUrl() == null && SeasonSearchUtils.explicitlyMatchesSeason(sourceTitle, season)
@@ -372,9 +378,105 @@ public class QuarkAutoSaveClient {
             verifyEpisodeScopeUnchanged(scan, scope);
             return new MovieShareSelection(scope.selected().shareUrl(), true);
         }
+        Set<String> seriesTitles = movieDirectoryTitles(SeasonSearchUtils.baseTitle(titleCn), SeasonSearchUtils.baseTitle(titleEn), aliases);
+        addNormalizedTitle(seriesTitles, SeasonSearchUtils.baseTitle(seriesTitle));
+        String multiSeason = selectMultiSeasonCollection(scan, 0, sourceTitle, seriesTitles, year);
+        if (multiSeason != null) {
+            return new MovieShareSelection(multiSeason, true);
+        }
         String reason = scope.reason() == null ? scan.directories.stream().noneMatch(d -> !directVideoNames(d.list()).isEmpty())
                 ? "EMPTY" : "IDENTITY" : scope.reason();
         throw new IllegalStateException("Quark source target series directory could not be identified; scope=" + reason);
+    }
+
+    private String selectMultiSeasonCollection(SeasonDirectoryScan scan, int season, String sourceTitle,
+            Set<String> titles, Integer year) {
+        if (!scan.complete || titles.isEmpty() || unrelatedMovieCollection(scan, year)) return null;
+        boolean sourceAdvertisesCollection = SeasonSearchUtils.isCollectionResource(sourceTitle)
+                || SeasonSearchUtils.requiresSeriesCollectionVerification(sourceTitle);
+        List<SeasonDirectorySnapshot> candidates = new ArrayList<>();
+        for (SeasonDirectorySnapshot scope : scan.directories) {
+            if (!hasSubtreeVideos(scan, scope)) continue;
+            boolean anchored = hasTargetTitleOrPinyin(scope.name(), titles)
+                    || seasonPathMatchesTitle(scan, scope, titles)
+                    || scope.parentShareUrl() == null && hasTargetTitle(sourceTitle, titles);
+            if (!anchored) continue;
+            boolean explicitCollectionDir = !scope.name().isBlank()
+                    && (SeasonSearchUtils.isCollectionResource(scope.name())
+                            || SeasonSearchUtils.requiresSeriesCollectionVerification(scope.name()));
+            if (!explicitCollectionDir && !scope.name().isBlank()
+                    && SeasonSearchUtils.hasSeasonMarker(scope.name())
+                    && !SeasonSearchUtils.hasSeasonCollection(scope.name())) {
+                continue;
+            }
+            Set<Integer> distinctSeasons = distinctSubtreeSeasons(scan, scope);
+            boolean multiSeasonTree = distinctSeasons.size() >= 2;
+            if (!explicitCollectionDir && !multiSeasonTree && !(scope.parentShareUrl() == null && sourceAdvertisesCollection)) {
+                continue;
+            }
+            if (season > 0) {
+                Set<Integer> advertised = new LinkedHashSet<>();
+                advertised.addAll(SeasonSearchUtils.collectionSeasons(scope.name()));
+                advertised.addAll(SeasonSearchUtils.seriesCollectionSeasons(scope.name()));
+                if (!advertised.isEmpty() && !advertised.contains(season)) continue;
+                if (!distinctSeasons.isEmpty() && !distinctSeasons.contains(season) && distinctSeasons.size() == 1) continue;
+                if (multiSeasonTree && !explicitCollectionDir && !distinctSeasons.contains(season)) continue;
+            }
+            candidates.add(scope);
+        }
+        List<SeasonDirectorySnapshot> outermost = candidates.stream()
+                .filter(candidate -> candidates.stream().noneMatch(other ->
+                        other != candidate && scopeContains(scan, other.shareUrl(), candidate.shareUrl())))
+                .toList();
+        if (outermost.size() != 1) return null;
+        SeasonDirectorySnapshot selected = outermost.get(0);
+        verifySeasonPathUnchanged(scan, selected);
+        return selected.shareUrl();
+    }
+
+    private boolean hasSubtreeVideos(SeasonDirectoryScan scan, SeasonDirectorySnapshot scope) {
+        for (SeasonDirectorySnapshot dir : scan.directories) {
+            if (scopeContains(scan, scope.shareUrl(), dir.shareUrl()) && !directVideoNames(dir.list()).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Set<Integer> distinctSubtreeSeasons(SeasonDirectoryScan scan, SeasonDirectorySnapshot scope) {
+        Set<Integer> seasons = new LinkedHashSet<>();
+        for (SeasonDirectorySnapshot dir : scan.directories) {
+            if (dir.shareUrl().equals(scope.shareUrl()) || !scopeContains(scan, scope.shareUrl(), dir.shareUrl())) continue;
+            if (!hasSubtreeVideos(scan, dir)) continue;
+            if (hasSingleSeasonAncestorBetween(scan, scope, dir)) continue;
+            if (SeasonSearchUtils.hasSeasonMarker(dir.name()) && !SeasonSearchUtils.hasSeasonCollection(dir.name())) {
+                for (int n = 1; n <= 99; n++) {
+                    if (SeasonSearchUtils.explicitlyMatchesSeason(dir.name(), n)) {
+                        seasons.add(n);
+                        break;
+                    }
+                }
+            }
+        }
+        return seasons;
+    }
+
+    private boolean hasSingleSeasonAncestorBetween(SeasonDirectoryScan scan, SeasonDirectorySnapshot scope,
+            SeasonDirectorySnapshot leaf) {
+        String parentUrl = leaf.parentShareUrl();
+        int depth = 0;
+        while (parentUrl != null && !parentUrl.equals(scope.shareUrl()) && ++depth <= 64) {
+            String lookup = parentUrl;
+            SeasonDirectorySnapshot parent = scan.directories.stream()
+                    .filter(d -> lookup.equals(d.shareUrl())).findFirst().orElse(null);
+            if (parent == null) return true;
+            if (!parent.name().isBlank() && SeasonSearchUtils.hasSeasonMarker(parent.name())
+                    && !SeasonSearchUtils.hasSeasonCollection(parent.name())) {
+                return true;
+            }
+            parentUrl = parent.parentShareUrl();
+        }
+        return false;
     }
 
     private record AnnualEpisodeRange(int firstEpisode, int lastEpisode, String titleCn,
@@ -610,9 +712,22 @@ public class QuarkAutoSaveClient {
                     || !directory.name().isBlank() && !isProgramDirectoryName(directory.name(), titles, year)) {
                 throw unverifiedProgramScope();
             }
+            int dirMainVideos = 0;
+            List<String> companionVideos = new ArrayList<>();
             for (String video : directVideoNames(directory.list())) {
-                if (!isProgramEpisodeName(video, titles, year, 0, false)) throw unverifiedProgramScope();
-                videos++;
+                if (isProgramEpisodeName(video, titles, year, 0, false)) {
+                    dirMainVideos++;
+                    videos++;
+                } else {
+                    companionVideos.add(video);
+                }
+            }
+            if (!companionVideos.isEmpty()) {
+                if (dirMainVideos == 0 || !hasNamedProgramAncestor(scan, directory, titles)) throw unverifiedProgramScope();
+                for (String companion : companionVideos) {
+                    if (!isDatedProgramCompanionVideo(companion, titles, year)) throw unverifiedProgramScope();
+                    videos++;
+                }
             }
         }
         if (videos == 0) throw unverifiedProgramScope();
@@ -665,7 +780,8 @@ public class QuarkAutoSaveClient {
                 .replaceAll("(?<![0-9])(?:18|19|20)[0-9]{2}(?![0-9])", "");
         String spelling = stripMediaTechnicalTokens(name).replaceAll("(?i)(?:dv|[0-9]{1,3}fps|软字幕|硬字幕|字幕|正片)", "")
                 .replaceFirst("[（(][0-9]{1,2}[）)]\\s*$", "");
-        if (titles.stream().anyMatch(title -> com.gying.movie.utils.ObfuscatedTitleMatcher.matchesMixedSpelling(spelling, title))) return true;
+        if (titles.stream().anyMatch(title -> com.gying.movie.utils.ObfuscatedTitleMatcher.matchesMixedSpelling(spelling, title)
+                || com.gying.movie.utils.ObfuscatedTitleMatcher.matches(spelling, title))) return true;
         String han = name.replaceAll("[^\\p{IsHan}]", "");
         if (han.length() < 2) return false;
         String latin = name.replaceAll("[^a-zA-Z]", "");
@@ -856,16 +972,44 @@ public class QuarkAutoSaveClient {
         return new MediaDateEvidence(remaining, present, true);
     }
 
+    private boolean hasNamedProgramAncestor(SeasonDirectoryScan scan, SeasonDirectorySnapshot leaf, Set<String> titles) {
+        SeasonDirectorySnapshot current = leaf;
+        while (current != null) {
+            if (!current.name().isBlank() && (hasProgramSourceIdentity(current.name(), titles)
+                    || hasPlausibleProgramLabel(current.name(), titles))) return true;
+            String parent = current.parentShareUrl();
+            current = parent == null ? null : scan.directories.stream()
+                    .filter(directory -> parent.equals(directory.shareUrl())).findFirst().orElse(null);
+        }
+        return false;
+    }
+
+    private boolean isDatedProgramCompanionVideo(String video, Set<String> titles, Integer year) {
+        if (video == null || video.isBlank() || year == null || video.length() > 360) return false;
+        String name = mediaText(video).replaceFirst("(?i)\\.(?:mp4|mkv|avi|mov|wmv|flv|ts|m4v|webm|rmvb|iso)$", "").trim();
+        if (name.isBlank() || SeasonSearchUtils.hasSeasonMarker(name) || SEASON_VIDEO_MARKER.matcher(name).find()) return false;
+        if (MEDIA_PERIOD_MARKER.matcher(name).find() || MEDIA_PROGRAM_EDITION.matcher(name).find()
+                || Pattern.compile("[（(][0-9]+[）)]").matcher(name).find()) return false;
+        String withoutTitle = stripMediaTitles(name, titles);
+        MediaDateEvidence dates = stripMediaDates(withoutTitle, year);
+        if (!dates.present() || !dates.valid()) return false;
+        String remaining = stripMediaTechnicalTokens(dates.remaining()).trim();
+        Matcher years = DIRECTORY_YEAR_PATTERN.matcher(remaining);
+        while (years.find()) if (Integer.parseInt(years.group()) != year) return false;
+        remaining = DIRECTORY_YEAR_PATTERN.matcher(remaining).replaceAll(" ").trim();
+        return hasSafeProgramDescription(remaining, titles);
+    }
+
     private static final Pattern MEDIA_FULL_DATE = Pattern.compile(
             "(?<![0-9])((?:18|19|20)[0-9]{2})[. _-]+([0-9]{1,2})[. _-]+([0-9]{1,2})(?![0-9])(?:\\s*期)?");
     private static final Pattern MEDIA_COMPACT_DATE = Pattern.compile(
-            "(?<![0-9])((?:18|19|20)[0-9]{2})([0-9]{2})([0-9]{2})(?![0-9])(?:\\s*期)?");
+            "(?<![0-9])((?:18|19|20)[0-9]{2})[. _-]?([0-9]{2})([0-9]{2})(?![0-9])(?:[. _-]*期)?");
     private static final Pattern MEDIA_SHORT_PERIOD_DATE = Pattern.compile(
             "(?<![0-9])([0-9]{2})([0-9]{2})\\s*期");
     private static final Pattern MEDIA_PERIOD_MARKER = Pattern.compile(
             "(?<![0-9〇零一二两三四五六七八九十])(?:第\\s*)?(?:[0-9]{1,3}|[〇零一二两三四五六七八九十]{1,6})\\s*(?:期|集)");
     private static final Pattern MEDIA_PROGRAM_EDITION = Pattern.compile(
-            "(?:还有加更|超前彩蛋|沉浸版|加更版|抢鲜版|纯享版|会员版|超前版|展演版|先导片|花絮特辑|真心话|加更|抢鲜|正片)");
+            "(?:还有加更|超前彩蛋|沉浸版|正片加码|加码版|加更版|抢鲜版|纯享版|会员版|超前版|展演版|超长版|完整版|先导片|花絮特辑|真心话|加码|加更|抢鲜|纯享|衍生|番外|未播|花絮|彩蛋|正片)");
     private record MediaDateEvidence(String remaining, boolean present, boolean valid) { }
 
     private String verifySeriesCollection(String shareUrl, int season, String sourceTitle, String seriesTitle,
@@ -1328,7 +1472,7 @@ public class QuarkAutoSaveClient {
     private boolean seasonPathMatchesTitle(SeasonDirectoryScan scan, SeasonDirectorySnapshot leaf, Set<String> titles) {
         SeasonDirectorySnapshot current = leaf;
         while (current != null) {
-            if (hasTargetTitle(current.name(), titles) || seasonVideosMatchTitle(current.list(), titles)) return true;
+            if (hasTargetTitleOrPinyin(current.name(), titles) || seasonVideosMatchTitle(current.list(), titles)) return true;
             String parent = current.parentShareUrl();
             current = parent == null ? null : scan.directories.stream()
                     .filter(directory -> parent.equals(directory.shareUrl())).findFirst().orElse(null);
@@ -1336,10 +1480,35 @@ public class QuarkAutoSaveClient {
         return false;
     }
 
+    private boolean hasTargetTitleOrPinyin(String value, Set<String> titles) {
+        if (hasTargetTitle(value, titles)) return true;
+        if (value == null || value.isBlank()) return false;
+        String cleaned = stripMediaTechnicalTokens(DIRECTORY_YEAR_PATTERN.matcher(mediaText(
+                com.gying.movie.utils.ObfuscatedTitleMatcher.normalizeIdeographs(value))).replaceAll(" "))
+                .replaceFirst("^[a-zA-Z]\\s+(?=[\\p{IsHan}])", "").trim();
+        for (String title : titles) {
+            if (com.gying.movie.utils.ObfuscatedTitleMatcher.matches(cleaned, title)
+                    || com.gying.movie.utils.ObfuscatedTitleMatcher.matchesMixedSpelling(cleaned, title)) return true;
+            String han = title.replaceAll("[^\\p{IsHan}]", "");
+            if (han.length() >= 3 && han.length() <= 24) {
+                String expectedPinyin = normalizeDirectoryTitle(IcuPool.toPinyin(han));
+                String candidatePinyin = normalizeDirectoryTitle(IcuPool.toPinyin(cleaned));
+                if (!expectedPinyin.isBlank() && candidatePinyin.equals(expectedPinyin)) return true;
+            }
+        }
+        return false;
+    }
+
     private boolean videosAreTargetOrGeneric(JsonNode list, Set<String> titles, Integer year, int season) {
+        return videosAreTargetOrGeneric(list, titles, null, null, null, year, season);
+    }
+
+    private boolean videosAreTargetOrGeneric(JsonNode list, Set<String> titles, String titleCn, String titleEn,
+            String aliases, Integer year, int season) {
         List<String> videos = directVideoNames(list);
         return !videos.isEmpty() && videos.stream().allMatch(video -> seasonVideoMatchesTitle(video, titles)
-                || isGenericEpisodeName(video) || isProgramEpisodeName(video, Set.of(), year, season, true));
+                || isGenericEpisodeName(video) || isProgramEpisodeName(video, Set.of(), year, season, true)
+                || QuarkEpisodeScope.matchesFansubOrTransliteratedEpisode(video, titles, titleCn, titleEn, aliases));
     }
 
     private boolean seasonVideoMatchesTitle(String video, Set<String> titles) {
@@ -1370,15 +1539,35 @@ public class QuarkAutoSaveClient {
         Matcher marker = SEASON_VIDEO_MARKER.matcher(firstVideo);
         if (!marker.find()) return false;
         String core = normalizeDirectoryTitle(firstVideo.substring(0, marker.start()));
-        String english = normalizeDirectoryTitle(SeasonSearchUtils.baseTitle(titleEn));
         if (core.codePoints().allMatch(character -> Character.UnicodeScript.of(character) == Character.UnicodeScript.HAN)
                 && !titles.stream().anyMatch(title -> core.length() >= 2 && title.contains(core))) return false;
         // A fully spelled, different English show must not become an AI candidate merely because its season agrees.
-        if (!english.isBlank() && core.matches("[a-z]+") && !english.equals(core)) {
-            String words = titleEn == null ? "" : titleEn.trim().replaceAll("([a-z])([A-Z])", "$1 $2");
-            StringBuilder initials = new StringBuilder();
-            for (String word : words.split("[\\s\\p{Punct}]+")) if (!word.isBlank()) initials.append(Character.toLowerCase(word.charAt(0)));
-            if (!(core.length() >= 4 && english.startsWith(core)) && !core.equals(initials.toString())) return false;
+        List<String> latinParts = new ArrayList<>();
+        if (titleEn != null && !titleEn.isBlank()) {
+            for (String part : titleEn.split("[/|\\n]+")) {
+                String normalized = normalizeDirectoryTitle(SeasonSearchUtils.baseTitle(part));
+                if (!normalized.isBlank() && normalized.matches("[a-z0-9]+")) {
+                    latinParts.add(part.trim());
+                }
+            }
+        }
+        if (!latinParts.isEmpty() && core.matches("[a-z]+")) {
+            boolean matchesAny = false;
+            for (String part : latinParts) {
+                String english = normalizeDirectoryTitle(SeasonSearchUtils.baseTitle(part));
+                if (english.equals(core) || core.length() >= 4 && english.startsWith(core)) {
+                    matchesAny = true;
+                    break;
+                }
+                String words = part.replaceAll("([a-z])([A-Z])", "$1 $2");
+                StringBuilder initials = new StringBuilder();
+                for (String word : words.split("[\\s\\p{Punct}]+")) if (!word.isBlank()) initials.append(Character.toLowerCase(word.charAt(0)));
+                if (core.equals(initials.toString())) {
+                    matchesAny = true;
+                    break;
+                }
+            }
+            if (!matchesAny) return false;
         }
         return hasTargetTitle(snapshot.name(), titles) || hasTargetTitle(sourceTitle, titles)
                 || core.length() >= 4 && titles.stream().anyMatch(title -> title.startsWith(core));
@@ -1644,6 +1833,12 @@ public class QuarkAutoSaveClient {
                 stripDirectoryFragment(shareUrl), shareUrl, "", expectedTitles, year,
                 false, 0, new HashSet<>(), "", null, false, false, false, scan);
         if (selected == null) checkFilteredVideos();
+        if (selected == null && scan.complete) {
+            selected = selectVerifiedFranchiseInstallment(scan, titleCn, titleEn, expectedTitles, year);
+        }
+        if (selected == null && scan.complete) {
+            selected = selectVerifiedFranchiseCollection(scan, titleCn, titleEn, expectedTitles, year);
+        }
         if (selected == null && scan.complete && eligibleMovieDirectories(scan, titleCn, titleEn, year, sourceTitle, expectedTitles).isEmpty()) {
             if (scan.televisionObserved) throw movieMediaTypeConflict(year, scan.televisionYears, scan.televisionEvidence);
             if (!scan.conflictingYears.isEmpty()) throw movieYearConflict(year, scan.conflictingYears, scan.yearEvidence);
@@ -1863,12 +2058,17 @@ public class QuarkAutoSaveClient {
                         scan.yearEvidence.add("directory");
                     }
                 }
-                boolean conflict = televisionScope || televisionVideo || year != null && fileYear != null && !year.equals(fileYear)
+                boolean festivalNextYear = trustedTitle && year != null && year.equals(directoryYear)
+                        && !televisionScope && !televisionVideo
+                        && isFestivalNextYearMovieVideo(name, expectedTitles, year);
+                boolean conflict = televisionScope || televisionVideo
+                        || year != null && fileYear != null && !year.equals(fileYear) && !festivalNextYear
                         || hasConflictingMovieSequence(name, expectedTitles)
-                        || hasUnmatchedMovieVideoTitle(name, targetVideo, fileYear, year, directoryName, trustedTitle);
+                        || !festivalNextYear && hasUnmatchedMovieVideoTitle(name, targetVideo, fileYear, year, directoryName, trustedTitle);
                 conflictingVideo |= conflict;
-                if (!conflict && scoreMovieDirectory(name, expectedTitles, year) >= MOVIE_DIRECTORY_MIN_SCORE
-                        && (year == null || year.equals(fileYear) || trustedTitle)) {
+                if (!conflict && (festivalNextYear
+                        || scoreMovieDirectory(name, expectedTitles, year) >= MOVIE_DIRECTORY_MIN_SCORE
+                                && (year == null || year.equals(fileYear) || trustedTitle))) {
                     matchedVideos++;
                     namedMovieVideo |= targetVideo && year != null && year.equals(fileYear);
                 } else if (!conflict && isPureQualityMovieVideo(name, year)) {
@@ -2005,10 +2205,179 @@ public class QuarkAutoSaveClient {
                 .filter(snapshot -> verifiedSource || snapshot.collectionParent())
                 .filter(snapshot -> observedMoviePath(scan, snapshot).stream().noneMatch(parent -> conflictsWithMovie(parent.name(), titles, year)))
                 .filter(snapshot -> isSafeAbbreviatedMovieDirectory(snapshot, titleCn, titleEn, year, installment)
-                        || isSafeEncryptedQualityMovieDirectory(snapshot, titleCn, titleEn, year, installment, sourceTitle))
+                        || isSafeEncryptedQualityMovieDirectory(snapshot, titleCn, titleEn, year, installment, sourceTitle)
+                        || isSafeTranslatedReleaseMovieDirectory(snapshot, year, titles))
                 .toList();
     }
 
+    private boolean isSafeTranslatedReleaseMovieDirectory(MovieDirectorySnapshot snapshot, int year, Set<String> titles) {
+        if (snapshot.parentShareUrl() == null || hasNestedDirectories(snapshot.list())
+                || MOVIE_COLLECTION_PATTERN.matcher(snapshot.name()).find()
+                || !namesMovieTarget(snapshot.name(), titles)
+                || !Integer.valueOf(year).equals(extractDirectoryYear(snapshot.name(), titles))) return false;
+        List<String> videos = directVideoNames(snapshot.list());
+        if (videos.isEmpty() || videos.size() > 8) return false;
+        Set<String> stems = new HashSet<>();
+        for (String video : videos) {
+            if (namesMovieTarget(video, titles) || hasMovieTelevisionEvidence(video, titles)
+                    || hasConflictingMovieSequence(video, titles)) return false;
+            Matcher marker = DIRECTORY_YEAR_PATTERN.matcher(video);
+            if (!marker.find() || Integer.parseInt(marker.group()) != year
+                    || !mediaHeaderYearMatches(video, titles, year)) return false;
+            String stem = normalizeDirectoryTitle(video.substring(0, marker.start()));
+            if (!stem.matches("[a-z][a-z0-9]{2,100}")) return false;
+            stems.add(stem);
+        }
+        return stems.size() == 1;
+    }
+
+    private boolean isFestivalNextYearMovieVideo(String name, Set<String> expectedTitles, int year) {
+        Integer fileYear = extractDirectoryYear(name, expectedTitles);
+        if (fileYear == null || fileYear != year + 1 || hasConflictingMovieSequence(name, expectedTitles)) return false;
+        String cleaned = mediaText(name).replaceFirst("(?i)\\.(?:mp4|mkv|avi|mov|wmv|flv|ts|m4v|webm|rmvb|iso)$", "");
+        Matcher marker = DIRECTORY_YEAR_PATTERN.matcher(cleaned);
+        String head = marker.find() ? cleaned.substring(0, marker.start()) : cleaned;
+        String stem = normalizeDirectoryTitle(stripMediaTechnicalTokens(head));
+        if (stem.length() < 4) return false;
+        for (String expected : expectedTitles) {
+            if (expected.equals(stem) || expected.length() >= stem.length() && expected.endsWith(stem)) return true;
+        }
+        return false;
+    }
+
+    private boolean isPureQualityOrEditionMovieVideo(String name, Integer year) {
+        if (isPureQualityMovieVideo(name, year)) return true;
+        if (name == null || name.length() > 220 || !isVideoFile(name)) return false;
+        String text = mediaText(name).replaceFirst("(?i)\\.(?:mp4|mkv|avi|mov|wmv|flv|ts|m4v|webm|rmvb|iso)$", "");
+        if (SeasonSearchUtils.hasSeasonMarker(text)) return false;
+        if (!Pattern.compile("(?i)(?:4k|8k|[0-9]{3,4}p|hdr|sdr|dv|tc版?|ts版?|cam版?|v[0-9]|枪版|抢先版?|尝鲜版?|公映版?|加长版?|导演剪辑版?)")
+                .matcher(text).find()) return false;
+        Matcher years = DIRECTORY_YEAR_PATTERN.matcher(text);
+        while (years.find()) if (year == null || Integer.parseInt(years.group()) != year) return false;
+        text = DIRECTORY_YEAR_PATTERN.matcher(text).replaceAll(" ");
+        text = stripMediaTechnicalTokens(text)
+                .replaceAll("(?i)(?:tc版?|ts版?|cam版?|v[0-9]+|枪版|抢先版?|尝鲜版?|仅供尝鲜|公映版?|加长版?|导演剪辑版?|官方中字|hq|dv|dolby[. _-]*vision|[0-9]{1,3}fps)", " ")
+                .replaceAll("[\\s\\p{P}\\p{S}]+", "");
+        return text.isBlank();
+    }
+
+    private MovieShareSelection selectVerifiedFranchiseInstallment(MovieDirectoryScan scan, String titleCn,
+            String titleEn, Set<String> expectedTitles, Integer year) {
+        int installment = movieInstallment(titleCn, titleEn);
+        if (installment < 2) return null;
+        List<MovieDirectorySnapshot> matches = new ArrayList<>();
+        for (MovieDirectorySnapshot snapshot : scan.directories) {
+            if (!snapshot.collectionParent() || snapshot.parentShareUrl() == null
+                    || hasNestedDirectories(snapshot.list())
+                    || MOVIE_COLLECTION_PATTERN.matcher(snapshot.name()).find()
+                    || hasMovieTelevisionEvidence(snapshot.name(), expectedTitles)
+                    || !com.gying.movie.utils.ObfuscatedTitleMatcher.matchesInstallmentAbbreviation(
+                            snapshot.name(), titleCn, installment)) continue;
+            Integer dirYear = extractDirectoryYear(snapshot.name(), expectedTitles);
+            if (year != null && dirYear != null && !year.equals(dirYear)) continue;
+            List<String> videos = directVideoNames(snapshot.list());
+            if (videos.isEmpty() || videos.size() > 16) continue;
+            boolean allSafe = true;
+            boolean yearProven = year == null || year.equals(dirYear);
+            for (String video : videos) {
+                Integer fileYear = extractDirectoryYear(video, expectedTitles);
+                if (hasMovieTelevisionEvidence(video, expectedTitles)
+                        || year != null && fileYear != null && !year.equals(fileYear)) {
+                    allSafe = false;
+                    break;
+                }
+                boolean allowed = namesMovieTarget(video, expectedTitles)
+                        || com.gying.movie.utils.ObfuscatedTitleMatcher.matchesInstallmentAbbreviation(video, titleCn, installment)
+                        || isPureQualityOrEditionMovieVideo(video, year)
+                        || year != null && isEncodingOnlyVideo(video, year, snapshot.name(), true);
+                if (!allowed) {
+                    allSafe = false;
+                    break;
+                }
+                if (year != null && year.equals(fileYear)) yearProven = true;
+            }
+            if (allSafe && yearProven) matches.add(snapshot);
+        }
+        if (matches.size() != 1) return null;
+        MovieDirectorySnapshot selected = matches.get(0);
+        verifyMoviePathUnchanged(scan, selected);
+        return new MovieShareSelection(selected.shareUrl(), true);
+    }
+
+    private MovieShareSelection selectVerifiedFranchiseCollection(MovieDirectoryScan scan, String titleCn,
+            String titleEn, Set<String> expectedTitles, Integer year) {
+        int installment = movieInstallment(titleCn, titleEn);
+        List<MovieDirectorySnapshot> matches = new ArrayList<>();
+        for (MovieDirectorySnapshot snapshot : scan.directories) {
+            if (snapshot.name().isBlank() || !matchesMovieCollection(snapshot.name(), expectedTitles)
+                    || hasMovieTelevisionEvidence(snapshot.name(), expectedTitles)) continue;
+            List<String> videos = directVideoNames(snapshot.list());
+            if (videos.isEmpty() || videos.size() > 32) continue;
+            boolean hasTargetVideo = false;
+            boolean allFranchiseSafe = true;
+            for (String video : videos) {
+                if (hasMovieTelevisionEvidence(video, expectedTitles)) {
+                    allFranchiseSafe = false;
+                    break;
+                }
+                Integer fileYear = extractDirectoryYear(video, expectedTitles);
+                boolean matchesTarget = (namesMovieTarget(video, expectedTitles)
+                        || installment >= 2 && com.gying.movie.utils.ObfuscatedTitleMatcher.matchesInstallmentAbbreviation(
+                                video, titleCn, installment))
+                        && !hasConflictingMovieSequence(video, expectedTitles);
+                if (matchesTarget && (year == null || year.equals(fileYear))) {
+                    hasTargetVideo = true;
+                    continue;
+                }
+                boolean sibling = matchesTarget
+                        || isFranchiseSiblingVideo(video, expectedTitles)
+                        || isNumberedFranchiseSiblingVideo(video, titleCn, fileYear)
+                        || isPureQualityOrEditionMovieVideo(video, fileYear == null ? year : fileYear);
+                if (!sibling) {
+                    allFranchiseSafe = false;
+                    break;
+                }
+            }
+            if (hasTargetVideo && allFranchiseSafe) matches.add(snapshot);
+        }
+        if (matches.size() != 1) return null;
+        MovieDirectorySnapshot selected = matches.get(0);
+        verifyMoviePathUnchanged(scan, selected);
+        return new MovieShareSelection(selected.shareUrl(), true);
+    }
+
+    private boolean isFranchiseSiblingVideo(String video, Set<String> expectedTitles) {
+        String normalized = normalizeDirectoryTitle(video);
+        for (String title : expectedTitles) {
+            String stem = title.replaceFirst("[0-9]{1,2}$", "");
+            if (stem.length() >= 4 && normalized.contains(stem)) return true;
+        }
+        return false;
+    }
+
+    private boolean isNumberedFranchiseSiblingVideo(String video, String titleCn, Integer fileYear) {
+        if (video == null || !isVideoFile(video)) return false;
+        for (int n = 1; n <= 9; n++) {
+            if (com.gying.movie.utils.ObfuscatedTitleMatcher.matchesInstallmentAbbreviation(video, titleCn, n)) return true;
+        }
+        if (fileYear == null) return false;
+        String text = mediaText(video).replaceFirst("(?i)\\.(?:mp4|mkv|avi|mov|wmv|flv|ts|m4v|webm|rmvb|iso)$", "");
+        if (SeasonSearchUtils.hasSeasonMarker(text)) return false;
+        text = DIRECTORY_YEAR_PATTERN.matcher(text).replaceAll(" ");
+        text = stripMediaTechnicalTokens(text)
+                .replaceAll("(?i)(?:tc版?|ts版?|cam版?|v[0-9]+|枪版|尝鲜版?|彩蛋版?|仅供尝鲜|公映版?|加长版?|院线版?|导剪版?|导演剪辑版?|官方中字|hq|dv|dolby[. _-]*vision|[0-9]{1,3}fps)", " ")
+                .replaceAll("[\\s\\p{P}\\p{S}]+", "");
+        return text.matches("^(?:第?[1-9]部?|[1-9])$");
+    }
+
+    private boolean hasDirectTransliteratedOrTitledVideo(JsonNode list, Set<String> titles,
+            String titleCn, String titleEn, String aliases) {
+        for (String video : directVideoNames(list)) {
+            if (hasTargetTitleOrPinyin(video, titles)
+                    || QuarkEpisodeScope.matchesFansubOrTransliteratedEpisode(video, titles, titleCn, titleEn, aliases)) return true;
+        }
+        return false;
+    }
     private boolean isSafeEncryptedQualityMovieDirectory(MovieDirectorySnapshot snapshot, String titleCn,
             String titleEn, int year, int installment, String sourceTitle) {
         Set<String> titles = movieDirectoryTitles(titleCn, titleEn, null);
@@ -2197,9 +2566,13 @@ public class QuarkAutoSaveClient {
 
     private boolean matchesMovieCollection(String name, Set<String> titles) {
         if (!MOVIE_COLLECTION_PATTERN.matcher(name).find()) return false;
+        String normalized = normalizeDirectoryTitle(name);
         for (String title : titles) {
+            if (matchesMovieTitle(name, title)) return true;
             String stem = title.replaceFirst("[0-9]{1,2}$", "");
-            if (stem.length() >= 4 && matchesMovieTitle(name, stem)) return true;
+            if (stem.length() >= 4 && (matchesMovieTitle(name, stem)
+                    || normalized.contains(stem)
+                    || com.gying.movie.utils.ObfuscatedTitleMatcher.matchesFranchiseCollectionTitle(name, stem))) return true;
         }
         return false;
     }
@@ -2218,6 +2591,7 @@ public class QuarkAutoSaveClient {
 
     private boolean matchesMovieTitle(String name, String title) {
         if (com.gying.movie.utils.ObfuscatedTitleMatcher.matches(name, title)) return true;
+        String normalizedName = foldDirectoryText(name);
         // Preserve token boundaries while allowing release-name punctuation.
         // Normalizing first would concatenate "2.2016" and hide a sequel number.
         String separators = "[\\s\\p{Punct}，。！？、：；（）《》【】「」『』]*";
@@ -2227,11 +2601,11 @@ public class QuarkAutoSaveClient {
             expression.append(Pattern.quote(title.substring(index, index + 1)));
         }
         Matcher match = Pattern.compile(expression.toString(), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE)
-                .matcher(name);
+                .matcher(normalizedName);
         while (match.find()) {
-            if (Character.isDigit(title.charAt(title.length() - 1)) && match.end() < name.length()
-                    && Character.isDigit(name.charAt(match.end()))) continue;
-            String suffix = name.substring(match.end()).replaceFirst("^[\\s\\p{Punct}，。！？、：；（）《》【】]+", "");
+            if (Character.isDigit(title.charAt(title.length() - 1)) && match.end() < normalizedName.length()
+                    && Character.isDigit(normalizedName.charAt(match.end()))) continue;
+            String suffix = normalizedName.substring(match.end()).replaceFirst("^[\\s\\p{Punct}，。！？、：；（）《》【】]+", "");
             Matcher number = Pattern.compile("^([0-9]+)").matcher(suffix);
             if (number.find() && number.group(1).length() <= 2
                     && !"1".equals(number.group(1)) && !suffix.matches("(?i)^(?:4|8)k.*")) continue;
@@ -2264,7 +2638,11 @@ public class QuarkAutoSaveClient {
     private Set<String> movieDirectoryTitles(String titleCn, String titleEn, String aliases) {
         Set<String> titles = new LinkedHashSet<>();
         addNormalizedTitle(titles, titleCn);
-        addNormalizedTitle(titles, titleEn);
+        if (titleEn != null && !titleEn.isBlank()) {
+            for (String part : titleEn.split("[/|]+")) {
+                addNormalizedTitle(titles, part);
+            }
+        }
         if (aliases != null && !aliases.isBlank()) {
             for (String alias : aliases.split("[/|,，、]+")) {
                 addNormalizedTitle(titles, alias);
@@ -2309,8 +2687,17 @@ public class QuarkAutoSaveClient {
         if (value == null || value.isBlank()) {
             return "";
         }
-        return value.toLowerCase()
-                .replaceAll("[\\s\\p{Punct}，。！？、：；（）《》【】「」『』]+", "");
+        return foldDirectoryText(value).toLowerCase(java.util.Locale.ROOT)
+                .replaceAll("[\\s\\p{Punct}，。！？、：；（）《》【】「」『』·]+", "");
+    }
+
+    private String foldDirectoryText(String value) {
+        if (value == null || value.isEmpty()) return "";
+        String normalized = IcuPool.toSimplified(Normalizer.normalize(
+                com.gying.movie.utils.ObfuscatedTitleMatcher.normalizeIdeographs(value), Normalizer.Form.NFKC));
+        normalized = Normalizer.normalize(normalized, Normalizer.Form.NFD)
+                .replaceAll("(?<=\\p{IsLatin})\\p{M}+", "");
+        return Normalizer.normalize(normalized, Normalizer.Form.NFC);
     }
 
     private Integer extractDirectoryYear(String value, Set<String> titles) {
