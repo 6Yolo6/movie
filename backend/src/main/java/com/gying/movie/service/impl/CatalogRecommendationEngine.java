@@ -64,18 +64,47 @@ public final class CatalogRecommendationEngine {
         final String[] genres;
         final String[] directors;
         final String[] actors;
+        final String[] languages;
+        final String[] regions;
+        final double actorWeight;
+        final double directorWeight;
+        final double languageWeight;
+        final double regionWeight;
+        final boolean hasDecade;
+        final int decade;
+        final double quality;
+        final double heat;
 
-        private FilmSets(String[] genres, String[] directors, String[] actors) {
+        private FilmSets(String[] genres, String[] directors, String[] actors,
+                         String[] languages, String[] regions,
+                         boolean hasDecade, int decade, double quality, double heat) {
             this.genres = genres;
             this.directors = directors;
             this.actors = actors;
+            this.languages = languages;
+            this.regions = regions;
+            this.actorWeight = actors.length == 0 ? 0D : SCALE_ACTOR / Math.sqrt(actors.length);
+            this.directorWeight = directors.length == 0 ? 0D : SCALE_DIRECTOR / Math.sqrt(directors.length);
+            this.languageWeight = languages.length == 0 ? 0D : SCALE_LANGUAGE / Math.sqrt(languages.length);
+            this.regionWeight = regions.length == 0 ? 0D : SCALE_REGION / Math.sqrt(regions.length);
+            this.hasDecade = hasDecade;
+            this.decade = decade;
+            this.quality = quality;
+            this.heat = heat;
         }
 
         static FilmSets of(Film film) {
+            Integer year = film.year();
             return new FilmSets(
                     uniqueSorted(film.genres()),
                     uniqueSorted(film.directors()),
-                    uniqueSorted(film.actors()));
+                    uniqueSorted(film.actors()),
+                    uniqueSorted(film.languages()),
+                    uniqueSorted(film.regions()),
+                    year != null,
+                    year == null ? 0 : year / 10,
+                    Math.max(0, Math.min(1, film.rating() / 10)),
+                    Math.min(1, Math.log1p(Math.max(0, film.popularity())) / LOG_1001));
         }
     }
 
@@ -367,7 +396,7 @@ public final class CatalogRecommendationEngine {
 
         List<Film> filteredFilms = new ArrayList<>();
         List<FilmSets> filteredSets = new ArrayList<>();
-        Map<String, Double> genreDf = new HashMap<>();
+        Map<String, int[]> genreDf = new HashMap<>(64);
         for (int index = 0; index < categoryFilms.size(); index++) {
             Film candidate = categoryFilms.get(index);
             if (candidate.id().equals(seed.id()) || !Objects.equals(candidate.category(), seedCategory)) continue;
@@ -377,18 +406,28 @@ public final class CatalogRecommendationEngine {
                 filteredFilms.add(candidate);
                 filteredSets.add(candidateSets);
                 for (String genre : candidateSets.genres) {
-                    genreDf.merge(genre, 1D, Double::sum);
+                    int[] counter = genreDf.get(genre);
+                    if (counter == null) {
+                        genreDf.put(genre, new int[] { 1 });
+                    } else {
+                        counter[0]++;
+                    }
                 }
             }
         }
         if (filteredFilms.isEmpty()) return List.of();
         for (String genre : seedSets.genres) {
-            genreDf.merge(genre, 1D, Double::sum);
+            int[] counter = genreDf.get(genre);
+            if (counter == null) {
+                genreDf.put(genre, new int[] { 1 });
+            } else {
+                counter[0]++;
+            }
         }
         int n = filteredFilms.size() + 1;
         Map<String, Double> genreIdf = new HashMap<>(Math.max(16, (int) (genreDf.size() / 0.75f) + 1));
-        for (Map.Entry<String, Double> entry : genreDf.entrySet()) {
-            genreIdf.put(entry.getKey(), Math.log((n + 1D) / (entry.getValue() + 1)) + 1);
+        for (Map.Entry<String, int[]> entry : genreDf.entrySet()) {
+            genreIdf.put(entry.getKey(), Math.log((n + 1D) / (entry.getValue()[0] + 1D)) + 1);
         }
 
         double seedGenreNorm = 0;
@@ -405,14 +444,15 @@ public final class CatalogRecommendationEngine {
                 seedGenreVec[index] = SCALE_GENRE * seedGenreRaw[index] / seedGenreDenom;
             }
         }
-        double seedActorVal = seedSets.actors.length == 0 ? 0D : SCALE_ACTOR / Math.sqrt(seedSets.actors.length);
-        double seedDirectorVal = seedSets.directors.length == 0 ? 0D : SCALE_DIRECTOR / Math.sqrt(seedSets.directors.length);
-        String[] seedLanguages = uniqueSorted(seed.languages());
-        double seedLanguageVal = seedLanguages.length == 0 ? 0D : SCALE_LANGUAGE / Math.sqrt(seedLanguages.length);
-        String[] seedRegions = uniqueSorted(seed.regions());
-        double seedRegionVal = seedRegions.length == 0 ? 0D : SCALE_REGION / Math.sqrt(seedRegions.length);
+        double seedActorVal = seedSets.actorWeight;
+        double seedDirectorVal = seedSets.directorWeight;
+        String[] seedLanguages = seedSets.languages;
+        double seedLanguageVal = seedSets.languageWeight;
+        String[] seedRegions = seedSets.regions;
+        double seedRegionVal = seedSets.regionWeight;
         double categoryContrib = seedCategory == null ? 0D : SCALE_CATEGORY * SCALE_CATEGORY;
-        Integer seedDecade = seed.year() == null ? null : seed.year() / 10;
+        boolean seedHasDecade = seedSets.hasDecade;
+        int seedDecade = seedSets.decade;
         double decadeContrib = SCALE_DECADE * SCALE_DECADE;
 
         List<Scored> scored = new ArrayList<>(filteredFilms.size());
@@ -421,23 +461,23 @@ public final class CatalogRecommendationEngine {
             FilmSets candidateSets = filteredSets.get(index);
             // Accumulate in exact lexicographical key prefix order: actor, category, decade, director, genre, language, region.
             double content = 0;
-            if (seedActorVal > 0 && candidateSets.actors.length > 0) {
+            if (seedActorVal > 0 && candidateSets.actorWeight > 0) {
                 int matches = intersectionCountSorted(candidateSets.actors, seedSets.actors);
                 if (matches > 0) {
-                    double pair = (SCALE_ACTOR / Math.sqrt(candidateSets.actors.length)) * seedActorVal;
+                    double pair = candidateSets.actorWeight * seedActorVal;
                     for (int count = 0; count < matches; count++) content += pair;
                 }
             }
             if (categoryContrib > 0 && Objects.equals(seedCategory, candidate.category())) {
                 content += categoryContrib;
             }
-            if (seedDecade != null && candidate.year() != null && seedDecade.intValue() == (candidate.year() / 10)) {
+            if (seedHasDecade && candidateSets.hasDecade && seedDecade == candidateSets.decade) {
                 content += decadeContrib;
             }
-            if (seedDirectorVal > 0 && candidateSets.directors.length > 0) {
+            if (seedDirectorVal > 0 && candidateSets.directorWeight > 0) {
                 int matches = intersectionCountSorted(candidateSets.directors, seedSets.directors);
                 if (matches > 0) {
-                    double pair = (SCALE_DIRECTOR / Math.sqrt(candidateSets.directors.length)) * seedDirectorVal;
+                    double pair = candidateSets.directorWeight * seedDirectorVal;
                     for (int count = 0; count < matches; count++) content += pair;
                 }
             }
@@ -466,24 +506,22 @@ public final class CatalogRecommendationEngine {
                     }
                 }
             }
-            if (seedLanguageVal > 0 && candidate.languages() != null && !candidate.languages().isEmpty()) {
-                String[] candLanguages = uniqueSorted(candidate.languages());
-                int matches = intersectionCountSorted(candLanguages, seedLanguages);
+            if (seedLanguageVal > 0 && candidateSets.languageWeight > 0) {
+                int matches = intersectionCountSorted(candidateSets.languages, seedLanguages);
                 if (matches > 0) {
-                    double pair = (SCALE_LANGUAGE / Math.sqrt(candLanguages.length)) * seedLanguageVal;
+                    double pair = candidateSets.languageWeight * seedLanguageVal;
                     for (int count = 0; count < matches; count++) content += pair;
                 }
             }
-            if (seedRegionVal > 0 && candidate.regions() != null && !candidate.regions().isEmpty()) {
-                String[] candRegions = uniqueSorted(candidate.regions());
-                int matches = intersectionCountSorted(candRegions, seedRegions);
+            if (seedRegionVal > 0 && candidateSets.regionWeight > 0) {
+                int matches = intersectionCountSorted(candidateSets.regions, seedRegions);
                 if (matches > 0) {
-                    double pair = (SCALE_REGION / Math.sqrt(candRegions.length)) * seedRegionVal;
+                    double pair = candidateSets.regionWeight * seedRegionVal;
                     for (int count = 0; count < matches; count++) content += pair;
                 }
             }
-            double quality = Math.max(0, Math.min(1, candidate.rating() / 10));
-            double heat = Math.min(1, Math.log1p(Math.max(0, candidate.popularity())) / LOG_1001);
+            double quality = candidateSets.quality;
+            double heat = candidateSets.heat;
             double score = .55 * content + .15 * quality + .10 * heat;
             scored.add(new Scored(candidate, null, candidateSets, score, content, 0D, quality, heat));
         }

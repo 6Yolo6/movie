@@ -100,7 +100,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:0d529bcc4dcd15c3581ad065855924f34d81d9e0fe8c2d4acb925f160b92049e | 2026-12-21T00:46:53+08:00 上线：Phase 2 轻量性能优化（推荐引擎确定性有序向量/零分配集合/同分类快速路径，JDK HttpClient 共享与懒初始化，BoundedTtlCache 单飞与 MovieController 列表查询防击穿）；热推荐 287–402ms→55–67ms 且 8 ID 完全一致，HttpClient Selector 20→5（总线程 72→59），Baidu PIN 已同步，回退标签 `gying-movie-backend:rollback-perf-phase2-20261221`。 |
+| backend | sha256:4c6c993b1d474bd9b4fccef23abcbf314208867f31d4ad42703c3162e4f5fc51 | 2026-12-21T01:02:25+08:00 上线：Phase 3A 热路径优化（FilmSets 预计算 languages/regions/权重/quality/heat，CatalogAiService.related 快照内 O(1) filmById 与 60s 单飞缓存，MovieHomeService.home 移除粗粒度 synchronized）；相关推荐热响应 55–67ms→11.9–18.1ms 且 8 ID 完全一致，home 热命中 15.9ms，Baidu PIN 已同步，回退标签 `gying-movie-backend:rollback-perf-phase3a-20261221`；同步交付待 DBA 会话执行的幂等索引脚本 `migration_perf_hot_indexes.sql`。 |
 | quark-auto-save | sha256:3f7943df2091432359ded021c0c3d5af12a18226b421f5a34be36a9931a87207 | 2026-12-11 01:21:28；指定账号QQ执行、合法Cookie标识及写入前回执 |
 | frontend | sha256:76c5ecd49df755ee6f14d7ee33a084a736795edd563ad1403a776a48752dbc04 | 2026-12-20T22:02:41+08:00 上线；GYING 数据源操作结果按成功/警告/失败区分提示并展示最多10条异常明细已验收，回退标签 gying-movie-frontend:rollback-quark-collection-20261220。 |
 | gying-source | sha256:f3d696551250c4078349abe48765c7e03e6fc8a16474f24a8a10f6d69143347d | 2026-12-15 23:32:46 启动。只更新[海报图源](service-activity.md#12月15日海报图源)，保留分钟观测、常驻模式、512 MiB 上限和原存储 |

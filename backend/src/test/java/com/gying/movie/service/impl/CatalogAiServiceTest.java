@@ -51,4 +51,24 @@ class CatalogAiServiceTest {
         assertNull(service.answer(1L,mapper.createObjectNode().put("message","这部电影剧情是什么")));
         assertNull(service.answer(1L,mapper.createObjectNode().put("message","联网查询星际穿越剧情")));
     }
+    @SuppressWarnings("unchecked")
+    @Test void relatedReusesSnapshotSeedAndCachesWithinSnapshot() {
+        var jdbc = mock(JdbcTemplate.class);
+        var service = new CatalogAiService(jdbc, new ObjectMapper());
+        var seed = new CatalogRecommendationEngine.Film("seed", "Seed", null, 2022, "mv", null, null,
+                List.of("Sci-Fi"), List.of("Nolan"), List.of("ActorA"), 8.5, 50, 1, "", "", List.of("US"), List.of("en"), 120);
+        var peer = new CatalogRecommendationEngine.Film("peer", "Peer", null, 2021, "mv", null, null,
+                List.of("Sci-Fi"), List.of("Nolan"), List.of("ActorA"), 8.2, 40, 1, "", "", List.of("US"), List.of("en"), 115);
+        when(jdbc.query(anyString(), any(RowMapper.class))).thenReturn(List.of(seed, peer));
+        when(jdbc.query(anyString(), any(RowMapper.class), eq("missing"))).thenReturn(List.of());
+
+        var first = service.related("seed", 8);
+        var second = service.related("seed", 8);
+        assertEquals(1, first.size());
+        assertEquals("peer", first.get(0).path("id").asText());
+        assertEquals(first, second);
+        verify(jdbc, times(1)).query(anyString(), any(RowMapper.class));
+        verify(jdbc, never()).query(anyString(), any(RowMapper.class), eq("seed"));
+        assertThrows(ResponseStatusException.class, () -> service.related("missing", 8));
+    }
 }

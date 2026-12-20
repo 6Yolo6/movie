@@ -4,9 +4,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.gying.movie.utils.BoundedTtlCache;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import java.text.Normalizer;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import static com.gying.movie.service.impl.CatalogRecommendationEngine.*;
@@ -21,15 +23,33 @@ public class CatalogAiService {
     private CatalogSnapshotService sharedCatalog;
     static final class Snapshot {
         private final List<Film> films;
+        private volatile Map<String, Film> filmsById;
         private volatile FeatureIndex features;
         private final CatalogSnapshotService.Snapshot shared;
         private volatile CatalogTextIndex text;
         private final java.util.concurrent.ConcurrentHashMap<String, CategoryBucket> categoryBuckets = new java.util.concurrent.ConcurrentHashMap<>();
+        private final BoundedTtlCache<String, List<ObjectNode>> relatedCache = new BoundedTtlCache<>(Duration.ofSeconds(60), 512);
         private final long generation;
         private final String watermark;
         private Snapshot(List<Film> films, String watermark) {this.films=films;this.shared=null;this.generation=System.currentTimeMillis();this.watermark=watermark;}
         Snapshot(CatalogSnapshotService.Snapshot shared) {this.shared=shared;this.films=shared.films();this.generation=shared.generation();this.watermark=null;}
         private List<Film> films() {return films;}
+        private Film filmById(String movieId) {
+            if (shared != null) return shared.filmById().get(movieId);
+            Map<String, Film> index = filmsById;
+            if (index == null) {
+                synchronized (this) {
+                    index = filmsById;
+                    if (index == null) {
+                        Map<String, Film> built = new HashMap<>(Math.max(16, (int) (films.size() / 0.75f) + 1));
+                        for (Film film : films) built.put(film.id(), film);
+                        index = Map.copyOf(built);
+                        filmsById = index;
+                    }
+                }
+            }
+            return index.get(movieId);
+        }
         private CategoryBucket bucketForCategory(String category) {
             String key = category == null ? "" : category;
             return categoryBuckets.computeIfAbsent(key, ignored -> {
@@ -150,13 +170,24 @@ public class CatalogAiService {
     public List<ObjectNode> related(String movieId, int limit) {
         if (movieId == null || !movieId.matches("[A-Za-z0-9_-]{1,64}"))
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "Invalid movie");
-        List<Film> seeds = jdbc.query("SELECT " + columns() + " FROM movie_metadata m WHERE m.id=? AND m.status='ACTIVE' AND m.deleted_at IS NULL", this::film, movieId);
-        if (seeds.isEmpty())
-            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND, "Movie not found");
-        Film seed = seeds.get(0);
-        CategoryBucket bucket = snapshot().bucketForCategory(seed.category());
-        return recommendRelated(seed, bucket.films(), bucket.sets(), Math.max(1, Math.min(12, limit))).stream()
-                .map(this::view).toList();
+        int safeLimit = Math.max(1, Math.min(12, limit));
+        Snapshot current = snapshot();
+        String cacheKey = movieId + ":" + safeLimit;
+        List<ObjectNode> cachedRelated = current.relatedCache.get(cacheKey);
+        if (cachedRelated != null) return cachedRelated;
+        Film seed = current.filmById(movieId);
+        if (seed == null) {
+            List<Film> seeds = jdbc.query("SELECT " + columns() + " FROM movie_metadata m WHERE m.id=? AND m.status='ACTIVE' AND m.deleted_at IS NULL", this::film, movieId);
+            if (seeds.isEmpty())
+                throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND, "Movie not found");
+            seed = seeds.get(0);
+        }
+        Film effectiveSeed = seed;
+        return current.relatedCache.getOrCompute(cacheKey, () -> {
+            CategoryBucket bucket = current.bucketForCategory(effectiveSeed.category());
+            return List.copyOf(recommendRelated(effectiveSeed, bucket.films(), bucket.sets(), safeLimit).stream()
+                    .map(this::view).toList());
+        });
     }
     private List<Film> catalog() { return snapshot().films(); }
     private synchronized Snapshot snapshot() {

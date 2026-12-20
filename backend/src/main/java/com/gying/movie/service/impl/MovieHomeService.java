@@ -30,7 +30,7 @@ public class MovieHomeService {
         this.posterPrefix = posterPrefix;
     }
 
-    public synchronized MovieHomeDTO home() {
+    public MovieHomeDTO home() {
         return cache.getOrCompute("home", () -> {
             List<Map<String, Object>> rows = movies.selectHomeCards();
             List<Map<String, Object>> recent = rows.stream().filter(row -> number(row, "overall_rank") <= 8)
