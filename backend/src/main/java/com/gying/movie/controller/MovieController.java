@@ -14,6 +14,7 @@ import com.gying.movie.utils.BoundedTtlCache;
 import com.gying.movie.utils.PosterUrlUtils;
 import com.gying.movie.service.impl.MonitoringService;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import java.time.Duration;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
@@ -49,6 +50,8 @@ public class MovieController {
     private enum ListView { FULL, CARD }
     private record ListKey(int page, int size, String category, String keyword, String genre,
                            String region, String language, Integer year, String sort, ListView view) { }
+    static final String HOME_CACHE_CONTROL = "public, max-age=30, stale-while-revalidate=60";
+    static final String FILTERS_CACHE_CONTROL = "public, max-age=60, stale-while-revalidate=120";
     private static final Duration LIST_CACHE_MAX_STALE = Duration.ofMinutes(2);
     private static final Duration SERIES_CACHE_MAX_STALE = Duration.ofMinutes(2);
     private final BoundedTtlCache<ListKey, Page<?>> listCache = new BoundedTtlCache<>(Duration.ofSeconds(30), 512);
@@ -88,8 +91,12 @@ public class MovieController {
     }
 
     @GetMapping("/home")
-    public MovieHomeDTO home(HttpServletRequest request) {
-        return movieHomeService.home();
+    public MovieHomeDTO home(HttpServletRequest request, HttpServletResponse response) {
+        MovieHomeDTO dto = movieHomeService.home();
+        if (response != null) {
+            response.setHeader("Cache-Control", HOME_CACHE_CONTROL);
+        }
+        return dto;
     }
 
     private Page<MovieCardDTO> cards(Page<MovieMetadata> source, boolean includeSummary) {
@@ -264,16 +271,26 @@ public class MovieController {
     }
 
     @GetMapping("/filters")
-    public Map<String, List<String>> getFilterOptions(@RequestParam(required = false) String category) {
+    public Map<String, List<String>> getFilterOptions(
+            @RequestParam(required = false) String category,
+            HttpServletResponse response) {
         if (catalogSearchIndexService != null) {
             Map<String, List<String>> cached = catalogSearchIndexService.filterOptions(category);
-            if (cached != null) return cached;
+            if (cached != null) {
+                if (response != null) {
+                    response.setHeader("Cache-Control", FILTERS_CACHE_CONTROL);
+                }
+                return cached;
+            }
         }
         Map<String, List<String>> result = new HashMap<>();
         result.put("genres", movieService.getDistinctStrings("genres", category));
         result.put("regions", movieService.getDistinctStrings("regions", category));
         result.put("languages", movieService.getDistinctStrings("languages", category));
         result.put("years", movieService.getDistinctYears(category));
+        if (response != null) {
+            response.setHeader("Cache-Control", FILTERS_CACHE_CONTROL);
+        }
         return result;
     }
 }

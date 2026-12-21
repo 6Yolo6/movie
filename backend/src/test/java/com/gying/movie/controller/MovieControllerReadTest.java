@@ -21,6 +21,7 @@ import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -190,6 +191,32 @@ class MovieControllerReadTest {
 
         controller.purgeExpiredCaches();
         assertSame(firstCard, controller.movieList(1, 30, null, null, null, null, null, null, null, "card", request));
+    }
+
+    @Test
+    void homeAndFiltersSetPublicShortTtlCacheControlHeaders() {
+        var homeService = mock(com.gying.movie.service.impl.MovieHomeService.class);
+        var homeDto = new com.gying.movie.dto.MovieHomeDTO(new Page<>(), new Page<>(), new Page<>(), new Page<>());
+        when(homeService.home()).thenReturn(homeDto);
+        ReflectionTestUtils.setField(controller, "movieHomeService", homeService);
+
+        var homeResponse = new MockHttpServletResponse();
+        assertSame(homeDto, controller.home(request, homeResponse));
+        assertEquals(MovieController.HOME_CACHE_CONTROL, homeResponse.getHeader("Cache-Control"));
+
+        var searchIndex = mock(com.gying.movie.service.impl.CatalogSearchIndexService.class);
+        var cachedFilters = java.util.Map.of("genres", List.of("科幻"), "regions", List.of("中国"),
+                "languages", List.of("汉语普通话"), "years", List.of("2026"));
+        when(searchIndex.filterOptions("mv")).thenReturn(cachedFilters);
+        ReflectionTestUtils.setField(controller, "catalogSearchIndexService", searchIndex);
+
+        var filtersResponse = new MockHttpServletResponse();
+        assertSame(cachedFilters, controller.getFilterOptions("mv", filtersResponse));
+        assertEquals(MovieController.FILTERS_CACHE_CONTROL, filtersResponse.getHeader("Cache-Control"));
+
+        var fallbackResponse = new MockHttpServletResponse();
+        assertNotNull(controller.getFilterOptions("tv", fallbackResponse));
+        assertEquals(MovieController.FILTERS_CACHE_CONTROL, fallbackResponse.getHeader("Cache-Control"));
     }
 
     private Page<MovieMetadata> list(int page, int size, String keyword) {

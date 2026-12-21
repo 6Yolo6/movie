@@ -1,7 +1,14 @@
 import { notFound } from 'next/navigation';
 import Link from 'next/link';
+import { connection } from 'next/server';
 import { MovieDetailDTO } from '@/types';
 import MovieDetailClient from './MovieDetailClient';
+
+export const revalidate = 60;
+
+export async function generateStaticParams() {
+    return [];
+}
 
 const API_BASE = process.env.INTERNAL_API_URL
     || process.env.NEXT_PUBLIC_API_URL
@@ -10,7 +17,7 @@ const API_BASE = process.env.INTERNAL_API_URL
 async function getMovie(id: string): Promise<{ data: MovieDetailDTO | null; status: number }> {
     try {
         const res = await fetch(`${API_BASE}/api/movies/${id}`, {
-            cache: 'no-store',
+            next: { revalidate: 60 },
         });
 
         if (!res.ok) {
@@ -32,6 +39,7 @@ export default async function MoviePage({ params }: { params: Promise<{ id: stri
         if (status === 404) {
             return notFound();
         }
+        await connection();
         return (
             <div className="min-h-screen flex flex-col items-center justify-center bg-gray-50 dark:bg-black">
                 <div className="text-6xl mb-4">⚠️</div>
