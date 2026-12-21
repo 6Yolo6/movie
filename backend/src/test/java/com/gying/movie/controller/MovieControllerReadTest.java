@@ -151,6 +151,24 @@ class MovieControllerReadTest {
         assertEquals(400, assertThrows(ResponseStatusException.class, () -> controller.movieList(1, 30, null, null, null, null, null, null, null, "unknown", request)).getStatusCode().value());
     }
 
+    @Test
+    void seriesUsesIndexShortCircuitAndCachesRepeatedHits() {
+        var searchIndex = mock(com.gying.movie.service.impl.CatalogSearchIndexService.class);
+        ReflectionTestUtils.setField(controller, "catalogSearchIndexService", searchIndex);
+        when(searchIndex.findSeriesIds("不存在的系列")).thenReturn(List.of());
+        when(searchIndex.findSeriesIds("绝命毒师")).thenReturn(List.of("fixture"));
+        when(mapper.selectList(any(Wrapper.class))).thenReturn(List.of(movie));
+
+        assertTrue(controller.getSeriesList("不存在的系列").isEmpty());
+        verify(mapper, never()).selectList(any(Wrapper.class));
+
+        var first = controller.getSeriesList("绝命毒师");
+        var second = controller.getSeriesList("绝命毒师");
+        assertEquals(List.of(movie), first);
+        assertSame(first, second);
+        verify(mapper, times(1)).selectList(any(Wrapper.class));
+    }
+
     private Page<MovieMetadata> list(int page, int size, String keyword) {
         return controller.getMovieList(page, size, null, keyword, null, null, null, null, null, request);
     }

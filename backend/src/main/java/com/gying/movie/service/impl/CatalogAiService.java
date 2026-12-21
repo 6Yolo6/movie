@@ -20,6 +20,7 @@ import static com.gying.movie.service.impl.CatalogRecommendationEngine.*;
 public class CatalogAiService {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(CatalogAiService.class);
     private static final long SNAPSHOT_TTL_MS = 60_000L;
+    private static final long SNAPSHOT_MAX_STALE_MS = 300_000L;
     private static final long SNAPSHOT_RETRY_BACKOFF_MS = 15_000L;
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
@@ -202,18 +203,20 @@ public class CatalogAiService {
             return sharedCatalog.current().aiView();
         }
         Snapshot current = cached;
+        long lastRefreshed = refreshed;
         long now = System.currentTimeMillis();
-        if (current != null && (now - refreshed) < SNAPSHOT_TTL_MS) {
+        if (current != null && lastRefreshed > 0L && (now - lastRefreshed) < SNAPSHOT_TTL_MS) {
             return current;
         }
-        if (current != null) {
+        if (current != null && lastRefreshed > 0L && (now - lastRefreshed) < SNAPSHOT_MAX_STALE_MS) {
             triggerBackgroundRefresh();
             return current;
         }
         synchronized (snapshotLock) {
             current = cached;
+            lastRefreshed = refreshed;
             now = System.currentTimeMillis();
-            if (current != null && (now - refreshed) < SNAPSHOT_TTL_MS) {
+            if (current != null && lastRefreshed > 0L && (now - lastRefreshed) < SNAPSHOT_TTL_MS) {
                 return current;
             }
             return reloadSnapshotLocked(current);
@@ -251,7 +254,7 @@ public class CatalogAiService {
             return current;
         }
         List<Film> films = List.copyOf(jdbc.query("SELECT " + columnsWithJoin() + " FROM movie_metadata m "
-                + "LEFT JOIN (SELECT movie_id, COUNT(*) cnt FROM resource_link WHERE status='ACTIVE' AND audit_status=1 AND deleted_at IS NULL AND link_status='NORMAL' GROUP BY movie_id) rc ON rc.movie_id = m.id "
+                + "LEFT JOIN (SELECT /*+ INDEX(resource_link idx_resource_link_active_movie_cover) */ movie_id, COUNT(*) cnt FROM resource_link WHERE status='ACTIVE' AND audit_status=1 AND deleted_at IS NULL AND link_status='NORMAL' GROUP BY movie_id) rc ON rc.movie_id = m.id "
                 + "WHERE m.status='ACTIVE' AND m.deleted_at IS NULL ORDER BY m.id LIMIT 50000", this::film));
         // Preserve a built text index when a TTL refresh returns identical catalog data.
         Snapshot next = current != null && current.films().equals(films) ? current : new Snapshot(films, watermark);
@@ -261,8 +264,8 @@ public class CatalogAiService {
     }
     private String catalogWatermark() {
         try {
-            Map<String, Object> m = jdbc.queryForMap("SELECT COUNT(*) c, COALESCE(MAX(updated_at),'1970-01-01') u FROM movie_metadata WHERE status='ACTIVE' AND deleted_at IS NULL");
-            Map<String, Object> r = jdbc.queryForMap("SELECT COUNT(*) c, COALESCE(MAX(updated_at),'1970-01-01') u FROM resource_link WHERE status='ACTIVE' AND audit_status=1 AND deleted_at IS NULL AND link_status='NORMAL'");
+            Map<String, Object> m = jdbc.queryForMap("SELECT /*+ INDEX(movie_metadata idx_movie_status_deleted_updated) */ COUNT(*) c, COALESCE(MAX(updated_at),'1970-01-01') u FROM movie_metadata WHERE status='ACTIVE' AND deleted_at IS NULL");
+            Map<String, Object> r = jdbc.queryForMap("SELECT /*+ INDEX(resource_link idx_resource_link_active_movie_cover) */ COUNT(*) c, COALESCE(MAX(updated_at),'1970-01-01') u FROM resource_link WHERE status='ACTIVE' AND audit_status=1 AND deleted_at IS NULL AND link_status='NORMAL'");
             if (m == null || r == null || m.get("c") == null || r.get("c") == null) return null;
             return m.get("c") + ":" + m.get("u") + "|" + r.get("c") + ":" + r.get("u");
         } catch (Exception ignored) {

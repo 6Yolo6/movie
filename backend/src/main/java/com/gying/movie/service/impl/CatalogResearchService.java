@@ -2,19 +2,28 @@ package com.gying.movie.service.impl;
 
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.*;
+import com.gying.movie.utils.BackgroundRefreshExecutor;
 import com.gying.movie.utils.IcuPool;
+import com.gying.movie.utils.JsonStringListParser;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import java.text.Normalizer;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import static com.gying.movie.service.impl.CatalogRecommendationEngine.*;
 
 /** Deterministic execution of validated plans against public, active catalog metadata. */
 @Service
 public class CatalogResearchService {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(CatalogResearchService.class);
+    private static final long DATASET_TTL_MS = 60_000L;
+    private static final long DATASET_MAX_STALE_MS = 300_000L;
+    private static final long DATASET_RETRY_BACKOFF_MS = 15_000L;
     private final JdbcTemplate jdbc;private final ObjectMapper mapper;
+    private final Object datasetLock = new Object();
+    private final AtomicBoolean refreshing = new AtomicBoolean();
     private volatile Dataset cached;private volatile long refreshed;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private CatalogSnapshotService sharedCatalog;
@@ -98,22 +107,69 @@ public class CatalogResearchService {
     // Only explicit documentary spellings share a filter value; source metadata stays untouched.
     private static String canonicalGenre(String text){return switch(key(text)){case "纪录","纪录片","纪录电影","纪录影片","documentary"->"纪录";default->text;};}
     private static Set<String> canonicalGenres(Collection<String> values){Set<String> out=new HashSet<>();for(String value:values)out.add(canonicalGenre(value));return out;}
-    private synchronized Dataset dataset(){
+    private Dataset dataset(){
         if(sharedCatalog!=null){
             return sharedCatalog.current().researchView();
         }
-        if(cached!=null&&System.currentTimeMillis()-refreshed<60000)return cached;
-        String watermark = catalogWatermark();
-        if (cached != null && watermark != null && watermark.equals(cached.watermark)) {
-            refreshed = System.currentTimeMillis();
-            return cached;
+        Dataset current = cached;
+        long lastRefreshed = refreshed;
+        long now = System.currentTimeMillis();
+        if (current != null && lastRefreshed > 0L && (now - lastRefreshed) < DATASET_TTL_MS) {
+            return current;
         }
-        List<ObjectNode> docs=jdbc.query("SELECT m.id,m.title_cn,m.title_en,m.year,m.category,m.tmdb_type,m.season,m.series_name,m.genres,m.directors,m.actors,m.summary,m.aliases,m.regions,m.languages,m.runtime,m.douban_score,m.imdb_score,m.tmdb_vote_average,COALESCE(m.tmdb_popularity,0)+COALESCE(m.popularity,0) heat,COALESCE(rc.cnt,0) resources FROM movie_metadata m LEFT JOIN (SELECT movie_id, COUNT(*) cnt FROM resource_link WHERE status='ACTIVE' AND audit_status=1 AND deleted_at IS NULL AND link_status='NORMAL' GROUP BY movie_id) rc ON rc.movie_id=m.id WHERE m.status='ACTIVE' AND m.deleted_at IS NULL ORDER BY m.id LIMIT 50000",(rs,n)->{
+        if (current != null && lastRefreshed > 0L && (now - lastRefreshed) < DATASET_MAX_STALE_MS) {
+            triggerBackgroundRefresh();
+            return current;
+        }
+        synchronized (datasetLock) {
+            current = cached;
+            lastRefreshed = refreshed;
+            now = System.currentTimeMillis();
+            if (current != null && lastRefreshed > 0L && (now - lastRefreshed) < DATASET_TTL_MS) {
+                return current;
+            }
+            return reloadDatasetLocked(current);
+        }
+    }
+    private void triggerBackgroundRefresh() {
+        if (!refreshing.compareAndSet(false, true)) return;
+        try {
+            BackgroundRefreshExecutor.shared().execute(() -> {
+                try {
+                    synchronized (datasetLock) {
+                        Dataset current = cached;
+                        if (current != null && (System.currentTimeMillis() - refreshed) < DATASET_TTL_MS) {
+                            return;
+                        }
+                        reloadDatasetLocked(current);
+                    }
+                } catch (RuntimeException error) {
+                    log.warn("CatalogResearchService background refresh skipped: type={}", error.getClass().getSimpleName());
+                    refreshed = System.currentTimeMillis() - (DATASET_TTL_MS - DATASET_RETRY_BACKOFF_MS);
+                } finally {
+                    refreshing.set(false);
+                }
+            });
+        } catch (RuntimeException rejected) {
+            refreshing.set(false);
+        }
+    }
+    private Dataset reloadDatasetLocked(Dataset current) {
+        String watermark = catalogWatermark();
+        if (current != null && watermark != null && watermark.equals(current.watermark)) {
+            refreshed = System.currentTimeMillis();
+            return current;
+        }
+        List<ObjectNode> docs=jdbc.query("SELECT m.id,m.title_cn,m.title_en,m.year,m.category,m.tmdb_type,m.season,m.series_name,m.genres,m.directors,m.actors,m.summary,m.aliases,m.regions,m.languages,m.runtime,m.douban_score,m.imdb_score,m.tmdb_vote_average,COALESCE(m.tmdb_popularity,0)+COALESCE(m.popularity,0) heat,COALESCE(rc.cnt,0) resources FROM movie_metadata m LEFT JOIN (SELECT /*+ INDEX(resource_link idx_resource_link_active_movie_cover) */ movie_id, COUNT(*) cnt FROM resource_link WHERE status='ACTIVE' AND audit_status=1 AND deleted_at IS NULL AND link_status='NORMAL' GROUP BY movie_id) rc ON rc.movie_id=m.id WHERE m.status='ACTIVE' AND m.deleted_at IS NULL ORDER BY m.id LIMIT 50000",(rs,n)->{
             ObjectNode d=mapper.createObjectNode();for(String k:List.of("id","title_cn","title_en","category","tmdb_type","series_name","summary","aliases")){
-                String value=rs.getString(k);if(value!=null)d.put(switch(k){case "title_cn"->"titleCn";case "title_en"->"titleEn";case "series_name"->"seriesName";case "tmdb_type"->"tmdbType";default->k;},value);
+                String value=rs.getString(k);if(value!=null){if("category".equals(k))value=JsonStringListParser.canonicalize(value);d.put(switch(k){case "title_cn"->"titleCn";case "title_en"->"titleEn";case "series_name"->"seriesName";case "tmdb_type"->"tmdbType";default->k;},value);}
             }
             if(rs.getObject("year")!=null)d.put("year",rs.getInt("year"));if(rs.getObject("season")!=null)d.put("season",rs.getInt("season"));
-            for(String k:List.of("genres","directors","actors","regions","languages")){try{JsonNode a=mapper.readTree(Objects.toString(rs.getString(k),"[]"));if(a.isArray())d.set(k,a);}catch(Exception ignored){d.putArray(k);}}
+            d.set("genres",JsonStringListParser.parseToArrayNode(rs.getString("genres"),mapper,true));
+            d.set("directors",JsonStringListParser.parseToArrayNode(rs.getString("directors"),mapper,false));
+            d.set("actors",JsonStringListParser.parseToArrayNode(rs.getString("actors"),mapper,false));
+            d.set("regions",JsonStringListParser.parseToArrayNode(rs.getString("regions"),mapper,true));
+            d.set("languages",JsonStringListParser.parseToArrayNode(rs.getString("languages"),mapper,true));
             for(String k:List.of("douban_score","imdb_score","tmdb_vote_average"))if(rs.getObject(k)!=null)d.put(switch(k){case "douban_score"->"doubanScore";case "imdb_score"->"imdbScore";default->"tmdbVoteAverage";},rs.getDouble(k));
             Integer runtime=NaturalMovieQuery.runtimeMinutes(rs.getString("runtime"));if(runtime!=null)d.put("runtimeMinutes",runtime);
             d.put("popularity",rs.getDouble("heat")).put("resourceCount",rs.getInt("resources"));
@@ -122,16 +178,17 @@ public class CatalogResearchService {
             d.put("embeddingText",embedding).put("fingerprint",fingerprint(embedding));return d;
         });
         for(ObjectNode doc:docs)doc.set("mediaIdentity",CatalogMediaIdentity.describe(doc,mapper));
-        if(cached!=null&&cached.docs.equals(docs)){refreshed=System.currentTimeMillis();return cached;}
-        List<Film> films=new ArrayList<>();Map<String,ObjectNode> byId=new HashMap<>();for(ObjectNode d:docs){
+        if(current!=null&&current.docs.equals(docs)){refreshed=System.currentTimeMillis();return current;}
+        List<Film> films=new ArrayList<>(docs.size());Map<String,ObjectNode> byId=new HashMap<>(Math.max(16,(int)(docs.size()/0.75f)+1));for(ObjectNode d:docs){
             films.add(new Film(d.path("id").asText(),d.path("titleCn").asText(),d.path("titleEn").asText(),d.has("year")?d.path("year").asInt():null,d.path("category").asText(),null,d.path("seriesName").asText(),strings(d,"genres"),strings(d,"directors"),strings(d,"actors"),rating(d,"any"),d.path("popularity").asDouble(),d.path("resourceCount").asInt(),d.path("summary").asText(),d.path("aliases").asText(),strings(d,"regions"),strings(d,"languages"),d.has("runtimeMinutes")?d.path("runtimeMinutes").asInt():null));byId.put(d.path("id").asText(),d);
         }
-        cached=new Dataset(List.copyOf(docs),List.copyOf(films),Map.copyOf(byId),films.stream().collect(java.util.stream.Collectors.toUnmodifiableMap(Film::id,f->f)),watermark);refreshed=System.currentTimeMillis();return cached;
+        Dataset next=new Dataset(List.copyOf(docs),List.copyOf(films),Map.copyOf(byId),films.stream().collect(java.util.stream.Collectors.toUnmodifiableMap(Film::id,f->f)),watermark);
+        cached=next;refreshed=System.currentTimeMillis();return next;
     }
     private String catalogWatermark() {
         try {
-            Map<String, Object> m = jdbc.queryForMap("SELECT COUNT(*) c, COALESCE(MAX(updated_at),'1970-01-01') u FROM movie_metadata WHERE status='ACTIVE' AND deleted_at IS NULL");
-            Map<String, Object> r = jdbc.queryForMap("SELECT COUNT(*) c, COALESCE(MAX(updated_at),'1970-01-01') u FROM resource_link WHERE status='ACTIVE' AND audit_status=1 AND deleted_at IS NULL AND link_status='NORMAL'");
+            Map<String, Object> m = jdbc.queryForMap("SELECT /*+ INDEX(movie_metadata idx_movie_status_deleted_updated) */ COUNT(*) c, COALESCE(MAX(updated_at),'1970-01-01') u FROM movie_metadata WHERE status='ACTIVE' AND deleted_at IS NULL");
+            Map<String, Object> r = jdbc.queryForMap("SELECT /*+ INDEX(resource_link idx_resource_link_active_movie_cover) */ COUNT(*) c, COALESCE(MAX(updated_at),'1970-01-01') u FROM resource_link WHERE status='ACTIVE' AND audit_status=1 AND deleted_at IS NULL AND link_status='NORMAL'");
             if (m == null || r == null || m.get("c") == null || r.get("c") == null) return null;
             return m.get("c") + ":" + m.get("u") + "|" + r.get("c") + ":" + r.get("u");
         } catch (Exception ignored) {

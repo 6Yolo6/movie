@@ -49,6 +49,7 @@ public class MovieController {
     private record ListKey(int page, int size, String category, String keyword, String genre,
                            String region, String language, Integer year, String sort, ListView view) { }
     private final BoundedTtlCache<ListKey, Page<MovieMetadata>> listCache = new BoundedTtlCache<>(Duration.ofSeconds(30), 512);
+    private final BoundedTtlCache<String, List<MovieMetadata>> seriesCache = new BoundedTtlCache<>(Duration.ofSeconds(30), 256);
 
     private void processMovieUrl(MovieMetadata movie) {
         if (movie != null && movie.getPosterUrl() != null) {
@@ -198,12 +199,29 @@ public class MovieController {
         if (name == null || name.isEmpty())
             return List.of();
 
-        List<MovieMetadata> list = movieService.lambdaQuery()
+        if (catalogSearchIndexService != null) {
+            return seriesCache.getOrComputeAsyncRefresh(name, Duration.ofMinutes(2),
+                    () -> loadSeriesList(name), BackgroundRefreshExecutor.shared());
+        }
+        return loadSeriesList(name);
+    }
+
+    private List<MovieMetadata> loadSeriesList(String name) {
+        var query = movieService.lambdaQuery()
                 .eq(MovieMetadata::getSeriesName, name)
                 .eq(MovieMetadata::getStatus, "ACTIVE")
                 .isNull(MovieMetadata::getDeletedAt)
-                .orderByAsc(MovieMetadata::getSeason)
-                .list();
+                .orderByAsc(MovieMetadata::getSeason);
+        if (catalogSearchIndexService != null) {
+            List<String> candidateIds = catalogSearchIndexService.findSeriesIds(name);
+            if (candidateIds != null && candidateIds.isEmpty()) {
+                return List.of();
+            }
+            if (candidateIds != null && candidateIds.size() <= 500) {
+                query.in(MovieMetadata::getId, candidateIds);
+            }
+        }
+        List<MovieMetadata> list = query.list();
         list.forEach(this::processMovieUrl);
         return list;
     }

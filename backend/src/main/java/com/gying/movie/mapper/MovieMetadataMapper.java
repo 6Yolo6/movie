@@ -19,7 +19,8 @@ public interface MovieMetadataMapper extends BaseMapper<MovieMetadata> {
             + "COALESCE(popularity, 0) DESC, COALESCE(tmdb_popularity, 0) DESC, "
             + "GREATEST(COALESCE(douban_score, 0), COALESCE(imdb_score, 0), COALESCE(tmdb_vote_average, 0)) DESC, "
             + "COALESCE(resource_latest.resource_updated_at, updated_at, created_at) DESC, created_at DESC, movie_metadata.id ASC";
-    String RESOURCE_LATEST_JOIN = " LEFT JOIN (SELECT movie_id,MAX(updated_at) resource_updated_at "
+    String RESOURCE_LATEST_JOIN = " LEFT JOIN (SELECT /*+ INDEX(resource_link idx_resource_link_active_movie_cover) */ "
+            + "movie_id,MAX(updated_at) resource_updated_at "
             + "FROM resource_link WHERE status='ACTIVE' AND deleted_at IS NULL "
             + "AND COALESCE(link_status,'NORMAL') <> 'INVALID' GROUP BY movie_id) resource_latest "
             + "ON resource_latest.movie_id=movie_metadata.id ";
@@ -29,14 +30,15 @@ public interface MovieMetadataMapper extends BaseMapper<MovieMetadata> {
     @Select("<script>SELECT "
             + "<choose><when test='ew.sqlSelect != null and ew.sqlSelect != &quot;&quot;'>${ew.sqlSelect}</when>"
             + "<otherwise>movie_metadata.*</otherwise></choose> "
-            + "FROM movie_metadata LEFT JOIN (SELECT movie_id,MAX(updated_at) resource_updated_at "
+            + "FROM movie_metadata LEFT JOIN (SELECT /*+ INDEX(resource_link idx_resource_link_active_movie_cover) */ "
+            + "movie_id,MAX(updated_at) resource_updated_at "
             + "FROM resource_link WHERE status='ACTIVE' AND deleted_at IS NULL "
             + "AND COALESCE(link_status,'NORMAL') &lt;&gt; 'INVALID' GROUP BY movie_id) resource_latest "
             + "ON resource_latest.movie_id=movie_metadata.id ${ew.customSqlSegment}</script>")
     @ResultMap("mybatis-plus_MovieMetadata")
     Page<MovieMetadata> selectFeaturedPage(Page<MovieMetadata> page, @Param("ew") Wrapper<MovieMetadata> query);
 
-    @Select("WITH scored AS (SELECT movie_metadata.id,movie_metadata.category,"
+    @Select("WITH scored AS (SELECT /*+ INDEX(movie_metadata idx_movie_home_scored_cover) */ movie_metadata.id,movie_metadata.category,"
             + "CASE WHEN COALESCE(resource_latest.resource_updated_at,updated_at,created_at)>=DATE_SUB(NOW(),INTERVAL 30 DAY) THEN 0 ELSE 1 END fresh,"
             + "COALESCE(popularity,0) site_heat,COALESCE(tmdb_popularity,0) tmdb_heat,"
             + "GREATEST(COALESCE(douban_score,0),COALESCE(imdb_score,0),COALESCE(tmdb_vote_average,0)) best_score,"

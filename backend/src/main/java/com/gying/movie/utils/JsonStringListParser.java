@@ -1,7 +1,9 @@
 package com.gying.movie.utils;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -41,6 +43,26 @@ public final class JsonStringListParser {
         if (parsed == null) return null;
         if (parsed.isEmpty()) return List.of();
         return canonicalize ? canonicalizeList(parsed) : Collections.unmodifiableList(parsed);
+    }
+
+    public static ArrayNode parseToArrayNode(String raw, ObjectMapper mapper, boolean canonicalize) {
+        if (raw == null || raw.isEmpty()) return mapper.createArrayNode();
+        List<String> fast = tryFastParse(raw, canonicalize);
+        if (fast != null) {
+            ArrayNode array = mapper.createArrayNode();
+            for (String item : fast) {
+                array.add(item);
+            }
+            return array;
+        }
+        try {
+            JsonNode node = mapper.readTree(raw);
+            if (node != null && node.isArray()) {
+                return (ArrayNode) node;
+            }
+        } catch (Exception ignored) {
+        }
+        return mapper.createArrayNode();
     }
 
     public static String canonicalize(String value) {

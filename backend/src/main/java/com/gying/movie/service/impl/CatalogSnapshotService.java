@@ -54,6 +54,7 @@ public class CatalogSnapshotService {
         private final List<Film> films;
         private final Map<String, Film> filmById;
         private final Map<String, Map<String, List<String>>> filters;
+        private final Map<String, List<String>> seriesIdsByName;
         private final long generation;
         private volatile CatalogTextIndex text;
         private volatile FeatureIndex features;
@@ -73,6 +74,7 @@ public class CatalogSnapshotService {
             for (Film film : films) ids.put(film.id(), film);
             this.filmById = Map.copyOf(ids);
             this.filters = buildFilters(entries);
+            this.seriesIdsByName = buildSeriesIndex(entries);
             this.generation = System.currentTimeMillis();
         }
 
@@ -171,7 +173,7 @@ public class CatalogSnapshotService {
                         + "m.series_name,m.genres,m.directors,m.actors,m.summary,m.aliases,m.regions,m.languages,m.runtime,"
                         + "m.douban_score,m.imdb_score,m.tmdb_vote_average,"
                         + "COALESCE(m.tmdb_popularity,0)+COALESCE(m.popularity,0) heat,COALESCE(rc.cnt,0) resources "
-                        + "FROM movie_metadata m LEFT JOIN (SELECT movie_id,COUNT(*) cnt FROM resource_link "
+                        + "FROM movie_metadata m LEFT JOIN (SELECT /*+ INDEX(resource_link idx_resource_link_active_movie_cover) */ movie_id,COUNT(*) cnt FROM resource_link "
                         + "WHERE status='ACTIVE' AND audit_status=1 AND deleted_at IS NULL AND link_status='NORMAL' GROUP BY movie_id) rc "
                         + "ON rc.movie_id=m.id WHERE m.status='ACTIVE' AND m.deleted_at IS NULL ORDER BY m.id", (result, index) -> {
                     Row raw = row(result);
@@ -215,6 +217,13 @@ public class CatalogSnapshotService {
         if (snapshot == null) return null;
         return snapshot.filters.getOrDefault(key,
                 Map.of("genres", List.of(), "regions", List.of(), "languages", List.of(), "years", List.of()));
+    }
+
+    public List<String> findSeriesIds(String seriesName) {
+        if (seriesName == null || seriesName.isBlank()) return List.of();
+        Snapshot snapshot = currentOrPrevious();
+        if (snapshot == null) return null;
+        return snapshot.seriesIdsByName.getOrDefault(seriesName.trim().toLowerCase(Locale.ROOT), List.of());
     }
 
     private Snapshot currentOrPrevious() {
@@ -338,5 +347,19 @@ public class CatalogSnapshotService {
             result.put(category, Collections.unmodifiableMap(filters));
         });
         return Collections.unmodifiableMap(result);
+    }
+
+    private static Map<String, List<String>> buildSeriesIndex(List<Entry> entries) {
+        Map<String, List<String>> grouped = new HashMap<>();
+        for (Entry entry : entries) {
+            String seriesName = entry.film().seriesName();
+            if (seriesName != null && !seriesName.isBlank()) {
+                grouped.computeIfAbsent(seriesName.trim().toLowerCase(Locale.ROOT), ignored -> new ArrayList<>(4))
+                        .add(entry.film().id());
+            }
+        }
+        Map<String, List<String>> frozen = new HashMap<>(Math.max(16, (int) (grouped.size() / 0.75f) + 1));
+        grouped.forEach((key, ids) -> frozen.put(key, List.copyOf(ids)));
+        return Collections.unmodifiableMap(frozen);
     }
 }

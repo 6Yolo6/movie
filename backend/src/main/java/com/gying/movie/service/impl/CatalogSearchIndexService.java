@@ -35,11 +35,14 @@ public class CatalogSearchIndexService {
         final String watermark;
         final List<Entry> entries;
         final Map<String, Map<String, List<String>>> filtersByCategory;
+        final Map<String, List<String>> seriesIdsByName;
 
-        Snapshot(String watermark, List<Entry> entries, Map<String, Map<String, List<String>>> filtersByCategory) {
+        Snapshot(String watermark, List<Entry> entries, Map<String, Map<String, List<String>>> filtersByCategory,
+                 Map<String, List<String>> seriesIdsByName) {
             this.watermark = watermark;
             this.entries = entries;
             this.filtersByCategory = filtersByCategory;
+            this.seriesIdsByName = seriesIdsByName;
         }
     }
 
@@ -84,6 +87,15 @@ public class CatalogSearchIndexService {
         Map<String, List<String>> found = current.filtersByCategory.get(key);
         if (found != null) return found;
         return Map.of("genres", List.of(), "regions", List.of(), "languages", List.of(), "years", List.of());
+    }
+
+    public List<String> findSeriesIds(String seriesName) {
+        if (seriesName == null || seriesName.isBlank()) return List.of();
+        if (sharedCatalog != null) return sharedCatalog.findSeriesIds(seriesName);
+        Snapshot current = currentSnapshot();
+        if (current == null) return null;
+        String key = seriesName.trim().toLowerCase(Locale.ROOT);
+        return current.seriesIdsByName.getOrDefault(key, List.of());
     }
 
     public void invalidate() {
@@ -150,7 +162,7 @@ public class CatalogSearchIndexService {
 
     private String readWatermark() {
         Map<String, Object> row = jdbc.queryForMap(
-                "SELECT COUNT(*) cnt, COALESCE(MAX(updated_at), '1970-01-01') latest FROM movie_metadata WHERE status='ACTIVE' AND deleted_at IS NULL");
+                "SELECT /*+ INDEX(movie_metadata idx_movie_status_deleted_updated) */ COUNT(*) cnt, COALESCE(MAX(updated_at), '1970-01-01') latest FROM movie_metadata WHERE status='ACTIVE' AND deleted_at IS NULL");
         if (row == null || row.get("cnt") == null) return null;
         return row.get("cnt") + ":" + row.get("latest");
     }
@@ -161,14 +173,16 @@ public class CatalogSearchIndexService {
         Map<String, Set<String>> regionsByCat = new HashMap<>();
         Map<String, Set<String>> langsByCat = new HashMap<>();
         Map<String, Set<String>> yearsByCat = new HashMap<>();
+        Map<String, List<String>> seriesByName = new HashMap<>();
 
-        jdbc.query("SELECT id, category, year, title_cn, title_en, directors, actors, genres, regions, languages, aliases "
+        jdbc.query("SELECT id, category, year, title_cn, title_en, series_name, directors, actors, genres, regions, languages, aliases "
                 + "FROM movie_metadata WHERE status='ACTIVE' AND deleted_at IS NULL", rs -> {
             String id = rs.getString("id");
             String category = rs.getString("category");
             Object yearObj = rs.getObject("year");
             String titleCn = rs.getString("title_cn");
             String titleEn = rs.getString("title_en");
+            String seriesName = rs.getString("series_name");
             String directors = rs.getString("directors");
             String actors = rs.getString("actors");
             String genres = rs.getString("genres");
@@ -185,6 +199,10 @@ public class CatalogSearchIndexService {
             appendLower(sb, regions);
             appendLower(sb, aliases);
             entries.add(new Entry(id, sb.toString()));
+            if (seriesName != null && !seriesName.isBlank()) {
+                String seriesKey = seriesName.trim().toLowerCase(Locale.ROOT);
+                seriesByName.computeIfAbsent(seriesKey, ignored -> new ArrayList<>(4)).add(id);
+            }
 
             String catKey = category == null ? "" : category.trim();
             addJsonItems(genresByCat, "", catKey, genres);
@@ -215,7 +233,10 @@ public class CatalogSearchIndexService {
             opts.put("years", List.copyOf(yearsByCat.getOrDefault(cat, Set.of())));
             filters.put(cat, Collections.unmodifiableMap(opts));
         }
-        return new Snapshot(watermark, List.copyOf(entries), Collections.unmodifiableMap(filters));
+        Map<String, List<String>> frozenSeries = new HashMap<>(Math.max(16, (int) (seriesByName.size() / 0.75f) + 1));
+        seriesByName.forEach((key, ids) -> frozenSeries.put(key, List.copyOf(ids)));
+        return new Snapshot(watermark, List.copyOf(entries), Collections.unmodifiableMap(filters),
+                Collections.unmodifiableMap(frozenSeries));
     }
 
     private void addJsonItems(Map<String, Set<String>> target, String allKey, String catKey, String rawJson) {

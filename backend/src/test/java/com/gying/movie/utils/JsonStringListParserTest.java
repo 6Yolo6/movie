@@ -49,4 +49,19 @@ class JsonStringListParserTest {
         assertSame(first.get(0), second.get(0));
         assertSame(first.get(1), second.get(1));
     }
+
+    @Test
+    void parseToArrayNodeMatchesJacksonReadTree() throws Exception {
+        List<String> samples = List.of(
+                "[]",
+                "[\"剧情\",\"科幻\"]",
+                "[\"Sci-Fi \\\"Classic\\\"\",\"Line\\\\Break\"]",
+                "[\"\\u79d1\\u5e7b\"]");
+        for (String sample : samples) {
+            assertEquals(MAPPER.readTree(sample), JsonStringListParser.parseToArrayNode(sample, MAPPER, true), sample);
+        }
+        assertEquals(MAPPER.createArrayNode(), JsonStringListParser.parseToArrayNode(null, MAPPER, true));
+        assertEquals(MAPPER.createArrayNode(), JsonStringListParser.parseToArrayNode("not-json", MAPPER, true));
+        assertEquals(MAPPER.createArrayNode(), JsonStringListParser.parseToArrayNode("{\"a\":1}", MAPPER, true));
+    }
 }
