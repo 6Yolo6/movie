@@ -64,4 +64,26 @@ class JsonStringListParserTest {
         assertEquals(MAPPER.createArrayNode(), JsonStringListParser.parseToArrayNode("not-json", MAPPER, true));
         assertEquals(MAPPER.createArrayNode(), JsonStringListParser.parseToArrayNode("{\"a\":1}", MAPPER, true));
     }
+
+    @Test
+    void fastParseReturnsExactOrderUnmodifiableListsAcrossSizes() {
+        List<String> empty = JsonStringListParser.parseLenient("[]", MAPPER, true);
+        List<String> one = JsonStringListParser.parseLenient("[\"科幻\"]", MAPPER, true);
+        List<String> two = JsonStringListParser.parseLenient("[\"科幻\",\"动作\"]", MAPPER, true);
+        List<String> three = JsonStringListParser.parseLenient("[\"剧情\",\"科幻\",\"动作\"]", MAPPER, true);
+        List<String> four = JsonStringListParser.parseLenient("[\"a\",\"b\",\"c\",\"d\"]", MAPPER, false);
+
+        assertEquals(List.of(), empty);
+        assertEquals(List.of("科幻"), one);
+        assertEquals(List.of("科幻", "动作"), two);
+        assertEquals(List.of("剧情", "科幻", "动作"), three);
+        assertEquals(List.of("a", "b", "c", "d"), four);
+
+        for (List<String> list : List.of(empty, one, two, three, four)) {
+            assertThrows(UnsupportedOperationException.class, () -> list.add("x"));
+        }
+        assertThrows(UnsupportedOperationException.class, () -> one.set(0, "x"));
+        assertThrows(UnsupportedOperationException.class, () -> two.set(1, "x"));
+        assertThrows(UnsupportedOperationException.class, () -> three.set(2, "x"));
+    }
 }

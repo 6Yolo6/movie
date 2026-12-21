@@ -40,23 +40,39 @@ public class TransferFailureReviewArchive {
     private final Path root;
     private final Object inboxLock = new Object();
     private final Object eventsLock = new Object();
-    private final Set<String> archivedIds = ConcurrentHashMap.newKeySet();
+    private final Set<EventIdKey> archivedIds = ConcurrentHashMap.newKeySet();
     private volatile boolean initialized;
     private volatile int unreadableRecords;
 
     public TransferFailureReviewArchive(ObjectMapper mapper, @Value("${resource-failure-review.archive-dir:${RESOURCE_FAILURE_REVIEW_ARCHIVE_DIR:/app/data/transfer-failure-review}}") String archiveDir) {
-        this.mapper = mapper.copy().findAndRegisterModules().disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        this.mapper = resolveMapper(mapper);
         this.root = Path.of(archiveDir).toAbsolutePath().normalize();
+    }
+
+    private static ObjectMapper resolveMapper(ObjectMapper mapper) {
+        if (mapper != null
+                && !mapper.isEnabled(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
+                && mapper.getRegisteredModuleIds().stream().anyMatch(id ->
+                        "jackson-datatype-jsr310".equals(id)
+                                || "com.fasterxml.jackson.datatype.jsr310.JavaTimeModule".equals(id))) {
+            return mapper;
+        }
+        ObjectMapper base = mapper == null ? new ObjectMapper() : mapper.copy();
+        return base.findAndRegisterModules().disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+    }
+
+    ObjectMapper objectMapper() {
+        return mapper;
     }
 
     public boolean capture(TransferFailureReviewEvent event) {
         if (!valid(event)) throw new IllegalArgumentException("Invalid failure review event");
-        if (archivedIds.contains(event.eventId())) return false;
+        if (isArchivedInMemory(event.eventId())) return false;
         synchronized (inboxLock) {
             try {
                 prepare();
-                if (archivedIds.contains(event.eventId()) || Files.exists(marker(event.eventId()))) {
-                    archivedIds.add(event.eventId());
+                if (isArchivedInMemory(event.eventId()) || Files.exists(marker(event.eventId()))) {
+                    rememberArchivedId(event.eventId());
                     return false;
                 }
                 Path target = root.resolve("pending").resolve(event.eventId() + ".json");
@@ -69,26 +85,46 @@ public class TransferFailureReviewArchive {
 
     /** Rebuild missing on-disk dedupe markers after a process restart, using bounded line buffers. */
     public synchronized void initialize() {
-        if (initialized) return;
+        initializeAndVisit(null);
+    }
+
+    synchronized String initializeAndVisit(Consumer<TransferFailureReviewEvent> consumer) {
+        if (initialized) return null;
         try {
             prepare();
             for (Path file : eventFiles(false)) recoverLastLine(file);
             visit(false, event -> {
                 try { markArchived(event.eventId()); }
                 catch (IOException error) { throw new IllegalStateException("Failure review index unavailable", error); }
+                if (consumer != null) consumer.accept(event);
             });
             initialized = true;
+            return consumer == null ? null : computeArchiveFingerprint();
         } catch (IOException error) { throw new IllegalStateException("Failure review archive initialization failed", error); }
     }
 
     public synchronized int drain(int limit) {
+        return drainWithDelta(limit).processed();
+    }
+
+    synchronized DrainResult drainWithDelta(int limit) {
         initialize();
         List<Path> pending;
         try (var files = Files.list(root.resolve("pending"))) {
             pending = files.filter(path -> path.getFileName().toString().matches("failure_[a-f0-9]{32}\\.json"))
                     .limit(Math.min(Math.max(limit, 1), 1000)).sorted().toList();
         } catch (IOException error) { throw new IllegalStateException("Failure review inbox listing failed", error); }
+        if (pending.isEmpty()) {
+            return new DrainResult(0, null, null, List.of());
+        }
+        String beforeFingerprint;
+        try {
+            beforeFingerprint = computeArchiveFingerprint();
+        } catch (IOException error) {
+            throw new IllegalStateException("Failure review archive fingerprint failed", error);
+        }
         int processed = 0;
+        List<TransferFailureReviewEvent> appended = new ArrayList<>();
         Map<LocalDate, List<PendingRecord>> byDate = new LinkedHashMap<>();
         for (Path path : pending) {
             TransferFailureReviewEvent event;
@@ -105,8 +141,8 @@ public class TransferFailureReviewArchive {
                 continue;
             }
             try {
-                if (archivedIds.contains(event.eventId()) || Files.exists(marker(event.eventId()))) {
-                    archivedIds.add(event.eventId());
+                if (isArchivedInMemory(event.eventId()) || Files.exists(marker(event.eventId()))) {
+                    rememberArchivedId(event.eventId());
                     Files.deleteIfExists(path);
                     processed++;
                     continue;
@@ -123,8 +159,8 @@ public class TransferFailureReviewArchive {
                 synchronized (eventsLock) {
                     List<PendingRecord> toAppend = new ArrayList<>();
                     for (PendingRecord record : entry.getValue()) {
-                        if (archivedIds.contains(record.event().eventId()) || Files.exists(marker(record.event().eventId()))) {
-                            archivedIds.add(record.event().eventId());
+                        if (isArchivedInMemory(record.event().eventId()) || Files.exists(marker(record.event().eventId()))) {
+                            rememberArchivedId(record.event().eventId());
                             Files.deleteIfExists(record.path());
                             processed++;
                         } else {
@@ -137,6 +173,7 @@ public class TransferFailureReviewArchive {
                         for (PendingRecord record : toAppend) {
                             markArchived(record.event().eventId());
                             Files.deleteIfExists(record.path());
+                            appended.add(record.event());
                             processed++;
                         }
                     }
@@ -146,7 +183,13 @@ public class TransferFailureReviewArchive {
                 throw new IllegalStateException("Failure review archive append failed", error);
             }
         }
-        return processed;
+        String afterFingerprint;
+        try {
+            afterFingerprint = computeArchiveFingerprint();
+        } catch (IOException error) {
+            throw new IllegalStateException("Failure review archive fingerprint failed", error);
+        }
+        return new DrainResult(processed, beforeFingerprint, afterFingerprint, appended);
     }
 
     /** Day descending, then newest appended record first within that day; pinned file prefixes. */
@@ -167,6 +210,10 @@ public class TransferFailureReviewArchive {
     /** Lightweight fingerprint of archived JSONL file sizes and quarantine count. */
     public String archiveFingerprint() throws IOException {
         initialize();
+        return computeArchiveFingerprint();
+    }
+
+    private String computeArchiveFingerprint() throws IOException {
         StringBuilder fingerprint = new StringBuilder();
         synchronized (eventsLock) {
             for (Path path : eventFiles(true)) {
@@ -302,7 +349,15 @@ public class TransferFailureReviewArchive {
             try { atomicWrite(target, "1\n", false); }
             catch (FileAlreadyExistsException concurrent) { /* same immutable event */ }
         }
-        archivedIds.add(id);
+        rememberArchivedId(id);
+    }
+
+    private boolean isArchivedInMemory(String id) {
+        return archivedIds.contains(EventIdKey.from(id));
+    }
+
+    private void rememberArchivedId(String id) {
+        archivedIds.add(EventIdKey.from(id));
     }
 
     private void quarantine(Path source) throws IOException {
@@ -401,4 +456,13 @@ public class TransferFailureReviewArchive {
 
     private record FilePrefix(Path path, long length) { }
     private record PendingRecord(Path path, TransferFailureReviewEvent event) { }
+    record DrainResult(int processed, String beforeFingerprint, String afterFingerprint,
+            List<TransferFailureReviewEvent> appended) { }
+    private record EventIdKey(long high, long low) {
+        static EventIdKey from(String id) {
+            return new EventIdKey(
+                    Long.parseUnsignedLong(id, 8, 24, 16),
+                    Long.parseUnsignedLong(id, 24, 40, 16));
+        }
+    }
 }

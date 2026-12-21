@@ -71,4 +71,54 @@ class CatalogAiServiceTest {
         verify(jdbc, never()).query(anyString(), any(RowMapper.class), eq("seed"));
         assertThrows(ResponseStatusException.class, () -> service.related("missing", 8));
     }
+
+    @SuppressWarnings("unchecked")
+    @Test void evictIdleCachesClearsIdleIndexesAndSnapshotWhilePreservingActiveData() {
+        var jdbc = mock(JdbcTemplate.class);
+        var service = new CatalogAiService(jdbc, new ObjectMapper());
+        var seed = new CatalogRecommendationEngine.Film("seed", "星际探索", "Interstellar", 2022, "mv", null, null,
+                List.of("科幻"), List.of("诺兰"), List.of("马修"), 8.5, 50, 1, "宇航员在太空航行", "", List.of("美国"), List.of("英语"), 120);
+        var peer = new CatalogRecommendationEngine.Film("peer", "火星救援", "Martian", 2021, "mv", null, null,
+                List.of("科幻"), List.of("雷德利"), List.of("马特"), 8.2, 40, 1, "太空求生故事", "", List.of("美国"), List.of("英语"), 115);
+        when(jdbc.query(anyString(), any(RowMapper.class))).thenReturn(List.of(seed, peer));
+
+        service.evictIdleCaches();
+        assertNull(org.springframework.test.util.ReflectionTestUtils.getField(service, "cached"));
+
+        assertEquals(1, service.related("seed", 8).size());
+        assertTrue(service.naturalSearch("太空", 1, 10).path("catalog").path("total").asInt() >= 1);
+        assertTrue(service.recommendations(1L, CatalogRecommendationEngine.Constraints.none(), 5)
+                .path("catalog").path("total").asInt() >= 1);
+
+        Object snap = org.springframework.test.util.ReflectionTestUtils.getField(service, "cached");
+        assertNotNull(snap);
+        assertNotNull(org.springframework.test.util.ReflectionTestUtils.getField(snap, "text"));
+        assertNotNull(org.springframework.test.util.ReflectionTestUtils.getField(snap, "features"));
+
+        service.evictIdleCaches();
+        assertSame(snap, org.springframework.test.util.ReflectionTestUtils.getField(service, "cached"));
+        assertNotNull(org.springframework.test.util.ReflectionTestUtils.getField(snap, "text"));
+        assertNotNull(org.springframework.test.util.ReflectionTestUtils.getField(snap, "features"));
+
+        long staleIndex = System.nanoTime() - java.util.concurrent.TimeUnit.MINUTES.toNanos(16);
+        org.springframework.test.util.ReflectionTestUtils.setField(snap, "lastTextAccessNanos", staleIndex);
+        service.evictIdleCaches();
+        assertNull(org.springframework.test.util.ReflectionTestUtils.getField(snap, "text"));
+        assertNotNull(org.springframework.test.util.ReflectionTestUtils.getField(snap, "features"));
+        assertSame(snap, org.springframework.test.util.ReflectionTestUtils.getField(service, "cached"));
+
+        org.springframework.test.util.ReflectionTestUtils.setField(snap, "lastFeaturesAccessNanos", staleIndex);
+        service.evictIdleCaches();
+        assertNull(org.springframework.test.util.ReflectionTestUtils.getField(snap, "features"));
+        assertSame(snap, org.springframework.test.util.ReflectionTestUtils.getField(service, "cached"));
+
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "lastAccessNanos",
+                System.nanoTime() - java.util.concurrent.TimeUnit.MINUTES.toNanos(31));
+        service.evictIdleCaches();
+        assertNull(org.springframework.test.util.ReflectionTestUtils.getField(service, "cached"));
+        assertEquals(0L, org.springframework.test.util.ReflectionTestUtils.getField(service, "refreshed"));
+
+        assertTrue(service.naturalSearch("太空", 1, 10).path("catalog").path("total").asInt() >= 1);
+        assertNotNull(org.springframework.test.util.ReflectionTestUtils.getField(service, "cached"));
+    }
 }

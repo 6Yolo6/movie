@@ -175,4 +175,30 @@ class BoundedTtlCacheTest {
         assertEquals("fresh", reloaded);
         assertEquals("fresh", cache.get("home"));
     }
+
+    @Test
+    void purgeExpiredPreservesActiveSwrEntriesAndRemovesPastMaxStale() throws Exception {
+        BoundedTtlCache<String, String> cache = new BoundedTtlCache<>(Duration.ofMillis(25), 16);
+        cache.put("swr-key", "v1");
+        Thread.sleep(45);
+
+        assertEquals(0, cache.purgeExpired(Duration.ofSeconds(5)));
+        assertEquals(1, cache.size());
+
+        assertEquals(1, cache.purgeExpired(Duration.ofMillis(10)));
+        assertEquals(0, cache.size());
+    }
+
+    @Test
+    void purgeExpiredZeroArgRemovesExpiredEntriesAndKeepsFreshOnes() throws Exception {
+        BoundedTtlCache<String, String> cache = new BoundedTtlCache<>(Duration.ofMillis(200), 16);
+        cache.put("stale", "v1");
+        Thread.sleep(230);
+        cache.put("fresh", "v2");
+
+        assertEquals(1, cache.purgeExpired());
+        assertEquals(1, cache.size());
+        assertNull(cache.get("stale"));
+        assertEquals("v2", cache.get("fresh"));
+    }
 }

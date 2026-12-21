@@ -5,6 +5,10 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
 import org.springframework.boot.http.client.ClientHttpRequestFactorySettings;
 import org.springframework.context.annotation.Bean;
@@ -23,6 +27,28 @@ public class SharedHttpClients {
     private record ClientKey(long connectTimeoutMillis, HttpClient.Redirect redirect, boolean noProxy) { }
 
     private static final ConcurrentHashMap<ClientKey, HttpClient> CLIENTS = new ConcurrentHashMap<>();
+    private static final ThreadPoolExecutor SHARED_EXECUTOR = createSharedExecutor();
+
+    private static ThreadPoolExecutor createSharedExecutor() {
+        AtomicInteger counter = new AtomicInteger(1);
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(
+                8,
+                8,
+                60L,
+                TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(),
+                runnable -> {
+                    Thread thread = new Thread(runnable, "shared-http-client-" + counter.getAndIncrement());
+                    thread.setDaemon(true);
+                    return thread;
+                });
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
+    }
+
+    static ThreadPoolExecutor sharedExecutor() {
+        return SHARED_EXECUTOR;
+    }
 
     public static HttpClient get(Duration connectTimeout, HttpClient.Redirect redirect, boolean noProxy) {
         long connectMillis = connectTimeout == null ? -1L : Math.max(1L, connectTimeout.toMillis());
@@ -66,7 +92,9 @@ public class SharedHttpClients {
     }
 
     private static HttpClient createClient(ClientKey key) {
-        HttpClient.Builder builder = HttpClient.newBuilder().followRedirects(key.redirect());
+        HttpClient.Builder builder = HttpClient.newBuilder()
+                .executor(SHARED_EXECUTOR)
+                .followRedirects(key.redirect());
         if (key.connectTimeoutMillis() > 0L) {
             builder.connectTimeout(Duration.ofMillis(key.connectTimeoutMillis()));
         }

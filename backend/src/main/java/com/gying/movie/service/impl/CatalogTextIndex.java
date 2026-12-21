@@ -25,24 +25,34 @@ public final class CatalogTextIndex {
             List.of("爱情","romance"),List.of("喜剧","comedy"),List.of("恐怖","horror")
     );
     public record Hit(Film movie,double score,List<String> reasons,String snippet) { }
-    private static final class PostingList {
-        final int[] docs;
-        final float[] freqs;
-        PostingList(int[] docs, float[] freqs) { this.docs = docs; this.freqs = freqs; }
-        int size() { return docs.length; }
+    private static final class MutablePosting {
+        int[] docs = new int[4];
+        float[] freqs = new float[4];
+        int size;
+
+        void add(int docId, float freq) {
+            if (size == docs.length) {
+                int nextLen = docs.length * 2;
+                docs = Arrays.copyOf(docs, nextLen);
+                freqs = Arrays.copyOf(freqs, nextLen);
+            }
+            docs[size] = docId;
+            freqs[size] = freq;
+            size++;
+        }
     }
+    private record CsrPostings(String[] terms, int[] offsets, int[] allDocs, float[] allFreqs) { }
     private final List<Film> films;
-    private final Map<String,PostingList> postings;
+    private final CsrPostings postings;
     private final float[] lengths;
     private final double averageLength;
     public CatalogTextIndex(List<Film> catalog) {
         films=List.copyOf(catalog);
-        Map<String,int[]> docBuckets=new HashMap<>();
-        Map<String,float[]> freqBuckets=new HashMap<>();
-        Map<String,Integer> bucketSizes=new HashMap<>();
+        Map<String,MutablePosting> buckets=new HashMap<>();
         lengths=new float[films.size()];
         double total=0;
         Map<String,Double> terms=new HashMap<>();
+        long totalPostings=0;
         for(int i=0;i<films.size();i++) {
             Film f=films.get(i);terms.clear();
             add(terms,f.titleCn(),4);add(terms,f.titleEn(),4);add(terms,f.aliases(),3);add(terms,f.seriesName(),3);
@@ -52,26 +62,33 @@ public final class CatalogTextIndex {
                 String term=entry.getKey();
                 float freq=entry.getValue().floatValue();
                 docLen+=freq;
-                int count=bucketSizes.getOrDefault(term,0);
-                int[] ds=docBuckets.get(term);
-                float[] fs=freqBuckets.get(term);
-                if(ds==null) { ds=new int[4]; fs=new float[4]; docBuckets.put(term,ds); freqBuckets.put(term,fs); }
-                else if(count==ds.length) {
-                    int nextLen=ds.length*2;
-                    ds=Arrays.copyOf(ds,nextLen); fs=Arrays.copyOf(fs,nextLen);
-                    docBuckets.put(term,ds); freqBuckets.put(term,fs);
+                MutablePosting bucket=buckets.get(term);
+                if(bucket==null) {
+                    bucket=new MutablePosting();
+                    buckets.put(term,bucket);
                 }
-                ds[count]=i; fs[count]=freq; bucketSizes.put(term,count+1);
+                bucket.add(i,freq);
+                totalPostings++;
             }
             lengths[i]=(float)docLen;total+=docLen;
         }
-        Map<String,PostingList> compact=new HashMap<>(bucketSizes.size()*2);
-        for(var entry:bucketSizes.entrySet()) {
-            String term=entry.getKey();
-            int size=entry.getValue();
-            compact.put(term,new PostingList(Arrays.copyOf(docBuckets.get(term),size),Arrays.copyOf(freqBuckets.get(term),size)));
+        String[] sortedTerms=buckets.keySet().toArray(new String[0]);
+        Arrays.sort(sortedTerms);
+        int[] offsets=new int[sortedTerms.length+1];
+        int totalEntries=Math.toIntExact(totalPostings);
+        int[] allDocs=new int[totalEntries];
+        float[] allFreqs=new float[totalEntries];
+        int cursor=0;
+        for(int termIndex=0;termIndex<sortedTerms.length;termIndex++) {
+            offsets[termIndex]=cursor;
+            MutablePosting bucket=buckets.get(sortedTerms[termIndex]);
+            int count=bucket.size;
+            System.arraycopy(bucket.docs,0,allDocs,cursor,count);
+            System.arraycopy(bucket.freqs,0,allFreqs,cursor,count);
+            cursor+=count;
         }
-        postings=Collections.unmodifiableMap(compact);
+        offsets[sortedTerms.length]=cursor;
+        postings=new CsrPostings(sortedTerms,offsets,allDocs,allFreqs);
         averageLength=films.isEmpty()?1:Math.max(1,total/films.size());
     }
     private CatalogTextIndex(CatalogTextIndex source,List<Film> catalog) {
@@ -119,15 +136,21 @@ public final class CatalogTextIndex {
     public List<Hit> search(NaturalMovieQuery.Plan plan) {
         Set<String> terms=new TreeSet<>(tokens(plan.text()));Map<Integer,Double> scores=new HashMap<>();
         Map<Integer,Set<String>> matchedTerms=new HashMap<>();
+        String[] indexTerms=postings.terms();
+        int[] offsets=postings.offsets();
+        int[] allDocs=postings.allDocs();
+        float[] allFreqs=postings.allFreqs();
         for(String term:terms) {
-            PostingList rows=postings.get(term);
-            if(rows==null)continue;
-            int df=rows.size();
+            int termIndex=Arrays.binarySearch(indexTerms,term);
+            if(termIndex<0)continue;
+            int start=offsets[termIndex];
+            int end=offsets[termIndex+1];
+            int df=end-start;
             double idf=Math.log(1+(films.size()-df+.5)/(df+.5));
             boolean isConcept=term.startsWith("concept:");
-            for(int idx=0;idx<df;idx++) {
-                int docId=rows.docs[idx];
-                float freq=rows.freqs[idx];
+            for(int idx=start;idx<end;idx++) {
+                int docId=allDocs[idx];
+                float freq=allFreqs[idx];
                 double contribution=idf*freq*2.2/(freq+1.2*(.25+.75*lengths[docId]/averageLength));
                 if(isConcept)contribution*=.65;
                 scores.merge(docId,contribution,Double::sum);
@@ -173,15 +196,21 @@ public final class CatalogTextIndex {
         if(terms.isEmpty())return List.of();
         Map<Integer,Double> scores=new HashMap<>();
         Map<Integer,Set<String>> matchedTerms=new HashMap<>();
+        String[] indexTerms=postings.terms();
+        int[] offsets=postings.offsets();
+        int[] allDocs=postings.allDocs();
+        float[] allFreqs=postings.allFreqs();
         for(String term:terms) {
-            PostingList rows=postings.get(term);
-            if(rows==null)continue;
-            int df=rows.size();
+            int termIndex=Arrays.binarySearch(indexTerms,term);
+            if(termIndex<0)continue;
+            int start=offsets[termIndex];
+            int end=offsets[termIndex+1];
+            int df=end-start;
             double idf=Math.log(1+(films.size()-df+.5)/(df+.5));
             boolean isConcept=term.startsWith("concept:");
-            for(int idx=0;idx<df;idx++) {
-                int docId=rows.docs[idx];
-                float freq=rows.freqs[idx];
+            for(int idx=start;idx<end;idx++) {
+                int docId=allDocs[idx];
+                float freq=allFreqs[idx];
                 double contribution=idf*freq*2.2/(freq+1.2*(.25+.75*lengths[docId]/averageLength));
                 scores.merge(docId,isConcept?contribution*.65:contribution,Double::sum);
                 if(!isConcept)matchedTerms.computeIfAbsent(docId,k->new HashSet<>()).add(term);

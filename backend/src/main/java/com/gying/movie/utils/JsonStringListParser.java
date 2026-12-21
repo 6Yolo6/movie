@@ -93,6 +93,7 @@ public final class JsonStringListParser {
         }
 
         String first = null;
+        String second = null;
         List<String> list = null;
         while (true) {
             if (pos >= len || raw.charAt(pos) != '"') return null;
@@ -108,10 +109,13 @@ public final class JsonStringListParser {
             if (canonicalize) token = canonicalize(token);
             if (first == null && list == null) {
                 first = token;
+            } else if (second == null && list == null) {
+                second = token;
             } else {
                 if (list == null) {
                     list = new ArrayList<>(4);
                     list.add(first);
+                    list.add(second);
                 }
                 list.add(token);
             }
@@ -120,7 +124,8 @@ public final class JsonStringListParser {
             char next = raw.charAt(pos);
             if (next == ']') {
                 if (skipWs(raw, pos + 1, len) != len) return null;
-                return list == null ? List.of(first) : Collections.unmodifiableList(list);
+                if (list != null) return List.copyOf(list);
+                return second == null ? List.of(first) : List.of(first, second);
             }
             if (next != ',') return null;
             pos = skipWs(raw, pos + 1, len);

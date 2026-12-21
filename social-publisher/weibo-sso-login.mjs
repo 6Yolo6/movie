@@ -1,7 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { chromium } from 'playwright-core';
 import { compact, cookieValue, setWeiboRuntimeSession } from './weibo-web.mjs';
 import { activity } from './service-activity.mjs';
 
@@ -70,6 +69,7 @@ async function finishSso(alt) {
   let browser;
   let outcome = 'error';
   try {
+    const { chromium } = await import('playwright-core');
     browser = await chromium.launch({ headless: true, executablePath: process.env.WEIBO_BROWSER_PATH || '/usr/bin/chromium' });
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'zh-CN', userAgent });
     const page = await context.newPage();

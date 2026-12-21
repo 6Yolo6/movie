@@ -7,11 +7,13 @@ import com.gying.movie.utils.BackgroundRefreshExecutor;
 import com.gying.movie.utils.BoundedTtlCache;
 import com.gying.movie.utils.JsonStringListParser;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import java.text.Normalizer;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import static com.gying.movie.service.impl.CatalogRecommendationEngine.*;
 
@@ -22,6 +24,8 @@ public class CatalogAiService {
     private static final long SNAPSHOT_TTL_MS = 60_000L;
     private static final long SNAPSHOT_MAX_STALE_MS = 300_000L;
     private static final long SNAPSHOT_RETRY_BACKOFF_MS = 15_000L;
+    private static final long INDEX_IDLE_TTL_NANOS = TimeUnit.MINUTES.toNanos(15);
+    private static final long SNAPSHOT_IDLE_TTL_NANOS = TimeUnit.MINUTES.toNanos(30);
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -32,6 +36,8 @@ public class CatalogAiService {
         private volatile FeatureIndex features;
         private final CatalogSnapshotService.Snapshot shared;
         private volatile CatalogTextIndex text;
+        private volatile long lastFeaturesAccessNanos;
+        private volatile long lastTextAccessNanos;
         private final java.util.concurrent.ConcurrentHashMap<String, CategoryBucket> categoryBuckets = new java.util.concurrent.ConcurrentHashMap<>();
         private final BoundedTtlCache<String, List<ObjectNode>> relatedCache = new BoundedTtlCache<>(Duration.ofSeconds(60), 512);
         private final long generation;
@@ -73,14 +79,29 @@ public class CatalogAiService {
             });
         }
         private synchronized FeatureIndex features() {
+            long now = System.nanoTime();
+            lastFeaturesAccessNanos = now == 0L ? 1L : now;
             if(shared!=null)return shared.features();
             if(features==null)features=new FeatureIndex(films);
             return features;
         }
         private synchronized CatalogTextIndex text() {
+            long now = System.nanoTime();
+            lastTextAccessNanos = now == 0L ? 1L : now;
             if(shared!=null)return shared.text();
             if(text==null)text=new CatalogTextIndex(films);
             return text;
+        }
+        private synchronized void evictIdleIndexes(long idleTtlNanos) {
+            long now = System.nanoTime();
+            long textAccess = lastTextAccessNanos;
+            if (text != null && textAccess != 0L && (now - textAccess) >= idleTtlNanos) {
+                text = null;
+            }
+            long featuresAccess = lastFeaturesAccessNanos;
+            if (features != null && featuresAccess != 0L && (now - featuresAccess) >= idleTtlNanos) {
+                features = null;
+            }
         }
     }
     private record CategoryBucket(List<Film> films, FilmSets[] sets) { }
@@ -88,6 +109,7 @@ public class CatalogAiService {
     private final AtomicBoolean refreshing = new AtomicBoolean();
     private volatile Snapshot cached;
     private volatile long refreshed;
+    private volatile long lastAccessNanos;
     @org.springframework.beans.factory.annotation.Value("${minio.url-prefix:}")
     private String posterPrefix;
     public CatalogAiService(JdbcTemplate jdbc,ObjectMapper mapper) { this.jdbc=jdbc;this.mapper=mapper; }
@@ -166,8 +188,9 @@ public class CatalogAiService {
         },userId);
         // Co-favorite support >= 2 is enforced by the engine; no other user identity is exposed.
         List<Interaction> interactions=jdbc.query("SELECT user_id,movie_id FROM user_favorite WHERE user_id<>? ORDER BY created_at DESC LIMIT 50000",(rs,n)->new Interaction(rs.getString(1),rs.getString(2)),userId);
-        UserFeatures features=snapshot.features().features(profile);
-        List<Ranked> ranked=snapshot.features().recommend(features,excluded,interactions,constraints,Math.max(1,Math.min(30,limit)));
+        FeatureIndex featureIndex=snapshot.features();
+        UserFeatures features=featureIndex.features(profile);
+        List<Ranked> ranked=featureIndex.recommend(features,excluded,interactions,constraints,Math.max(1,Math.min(30,limit)));
         boolean personalized=features.personalized();
         ObjectNode result=mapper.createObjectNode().put("answer",ranked.isEmpty()?"暂时没有符合这些条件的影片。试试放宽年份、类型或评分。":personalized?"根据你的收藏、近期浏览和本次偏好，为你推荐以下影片；每部都附有推荐理由。":"先根据本次偏好、片库评分和热度推荐。收藏喜欢的影片或浏览详情后，猜你喜欢会逐步结合你的偏好。");
         result.putObject("catalog").put("kind","recommendation").put("personalized",personalized).put("total",ranked.size()).put("featureVersion",VERSION);
@@ -199,6 +222,8 @@ public class CatalogAiService {
     }
     private List<Film> catalog() { return snapshot().films(); }
     private Snapshot snapshot() {
+        long accessNow = System.nanoTime();
+        lastAccessNanos = accessNow == 0L ? 1L : accessNow;
         if (sharedCatalog != null) {
             return sharedCatalog.current().aiView();
         }
@@ -220,6 +245,26 @@ public class CatalogAiService {
                 return current;
             }
             return reloadSnapshotLocked(current);
+        }
+    }
+
+    @Scheduled(fixedDelay = 300_000L, initialDelay = 300_000L)
+    void evictIdleCaches() {
+        Snapshot snap = cached;
+        if (snap != null) {
+            snap.relatedCache.purgeExpired(Duration.ZERO);
+            snap.evictIdleIndexes(INDEX_IDLE_TTL_NANOS);
+        }
+        long lastAccess = lastAccessNanos;
+        if (lastAccess == 0L || cached == null) return;
+        if (System.nanoTime() - lastAccess < SNAPSHOT_IDLE_TTL_NANOS) return;
+        synchronized (snapshotLock) {
+            long recheckedAccess = lastAccessNanos;
+            if (recheckedAccess == 0L || cached == null) return;
+            if (System.nanoTime() - recheckedAccess >= SNAPSHOT_IDLE_TTL_NANOS) {
+                cached = null;
+                refreshed = 0L;
+            }
         }
     }
 

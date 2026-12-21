@@ -43,15 +43,21 @@ public class SocialPublishingService {
     private final ISocialPostLogService logService;
     private final SocialPublisherClient publisherClient;
     private final JdbcTemplate jdbcTemplate;
-    private final ExecutorService executor = new java.util.concurrent.ThreadPoolExecutor(
-            2, 4, 60L, java.util.concurrent.TimeUnit.SECONDS,
-            new java.util.concurrent.ArrayBlockingQueue<>(32),
-            r -> {
-                Thread thread = new Thread(r, "social-publishing");
-                thread.setDaemon(true);
-                return thread;
-            },
-            new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy());
+    private final ExecutorService executor = createExecutor();
+
+    private static ExecutorService createExecutor() {
+        java.util.concurrent.ThreadPoolExecutor pool = new java.util.concurrent.ThreadPoolExecutor(
+                2, 4, 60L, java.util.concurrent.TimeUnit.SECONDS,
+                new java.util.concurrent.ArrayBlockingQueue<>(32),
+                r -> {
+                    Thread thread = new Thread(r, "social-publishing");
+                    thread.setDaemon(true);
+                    return thread;
+                },
+                new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy());
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
 
     public SocialPublishingService(
             ISocialPublishTargetService targetService,

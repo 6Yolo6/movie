@@ -316,7 +316,7 @@ def get_image_session():
         with _IMAGE_SESSION_LOCK:
             if _IMAGE_SESSION is None:
                 session = requests.Session()
-                adapter = HTTPAdapter(pool_connections=8, pool_maxsize=16)
+                adapter = HTTPAdapter(pool_connections=2, pool_maxsize=6)
                 session.mount("https://", adapter)
                 session.mount("http://", adapter)
                 session.headers.update({"User-Agent": SESSION_HEADERS.get("User-Agent", HEADERS["User-Agent"])})
@@ -724,7 +724,7 @@ def get_site_session():
     with _SITE_SESSION_LOCK:
         if _SITE_SESSION is None:
             session = requests.Session()
-            adapter = HTTPAdapter(pool_connections=8, pool_maxsize=16)
+            adapter = HTTPAdapter(pool_connections=2, pool_maxsize=4)
             session.mount("https://", adapter)
             session.mount("http://", adapter)
             session.headers.update(SESSION_HEADERS)

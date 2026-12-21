@@ -153,9 +153,11 @@ public class GuangyaTemporaryTransferService {
         }
     }
     private static ExecutorService executor(String name) {
-        return new ThreadPoolExecutor(1,1,0,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<>(10),task->{
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(1,1,60L,TimeUnit.SECONDS,new ArrayBlockingQueue<>(10),task->{
             Thread thread=new Thread(task,name);thread.setDaemon(true);return thread;
         },new ThreadPoolExecutor.AbortPolicy());
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
     }
     @PreDestroy
     public void shutdown() {

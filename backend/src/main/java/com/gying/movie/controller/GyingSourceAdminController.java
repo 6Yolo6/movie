@@ -18,7 +18,9 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -39,12 +41,21 @@ public class GyingSourceAdminController {
     private final IResourceLinkService resourceService;
     private final AuthHelper authHelper;
     private final GyingSourceWorkflowService workflowService;
-    private final ExecutorService workflowExecutor = Executors.newSingleThreadExecutor(r -> {
-        Thread thread = new Thread(r, "gying-source-workflow");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private final ExecutorService workflowExecutor = createWorkflowExecutor();
     private final Map<String, WorkflowJob> workflowJobs = new ConcurrentHashMap<>();
+
+    private static ExecutorService createWorkflowExecutor() {
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                1, 1, 60L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(),
+                runnable -> {
+                    Thread thread = new Thread(runnable, "gying-source-workflow");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
 
     public GyingSourceAdminController(
             GyingSourceClient gyingSourceClient,

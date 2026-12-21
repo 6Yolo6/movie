@@ -442,4 +442,28 @@ class CatalogResearchServiceTest {
         assertThat(ids(result)).containsExactlyInAnyOrder("a","b","c");
         assertThat(service.documents(1,20).path("documents").get(0).path("mediaIdentity").path("status").asText()).isEqualTo("uncertain");
     }
+
+    @Test void evictIdleDatasetClearsOnlyAfterIdleWindowAndReloadsOnNextAccess() {
+        service.evictIdleDataset();
+        assertThat(getField(service, "cached")).isNull();
+
+        assertThat(service.documents(1, 20).path("total").asInt()).isEqualTo(3);
+        Object active = getField(service, "cached");
+        assertThat(active).isNotNull();
+
+        service.evictIdleDataset();
+        assertThat(getField(service, "cached")).isSameAs(active);
+
+        setField(service, "lastAccessNanos", 0L);
+        service.evictIdleDataset();
+        assertThat(getField(service, "cached")).isSameAs(active);
+
+        setField(service, "lastAccessNanos", System.nanoTime() - java.util.concurrent.TimeUnit.MINUTES.toNanos(21));
+        service.evictIdleDataset();
+        assertThat(getField(service, "cached")).isNull();
+        assertThat((Long) getField(service, "refreshed")).isZero();
+
+        assertThat(service.documents(1, 20).path("total").asInt()).isEqualTo(3);
+        assertThat(getField(service, "cached")).isNotNull();
+    }
 }

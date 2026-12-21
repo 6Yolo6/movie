@@ -5,7 +5,9 @@ import jakarta.annotation.PreDestroy;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
@@ -18,14 +20,23 @@ public class AiBridgePollingService {
     private final AiAssistantService assistant;
     private final AiModelSettingsService settings;
     private final AtomicBoolean dispatchQueued = new AtomicBoolean();
-    private final ExecutorService dispatcher = Executors.newSingleThreadExecutor(runnable -> {
-        Thread thread = new Thread(runnable, "gying-bridge-notification");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private final ExecutorService dispatcher = createDispatcher();
     private DeferredResult<Map<String, Object>> waiting;
     private JsonNode acknowledgement;
     private boolean closed;
+
+    private static ExecutorService createDispatcher() {
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                1, 1, 60L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(),
+                runnable -> {
+                    Thread thread = new Thread(runnable, "gying-bridge-notification");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
 
     public AiBridgePollingService(AiAssistantService assistant, AiModelSettingsService settings) {
         this.assistant = assistant;

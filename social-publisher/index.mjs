@@ -7,13 +7,25 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import mysql from 'mysql2/promise';
-import sharp from 'sharp';
 import { compact, publishWeiboWeb, weiboWebHealth } from './weibo-web.mjs';
 import { restoreWeiboSession, startWeiboLogin, weiboLoginStatus } from './weibo-sso-login.mjs';
 import { activity, requestRoute } from './service-activity.mjs';
 
-sharp.cache(false);
-sharp.concurrency(1);
+let sharpLoaderPromise = null;
+
+async function loadSharp() {
+  if (!sharpLoaderPromise) {
+    sharpLoaderPromise = import('sharp').then(({ default: sharpModule }) => {
+      sharpModule.cache(false);
+      sharpModule.concurrency(1);
+      return sharpModule;
+    }).catch((err) => {
+      sharpLoaderPromise = null;
+      throw err;
+    });
+  }
+  return sharpLoaderPromise;
+}
 
 const port = Number(process.env.SOCIAL_PUBLISHER_PORT || 8093);
 validateConfiguration(process.env);
@@ -498,6 +510,7 @@ async function preparePoster(posterUrl) {
   if (!response.ok) throw new Error(`Poster download failed: HTTP ${response.status}`);
   const bytes = await readBoundedResponse(response, MAX_POSTER_BYTES);
   const file = path.join(os.tmpdir(), `gying-social-${Date.now()}-${Math.random().toString(16).slice(2)}.jpg`);
+  const sharp = await loadSharp();
   await sharp(bytes, { failOn: 'error' })
     .rotate()
     .resize({ width: 1200, height: 1600, fit: 'inside', withoutEnlargement: true })

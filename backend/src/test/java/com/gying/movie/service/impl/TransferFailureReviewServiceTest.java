@@ -128,6 +128,29 @@ class TransferFailureReviewServiceTest {
         assertEquals(1L, number(service.page(null, null, null, null, null, null, null, 1, 20).get("total")));
     }
 
+    @Test
+    void fusedStartupAndIncrementalDrainAvoidFullArchiveRescans() throws Exception {
+        var initialArchive = archive();
+        var classifier = new TransferFailureReviewClassifier();
+        initialArchive.capture(classifier.classify(
+                row("QUARK_TASK", 1, "1:v1", "persisted failure", 10), LocalDateTime.of(2026, 12, 20, 1, 2)));
+        initialArchive.drain(10);
+
+        var restartedArchive = spy(archive());
+        var repository = repository();
+        var service = service(repository, restartedArchive);
+        service.refresh();
+        service.captureSnapshot(row("QUARK_TASK", 2, "1:v1", "new failure", 11));
+        service.refresh();
+
+        var page = service.page(null, null, null, null, null, null, null, 1, 20);
+        assertEquals(2L, number(page.get("total")));
+        var summary = (Map<?, ?>) page.get("summary");
+        assertEquals(2L, number(summary.get("eventCount")));
+        assertEquals(2L, number(summary.get("distinctTransferTaskCount")));
+        verify(restartedArchive, never()).visitEvents(any());
+    }
+
     private TransferFailureReviewRepository repository() {
         var repository = mock(TransferFailureReviewRepository.class);
         when(repository.failuresAfter(anyString(), anyLong(), anyInt())).thenReturn(List.of());

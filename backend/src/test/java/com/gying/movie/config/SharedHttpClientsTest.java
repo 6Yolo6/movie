@@ -28,6 +28,10 @@ class SharedHttpClientsTest {
         assertNotSame(first, withNoProxy);
         assertNotSame(first, withNormalRedirect);
         assertNotSame(first, withOtherTimeout);
+        assertSame(SharedHttpClients.sharedExecutor(), first.executor().orElseThrow());
+        assertSame(SharedHttpClients.sharedExecutor(), withNoProxy.executor().orElseThrow());
+        assertTrue(SharedHttpClients.sharedExecutor().allowsCoreThreadTimeOut());
+        assertEquals(8, SharedHttpClients.sharedExecutor().getMaximumPoolSize());
     }
 
     @Test

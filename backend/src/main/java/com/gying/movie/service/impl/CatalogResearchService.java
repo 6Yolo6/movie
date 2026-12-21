@@ -6,10 +6,12 @@ import com.gying.movie.utils.BackgroundRefreshExecutor;
 import com.gying.movie.utils.IcuPool;
 import com.gying.movie.utils.JsonStringListParser;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import java.text.Normalizer;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import static com.gying.movie.service.impl.CatalogRecommendationEngine.*;
@@ -21,10 +23,12 @@ public class CatalogResearchService {
     private static final long DATASET_TTL_MS = 60_000L;
     private static final long DATASET_MAX_STALE_MS = 300_000L;
     private static final long DATASET_RETRY_BACKOFF_MS = 15_000L;
+    private static final long DATASET_IDLE_TTL_NANOS = TimeUnit.MINUTES.toNanos(20);
     private final JdbcTemplate jdbc;private final ObjectMapper mapper;
     private final Object datasetLock = new Object();
     private final AtomicBoolean refreshing = new AtomicBoolean();
     private volatile Dataset cached;private volatile long refreshed;
+    private volatile long lastAccessNanos;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private CatalogSnapshotService sharedCatalog;
     /** A snapshot owns its lazy indexes; replacing it also invalidates every derived cache. */
@@ -108,6 +112,8 @@ public class CatalogResearchService {
     private static String canonicalGenre(String text){return switch(key(text)){case "纪录","纪录片","纪录电影","纪录影片","documentary"->"纪录";default->text;};}
     private static Set<String> canonicalGenres(Collection<String> values){Set<String> out=new HashSet<>();for(String value:values)out.add(canonicalGenre(value));return out;}
     private Dataset dataset(){
+        long accessNow = System.nanoTime();
+        lastAccessNanos = accessNow == 0L ? 1L : accessNow;
         if(sharedCatalog!=null){
             return sharedCatalog.current().researchView();
         }
@@ -129,6 +135,20 @@ public class CatalogResearchService {
                 return current;
             }
             return reloadDatasetLocked(current);
+        }
+    }
+    @Scheduled(fixedDelay = 300_000L, initialDelay = 300_000L)
+    void evictIdleDataset() {
+        long lastAccess = lastAccessNanos;
+        if (lastAccess == 0L || cached == null) return;
+        if (System.nanoTime() - lastAccess < DATASET_IDLE_TTL_NANOS) return;
+        synchronized (datasetLock) {
+            long recheckedAccess = lastAccessNanos;
+            if (recheckedAccess == 0L || cached == null) return;
+            if (System.nanoTime() - recheckedAccess >= DATASET_IDLE_TTL_NANOS) {
+                cached = null;
+                refreshed = 0L;
+            }
         }
     }
     private void triggerBackgroundRefresh() {

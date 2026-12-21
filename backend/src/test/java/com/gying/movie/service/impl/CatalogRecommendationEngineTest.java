@@ -108,4 +108,48 @@ class CatalogRecommendationEngineTest {
         assertFalse(fastWithSets.contains("c8"));
         assertEquals(fastWithSets, recommendRelated(seed, candidates, sets, 8).stream().map(Film::id).toList());
     }
+
+    @Test void denseFeatureIndexPreservesExactLexicographicalDotProductAndHandlesUnknownKeys() {
+        Film seed1 = new Film("s1", "星际穿越", "Interstellar", 2014, "mv", null, "星际",
+                List.of("科幻", "冒险", "剧情"), List.of("诺兰"), List.of("马修", "安妮"),
+                9.3, 80, 1, "", "", List.of("美国"), List.of("英语"), 169);
+        Film seed2 = new Film("s2", "盗梦空间", "Inception", 2010, "mv", null, "梦境",
+                List.of("科幻", "悬疑"), List.of("诺兰"), List.of("莱昂纳多"),
+                9.4, 90, 1, "", "", List.of("美国", "英国"), List.of("英语"), 148);
+        Film cand1 = new Film("c1", "火星救援", "The Martian", 2015, "mv", null, null,
+                List.of("科幻", "冒险"), List.of("雷德利"), List.of("马特"),
+                8.5, 65, 1, "", "", List.of("美国"), List.of("英语"), 144);
+        Film cand2 = new Film("c2", "蝙蝠侠", "Batman", 2012, "mv", null, null,
+                List.of("动作", "剧情"), List.of("诺兰"), List.of("安妮"),
+                8.8, 75, 1, "", "", List.of("美国", "英国"), List.of("英语"), 164);
+        Film cand3 = new Film("c3", "浪漫假日", "Holiday", 2022, "mv", null, null,
+                List.of("爱情", "喜剧"), List.of("其他导演"), List.of("其他演员"),
+                8.0, 50, 1, "", "", List.of("法国"), List.of("法语"), 110);
+
+        List<Film> catalog = List.of(seed1, seed2, cand1, cand2, cand3);
+        FeatureIndex index = new FeatureIndex(catalog);
+        UserFeatures user = index.features(Map.of("s1", 3D, "s2", 1D));
+        List<Ranked> ranked = index.recommend(user, Set.of("s1", "s2"), List.of(), Constraints.none(), 10);
+        assertEquals(3, ranked.size());
+
+        for (Ranked item : ranked) {
+            Map<String, Double> filmVector = index.features(Map.of(item.movie().id(), 1D)).vector();
+            double expectedContent = 0;
+            for (Map.Entry<String, Double> entry : filmVector.entrySet()) {
+                Double userWeight = user.vector().get(entry.getKey());
+                if (userWeight != null) {
+                    expectedContent += entry.getValue() * userWeight;
+                }
+            }
+            assertEquals(expectedContent, item.signals().get("content"), 0D, item.movie().id());
+        }
+        assertEquals("c3", ranked.get(2).movie().id());
+
+        UserFeatures unknownOnly = new UserFeatures(Map.of("genre:不存在", 1.0), Map.of("s1", 1.0), Map.of());
+        List<Ranked> fallback = index.recommend(unknownOnly, Set.of("s1"), List.of(), Constraints.none(), 5);
+        assertEquals(4, fallback.size());
+        for (Ranked item : fallback) {
+            assertEquals(0D, item.signals().get("content"), 0D);
+        }
+    }
 }

@@ -38,14 +38,20 @@ public class WebResourceSearchController {
     private static final Logger log = LoggerFactory.getLogger(WebResourceSearchController.class);
     private static final int MAX_JOBS = 200;
     private final Map<String, SearchJob> jobs = new ConcurrentHashMap<>();
-    private final ThreadPoolExecutor executor = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
-            new ArrayBlockingQueue<>(8), runnable -> {
-                Thread thread = new Thread(runnable, "web-resource-search");
-                thread.setDaemon(true);
-                return thread;
-            }, new ThreadPoolExecutor.AbortPolicy());
+    private final ThreadPoolExecutor executor = createExecutor();
     private final AuthHelper auth;
     private final IQqBotService qqBotService;
+
+    private static ThreadPoolExecutor createExecutor() {
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(2, 2, 60L, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(8), runnable -> {
+                    Thread thread = new Thread(runnable, "web-resource-search");
+                    thread.setDaemon(true);
+                    return thread;
+                }, new ThreadPoolExecutor.AbortPolicy());
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
 
     public WebResourceSearchController(AuthHelper auth, IQqBotService qqBotService) {
         this.auth = auth;

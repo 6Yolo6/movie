@@ -108,7 +108,7 @@ public final class CatalogRecommendationEngine {
         }
     }
 
-    private record FeatureVector(String[] keys, double[] values) { }
+    private record FeatureVector(int[] keyIds, double[] values) { }
 
     private record Scored(Film movie, FeatureVector vector, FilmSets sets, double score,
                           double content, double collab, double quality, double heat) { }
@@ -187,19 +187,46 @@ public final class CatalogRecommendationEngine {
     public static final class FeatureIndex {
         private final List<Film> films;
         private final Map<String,Film> byId;
+        private final String[] vocab;
         private final Map<String,FeatureVector> vectors;
         public FeatureIndex(List<Film> catalog) {
             films = List.copyOf(catalog);
             int filmCount = films.size();
             Map<String, Film> ids = new HashMap<>(Math.max(16, (int) (filmCount / 0.75f) + 1));
             Map<String, Double> df = new HashMap<>();
+            Set<String> keySet = new HashSet<>();
             for (Film film : films) {
                 ids.put(film.id(), film);
                 for (String genre : uniqueSorted(film.genres())) {
                     df.merge(genre, 1D, Double::sum);
+                    keySet.add("genre:" + genre);
+                }
+                for (String director : uniqueSorted(film.directors())) {
+                    keySet.add("director:" + director);
+                }
+                for (String actor : uniqueSorted(film.actors())) {
+                    keySet.add("actor:" + actor);
+                }
+                for (String region : uniqueSorted(film.regions())) {
+                    keySet.add("region:" + region);
+                }
+                for (String language : uniqueSorted(film.languages())) {
+                    keySet.add("language:" + language);
+                }
+                if (film.category() != null) {
+                    keySet.add("category:" + film.category());
+                }
+                if (film.year() != null) {
+                    keySet.add("decade:" + (film.year() / 10));
                 }
             }
             byId = Collections.unmodifiableMap(ids);
+            vocab = keySet.toArray(new String[0]);
+            Arrays.sort(vocab);
+            Map<String, Integer> keyToId = new HashMap<>(Math.max(16, (int) (vocab.length / 0.75f) + 1));
+            for (int id = 0; id < vocab.length; id++) {
+                keyToId.put(vocab[id], id);
+            }
             Map<String, FeatureVector> built = new HashMap<>(Math.max(16, (int) (filmCount / 0.75f) + 1));
             TreeMap<String, Double> sortedVector = new TreeMap<>();
             for (Film film : films) {
@@ -215,15 +242,15 @@ public final class CatalogRecommendationEngine {
                 if (film.year() != null) {
                     field(sortedVector, "decade", List.of(Integer.toString(film.year() / 10)), Map.of(), 0);
                 }
-                String[] keys = new String[sortedVector.size()];
+                int[] keyIds = new int[sortedVector.size()];
                 double[] values = new double[sortedVector.size()];
                 int pos = 0;
                 for (Map.Entry<String, Double> entry : sortedVector.entrySet()) {
-                    keys[pos] = entry.getKey();
+                    keyIds[pos] = keyToId.get(entry.getKey());
                     values[pos] = entry.getValue();
                     pos++;
                 }
-                built.put(film.id(), new FeatureVector(keys, values));
+                built.put(film.id(), new FeatureVector(keyIds, values));
             }
             vectors = Collections.unmodifiableMap(built);
         }
@@ -268,8 +295,8 @@ public final class CatalogRecommendationEngine {
                 double weight = seedEntry.getValue();
                 FeatureVector fv = vectors.get(id);
                 Film sourceFilm = byId.get(id);
-                for (int index = 0; index < fv.keys.length; index++) {
-                    String key = fv.keys[index];
+                for (int index = 0; index < fv.keyIds.length; index++) {
+                    String key = vocab[fv.keyIds[index]];
                     double val = fv.values[index];
                     vector.merge(key, weight * val / total, Double::sum);
                     double contribution = weight * val;
@@ -285,16 +312,35 @@ public final class CatalogRecommendationEngine {
             Map<String, Double> collaborative = collaborative(user.seeds(), interactions);
             Map<String, Double> userVector = user.vector();
             boolean personalized = user.personalized();
+            double[] userWeights = null;
+            if (!userVector.isEmpty() && vocab.length > 0) {
+                userWeights = new double[vocab.length];
+                boolean anyMatched = false;
+                for (Map.Entry<String, Double> entry : userVector.entrySet()) {
+                    Double weight = entry.getValue();
+                    if (weight == null) continue;
+                    int keyId = Arrays.binarySearch(vocab, entry.getKey());
+                    if (keyId >= 0) {
+                        userWeights[keyId] = weight;
+                        anyMatched = true;
+                    }
+                }
+                if (!anyMatched) {
+                    userWeights = null;
+                }
+            }
             List<Scored> scored = new ArrayList<>();
             for (Film film : films) {
                 if (excluded.contains(film.id()) || !constraints.matches(film)) continue;
                 FeatureVector fv = vectors.get(film.id());
                 double content = 0;
-                if (!userVector.isEmpty()) {
-                    for (int index = 0; index < fv.keys.length; index++) {
-                        Double userWeight = userVector.get(fv.keys[index]);
-                        if (userWeight != null) {
-                            content += fv.values[index] * userWeight;
+                if (userWeights != null) {
+                    int[] keyIds = fv.keyIds;
+                    double[] values = fv.values;
+                    for (int index = 0; index < keyIds.length; index++) {
+                        double userWeight = userWeights[keyIds[index]];
+                        if (userWeight != 0D) {
+                            content += values[index] * userWeight;
                         }
                     }
                 }
@@ -318,15 +364,15 @@ public final class CatalogRecommendationEngine {
             return List.copyOf(ranked);
         }
 
-        private static Ranked buildRanked(Scored item, UserFeatures user, String genrePreference) {
+        private Ranked buildRanked(Scored item, UserFeatures user, String genrePreference) {
             Film film = item.movie();
             FeatureVector fv = item.vector();
             List<String> reasons = new ArrayList<>(4);
             String bestKey = null;
             double bestWeight = Double.NEGATIVE_INFINITY;
             if (!user.sources().isEmpty()) {
-                for (int index = 0; index < fv.keys.length; index++) {
-                    String key = fv.keys[index];
+                for (int index = 0; index < fv.keyIds.length; index++) {
+                    String key = vocab[fv.keyIds[index]];
                     if (!(key.startsWith("genre:") || key.startsWith("director:") || key.startsWith("actor:"))) continue;
                     if (!user.sources().containsKey(key)) continue;
                     double product = fv.values[index] * user.vector().getOrDefault(key, 0D);

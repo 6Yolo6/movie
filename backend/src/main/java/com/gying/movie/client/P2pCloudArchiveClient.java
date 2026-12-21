@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
+import jakarta.annotation.PreDestroy;
 import java.io.ByteArrayInputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -15,6 +16,10 @@ import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import okhttp3.ConnectionPool;
+import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.*;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
@@ -32,6 +37,7 @@ public class P2pCloudArchiveClient {
     private final BaiduWebClient baidu;
     private final ObjectMapper mapper;
     private final RestTemplate storage;
+    private volatile OkHttpClient xunleiHttpClient;
 
     @Autowired
     public P2pCloudArchiveClient(QuarkShareClient quark, XunleiClient xunlei, BaiduWebClient baidu, ObjectMapper mapper) {
@@ -239,11 +245,37 @@ public class P2pCloudArchiveClient {
                 || !(host.endsWith(".xunlei.com") || host.endsWith(".sandai.net") || host.endsWith(".myqcloud.com")
                 || host.endsWith(".aliyuncs.com"))) throw new IllegalArgumentException("Untrusted Xunlei storage endpoint");
         var client = MinioClient.builder().endpoint("https://" + host).region("xunlei")
+                .httpClient(xunleiHttpClient(), false)
                 .credentialsProvider(new io.minio.credentials.StaticProvider(required(params, "access_key_id"), required(params, "access_key_secret"), required(params, "security_token"))).build();
         client.enableVirtualStyleEndpoint();
         client.putObject(PutObjectArgs.builder().bucket(bucket).object(required(params, "key"))
                 .stream(new ByteArrayInputStream(file.bytes()), file.bytes().length, -1)
                 .contentType(file.name().endsWith(".torrent") ? "application/x-bittorrent" : "text/plain").build());
+    }
+    private OkHttpClient xunleiHttpClient() {
+        OkHttpClient existing = xunleiHttpClient;
+        if (existing != null) return existing;
+        synchronized (this) {
+            existing = xunleiHttpClient;
+            if (existing != null) return existing;
+            OkHttpClient created = new OkHttpClient.Builder()
+                    .connectTimeout(5, TimeUnit.MINUTES)
+                    .writeTimeout(5, TimeUnit.MINUTES)
+                    .readTimeout(5, TimeUnit.MINUTES)
+                    .protocols(List.of(Protocol.HTTP_1_1))
+                    .connectionPool(new ConnectionPool(4, 60, TimeUnit.SECONDS))
+                    .build();
+            xunleiHttpClient = created;
+            return created;
+        }
+    }
+    @PreDestroy
+    void shutdownXunleiHttpClient() {
+        OkHttpClient client = xunleiHttpClient;
+        if (client != null) {
+            client.dispatcher().executorService().shutdown();
+            client.connectionPool().evictAll();
+        }
     }
     static String gcid(byte[] bytes) {
         try {

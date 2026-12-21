@@ -39,10 +39,12 @@ public class TransferFailureReviewService {
     private final long refreshIntervalSeconds;
     private final AtomicBoolean refreshing = new AtomicBoolean();
     private final Map<String, Long> nextAfter = new ConcurrentHashMap<>();
+    private final Object aggregateLock = new Object();
     private volatile List<Map<String, Object>> sourceStatuses = List.of();
     private volatile String collectionStatus = "COLLECTING";
     private volatile String lastRefreshAt;
     private volatile String lastErrorType;
+    private TransferFailureReviewCounts cachedCounts;
     private volatile CachedAggregate cachedAggregate;
 
     private record CachedAggregate(String fingerprint, Map<String, Object> aggregate, long total) { }
@@ -114,6 +116,7 @@ public class TransferFailureReviewService {
         List<Map<String, Object>> states = new ArrayList<>();
         try {
             collectionStatus = "COLLECTING";
+            ensureInitializedAggregate();
             archive.initialize();
             drainInbox();
             for (String kind : TransferFailureReviewRepository.KINDS) {
@@ -178,6 +181,7 @@ public class TransferFailureReviewService {
             boolean unfiltered = isBlankOrAll(provider) && isBlankOrAll(category) && isBlankOrAll(kind)
                     && isBlankOrAll(movieId) && (keyword == null || keyword.isBlank()) && from == null && to == null;
             if (unfiltered) {
+                ensureInitializedAggregate();
                 String fingerprint = archive.archiveFingerprint();
                 CachedAggregate cached = cachedAggregate;
                 if (cached != null && fingerprint.equals(cached.fingerprint())) {
@@ -198,7 +202,11 @@ public class TransferFailureReviewService {
                         if (position >= offset && selected.size() < size) selected.add(event);
                     });
                     Map<String, Object> computed = counts.aggregate();
-                    cachedAggregate = new CachedAggregate(archive.archiveFingerprint(), computed, counts.total());
+                    String freshFingerprint = archive.archiveFingerprint();
+                    synchronized (aggregateLock) {
+                        cachedCounts = counts;
+                        cachedAggregate = new CachedAggregate(freshFingerprint, computed, counts.total());
+                    }
                     aggregate = new LinkedHashMap<>(computed);
                     total = counts.total();
                 }
@@ -251,15 +259,59 @@ public class TransferFailureReviewService {
     }
 
     /** Keep fsync-heavy archive work out of the request path; the next scheduled pass continues the backlog. */
-    private void drainInbox() { for (int batch = 0; batch < 2; batch++) if (archive.drain(100) == 0) break; }
+    private void drainInbox() {
+        for (int batch = 0; batch < 2; batch++) {
+            TransferFailureReviewArchive.DrainResult result = archive.drainWithDelta(100);
+            if (result.processed() > 0) {
+                applyDrainDelta(result);
+            }
+            if (result.processed() == 0) break;
+        }
+    }
+
+    private void ensureInitializedAggregate() {
+        if (cachedAggregate != null) return;
+        synchronized (aggregateLock) {
+            if (cachedAggregate != null) return;
+            TransferFailureReviewCounts counts = new TransferFailureReviewCounts();
+            String fingerprint = archive.initializeAndVisit(counts::add);
+            if (fingerprint != null) {
+                cachedCounts = counts;
+                cachedAggregate = new CachedAggregate(fingerprint, counts.aggregate(), counts.total());
+            }
+        }
+    }
+
+    private void applyDrainDelta(TransferFailureReviewArchive.DrainResult result) {
+        if (result.beforeFingerprint() == null || result.afterFingerprint() == null) return;
+        synchronized (aggregateLock) {
+            CachedAggregate current = cachedAggregate;
+            if (current == null || cachedCounts == null || !result.beforeFingerprint().equals(current.fingerprint())) {
+                return;
+            }
+            for (TransferFailureReviewEvent event : result.appended()) {
+                cachedCounts.add(event);
+            }
+            cachedAggregate = new CachedAggregate(
+                    result.afterFingerprint(),
+                    result.appended().isEmpty() ? current.aggregate() : cachedCounts.aggregate(),
+                    cachedCounts.total());
+        }
+    }
+
     private CachedAggregate loadUnfilteredAggregate() throws IOException {
+        ensureInitializedAggregate();
         String fingerprint = archive.archiveFingerprint();
         CachedAggregate cached = cachedAggregate;
         if (cached != null && fingerprint.equals(cached.fingerprint())) return cached;
         TransferFailureReviewCounts counts = new TransferFailureReviewCounts();
         archive.visitEvents(counts::add);
-        CachedAggregate fresh = new CachedAggregate(archive.archiveFingerprint(), counts.aggregate(), counts.total());
-        cachedAggregate = fresh;
+        String freshFingerprint = archive.archiveFingerprint();
+        CachedAggregate fresh = new CachedAggregate(freshFingerprint, counts.aggregate(), counts.total());
+        synchronized (aggregateLock) {
+            cachedCounts = counts;
+            cachedAggregate = fresh;
+        }
         return fresh;
     }
     private boolean isBlankOrAll(String value) { return value == null || value.isBlank() || "all".equalsIgnoreCase(value.trim()); }

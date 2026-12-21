@@ -17,6 +17,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.time.Duration;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -48,7 +49,9 @@ public class MovieController {
     private enum ListView { FULL, CARD }
     private record ListKey(int page, int size, String category, String keyword, String genre,
                            String region, String language, Integer year, String sort, ListView view) { }
-    private final BoundedTtlCache<ListKey, Page<MovieMetadata>> listCache = new BoundedTtlCache<>(Duration.ofSeconds(30), 512);
+    private static final Duration LIST_CACHE_MAX_STALE = Duration.ofMinutes(2);
+    private static final Duration SERIES_CACHE_MAX_STALE = Duration.ofMinutes(2);
+    private final BoundedTtlCache<ListKey, Page<?>> listCache = new BoundedTtlCache<>(Duration.ofSeconds(30), 512);
     private final BoundedTtlCache<String, List<MovieMetadata>> seriesCache = new BoundedTtlCache<>(Duration.ofSeconds(30), 256);
 
     private void processMovieUrl(MovieMetadata movie) {
@@ -80,9 +83,8 @@ public class MovieController {
         if (!List.of("full", "card").contains(view)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown movie list view");
         }
-        Page<MovieMetadata> result = movieList(page, size, category, keyword, genre, region, language, year, sort,
+        return movieList(page, size, category, keyword, genre, region, language, year, sort,
                 "card".equals(view) ? ListView.CARD : ListView.FULL, request);
-        return "card".equals(view) ? cards(result, false) : result;
     }
 
     @GetMapping("/home")
@@ -107,25 +109,36 @@ public class MovieController {
             @RequestParam(required = false) Integer year,
             @RequestParam(required = false) String sort,
             HttpServletRequest request) {
-        return movieList(page, size, category, keyword, genre, region, language, year, sort, ListView.FULL, request);
+        @SuppressWarnings("unchecked")
+        Page<MovieMetadata> result = (Page<MovieMetadata>) movieList(
+                page, size, category, keyword, genre, region, language, year, sort, ListView.FULL, request);
+        return result;
     }
 
-    private Page<MovieMetadata> movieList(int page, int size, String category, String keyword, String genre,
-                                          String region, String language, Integer year, String sort, ListView view,
-                                          HttpServletRequest request) {
+    private Page<?> movieList(int page, int size, String category, String keyword, String genre,
+                              String region, String language, Integer year, String sort, ListView view,
+                              HttpServletRequest request) {
         int currentPage = Math.max(page, 1);
         int pageSize = Math.min(Math.max(size, 1), 60);
         ListKey cacheKey = catalogSearchIndexService == null ? null : new ListKey(currentPage, pageSize,
                 category, keyword, genre, region, language, year, sort, view);
-        Page<MovieMetadata> result = cacheKey != null
-                ? listCache.getOrComputeAsyncRefresh(cacheKey, Duration.ofMinutes(2), () -> loadMovieList(
+        Page<?> result = cacheKey != null
+                ? listCache.getOrComputeAsyncRefresh(cacheKey, LIST_CACHE_MAX_STALE, () -> loadMovieListView(
                         currentPage, pageSize, category, keyword, genre, region, language, year, sort, view),
                         BackgroundRefreshExecutor.shared())
-                : loadMovieList(currentPage, pageSize, category, keyword, genre, region, language, year, sort, view);
+                : loadMovieListView(currentPage, pageSize, category, keyword, genre, region, language, year, sort, view);
         if (keyword != null && !keyword.isBlank()) {
             monitoringService.search(keyword, result.getTotal(), request);
         }
         return result;
+    }
+
+    private Page<?> loadMovieListView(int currentPage, int pageSize, String category, String keyword,
+                                      String genre, String region, String language, Integer year,
+                                      String sort, ListView view) {
+        Page<MovieMetadata> result = loadMovieList(currentPage, pageSize, category, keyword, genre, region,
+                language, year, sort, view);
+        return view == ListView.CARD ? cards(result, false) : result;
     }
 
     private Page<MovieMetadata> loadMovieList(int currentPage, int pageSize, String category, String keyword,
@@ -200,10 +213,16 @@ public class MovieController {
             return List.of();
 
         if (catalogSearchIndexService != null) {
-            return seriesCache.getOrComputeAsyncRefresh(name, Duration.ofMinutes(2),
+            return seriesCache.getOrComputeAsyncRefresh(name, SERIES_CACHE_MAX_STALE,
                     () -> loadSeriesList(name), BackgroundRefreshExecutor.shared());
         }
         return loadSeriesList(name);
+    }
+
+    @Scheduled(fixedDelay = 300_000L, initialDelay = 300_000L)
+    void purgeExpiredCaches() {
+        listCache.purgeExpired(LIST_CACHE_MAX_STALE);
+        seriesCache.purgeExpired(SERIES_CACHE_MAX_STALE);
     }
 
     private List<MovieMetadata> loadSeriesList(String name) {

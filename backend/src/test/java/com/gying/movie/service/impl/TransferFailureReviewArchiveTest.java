@@ -3,6 +3,7 @@ package com.gying.movie.service.impl;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -115,6 +116,23 @@ class TransferFailureReviewArchiveTest {
         var lines = new ArrayList<String>();
         TransferFailureReviewReader.read(file, first.getBytes(StandardCharsets.UTF_8).length, true, lines::add);
         assertEquals(java.util.List.of("第一条"), lines);
+    }
+
+    @Test
+    void reusesPreconfiguredObjectMapperAndHandlesHighBitEventIds() throws Exception {
+        ObjectMapper configured = new ObjectMapper()
+                .findAndRegisterModules()
+                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        var archive = new TransferFailureReviewArchive(configured, temp.toString());
+        assertSame(configured, archive.objectMapper());
+        var highBit = new TransferFailureReviewEvent("failure_ffffffffffffffffffffffffffffffff", "QUARK_TASK", 99L,
+                "movie_1", "片名", "QUARK", "GYING", "abc", "QQ_BOT", "SOURCE_SCOPE", "DIRECTORY", "SCOPE_IDENTITY", "high bit",
+                LocalDateTime.of(2026, 12, 20, 1, 2), LocalDateTime.of(2026, 12, 20, 1, 3), "FAILED", null, null,
+                Map.of("type", "REVIEW_ONLY", "path", "/admin/resource-hub"));
+        assertTrue(archive.capture(highBit));
+        assertEquals(1, archive.drain(10));
+        assertFalse(archive.capture(highBit));
+        assertEquals(1, archive.readEvents().size());
     }
 
     private TransferFailureReviewArchive archive() { return new TransferFailureReviewArchive(new ObjectMapper(), temp.toString()); }

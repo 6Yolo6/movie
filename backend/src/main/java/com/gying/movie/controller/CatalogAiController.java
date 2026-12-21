@@ -5,7 +5,9 @@ import com.gying.movie.service.impl.CatalogAiService;
 import com.gying.movie.service.impl.CatalogRecommendationEngine.Constraints;
 import com.gying.movie.security.RedisRateLimiter;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -16,14 +18,17 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/ai")
 public class CatalogAiController {
-    private final AuthHelper auth;private final CatalogAiService catalog;private final JdbcTemplate jdbc;private final RedisRateLimiter limiter;
-    public CatalogAiController(AuthHelper auth,CatalogAiService catalog,JdbcTemplate jdbc,RedisRateLimiter limiter){this.auth=auth;this.catalog=catalog;this.jdbc=jdbc;this.limiter=limiter;}
+    private static final ObjectMapper DEFAULT_OBJECT_MAPPER = new ObjectMapper();
+    private final AuthHelper auth;private final CatalogAiService catalog;private final JdbcTemplate jdbc;private final RedisRateLimiter limiter;private final ObjectMapper objectMapper;
+    public CatalogAiController(AuthHelper auth,CatalogAiService catalog,JdbcTemplate jdbc,RedisRateLimiter limiter){this(auth,catalog,jdbc,limiter,DEFAULT_OBJECT_MAPPER);}
+    @Autowired
+    public CatalogAiController(AuthHelper auth,CatalogAiService catalog,JdbcTemplate jdbc,RedisRateLimiter limiter,ObjectMapper objectMapper){this.auth=auth;this.catalog=catalog;this.jdbc=jdbc;this.limiter=limiter;this.objectMapper=objectMapper!=null?objectMapper:DEFAULT_OBJECT_MAPPER;}
     private com.gying.movie.service.impl.AiAssistantService jobs;
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     public void setJobs(com.gying.movie.service.impl.AiAssistantService jobs){this.jobs=jobs;}
     private ObjectNode remember(Long user,String message,ObjectNode result,boolean remember){
         if(!remember)return result;
-        String id=java.util.UUID.randomUUID().toString();var input=new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("message",message);
+        String id=java.util.UUID.randomUUID().toString();var input=objectMapper.createObjectNode().put("message",message);
         var saved=jobs.rememberDirect(user,input,Map.of("jobId",id,"status","SUCCEEDED","result",result));return result.put("jobId",saved.get("jobId").toString());
     }
     public ObjectNode search(String token,String keyword,int page,int size){return search(token,keyword,page,size,false);}

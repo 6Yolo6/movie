@@ -69,7 +69,9 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -121,12 +123,21 @@ public class ResourceHubAdminController {
     private final ICommentService commentService;
     private final QqChannelPublisherClient qqChannelPublisherClient;
     private final GyingSourceWorkflowService gyingSourceWorkflowService;
-    private final ExecutorService discoveryPipelineExecutor = Executors.newSingleThreadExecutor(r -> {
-        Thread thread = new Thread(r, "resource-discovery-pipeline");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private final ExecutorService discoveryPipelineExecutor = createDiscoveryPipelineExecutor();
     private final Map<String, DiscoveryPipelineJob> discoveryPipelineJobs = new ConcurrentHashMap<>();
+
+    private static ExecutorService createDiscoveryPipelineExecutor() {
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                1, 1, 60L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(),
+                runnable -> {
+                    Thread thread = new Thread(runnable, "resource-discovery-pipeline");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
 
     public ResourceHubAdminController(
             AuthHelper authHelper,

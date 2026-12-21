@@ -156,6 +156,25 @@ public final class BoundedTtlCache<K, V> {
         return entries.size();
     }
 
+    public int purgeExpired() {
+        return purgeExpired(Duration.ZERO);
+    }
+
+    public int purgeExpired(Duration maxStale) {
+        long maxStaleNanos = (maxStale == null || maxStale.isNegative()) ? 0L : maxStale.toNanos();
+        long now = System.nanoTime();
+        int removed = 0;
+        for (Map.Entry<K, Entry<V>> item : entries.entrySet()) {
+            Entry<V> entry = item.getValue();
+            if (entry != null && (now - entry.expiresAtNanos()) >= maxStaleNanos) {
+                if (entries.remove(item.getKey(), entry)) {
+                    removed++;
+                }
+            }
+        }
+        return removed;
+    }
+
     private void evict(long now) {
         Iterator<Map.Entry<K, Entry<V>>> iterator = entries.entrySet().iterator();
         while (iterator.hasNext()) {

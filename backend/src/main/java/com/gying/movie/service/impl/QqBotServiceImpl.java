@@ -72,6 +72,7 @@ import java.util.concurrent.RejectedExecutionException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -154,12 +155,21 @@ public class QqBotServiceImpl implements IQqBotService {
     private final Map<String, java.time.Instant> originalMovieSuggestions = new ConcurrentHashMap<>();
     private final Map<String, ResourceSearchContext> resourceSearchContexts = new ConcurrentHashMap<>();
     private final Map<String, ResourceCandidates> resourceCandidates = new ConcurrentHashMap<>();
-    private final ExecutorService searchExecutor = new ThreadPoolExecutor(4, 4, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(32), runnable -> {
-        Thread thread = new Thread(runnable, "qq-bot-search");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private final ExecutorService searchExecutor = createSearchExecutor();
     private final ExecutorService candidateIoExecutor = createCandidateIoExecutor();
+
+    private static ExecutorService createSearchExecutor() {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(
+                4, 4, 60L, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(32),
+                runnable -> {
+                    Thread thread = new Thread(runnable, "qq-bot-search");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
+    }
 
     private static ExecutorService createCandidateIoExecutor() {
         java.util.concurrent.atomic.AtomicInteger counter = new java.util.concurrent.atomic.AtomicInteger(1);
@@ -300,6 +310,15 @@ public class QqBotServiceImpl implements IQqBotService {
     void shutdownSearchExecutor() {
         searchExecutor.shutdownNow();
         candidateIoExecutor.shutdownNow();
+    }
+
+    @Scheduled(fixedDelay = 300_000L, initialDelay = 300_000L)
+    public void pruneExpiredContexts() {
+        Instant cutoff = now();
+        suggestedCandidates.entrySet().removeIf(entry -> entry.getValue().expiresAt().isBefore(cutoff));
+        originalMovieSuggestions.entrySet().removeIf(entry -> !entry.getValue().isAfter(cutoff));
+        resourceSearchContexts.entrySet().removeIf(entry -> entry.getValue().expiresAt().isBefore(cutoff));
+        resourceCandidates.entrySet().removeIf(entry -> entry.getValue().expiresAt().isBefore(cutoff));
     }
 
     Instant now() {

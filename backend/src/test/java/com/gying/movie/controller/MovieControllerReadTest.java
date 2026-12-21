@@ -169,6 +169,29 @@ class MovieControllerReadTest {
         verify(mapper, times(1)).selectList(any(Wrapper.class));
     }
 
+    @Test
+    void cardViewCachesMovieCardDtoPageDirectlyAndKeepsFullViewSeparate() {
+        var searchIndex = mock(com.gying.movie.service.impl.CatalogSearchIndexService.class);
+        ReflectionTestUtils.setField(controller, "catalogSearchIndexService", searchIndex);
+        movie.setSummary("complete summary");
+
+        var firstCard = controller.movieList(1, 30, null, null, null, null, null, null, null, "card", request);
+        var secondCard = controller.movieList(1, 30, null, null, null, null, null, null, null, "card", request);
+        assertSame(firstCard, secondCard);
+        assertInstanceOf(com.gying.movie.dto.MovieCardDTO.class, firstCard.getRecords().get(0));
+        assertSame(firstCard.getRecords().get(0), secondCard.getRecords().get(0));
+        verify(mapper, times(1)).selectPage(any(Page.class), any(Wrapper.class));
+
+        var firstFull = controller.movieList(1, 30, null, null, null, null, null, null, null, "full", request);
+        var secondFull = controller.movieList(1, 30, null, null, null, null, null, null, null, "full", request);
+        assertSame(firstFull, secondFull);
+        assertInstanceOf(MovieMetadata.class, firstFull.getRecords().get(0));
+        verify(mapper, times(2)).selectPage(any(Page.class), any(Wrapper.class));
+
+        controller.purgeExpiredCaches();
+        assertSame(firstCard, controller.movieList(1, 30, null, null, null, null, null, null, null, "card", request));
+    }
+
     private Page<MovieMetadata> list(int page, int size, String keyword) {
         return controller.getMovieList(page, size, null, keyword, null, null, null, null, null, request);
     }

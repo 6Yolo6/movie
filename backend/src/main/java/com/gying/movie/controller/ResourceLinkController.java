@@ -55,7 +55,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
@@ -83,13 +84,22 @@ public class ResourceLinkController {
     private final IUserNotificationService notificationService;
     private final AuthHelper authHelper;
     private final StringRedisTemplate stringRedisTemplate;
-    private final ExecutorService repairInvalidExecutor = Executors.newSingleThreadExecutor(r -> {
-        Thread thread = new Thread(r, "resource-invalid-repair");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private final ExecutorService repairInvalidExecutor = createRepairInvalidExecutor();
     private final Map<String, RepairInvalidJob> repairInvalidJobs = new ConcurrentHashMap<>();
     private final AtomicBoolean repairInvalidRunning = new AtomicBoolean(false);
+
+    private static ExecutorService createRepairInvalidExecutor() {
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                1, 1, 60L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(),
+                runnable -> {
+                    Thread thread = new Thread(runnable, "resource-invalid-repair");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
 
     public ResourceLinkController(
             IResourceLinkService resourceLinkService,
