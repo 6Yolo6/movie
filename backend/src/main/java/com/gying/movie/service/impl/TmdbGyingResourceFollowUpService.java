@@ -151,7 +151,7 @@ public class TmdbGyingResourceFollowUpService {
                 && List.of("QUARK", "XUNLEI", "BAIDU").stream().anyMatch(p -> properties.isDriveDiscoveryEnabled(p) && properties.isDriveTorrentEnabled(p));
     }
 
-    @Scheduled(fixedDelay = 30000, initialDelay = 20000)
+    @Scheduled(fixedDelay = 60000, initialDelay = 20000)
     public void runDue() {
         config.refreshProperties();
         if (!enabled() || !properties.getWorker().isEnabled() || !running.compareAndSet(false, true)) return;

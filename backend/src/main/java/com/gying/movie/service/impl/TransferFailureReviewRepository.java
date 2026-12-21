@@ -35,6 +35,15 @@ public class TransferFailureReviewRepository {
                 (rs, index) -> map(rs, kind), afterId, limit);
     }
 
+    public List<FailureRow> failuresAfter(String kind, long afterId, LocalDateTime updatedSince, int size) {
+        if (updatedSince == null) return failuresAfter(kind, afterId, size);
+        Source source = source(kind);
+        int limit = Math.min(Math.max(size, 1), 500);
+        return jdbc.query(source.select() + " WHERE t.id>? AND " + source.updatedExpr() + ">=? AND ("
+                        + source.failurePredicate() + ") ORDER BY t.id LIMIT ?",
+                (rs, index) -> map(rs, kind), afterId, Timestamp.valueOf(updatedSince), limit);
+    }
+
     public Optional<FailureRow> failure(String kind, Long recordId) {
         if (recordId == null || recordId <= 0) return Optional.empty();
         Source source = source(kind);
@@ -105,7 +114,8 @@ public class TransferFailureReviewRepository {
                 + "LEFT JOIN movie_metadata mm ON mm.id=t.movie_id";
         return new Source(table, select, "UPPER(COALESCE(t.status,'')) IN ('FAILED','UNKNOWN','REVIEW_REQUIRED','ACTION_REQUIRED','ERROR','CLEANUP_FAILED')"
                 + " OR (TRIM(COALESCE(t.last_error,''))<>'' AND UPPER(COALESCE(t.status,'')) "
-                + "NOT IN ('SUCCEEDED','SAVED','PUBLISHED','CLEANED','CANCELED','CANCELLED'))");
+                + "NOT IN ('SUCCEEDED','SAVED','PUBLISHED','CLEANED','CANCELED','CANCELLED'))",
+                "COALESCE(t.updated_at,t.finished_at,t.created_at)");
     }
 
     private Source discovery() {
@@ -116,7 +126,8 @@ public class TransferFailureReviewRepository {
         return new Source("resource_discovery_result", select,
                 "UPPER(COALESCE(t.status,'')) IN ('FAILED','ACTION_REQUIRED','ERROR','INVALID','REJECTED')"
                         + " OR (TRIM(COALESCE(t.failure_reason,''))<>'' AND UPPER(COALESCE(t.status,'')) "
-                        + "NOT IN ('SUCCEEDED','SAVED','PUBLISHED','CLEANED','CANCELED','CANCELLED'))");
+                        + "NOT IN ('SUCCEEDED','SAVED','PUBLISHED','CLEANED','CANCELED','CANCELLED'))",
+                "COALESCE(t.updated_at,t.created_at)");
     }
 
     private Source qq() {
@@ -126,7 +137,8 @@ public class TransferFailureReviewRepository {
                 + "FROM qq_bot_search_log t LEFT JOIN movie_metadata mm ON mm.id=t.movie_id";
         return new Source("qq_bot_search_log", select,
                 "TRIM(COALESCE(t.failure_reason,''))<>'' OR UPPER(COALESCE(t.status,'')) "
-                        + "IN ('FAILED','ERROR','TRANSFER_FAILED','PARTIAL','ACTION_REQUIRED')");
+                        + "IN ('FAILED','ERROR','TRANSFER_FAILED','PARTIAL','ACTION_REQUIRED')",
+                "t.created_at");
     }
 
     private Source hub() {
@@ -142,7 +154,8 @@ public class TransferFailureReviewRepository {
                 + "FROM resource_hub_task t LEFT JOIN movie_metadata mm ON mm.id=t.movie_id";
         return new Source("resource_hub_task", select,
                 "UPPER(COALESCE(t.status,'')) IN ('FAILED','ACTION_REQUIRED','ERROR','CLEANUP_FAILED')"
-                        + " OR TRIM(COALESCE(t.last_error,''))<>'' OR TRIM(COALESCE(" + cleanupError + ",''))<>''");
+                        + " OR TRIM(COALESCE(t.last_error,''))<>'' OR TRIM(COALESCE(" + cleanupError + ",''))<>''",
+                "COALESCE(t.updated_at,t.finished_at,t.created_at)");
     }
 
     private static String json(String column, String key) {
@@ -154,5 +167,5 @@ public class TransferFailureReviewRepository {
         return rs.wasNull() ? null : value;
     }
 
-    private record Source(String table, String select, String failurePredicate) { }
+    private record Source(String table, String select, String failurePredicate, String updatedExpr) { }
 }

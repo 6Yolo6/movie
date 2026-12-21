@@ -120,7 +120,7 @@ public class BaiduTemporaryCleanupService {
     public boolean isExpired(Long taskId) { var expiry=expiresAt(taskId); return expiry!=null && !expiry.isAfter(LocalDateTime.now(clock)); }
     public boolean isCleaned(Long taskId) { var job=taskId==null?null:jobs.findByTaskId(taskId); return job!=null && "SUCCEEDED".equals(job.getStatus()); }
 
-    @Scheduled(fixedDelayString="${qq-bot.baidu-temporary-cleanup-check-ms:10000}")
+    @Scheduled(fixedDelayString="${qq-bot.baidu-temporary-cleanup-check-ms:30000}")
     public void cleanupDueTransfers() {
         for(var task:jobs.findConfirmedMissingCleanup()) {
             try { scheduleConfirmed(task); }
@@ -185,7 +185,20 @@ public class BaiduTemporaryCleanupService {
                 try { transition(job,owner,next,code(error),null); } catch(Exception ignored) { }
             }
             log.warn("Baidu temporary cleanup requires reconciliation for job {}",candidate.getId());
-        } finally { jobs.release(candidate.getId(),owner); }
+        } finally {
+            LocalDateTime cooldown=retryCooldownUntil(job,LocalDateTime.now(clock));
+            if(cooldown!=null) jobs.releaseWithCooldown(candidate.getId(),owner,cooldown);
+            else jobs.release(candidate.getId(),owner);
+        }
+    }
+
+    static LocalDateTime retryCooldownUntil(BaiduTemporaryCleanupJob job, LocalDateTime now) {
+        if(job==null || job.getAttempts()==null || job.getAttempts()<=5) return null;
+        String status=job.getStatus();
+        if(status==null || "SUCCEEDED".equals(status) || "REVIEW_REQUIRED".equals(status)) return null;
+        int shift=Math.min(job.getAttempts()-6,9);
+        long minutes=Math.min(360L,1L<<shift);
+        return now.plusMinutes(minutes);
     }
 
     private BaiduWebClient.DestinationEvidence guard(BaiduTemporaryCleanupJob job) throws Exception {

@@ -15,7 +15,7 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class SysConfigServiceImpl extends ServiceImpl<SysConfigMapper, SysConfig> implements ISysConfigService {
-    private static final long CACHE_TTL_NANOS = 30_000_000_000L;
+    private static final long CACHE_TTL_NANOS = 60_000_000_000L;
     private volatile Map<String, String> cachedValues;
     private volatile long loadedAtNanos;
 

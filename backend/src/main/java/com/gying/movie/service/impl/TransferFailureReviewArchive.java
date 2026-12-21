@@ -292,6 +292,8 @@ public class TransferFailureReviewArchive {
 
     public String startedAt() { return metadataText("metadata.json", "archiveStartedAt"); }
     public String persistedRefreshAt() { return metadataText("cursor.json", "lastRefreshAt"); }
+    public String persistedFullScanAt() { return metadataText("cursor.json", "lastFullScanAt"); }
+    public String persistedWatermarkAt() { return metadataText("cursor.json", "lastWatermarkAt"); }
     public int unreadableRecords() { return unreadableRecords; }
 
     public Map<String, Long> persistedCursors() {

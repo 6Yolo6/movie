@@ -57,12 +57,57 @@ public class BaiduBackfillService {
         catch (IllegalStateException conflict) { throw new ResponseStatusException(HttpStatus.CONFLICT, "Baidu backfill changed; refresh before recovery"); }
     }
     @Scheduled(fixedDelay = 30000, initialDelay = 60000)
-    public void runDue() { run(false); }
+    public void runDue() {
+        config.refreshProperties();
+        BaiduBackfillTaskStore.State preview = store.read();
+        if (shouldSkipScheduledRun(preview)) return;
+        runClaimed(false);
+    }
+
+    private boolean shouldSkipScheduledRun(BaiduBackfillTaskStore.State preview) {
+        if (preview == null || preview.taskId == null) return true;
+        if ("COMPLETE".equals(preview.phase) && preview.leaseOwner == null) return true;
+        if (!preview.enabled) return true;
+        if (preview.leaseOwner != null) return false;
+        if (preview.nextRunAt != null) {
+            try {
+                if (LocalDateTime.parse(preview.nextRunAt).isAfter(LocalDateTime.now())) return true;
+            } catch (RuntimeException ignored) { }
+        }
+        return "BLOCKED".equals(preview.status) && isStillBlocked(preview);
+    }
+
+    private boolean isStillBlocked(BaiduBackfillTaskStore.State preview) {
+        String gate = blocked(false);
+        if (gate != null) return gate.equals(preview.blockedReason);
+        if (preview.currentChildId == null || preview.blockedReason == null) return false;
+        ResourceHubTask child = tasks.getById(preview.currentChildId);
+        if (child == null || !"BAIDU".equals(child.getSource()) || !P2pArchiveTaskService.TYPE.equals(child.getTaskType())
+                || !Objects.equals(preview.currentMovieId, child.getMovieId())) return false;
+        String childStatus = child.getStatus();
+        return switch (preview.blockedReason) {
+            case "CHILD_FAILED" -> !"SUCCEEDED".equals(childStatus) && !"UNKNOWN".equals(childStatus)
+                    && !"CANCELED".equals(childStatus) && !"ACTION_REQUIRED".equals(childStatus)
+                    && !"REVIEW_REQUIRED".equals(childStatus) && !"RUNNING".equals(childStatus)
+                    && child.getAttempts() != null && child.getMaxAttempts() != null
+                    && child.getAttempts() >= child.getMaxAttempts();
+            case "CHILD_ACTION_REQUIRED" -> "ACTION_REQUIRED".equals(childStatus);
+            case "CHILD_REVIEW_REQUIRED" -> "REVIEW_REQUIRED".equals(childStatus);
+            case "CHILD_RETRY_WAIT" -> "FAILED".equals(childStatus) && child.getScheduledAt() != null
+                    && child.getScheduledAt().isAfter(LocalDateTime.now());
+            default -> false;
+        };
+    }
 
     private Status run(boolean manual) {
         config.refreshProperties();
+        BaiduBackfillTaskStore.State result = runClaimed(manual);
+        return view(result != null ? result : store.read());
+    }
+
+    private BaiduBackfillTaskStore.State runClaimed(boolean manual) {
         BaiduBackfillTaskStore.State state = store.claim(manual);
-        if (state == null) return view(store.read());
+        if (state == null) return null;
         String runOwner = state.leaseOwner;
         try {
             long startingSettingsRevision = state.settingsRevision;
@@ -83,15 +128,15 @@ public class BaiduBackfillService {
             }
         } catch (BaiduActionException failure) {
             state = store.read();
-            if (!runOwner.equals(state.leaseOwner)) return view(state);
+            if (!runOwner.equals(state.leaseOwner)) return state;
             state.blockedReason = failure.actionRequired() ? "CHILD_ACTION_REQUIRED" : failure.uncertain() ? "CHILD_UNKNOWN" : "PROCESSING_ERROR";
         } catch (Exception failure) {
             BaiduBackfillTaskStore.State latest = store.read();
-            if (!runOwner.equals(latest.leaseOwner)) return view(latest);
+            if (!runOwner.equals(latest.leaseOwner)) return latest;
             state = latest; state.blockedReason = "PROCESSING_ERROR";
         }
-        try { return view(store.finish(state)); }
-        catch (IllegalStateException lostLease) { return view(store.read()); }
+        try { return store.finish(state); }
+        catch (IllegalStateException lostLease) { return null; }
     }
 
     static final String NEXT_IDENTITY_SQL = "SELECT i.id,i.movie_id,i.source_type,i.external_id FROM movie_source_identity i "

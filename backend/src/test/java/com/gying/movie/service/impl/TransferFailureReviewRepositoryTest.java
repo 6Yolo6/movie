@@ -31,6 +31,20 @@ class TransferFailureReviewRepositoryTest {
         assertTrue(!jdbc.sql.contains("987654321"));
     }
 
+    @Test
+    void incrementalWatermarkRemainsABoundParameterBeforeTheFailurePredicate() {
+        var jdbc = new RecordingJdbc();
+        var repository = new TransferFailureReviewRepository(jdbc);
+        var since = java.time.LocalDateTime.of(2026, 12, 21, 18, 0, 0);
+        repository.failuresAfter("HUB_TASK", 42L, since, 250);
+        assertEquals(1, jdbc.reads);
+        assertEquals(42L, jdbc.args[0]);
+        assertEquals(java.sql.Timestamp.valueOf(since), jdbc.args[1]);
+        assertEquals(250, jdbc.args[2]);
+        assertTrue(jdbc.sql.contains("WHERE t.id>? AND COALESCE(t.updated_at,t.finished_at,t.created_at)>=? AND ("));
+        assertTrue(!jdbc.sql.contains("2026-12-21"));
+    }
+
     private static final class RecordingJdbc extends JdbcTemplate {
         private int reads;
         private String sql;

@@ -52,6 +52,7 @@ class BaiduTemporaryCleanupServiceTest {
         when(jobs.claim(anyLong(),anyString(),anyString(),any(),any())).thenAnswer(i->{var job=database.get(i.getArgument(0));LocalDateTime now=i.getArgument(3);if(job==null || !job.getStatus().equals(i.getArgument(1)) || job.getDeleteAfter().isAfter(now) || job.getLeaseUntil()!=null&&!job.getLeaseUntil().isBefore(now))return 0;job.setLeaseOwner(i.getArgument(2));job.setLeaseUntil(i.getArgument(4));job.setAttempts(job.getAttempts()+1);return 1;});
         when(jobs.transition(anyLong(),anyString(),anyString(),anyString(),nullable(String.class),nullable(String.class),any(),any())).thenAnswer(i->{var job=database.get(i.getArgument(0));LocalDateTime now=i.getArgument(6);if(job==null || !Objects.equals(job.getLeaseOwner(),i.getArgument(1)) || !job.getStatus().equals(i.getArgument(2)) || !job.getLeaseUntil().isAfter(now))return 0;job.setStatus(i.getArgument(3));job.setLastError(i.getArgument(4));if(i.getArgument(5)!=null)job.setRecycleEvidence(i.getArgument(5));job.setLeaseUntil(i.getArgument(7));if("SUCCEEDED".equals(job.getStatus()))job.setFinishedAt(now);return 1;});
         when(jobs.release(anyLong(),anyString())).thenAnswer(i->{var job=database.get(i.getArgument(0));if(job!=null&&Objects.equals(job.getLeaseOwner(),i.getArgument(1))){job.setLeaseOwner(null);job.setLeaseUntil(null);return 1;}return 0;});
+        when(jobs.releaseWithCooldown(anyLong(),anyString(),any())).thenAnswer(i->{var job=database.get(i.getArgument(0));if(job!=null&&Objects.equals(job.getLeaseOwner(),i.getArgument(1))){job.setLeaseOwner(null);job.setLeaseUntil(i.getArgument(2));return 1;}return 0;});
         when(jobs.bindResource(anyLong(),anyLong(),anyLong(),anyString(),any())).thenAnswer(i->{var job=database.get(1L);if(job==null || !job.getDiscoveryResultId().equals(i.getArgument(1)) || !job.getShareUrlHash().equals(i.getArgument(3)) || job.getResourceLinkId()!=null&&!job.getResourceLinkId().equals(i.getArgument(2)))return 0;job.setResourceLinkId(i.getArgument(2));return 1;});
         when(jobs.findConfirmedMissingCleanup()).thenAnswer(i->database.isEmpty()?List.of(task):List.of());
         when(jobs.findDue(any())).thenAnswer(i->database.values().stream().filter(j->!Set.of("SUCCEEDED","REVIEW_REQUIRED").contains(j.getStatus())).map(this::copy).toList());
@@ -181,6 +182,22 @@ class BaiduTemporaryCleanupServiceTest {
         stored().setStatus("PURGE_UNKNOWN");when(settings.delayMinutes()).thenReturn(10);
         service.scheduleConfirmed(task);assertEquals(deadline,stored().getDeleteAfter());assertEquals("PURGE_UNKNOWN",stored().getStatus());
         assertNull(service.scheduledExpiresAt(7L));verifyNoInteractions(client);verify(jobs,times(1)).insert(any(BaiduTemporaryCleanupJob.class));
+    }
+
+    @Test void repeatedUnknownPurgeAppliesExponentialCooldownCappedAtSixHours() throws Exception {
+        Instant confirmed=Instant.parse("2026-12-18T12:00:00Z");
+        Clock clock=mock(Clock.class);when(clock.getZone()).thenReturn(ZoneOffset.UTC);when(clock.instant()).thenReturn(confirmed.plusSeconds(900));
+        task.setShareConfirmedAt(LocalDateTime.ofInstant(confirmed,ZoneOffset.UTC));
+        service=new BaiduTemporaryCleanupService(settings,jobs,tasks,discoveries,links,client,json,clock);
+        service.scheduleConfirmed(task);stored().setStatus("PURGE_UNKNOWN");stored().setRecycleEvidence(json.writeValueAsString(recycle()));stored().setAttempts(5);remoteMissing=true;
+        service.cleanup(copy(stored()));
+        assertEquals("PURGE_UNKNOWN",stored().getStatus());assertNull(stored().getLeaseOwner());
+        assertEquals(LocalDateTime.ofInstant(confirmed.plusSeconds(900),ZoneOffset.UTC).plusMinutes(1),stored().getLeaseUntil());
+        service.cleanup(copy(stored()));
+        verify(client,times(1)).isTemporaryDirectoryPurged(any(),any());
+        stored().setAttempts(20000);stored().setLeaseUntil(null);
+        service.cleanup(copy(stored()));
+        assertEquals(LocalDateTime.ofInstant(confirmed.plusSeconds(900),ZoneOffset.UTC).plusMinutes(360),stored().getLeaseUntil());
     }
 
     private BaiduWebClient.RecycleEvidence recycle(){return new BaiduWebClient.RecycleEvidence("100",task.getSavedPath(),"20");}

@@ -24,7 +24,7 @@ public interface BaiduTemporaryCleanupJobMapper extends BaseMapper<BaiduTemporar
     List<BaiduTransferTask> findConfirmedMissingCleanup();
 
     @Select("""
-        SELECT * FROM baidu_temporary_cleanup_job
+        SELECT id,status,delete_after,attempts,lease_until FROM baidu_temporary_cleanup_job
         WHERE status IN ('PENDING','TRASH_SUBMITTING','TRASH_UNKNOWN','TRASHED','PURGE_SUBMITTING','PURGE_UNKNOWN','REMOTE_DELETED')
           AND delete_after<=#{now} AND (lease_until IS NULL OR lease_until<#{now})
         ORDER BY delete_after,id LIMIT 20
@@ -57,6 +57,9 @@ public interface BaiduTemporaryCleanupJobMapper extends BaseMapper<BaiduTemporar
 
     @Update("UPDATE baidu_temporary_cleanup_job SET lease_owner=NULL,lease_until=NULL WHERE id=#{id} AND lease_owner=#{owner}")
     int release(@Param("id") Long id, @Param("owner") String owner);
+
+    @Update("UPDATE baidu_temporary_cleanup_job SET lease_owner=NULL,lease_until=#{until} WHERE id=#{id} AND lease_owner=#{owner}")
+    int releaseWithCooldown(@Param("id") Long id, @Param("owner") String owner, @Param("until") LocalDateTime until);
 
     @Update("""
         UPDATE baidu_temporary_cleanup_job SET resource_link_id=#{linkId},updated_at=#{now}

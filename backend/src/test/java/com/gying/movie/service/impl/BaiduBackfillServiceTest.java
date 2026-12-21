@@ -260,4 +260,27 @@ class BaiduBackfillServiceTest {
         verify(archives, never()).submitOne(anyLong(), anyString(), any());
     }
 
+    @Test void scheduledTickSkipsClaimWhenBlockedReasonAndExhaustedChildAreUnchanged() {
+        restoreChild();
+        state.leaseOwner = null; state.status = "BLOCKED"; state.blockedReason = "CHILD_FAILED";
+        state.nextRunAt = LocalDateTime.now().minusMinutes(1).toString();
+        child.setStatus("FAILED"); child.setAttempts(3); child.setMaxAttempts(3);
+        service.runDue();
+        verify(store, never()).claim(anyBoolean());
+        child.setAttempts(0); child.setStatus("PENDING");
+        service.runDue();
+        verify(store, times(1)).claim(false);
+    }
+
+    @Test void scheduledTickSkipsClaimBeforeNextRunAtAndWhenSameGateRemainsBlocked() {
+        restoreChild();
+        state.leaseOwner = null; state.status = "PENDING"; state.nextRunAt = LocalDateTime.now().plusMinutes(5).toString();
+        service.runDue();
+        verify(store, never()).claim(anyBoolean());
+        state.status = "BLOCKED"; state.blockedReason = "SESSION_REQUIRED"; state.nextRunAt = LocalDateTime.now().minusMinutes(1).toString();
+        when(client.isConfigured()).thenReturn(false);
+        service.runDue();
+        verify(store, never()).claim(anyBoolean());
+    }
+
 }

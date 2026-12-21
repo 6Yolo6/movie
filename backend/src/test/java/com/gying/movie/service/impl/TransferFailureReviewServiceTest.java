@@ -151,6 +151,23 @@ class TransferFailureReviewServiceTest {
         verify(restartedArchive, never()).visitEvents(any());
     }
 
+    @Test
+    void incrementalRefreshUsesPersistedWatermarkAfterInitialFullPass() {
+        var repository = repository();
+        when(repository.failuresAfter(anyString(), anyLong(), any(LocalDateTime.class), anyInt())).thenReturn(List.of());
+        var archive = archive();
+        var service = new TransferFailureReviewService(repository, new TransferFailureReviewClassifier(), archive, 900_000L, 24L);
+        service.refresh();
+        verify(repository).failuresAfter("QUARK_TASK", 0L, 250);
+        verify(repository, never()).failuresAfter(eq("QUARK_TASK"), anyLong(), any(LocalDateTime.class), anyInt());
+        assertNotNull(archive.persistedFullScanAt());
+        assertNotNull(archive.persistedWatermarkAt());
+
+        var restarted = new TransferFailureReviewService(repository, new TransferFailureReviewClassifier(), archive(), 900_000L, 24L);
+        restarted.refresh();
+        verify(repository).failuresAfter(eq("QUARK_TASK"), eq(0L), any(LocalDateTime.class), eq(250));
+    }
+
     private TransferFailureReviewRepository repository() {
         var repository = mock(TransferFailureReviewRepository.class);
         when(repository.failuresAfter(anyString(), anyLong(), anyInt())).thenReturn(List.of());

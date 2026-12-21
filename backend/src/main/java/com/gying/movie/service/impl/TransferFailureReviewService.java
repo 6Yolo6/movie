@@ -15,6 +15,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -37,12 +38,15 @@ public class TransferFailureReviewService {
     private final TransferFailureReviewClassifier classifier;
     private final TransferFailureReviewArchive archive;
     private final long refreshIntervalSeconds;
+    private final long fullReconcileHours;
     private final AtomicBoolean refreshing = new AtomicBoolean();
     private final Map<String, Long> nextAfter = new ConcurrentHashMap<>();
     private final Object aggregateLock = new Object();
     private volatile List<Map<String, Object>> sourceStatuses = List.of();
     private volatile String collectionStatus = "COLLECTING";
     private volatile String lastRefreshAt;
+    private volatile LocalDateTime lastFullScanAt;
+    private volatile LocalDateTime lastWatermarkAt;
     private volatile String lastErrorType;
     private TransferFailureReviewCounts cachedCounts;
     private volatile CachedAggregate cachedAggregate;
@@ -51,12 +55,23 @@ public class TransferFailureReviewService {
 
     public TransferFailureReviewService(TransferFailureReviewRepository repository,
             TransferFailureReviewClassifier classifier, TransferFailureReviewArchive archive,
-            @Value("${resource-failure-review.scan-delay-ms:900000}") long delayMs) {
+            long delayMs) {
+        this(repository, classifier, archive, delayMs, 0L);
+    }
+
+    @Autowired
+    public TransferFailureReviewService(TransferFailureReviewRepository repository,
+            TransferFailureReviewClassifier classifier, TransferFailureReviewArchive archive,
+            @Value("${resource-failure-review.scan-delay-ms:900000}") long delayMs,
+            @Value("${resource-failure-review.full-reconcile-hours:24}") long fullReconcileHours) {
         this.repository = repository;
         this.classifier = classifier;
         this.archive = archive;
         this.refreshIntervalSeconds = Math.max(60, delayMs / 1000);
+        this.fullReconcileHours = Math.max(0L, fullReconcileHours);
         this.lastRefreshAt = archive.persistedRefreshAt();
+        this.lastFullScanAt = parseTimestamp(archive.persistedFullScanAt());
+        this.lastWatermarkAt = parseTimestamp(archive.persistedWatermarkAt());
         this.nextAfter.putAll(archive.persistedCursors());
     }
 
@@ -114,29 +129,34 @@ public class TransferFailureReviewService {
         boolean more = false;
         boolean failed = false;
         List<Map<String, Object>> states = new ArrayList<>();
+        LocalDateTime scanStartedAt = LocalDateTime.now(ZONE);
+        boolean incremental = isIncrementalEligible(scanStartedAt);
+        LocalDateTime updatedSince = incremental ? lastWatermarkAt.minusMinutes(2) : null;
         try {
             collectionStatus = "COLLECTING";
             ensureInitializedAggregate();
             archive.initialize();
             drainInbox();
             for (String kind : TransferFailureReviewRepository.KINDS) {
-                long after = nextAfter.getOrDefault(kind, 0L);
+                long after = incremental ? 0L : nextAfter.getOrDefault(kind, 0L);
                 int scanned = 0;
                 boolean complete = false;
                 try {
                     for (int page = 0; page < PAGES_PER_KIND; page++) {
-                        List<TransferFailureReviewRepository.FailureRow> rows = repository.failuresAfter(kind, after, PAGE_SIZE);
+                        List<TransferFailureReviewRepository.FailureRow> rows = incremental
+                                ? repository.failuresAfter(kind, after, updatedSince, PAGE_SIZE)
+                                : repository.failuresAfter(kind, after, PAGE_SIZE);
                         for (var row : rows) archive.capture(classifier.classify(row, LocalDateTime.now(ZONE)));
                         scanned += rows.size();
                         if (!rows.isEmpty()) after = rows.get(rows.size() - 1).recordId();
                         if (rows.size() < PAGE_SIZE) { complete = true; break; }
                     }
-                    nextAfter.put(kind, complete ? 0L : after);
+                    if (!incremental) nextAfter.put(kind, complete ? 0L : after);
                     more |= !complete;
                     states.add(Map.of("kind", kind, "status", complete ? "OK" : "COLLECTING", "scannedRecords", scanned));
                 } catch (RuntimeException error) {
                     failed = true;
-                    nextAfter.put(kind, after);
+                    if (!incremental) nextAfter.put(kind, after);
                     states.add(Map.of("kind", kind, "status", "UNAVAILABLE", "scannedRecords", scanned,
                             "errorType", error.getClass().getSimpleName()));
                     log.warn("Failure review source unavailable: kind={}, type={}", kind, error.getClass().getSimpleName());
@@ -145,6 +165,10 @@ public class TransferFailureReviewService {
                 sourceStatuses = List.copyOf(states);
             }
             drainInbox();
+            if (!failed && !more) {
+                lastWatermarkAt = scanStartedAt;
+                if (!incremental) lastFullScanAt = scanStartedAt;
+            }
             CachedAggregate summarySnapshot = loadUnfilteredAggregate();
             String state = failed || archive.unreadableRecords() > 0 ? "PARTIAL" : more ? "COLLECTING" : "OK";
             LocalDateTime now = LocalDateTime.now(ZONE);
@@ -155,19 +179,37 @@ public class TransferFailureReviewService {
             Map<String, Object> cursor = new LinkedHashMap<>();
             cursor.put("version", 1);
             cursor.put("lastRefreshAt", now.toString());
+            if (lastFullScanAt != null) cursor.put("lastFullScanAt", lastFullScanAt.toString());
+            if (lastWatermarkAt != null) cursor.put("lastWatermarkAt", lastWatermarkAt.toString());
             cursor.put("collectionStatus", state);
             cursor.put("nextRecordIds", new LinkedHashMap<>(nextAfter));
             archive.writeState(persisted, cursor);
             lastRefreshAt = now.toString();
             collectionStatus = state;
             lastErrorType = null;
-            log.info("Failure review census completed: eventCount={}, state={}", summarySnapshot.total(), state);
+            log.info("Failure review census completed: mode={}, eventCount={}, state={}",
+                    incremental ? "INCREMENTAL" : "FULL", summarySnapshot.total(), state);
         } catch (IOException | RuntimeException error) {
             collectionStatus = "DEGRADED";
             lastErrorType = error.getClass().getSimpleName();
             log.warn("Failure review census unavailable: type={}", lastErrorType);
         } finally { refreshing.set(false); }
         return more;
+    }
+
+    private boolean isIncrementalEligible(LocalDateTime now) {
+        if (fullReconcileHours <= 0L || lastFullScanAt == null || lastWatermarkAt == null) return false;
+        if (Duration.between(lastFullScanAt, now).toHours() >= fullReconcileHours) return false;
+        for (String kind : TransferFailureReviewRepository.KINDS) {
+            if (nextAfter.getOrDefault(kind, 0L) > 0L) return false;
+        }
+        return true;
+    }
+
+    private static LocalDateTime parseTimestamp(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try { return LocalDateTime.parse(raw.trim()); }
+        catch (RuntimeException invalid) { return null; }
     }
 
     public Map<String, Object> page(String provider, String category, String kind, String movieId,

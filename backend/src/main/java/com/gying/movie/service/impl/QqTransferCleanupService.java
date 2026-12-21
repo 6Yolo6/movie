@@ -220,7 +220,7 @@ public class QqTransferCleanupService {
                     && job.getDeleteAfter() != null && !job.getDeleteAfter().isAfter(LocalDateTime.now(clock)));
     }
 
-    @Scheduled(fixedDelayString = "${qq-bot.transfer-cleanup-check-ms:10000}")
+    @Scheduled(fixedDelayString = "${qq-bot.transfer-cleanup-check-ms:30000}")
     public void cleanupDueTransfers() {
         if (!settings.enabled()) return;
         List<QqTransferCleanupJob> jobs = jobService.list(new QueryWrapper<QqTransferCleanupJob>()

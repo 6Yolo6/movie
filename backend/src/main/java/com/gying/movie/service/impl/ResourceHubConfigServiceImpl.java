@@ -79,6 +79,7 @@ public class ResourceHubConfigServiceImpl implements IResourceHubConfigService {
     private final ISysConfigService sysConfigService;
     private final ObjectMapper objectMapper;
     private volatile boolean defaultsEnsured;
+    private volatile Map<String, String> lastAppliedSnapshot;
 
     @Autowired(required = false)
     private XunleiClient xunleiClient;
@@ -114,6 +115,7 @@ public class ResourceHubConfigServiceImpl implements IResourceHubConfigService {
 
     @Override
     public synchronized ResourceHubConfigResponse reload() {
+        lastAppliedSnapshot = null;
         refreshProperties();
         return fromProperties();
     }
@@ -121,6 +123,9 @@ public class ResourceHubConfigServiceImpl implements IResourceHubConfigService {
     @Override
     public synchronized void refreshProperties() {
         Map<String, String> snapshot = sysConfigService.getAllConfigValues();
+        if (defaultsEnsured && snapshot != null && snapshot == lastAppliedSnapshot && isUnmodifiableMap(snapshot)) {
+            return;
+        }
         ResourceHubProperties.Tmdb tmdb = properties.getTmdb();
         ResourceHubProperties.Gying gying = properties.getGying();
         ResourceHubProperties.Worker worker = properties.getWorker();
@@ -169,6 +174,12 @@ public class ResourceHubConfigServiceImpl implements IResourceHubConfigService {
             ensureDefaults(snapshot);
             defaultsEnsured = true;
         }
+        lastAppliedSnapshot = snapshot;
+    }
+
+    private static boolean isUnmodifiableMap(Map<String, String> snapshot) {
+        String name = snapshot.getClass().getName();
+        return name.contains("Unmodifiable") || name.contains("ImmutableCollections");
     }
 
     private Map<String, Boolean> readGyingPausedSources(Map<String, String> snapshot) {
@@ -195,6 +206,7 @@ public class ResourceHubConfigServiceImpl implements IResourceHubConfigService {
         config.setDescription("GYING " + source + " 目录自动采集独立暂停");
         boolean saved = create ? sysConfigService.save(config) : sysConfigService.updateById(config);
         if (!saved) throw new IllegalStateException("GYING catalog pause was not persisted");
+        lastAppliedSnapshot = null;
         properties.getGying().setAutoSyncPausedSources(readGyingPausedSources(sysConfigService.getAllConfigValues()));
     }
 
@@ -209,6 +221,7 @@ public class ResourceHubConfigServiceImpl implements IResourceHubConfigService {
         if (request == null) {
             return getConfig();
         }
+        lastAppliedSnapshot = null;
 
         ResourceHubProperties.Tmdb tmdb = properties.getTmdb();
         ResourceHubProperties.Gying gying = properties.getGying();

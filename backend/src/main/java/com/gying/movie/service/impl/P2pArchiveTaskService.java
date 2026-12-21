@@ -243,7 +243,7 @@ public class P2pArchiveTaskService {
                 .set("scheduled_at", LocalDateTime.now().plusMinutes(1)).set("updated_at", LocalDateTime.now()));
     }
 
-    @Scheduled(fixedDelay = 30000, initialDelay = 15000)
+    @Scheduled(fixedDelay = 60000, initialDelay = 15000)
     public void runDue() {
         if (!properties.isEnabled() || !properties.getWorker().isEnabled() || !running.compareAndSet(false, true)) return;
         try {
