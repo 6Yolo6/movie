@@ -21,7 +21,9 @@ import java.util.regex.Pattern;
 /** Verifies one advertised episode scope, including editions and same-series earlier seasons. */
 final class QuarkEpisodeScope {
     private static final Pattern YEAR = Pattern.compile("(?<![0-9])(?:18|19|20)[0-9]{2}(?![0-9])");
-    private static final Pattern COUNT = Pattern.compile("(?:更(?:新)?(?:至|到)?\\s*第?|全)\\s*([0-9]{1,3})\\s*集|([0-9]{1,3})\\s*集\\s*全");
+    private static final Pattern COUNT = Pattern.compile(
+            "(?:更(?:新)?(?:至|到)?\\s*第?|全|共)\\s*([0-9]{1,3})\\s*集|([0-9]{1,3})\\s*集\\s*(?:全集?|已?完结)");
+    private static final Pattern COMPLETE_TAG = Pattern.compile("(?:已?完结|全集)");
     private static final Pattern SE = Pattern.compile("(?i)(?:^|[^a-z0-9])(?:s|season)[. _-]*0*([0-9]{1,2})[. _-]*e(?:p)?[. _-]*0*([0-9]{1,3})(?![0-9])");
     private static final Pattern EP = Pattern.compile("(?i)(?:^|[^a-z0-9])(?:episode|ep|e)[. _-]*0*([0-9]{1,3})(?![0-9])");
     private static final Pattern FANSUB_EP = Pattern.compile("^(.*)\\s+[-–—]\\s+0*([0-9]{1,3})(?:v[0-9])?(?=\\s*(?:\\[|\\(|（|$))");
@@ -34,6 +36,7 @@ final class QuarkEpisodeScope {
     record Result(SeasonDirectorySnapshot selected, List<SeasonDirectorySnapshot> verified, String reason) {
         static Result refused(String reason) { return new Result(null, List.of(), reason); }
     }
+    record ScopeCandidate(Result verified, List<String> sampleVideos) { }
     private record Episode(int number, Integer season, String prefix, Integer year) { }
     private record PathEvidence(boolean identity, boolean primary, boolean extras, Integer season, Integer year) { }
     private final List<SeasonDirectorySnapshot> directories;
@@ -42,7 +45,7 @@ final class QuarkEpisodeScope {
     private final List<String> family = new ArrayList<>();
     private final int season;
     private final Integer ordinal;
-    private final int year;
+    private final Integer year;
     private final int declared;
     private final Set<String> englishTitles = new LinkedHashSet<>();
     private final boolean filtered;
@@ -50,11 +53,14 @@ final class QuarkEpisodeScope {
     private final boolean sourceSeason;
     private final boolean unscoped;
     private final boolean sourceCollection;
+    private final boolean yearMatched;
+    private final String assumedScopeUrl;
     private static final java.util.concurrent.ArrayBlockingQueue<com.ibm.icu.text.Transliterator> KOREAN = new java.util.concurrent.ArrayBlockingQueue<>(2);
     private static final java.util.concurrent.ArrayBlockingQueue<com.ibm.icu.text.Transliterator> JAPANESE = new java.util.concurrent.ArrayBlockingQueue<>(2);
 
     private QuarkEpisodeScope(List<SeasonDirectorySnapshot> directories, int requested, String titleCn,
-            String titleEn, String aliases, int year, int declared, boolean filtered, boolean torrentAllowed, String sourceTitle) {
+            String titleEn, String aliases, Integer year, int declared, boolean filtered, boolean torrentAllowed,
+            String sourceTitle, boolean yearMatched, String assumedScopeUrl) {
         this.directories = directories;
         for (var directory : directories) byUrl.put(directory.shareUrl(), directory);
         Integer possibleOrdinal = requested <= 1 ? SeasonSearchUtils.independentSequelOrdinal(titleCn) : null;
@@ -66,6 +72,8 @@ final class QuarkEpisodeScope {
         this.declared = declared;
         this.filtered = filtered;
         this.torrentAllowed = torrentAllowed;
+        this.yearMatched = yearMatched;
+        this.assumedScopeUrl = assumedScopeUrl;
         this.sourceSeason = SeasonSearchUtils.explicitlyMatchesSeason(sourceTitle, season);
         add(primary, SeasonSearchUtils.baseTitle(titleCn));
         if (titleEn != null) {
@@ -94,15 +102,72 @@ final class QuarkEpisodeScope {
         if (year == null || sourceTitle == null || sourceTitle.length() > 1200) return Result.refused(null);
         Integer advertisedYear = onlyYear(sourceTitle);
         if (SeasonSearchUtils.hasIndependentTitleConflict(sourceTitle, titleCn)) return Result.refused("CONFLICT");
-        if (!year.equals(advertisedYear) || !SeasonSearchUtils.namesIndependentTarget(sourceTitle, titleCn)) return Result.refused(null);
-        Matcher count = COUNT.matcher(text(sourceTitle));
-        int declared = 0;
-        while (count.find()) declared = Math.max(declared, Integer.parseInt(count.group(1) == null ? count.group(2) : count.group(1)));
+        if (!SeasonSearchUtils.namesIndependentTarget(sourceTitle, titleCn)) return Result.refused(null);
+        boolean yearMatched = year.equals(advertisedYear);
+        boolean allowMissingYear = advertisedYear == null && requested <= 1
+                && SeasonSearchUtils.independentSequelOrdinal(titleCn) == null
+                && (!SeasonSearchUtils.hasSeasonMarker(sourceTitle) || SeasonSearchUtils.explicitlyMatchesSeason(sourceTitle, 1));
+        if (!yearMatched && !allowMissingYear) return Result.refused(null);
+        int declared = declaredCount(sourceTitle);
         if (declared == 0 && requested < 1 && (SeasonSearchUtils.hasSeasonCollection(sourceTitle)
                 || SeasonSearchUtils.requiresSeriesCollectionVerification(sourceTitle))) declared = 300;
+        if (declared == 0 && requested <= 1) {
+            int dirDeclared = declaredCountInDirectories(directories);
+            if (COMPLETE_TAG.matcher(text(sourceTitle)).find() || dirDeclared >= 2) {
+                declared = dirDeclared >= 2 && dirDeclared <= 300 ? dirDeclared : 300;
+            }
+        }
         if (declared < 2 || declared > 300) return Result.refused(null);
-        var verifier = new QuarkEpisodeScope(directories, requested, titleCn, titleEn, aliases, year, declared, filtered, torrentAllowed, sourceTitle);
-        return verifier.select();
+        var verifier = new QuarkEpisodeScope(directories, requested, titleCn, titleEn, aliases, year, declared,
+                filtered, torrentAllowed, sourceTitle, yearMatched, null);
+        Result result = verifier.select();
+        if (!yearMatched && result.selected() == null
+                && !"UNSAFE".equals(result.reason()) && !"CONFLICT".equals(result.reason())) {
+            return Result.refused(null);
+        }
+        return result;
+    }
+
+    /** Collects structurally verified obfuscated-title season scopes whose folder title still needs AI confirmation. */
+    static List<ScopeCandidate> collectAiScopeCandidates(List<SeasonDirectorySnapshot> directories, int requested,
+            String sourceTitle, String titleCn, String titleEn, String aliases, Integer year,
+            boolean filtered, boolean torrentAllowed) {
+        if (requested < 1 || requested > 99 || sourceTitle == null || sourceTitle.length() > 1200) return List.of();
+        if (SeasonSearchUtils.hasIndependentTitleConflict(sourceTitle, titleCn)
+                || !SeasonSearchUtils.namesIndependentTarget(sourceTitle, titleCn)) return List.of();
+        Integer advertisedYear = onlyYear(sourceTitle);
+        if (advertisedYear != null && (year == null || !year.equals(advertisedYear))) return List.of();
+        int declared = declaredCount(sourceTitle);
+        if (declared == 0) {
+            int dirDeclared = declaredCountInDirectories(directories);
+            declared = dirDeclared >= 2 && dirDeclared <= 300 ? dirDeclared : 300;
+        }
+        if (declared < 2 || declared > 300) return List.of();
+        var probe = new QuarkEpisodeScope(directories, requested, titleCn, titleEn, aliases, year, declared,
+                filtered, torrentAllowed, sourceTitle, year != null && year.equals(advertisedYear), null);
+        List<ScopeCandidate> accepted = new ArrayList<>();
+        for (var scope : directories) {
+            String name = scope.name();
+            if (name == null || name.isBlank() || scope.collectionParent()
+                    || SeasonSearchUtils.isCollectionResource(name)
+                    || quality(name) || companionFolder(name) || EXTRA.matcher(text(name)).find()) continue;
+            if (SeasonSearchUtils.hasIndependentTitleConflict(name, titleCn)) continue;
+            if (matches(name, probe.primary) || probe.ordinal != null && matches(name, probe.family)) continue;
+            Integer scopeYear = onlyYear(name);
+            if (scopeYear != null && (year == null || !year.equals(scopeYear))) continue;
+            Integer scopeSeason = singleSeason(name);
+            if (scopeSeason != null && scopeSeason != probe.season) continue;
+            var verifier = new QuarkEpisodeScope(directories, requested, titleCn, titleEn, aliases, year, declared,
+                    filtered, torrentAllowed, sourceTitle, true, scope.shareUrl());
+            Result candidate = verifier.verify(scope);
+            if (candidate.selected() == null) continue;
+            List<String> sampleVideos = sampleVideos(candidate.verified());
+            if (sampleVideos.isEmpty()) continue;
+            accepted.add(new ScopeCandidate(candidate, sampleVideos));
+        }
+        var outermost = accepted.stream().filter(candidate -> accepted.stream().noneMatch(other ->
+                other != candidate && probe.contains(other.verified().selected(), candidate.verified().selected()))).toList();
+        return outermost.size() <= 8 ? outermost : List.of();
     }
 
     private Result select() {
@@ -111,7 +176,7 @@ final class QuarkEpisodeScope {
         for (var scope : directories) {
             // An unlabeled root is a scope only when it contains episodes itself. Prefer the named common parent.
             boolean identity = matches(scope.name(), primary) || ordinal != null && matches(scope.name(), family);
-            if (!identity && !(scope.parentShareUrl() == null && hasDirectEpisodes(scope.list()))) {
+            if (!identity && !(yearMatched && scope.parentShareUrl() == null && hasDirectEpisodes(scope.list()))) {
                 String heading = compact(cleanHeading(scope.name()));
                 if (primary.stream().anyMatch(t -> compact(t).length() >= 2 && heading.contains(compact(t)))
                         && directories.stream().anyMatch(child -> contains(scope, child) && hasDirectEpisodes(child.list()))) reason = "IDENTITY";
@@ -157,8 +222,9 @@ final class QuarkEpisodeScope {
                 if (episode.season() != null && path.season() != null && !episode.season().equals(path.season())) return Result.refused("CONFLICT");
                 if (episode.year() != null && path.year() != null && !episode.year().equals(path.year())) return Result.refused("CONFLICT");
                 if (part < 1 || part > 99 || !unscoped && (part > season || part != season && ordinal == null)) return Result.refused("CONFLICT");
-                if (unscoped && date != null && (date > year || !sourceCollection && date != year)
-                        || !unscoped && (part == season && date != null && date != year || part < season && date != null && date >= year)) return Result.refused("CONFLICT");
+                if (year != null && (unscoped && date != null && (date > year || !sourceCollection && date != year)
+                        || !unscoped && (part == season && date != null && !date.equals(year)
+                                || part < season && date != null && date >= year))) return Result.refused("CONFLICT");
                 String prefix = cleanPrefix(episode.prefix());
                 boolean known = prefix.isBlank() || matches(prefix, primary) || ordinal != null && matches(prefix, family);
                 String releaseStem = known ? "" : foreignReleaseStem(prefix);
@@ -194,7 +260,8 @@ final class QuarkEpisodeScope {
         int visited = 0;
         while (current != null && ++visited <= 64) {
             String name = current.name();
-            boolean ownPrimary = matches(name, primary);
+            boolean assumed = assumedScopeUrl != null && assumedScopeUrl.equals(current.shareUrl());
+            boolean ownPrimary = assumed || matches(name, primary);
             boolean ownFamily = ordinal != null && matches(name, family);
             boolean collection = SeasonSearchUtils.hasSeasonCollection(name);
             Integer observedPart = singleSeason(name);
@@ -203,10 +270,10 @@ final class QuarkEpisodeScope {
                     && !(ordinal != null && part < season && ownPrimary && observedPart == season)) return null;
             if (observedYear != null && date != null && !observedYear.equals(date)) {
                 // Earlier-season directories are allowed under the named sequel's current-year container.
-                if (!(ordinal != null && part != null && part < season && ownPrimary && observedYear == year)) return null;
-            } else if (observedYear != null && !(ordinal != null && part != null && part < season && ownPrimary && observedYear == year)) date = observedYear;
+                if (!(year != null && ordinal != null && part != null && part < season && ownPrimary && observedYear.equals(year))) return null;
+            } else if (observedYear != null && !(year != null && ordinal != null && part != null && part < season && ownPrimary && observedYear.equals(year))) date = observedYear;
             if (observedPart != null && part == null) part = observedPart;
-            if (ownFamily && !ownPrimary && observedYear != null && observedYear < year && part == null) part = 1;
+            if (year != null && ownFamily && !ownPrimary && observedYear != null && observedYear < year && part == null) part = 1;
             boolean extra = EXTRA.matcher(text(name)).find();
             if (!name.isBlank() && !ownPrimary && !ownFamily && !quality(name) && !extra && !companionFolder(name)
                     && !(collection && ownFamily)) return null;
@@ -277,6 +344,38 @@ final class QuarkEpisodeScope {
         return false;
     }
 
+    private static int declaredCount(String value) {
+        if (value == null || value.isBlank()) return 0;
+        Matcher count = COUNT.matcher(text(value));
+        int declared = 0;
+        while (count.find()) {
+            String token = count.group(1) == null ? count.group(2) : count.group(1);
+            declared = Math.max(declared, Integer.parseInt(token));
+        }
+        return declared;
+    }
+
+    private static int declaredCountInDirectories(List<SeasonDirectorySnapshot> directories) {
+        int declared = 0;
+        for (var directory : directories) {
+            declared = Math.max(declared, declaredCount(directory.name()));
+        }
+        return declared;
+    }
+
+    private static List<String> sampleVideos(List<SeasonDirectorySnapshot> observed) {
+        List<String> videos = new ArrayList<>();
+        for (var directory : observed) {
+            for (var item : directory.list()) {
+                if (!item.path("dir").asBoolean(false) && QuarkAutoSaveClient.isVideoFile(item.path("file_name").asText(""))) {
+                    videos.add(item.path("file_name").asText(""));
+                    if (videos.size() >= 8) return List.copyOf(videos);
+                }
+            }
+        }
+        return List.copyOf(videos);
+    }
+
     private static String cleanPrefix(String value) {
         return YEAR.matcher(text(value).replaceFirst("^\\s*\\[[^\\]]{1,40}]\\s*", "")).replaceAll(" ").strip();
     }
@@ -300,6 +399,8 @@ final class QuarkEpisodeScope {
         String remaining = QUALITY.matcher(YEAR.matcher(text(name)).replaceAll(" ")).replaceAll(" ")
                 .replaceAll("(?i)(?:season|s)[. _-]*0*[0-9]{1,2}(?![0-9])|第[0-9一二两三四五六七八九十]+季", " ")
                 .replaceAll("(?i)(?<![a-z])(?:[257]\\.[01]|[0-9]{1,3}mbps)(?![a-z])", " ");
+        remaining = COUNT.matcher(remaining).replaceAll(" ");
+        remaining = COMPLETE_TAG.matcher(remaining).replaceAll(" ");
         return compact(remaining).isBlank();
     }
 
@@ -332,7 +433,8 @@ final class QuarkEpisodeScope {
             if (title.length() >= 2 && SeasonSearchUtils.independentTitleIdentity(normalized)
                     .equals(SeasonSearchUtils.independentTitleIdentity(title))) return true;
             String heading = cleanHeading(normalized);
-            if (com.gying.movie.utils.ObfuscatedTitleMatcher.matchesMixedSpelling(heading, title)) return true;
+            if (com.gying.movie.utils.ObfuscatedTitleMatcher.matchesMixedSpelling(heading, title)
+                    || com.gying.movie.utils.ObfuscatedTitleMatcher.matches(heading, title)) return true;
             String remaining = SeasonSearchUtils.independentTitleIdentity(heading);
             boolean removed = false;
             for (String candidate : titles.stream().sorted(java.util.Comparator.comparingInt(String::length).reversed()).toList()) {
@@ -534,9 +636,11 @@ final class QuarkEpisodeScope {
     }
 
     private static String cleanHeading(String name) {
-        return QUALITY.matcher(YEAR.matcher(text(name)).replaceAll(" ")).replaceAll(" ")
+        String cleaned = QUALITY.matcher(YEAR.matcher(text(name)).replaceAll(" ")).replaceAll(" ")
                 .replaceAll("(?i)(?:全\\s*[0-9一二两三四五六七八九十]+\\s*(?:季|集)|第[0-9一二两三四五六七八九十]+季"
                         + "|(?:season|s)[. _-]*[0-9]{1,2}|韩剧|美剧|英剧|日剧|国剧|电视剧|剧集)", " ");
+        cleaned = COUNT.matcher(cleaned).replaceAll(" ");
+        return COMPLETE_TAG.matcher(cleaned).replaceAll(" ");
     }
 
     private static void add(List<String> titles, String title) {

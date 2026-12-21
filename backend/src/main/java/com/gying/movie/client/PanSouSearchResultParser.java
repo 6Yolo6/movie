@@ -103,10 +103,10 @@ final class PanSouSearchResultParser {
             resource.setTitle(firstText(currentTitle, url));
             resource.setProvider(provider);
             resource.setUrl(url.trim());
-            resource.setCode(firstText(
+            resource.setCode(com.gying.movie.utils.ShareCodeUtils.sanitize(firstText(
                     node.path("password").asText(null),
                     node.path("pwd").asText(null),
-                    node.path("code").asText(null)));
+                    node.path("code").asText(null))));
             resource.setSource("PANSOU");
             resource.setSourceRef(currentRef);
             results.add(resource);

@@ -3673,7 +3673,8 @@ public class QqBotServiceImpl implements IQqBotService {
                     reply.append(" [").append(resourceProviderLabel(link.getProvider())).append("]");
                 }
                 if (hasText(link.getUrl())) reply.append("\n  ").append(link.getUrl());
-                if (hasText(link.getCode())) reply.append("\n  提取码：").append(link.getCode());
+                String displayCode = com.gying.movie.utils.ShareCodeUtils.sanitize(link.getCode());
+                if (hasText(displayCode)) reply.append("\n  提取码：").append(displayCode);
             }
         }
     }
@@ -3706,8 +3707,9 @@ public class QqBotServiceImpl implements IQqBotService {
         if (hasText(link.getUrl())) {
             reply.append("\n").append(link.getUrl());
         }
-        if (hasText(link.getCode())) {
-            reply.append("\n提取码：").append(link.getCode());
+        String displayCode = com.gying.movie.utils.ShareCodeUtils.sanitize(link.getCode());
+        if (hasText(displayCode)) {
+            reply.append("\n提取码：").append(displayCode);
         }
         return reply.toString();
     }

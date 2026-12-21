@@ -76,6 +76,30 @@ class PanSouApiClientTest {
     }
 
     @Test
+    void stripsEmojiAndInvalidPasscodesWhilePreservingValidAlphanumericCodes() throws Exception {
+        PanSouApiClient client = client(delay -> {
+        });
+        MockRestServiceServer server = server(client);
+        server.expect(requestTo("https://www.panso.best/api/search"))
+                .andExpect(content().json("{\"kw\":\"云初令\",\"res\":\"all\"}", true))
+                .andRespond(withSuccess("""
+                        {"code":0,"data":{"merged_by_type":{
+                          "quark":[
+                            {"note":"云初令","url":"https://pan.quark.cn/s/dirty-code","password":"🎉🎉🎉"},
+                            {"note":"云初令2","url":"https://pan.quark.cn/s/valid-code","password":" Ab12 "}
+                          ]
+                        }}}
+                        """, MediaType.APPLICATION_JSON));
+
+        List<DiscoveredResource> results = client.searchQuark("云初令", 5);
+
+        assertEquals(2, results.size());
+        assertEquals(null, results.get(0).getCode());
+        assertEquals("Ab12", results.get(1).getCode());
+        server.verify();
+    }
+
+    @Test
     void readsCurrentDataResultsShapeAndFiltersBeforeLimit() throws Exception {
         PanSouApiClient client = client(delay -> {
         });

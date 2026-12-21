@@ -644,7 +644,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
         discovery.setResourceType("DISK");
         discovery.setOriginalUrl(resource.getUrl());
         discovery.setOriginalUrlHash(urlHash);
-        discovery.setCode(trim(resource.getCode(), 50));
+        discovery.setCode(com.gying.movie.utils.ShareCodeUtils.sanitize(resource.getCode()));
         discovery.setConfidence(BigDecimal.valueOf(80));
         discovery.setStatus(status);
         discovery.setCreatedAt(now);

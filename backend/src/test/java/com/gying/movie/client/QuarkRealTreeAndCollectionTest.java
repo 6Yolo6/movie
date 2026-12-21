@@ -305,4 +305,51 @@ class QuarkRealTreeAndCollectionTest {
                 "绝命毒师", "绝命毒师 第一季", " Breaking Bad Season 1", null, 2008));
         verifyNoInteractions(rejected.ai());
     }
+
+    @Test void liveProgramWithShortPeriodSourceAndTwoDatedCompanionsPasses() {
+        var f = fixture(Map.of(
+                "root", list(dir("dir", "K【日广!@里予!#土也!&图!@力口!#载!&中】")),
+                "dir", list(
+                        video("2026.12.20_正片加码第1期_4K.mp4"),
+                        video("2026.12.20_第2期_4K.mp4"),
+                        video("2026.12.19_第1期_4K.mp4"),
+                        video("2026.11.18_特调小队在线翻牌网友提问.mp4"),
+                        video("2026.11.05_密逃特调小队自驾奔赴旷野.mp4"))));
+        var selected = f.client().resolveProgramShareUrl(
+                URL, "旷野地图加载中（2026）【4K.高码率】【更1219期】", "旷野地图加载中", "旷野地图加载中",
+                null, null, 2026);
+        assertEquals(URL, selected.shareUrl());
+        assertTrue(selected.recursive());
+        verifyNoInteractions(f.ai());
+    }
+
+    @Test void obfuscatedDomesticSeriesWithNumberedEpisodesUsesBoundedAiFallbackAndRejectsUnknown() {
+        var hdr = new java.util.ArrayList<String>();
+        var sdr = new java.util.ArrayList<String>();
+        for (int i = 1; i <= 12; i++) {
+            hdr.add(video("%02d.mkv".formatted(i)));
+            sdr.add(video("%02d.mkv".formatted(i)));
+        }
+        var tree = Map.of(
+                "root", list(dir("series", "Y 雲X令")),
+                "series", list(dir("hdr", "4K HDR 高码率"), dir("sdr", "4K SDR（全12集）")),
+                "hdr", "[" + String.join(",", hdr) + "]",
+                "sdr", "[" + String.join(",", sdr) + "]");
+        var confirmed = fixture(tree);
+        when(confirmed.ai().selectObfuscatedEpisodeScope(eq("云初令"), isNull(), isNull(), eq(2026), eq(1), any()))
+                .thenReturn("obs0");
+        assertEquals(URL + "#/list/share/series", confirmed.client().resolveSeasonShareUrl(
+                URL, 1, "⭐⭐---【云初令】【已完结】【古装】---", "云初令", "云初令", null, null, 2026));
+        verify(confirmed.ai()).selectObfuscatedEpisodeScope(eq("云初令"), isNull(), isNull(), eq(2026), eq(1),
+                argThat(candidates -> candidates.size() == 1
+                        && candidates.get(0).path().equals("/Y 雲X令")
+                        && candidates.get(0).videoNames().size() == 8));
+
+        var unknown = fixture(tree);
+        when(unknown.ai().selectObfuscatedEpisodeScope(eq("云初令"), isNull(), isNull(), eq(2026), eq(1), any()))
+                .thenReturn(null);
+        assertThrows(IllegalStateException.class, () -> unknown.client().resolveSeasonShareUrl(
+                URL, 1, "⭐⭐---【云初令】【已完结】【古装】---", "云初令", "云初令", null, null, 2026));
+        verify(unknown.ai()).selectObfuscatedEpisodeScope(eq("云初令"), isNull(), isNull(), eq(2026), eq(1), any());
+    }
 }

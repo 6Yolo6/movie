@@ -1437,6 +1437,26 @@ class QqBotServiceImplTest {
     }
 
     @Test
+    void hidesEmojiOrMalformedPasscodesInQqRepliesWhileKeepingValidCodes() {
+        resourceHubProperties.setEnabled(true);
+        MovieMetadata local = movie("dirty-code-movie", "云初令", 2026);
+        local.setTmdbId(null);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(local));
+        ResourceLink dirty = link("QUARK", "云初令 4K", "https://pan.quark.cn/s/dirty-code-only");
+        dirty.setMovieId(local.getId()); dirty.setSource("MANUAL"); dirty.setCode("🎉🎉🎉");
+        ResourceLink valid = link("QUARK", "云初令 4K 备用", "https://pan.quark.cn/s/valid-code-only");
+        valid.setMovieId(local.getId()); valid.setSource("MANUAL"); valid.setCode("6688");
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(List.of(dirty, valid));
+
+        String reply = service.buildSearchReply("云初令", "web:202");
+        assertTrue(reply.contains("https://pan.quark.cn/s/dirty-code-only"));
+        assertTrue(reply.contains("https://pan.quark.cn/s/valid-code-only"));
+        assertFalse(reply.contains("🎉🎉🎉"));
+        assertFalse(reply.contains("提取码：🎉"));
+        assertTrue(reply.contains("提取码：6688"));
+    }
+
+    @Test
     void webLibraryHidesAccountTorrentLinksButKeepsMagnetsAndOwnArchives() {
         MovieMetadata local = movie("account-torrent-web", "种子入口测试", 2024);
         when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(local));

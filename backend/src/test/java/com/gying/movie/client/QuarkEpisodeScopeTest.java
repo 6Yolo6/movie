@@ -159,6 +159,43 @@ class QuarkEpisodeScopeTest {
         assertTrue(assertThrows(IllegalStateException.class, () -> cloud(oversize, URL)).getMessage().contains("scope=INCOMPLETE"));
     }
 
+    @Test
+    void acceptsLiveYunChuLingCompletedTagWithoutSourceYearAndWithEpisodeCountQualityFolder() {
+        for (boolean qq : List.of(false, true)) {
+            var files = new LinkedHashMap<String, String>();
+            files.put("root", list(dir("series", "Y 囩初囹(3)")));
+            files.put("series", list(
+                    dir("hdr", "4K HDR 高码率"),
+                    dir("sdr", "4K SDR（全24集）"),
+                    dir("dv", "4K DV杜比视界 软字幕")));
+            files.put("hdr", numbered(1, 24, "%02d.mkv"));
+            files.put("sdr", numbered(1, 24, "%02d.mkv"));
+            files.put("dv", list(IntStream.rangeClosed(1, 19).mapToObj(i -> video("dv" + i, "%02d.mkv".formatted(i))).toArray(String[]::new),
+                    video("dv2hard", "02 硬字幕.mkv")));
+            var f = tree(files, qq);
+            assertEquals(URL + "#/list/share/series", f.client().resolveSeasonShareUrl(
+                    URL, 1, "⭐⭐---【云初令】【已完结】【古装】---", "云初令", "云初令", null, null, 2026));
+            for (String key : List.of("hdr", "sdr", "dv")) assertEquals(2, f.reads().stream().filter(key::equals).count());
+        }
+    }
+
+    @Test
+    void acceptsLiveBuWeiRenZhiDeGuShiFinishedCountTagAndIdeographHomophone() {
+        for (boolean qq : List.of(false, true)) {
+            var entries = new ArrayList<String>();
+            for (int i = 1; i <= 15; i++) entries.add(video("m" + i, "%02d 4K.mkv".formatted(i)));
+            for (int i = 16; i <= 21; i++) entries.add(video("p" + i, "%02d 4K.mp4".formatted(i)));
+            entries.add(file("doc", "资源文档.jpg"));
+            var f = tree(Map.of(
+                    "root", list(dir("series", "B 不為人知🉐古詩")),
+                    "series", list(entries.toArray(String[]::new))), qq);
+            assertEquals(URL + "#/list/share/series", f.client().resolveSeasonShareUrl(
+                    URL, 1, "🔥🔥🔥不为人知的故事(2026)【21集完结】 [中国大陆] [爱情/犯罪] 汉语普通话分",
+                    "不为人知的故事", "不为人知的故事", "那个不为人知的故事(剧版)", null, 2026));
+            assertEquals(2, f.reads().stream().filter("series"::equals).count());
+        }
+    }
+
     private static String cloud(Fixture f, String url) {
         return f.client().resolveSeasonShareUrl(url, 1, "云初令(2026) 更至19集", "云初令", "云初令", null, null, 2026);
     }

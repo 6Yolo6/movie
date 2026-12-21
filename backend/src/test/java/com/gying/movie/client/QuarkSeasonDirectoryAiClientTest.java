@@ -136,6 +136,29 @@ class QuarkSeasonDirectoryAiClientTest {
         verifyNoInteractions(http);
     }
 
+    @Test void selectObfuscatedEpisodeScopeAcceptsBoundedNumberedVideosAndRejectsMoviesOrWrongSeasons() throws Exception {
+        HttpClient http = mock(HttpClient.class);
+        var properties = new ResourceHubProperties();
+        var candidates = List.of(new QuarkMovieDirectoryAiClient.SeasonCandidate(
+                "obs0", "/Y 雲X令", List.of("01.mkv", "02 硬字幕.mkv")));
+        assertEquals("obs0", client(http, properties, output("MATCH", "obs0", "云初令", 1))
+                .selectObfuscatedEpisodeScope("云初令", null, null, 2026, 1, candidates));
+        var capture = ArgumentCaptor.forClass(HttpRequest.class);
+        verify(http).sendAsync(capture.capture(), any());
+        var payload = mapper.readTree(body(capture.getValue()));
+        assertTrue(payload.path("messages").get(0).path("content").asText().contains("加密目录主片名识别助手"));
+        assertEquals(List.of("decision", "directoryId", "expandedTitle", "season"),
+                mapper.convertValue(payload.path("format").path("required"), List.class));
+
+        for (String invalid : List.of("Other.Movie.2026.mkv", "Show.S02E01.mkv", "01.exe")) {
+            HttpClient rejectedHttp = mock(HttpClient.class);
+            var rejectedClient = new QuarkMovieDirectoryAiClient(mapper, new ResourceHubProperties(), rejectedHttp);
+            assertNull(rejectedClient.selectObfuscatedEpisodeScope("云初令", null, null, 2026, 1,
+                    List.of(new QuarkMovieDirectoryAiClient.SeasonCandidate("obs0", "/Y 雲X令", List.of(invalid)))), invalid);
+            verifyNoInteractions(rejectedHttp);
+        }
+    }
+
     private String body(HttpRequest request) throws Exception {
         var output = new java.io.ByteArrayOutputStream();
         var done = new CompletableFuture<Void>();

@@ -275,6 +275,9 @@ public class QuarkAutoSaveClient {
                 titleCn, titleEn, aliases, year, qqFilePlan != null, properties.isDriveTorrentEnabled("QUARK"));
         if (episodeScope.selected() == null && "IDENTITY".equals(episodeScope.reason()) && directoryAi != null) {
             episodeScope = episodeScopeWithAi(scan, season, sourceTitle, titleCn, titleEn, aliases, year, titles, episodeScope);
+            if (episodeScope.selected() == null) {
+                episodeScope = obfuscatedEpisodeScopeWithAi(scan, season, sourceTitle, titleCn, titleEn, aliases, year, titles, episodeScope);
+            }
         }
         if (episodeScope.selected() != null) {
             verifyEpisodeScopeUnchanged(scan, episodeScope);
@@ -364,6 +367,12 @@ public class QuarkAutoSaveClient {
                         return selected.shareUrl();
                     }
                 }
+            }
+            QuarkEpisodeScope.Result obfuscated = obfuscatedEpisodeScopeWithAi(
+                    scan, season, sourceTitle, titleCn, titleEn, aliases, year, titles, QuarkEpisodeScope.Result.refused(null));
+            if (obfuscated.selected() != null) {
+                verifyEpisodeScopeUnchanged(scan, obfuscated);
+                return obfuscated.selected().shareUrl();
             }
         }
         String reason = episodeScope.reason();
@@ -953,7 +962,7 @@ public class QuarkAutoSaveClient {
         return value.replaceAll("(?i)(?:[0-9]{3,4}\\s*[x×]\\s*[0-9]{3,4}|4320p|2160p|1080[pi]|720p|480p|4k|8k"
                 + "|web[. _-]*dl|web[. _-]*rip|bluray|blu[. _-]*ray|remux|hdtv|uhd|sdr|hdr10\\+?|hdr|hevc|avc|h[. _-]?26[45]|x26[45]"
                 + "|aac(?:[. _-]*[257]\\.[01])?|eac3|ac3|ddp?(?:[. _-]*[257]\\.[01])?|dts(?:[. _-]*hd)?(?:[. _-]*ma)?(?:[. _-]*[257]\\.[01])?"
-                + "|高码率|高码|高清|超清|蓝光|芒臻|臻彩max|臻彩|杜比视界|国语|粤语|英语|韩语|日语|中字|中文字幕|中英双字|中英字幕|双语|内封字幕|简体|繁体)", " ");
+                + "|高码率|高码|高清|超清|蓝光|芒臻|臻彩max|臻彩|杜比视界|国语|粤语|英语|韩语|日语|中字|中文字幕|中英双字|中英字幕|双语|内封字幕|软字幕|硬字幕|简体|繁体)", " ");
     }
 
     private MediaDateEvidence stripMediaDates(String value, Integer expectedYear) {
@@ -1575,7 +1584,8 @@ public class QuarkAutoSaveClient {
         if (value == null || value.isBlank()) return false;
         String cleaned = stripMediaTechnicalTokens(DIRECTORY_YEAR_PATTERN.matcher(mediaText(
                 com.gying.movie.utils.ObfuscatedTitleMatcher.normalizeIdeographs(value))).replaceAll(" "))
-                .replaceFirst("^[a-zA-Z]\\s+(?=[\\p{IsHan}])", "").trim();
+                .replaceFirst("^[a-zA-Z]\\s+(?=[\\p{IsHan}])", "")
+                .replaceFirst("[（(][0-9]{1,2}[）)]\\s*$", "").trim();
         for (String title : titles) {
             if (com.gying.movie.utils.ObfuscatedTitleMatcher.matches(cleaned, title)
                     || com.gying.movie.utils.ObfuscatedTitleMatcher.matchesMixedSpelling(cleaned, title)) return true;
@@ -1767,6 +1777,33 @@ public class QuarkAutoSaveClient {
         if (candidates.isEmpty()) return refused;
         String selected = directoryAi.selectSeason(titleCn, titleEn, aliases, year, actualSeason, List.copyOf(candidates));
         for (int n = 0; n < candidates.size(); n++) if (candidates.get(n).id().equals(selected)) return scopes.get(n);
+        return refused;
+    }
+
+    private QuarkEpisodeScope.Result obfuscatedEpisodeScopeWithAi(SeasonDirectoryScan scan, int requested,
+            String sourceTitle, String titleCn, String titleEn, String aliases, Integer year, Set<String> titles,
+            QuarkEpisodeScope.Result refused) {
+        Integer ordinal = requested == 1 ? SeasonSearchUtils.independentSequelOrdinal(titleCn) : null;
+        int actualSeason = ordinal == null ? requested : ordinal;
+        List<QuarkEpisodeScope.ScopeCandidate> scopeCandidates = QuarkEpisodeScope.collectAiScopeCandidates(
+                scan.directories, requested, sourceTitle, titleCn, titleEn, aliases, year,
+                qqFilePlan != null, properties.isDriveTorrentEnabled("QUARK"));
+        if (scopeCandidates.isEmpty()) return refused;
+        List<QuarkMovieDirectoryAiClient.SeasonCandidate> candidates = new ArrayList<>();
+        List<QuarkEpisodeScope.Result> scopes = new ArrayList<>();
+        for (QuarkEpisodeScope.ScopeCandidate scopeCandidate : scopeCandidates) {
+            SeasonDirectorySnapshot scope = scopeCandidate.verified().selected();
+            if (seasonPathHasConflict(scan, scope, actualSeason, titles, year)) continue;
+            candidates.add(new QuarkMovieDirectoryAiClient.SeasonCandidate(
+                    "obs" + candidates.size(), scope.path(), scopeCandidate.sampleVideos()));
+            scopes.add(scopeCandidate.verified());
+        }
+        if (candidates.isEmpty() || candidates.size() > 8) return refused;
+        String selected = directoryAi.selectObfuscatedEpisodeScope(
+                titleCn, titleEn, aliases, year, actualSeason, List.copyOf(candidates));
+        for (int n = 0; n < candidates.size(); n++) {
+            if (candidates.get(n).id().equals(selected)) return scopes.get(n);
+        }
         return refused;
     }
 
