@@ -13,16 +13,22 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.gying.movie.client.PanSouClient.LinkCheckResult;
 import com.gying.movie.config.ResourceHubProperties;
 import com.gying.movie.dto.QuarkShareResult;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.boot.web.client.RestTemplateBuilder;
 import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestTemplate;
 
 class QuarkShareClientTest {
@@ -228,5 +234,68 @@ class QuarkShareClientTest {
                 eq(HttpMethod.GET),
                 any(HttpEntity.class),
                 eq(String.class));
+    }
+
+    @Test
+    void verifyAnonymousShareNotEmptyPercentEncodesStokenViaUri() {
+        ResourceHubProperties properties = new ResourceHubProperties();
+        QuarkAutoSaveClient autoSaveClient = mock(QuarkAutoSaveClient.class);
+        RestTemplate restTemplate = mock(RestTemplate.class);
+        RestTemplateBuilder builder = mock(RestTemplateBuilder.class);
+        when(builder.build()).thenReturn(restTemplate);
+        when(restTemplate.exchange(
+                contains("/1/clouddrive/share/sharepage/token"),
+                eq(HttpMethod.POST),
+                any(HttpEntity.class),
+                eq(String.class)))
+                .thenReturn(ResponseEntity.ok("""
+                        {"code":0,"data":{"stoken":"ab+cd/ef=="}}
+                        """));
+        when(restTemplate.exchange(
+                any(URI.class),
+                eq(HttpMethod.GET),
+                any(HttpEntity.class),
+                eq(String.class)))
+                .thenReturn(ResponseEntity.ok("""
+                        {"code":0,"data":{"list":[{"fid":"f1","file_name":"movie.mkv"}]}}
+                        """));
+        QuarkShareClient client = new QuarkShareClient(builder, new ObjectMapper(), properties, autoSaveClient);
+
+        LinkCheckResult result = client.verifyAnonymousShareNotEmpty("https://pan.quark.cn/s/28c3b8367d54");
+
+        assertTrue(result != null && result.checked() && result.valid());
+        ArgumentCaptor<URI> uriCaptor = ArgumentCaptor.forClass(URI.class);
+        verify(restTemplate).exchange(uriCaptor.capture(), eq(HttpMethod.GET), any(HttpEntity.class), eq(String.class));
+        String rawQuery = uriCaptor.getValue().getRawQuery();
+        assertTrue(rawQuery.contains("stoken=ab%2Bcd%2Fef%3D%3D"), rawQuery);
+    }
+
+    @Test
+    void verifyAnonymousShareNotEmptyTreatsBadParameter14001AsIndeterminate() {
+        ResourceHubProperties properties = new ResourceHubProperties();
+        QuarkAutoSaveClient autoSaveClient = mock(QuarkAutoSaveClient.class);
+        RestTemplate restTemplate = mock(RestTemplate.class);
+        RestTemplateBuilder builder = mock(RestTemplateBuilder.class);
+        when(builder.build()).thenReturn(restTemplate);
+        when(restTemplate.exchange(
+                contains("/1/clouddrive/share/sharepage/token"),
+                eq(HttpMethod.POST),
+                any(HttpEntity.class),
+                eq(String.class)))
+                .thenReturn(ResponseEntity.ok("""
+                        {"code":0,"data":{"stoken":"ab+cd"}}
+                        """));
+        when(restTemplate.exchange(
+                any(URI.class),
+                eq(HttpMethod.GET),
+                any(HttpEntity.class),
+                eq(String.class)))
+                .thenThrow(HttpClientErrorException.create(
+                        HttpStatus.BAD_REQUEST, "Bad Request", HttpHeaders.EMPTY,
+                        "{\"status\":400,\"code\":14001,\"message\":\"Bad Parameter: [非法token]\"}".getBytes(StandardCharsets.UTF_8),
+                        StandardCharsets.UTF_8));
+        QuarkShareClient client = new QuarkShareClient(builder, new ObjectMapper(), properties, autoSaveClient);
+
+        assertEquals(null, client.verifyAnonymousShareNotEmpty("https://pan.quark.cn/s/28c3b8367d54"));
     }
 }

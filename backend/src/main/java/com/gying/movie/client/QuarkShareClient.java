@@ -8,6 +8,9 @@ import com.gying.movie.dto.QuarkShareResult;
 import java.util.regex.Matcher;
 import java.time.Duration;
 import java.util.LinkedHashMap;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -714,17 +717,19 @@ public class QuarkShareClient {
 
             HttpHeaders detailHeaders = new HttpHeaders();
             detailHeaders.set(HttpHeaders.USER_AGENT, USER_AGENT);
-            String detailUrl = UriComponentsBuilder.fromHttpUrl(BASE_URL + "/1/clouddrive/share/sharepage/detail")
-                    .queryParam("pr", "ucpro").queryParam("fr", "pc")
-                    .queryParam("pwd_id", pwdId).queryParam("stoken", stoken)
-                    .queryParam("pdir_fid", "0").queryParam("force", "0")
-                    .queryParam("_page", "1").queryParam("_size", "1")
-                    .toUriString();
+            // Encode stoken explicitly and pass a URI so RestTemplate does not leave '+' unencoded
+            // (which Quark rejects with HTTP 400 code=14001 "Bad Parameter: [非法token]") or double-encode '%'.
+            URI detailUri = URI.create(BASE_URL + "/1/clouddrive/share/sharepage/detail"
+                    + "?pr=ucpro&fr=pc"
+                    + "&pwd_id=" + URLEncoder.encode(pwdId, StandardCharsets.UTF_8)
+                    + "&stoken=" + URLEncoder.encode(stoken, StandardCharsets.UTF_8)
+                    + "&pdir_fid=0&force=0&_page=1&_size=1");
             ResponseEntity<String> detailResp = restTemplate.exchange(
-                    detailUrl, HttpMethod.GET, new HttpEntity<>(detailHeaders), String.class);
+                    detailUri, HttpMethod.GET, new HttpEntity<>(detailHeaders), String.class);
             JsonNode detailJson = objectMapper.readTree(detailResp.getBody() == null ? "{}" : detailResp.getBody());
             int detailCode = detailJson.path("code").asInt(-1);
             if (detailCode != 0) {
+                if (detailCode == 14001) return null;
                 String msg = firstText(detailJson.path("message").asText(null), "Quark share detail invalid");
                 return new LinkCheckResult(shareUrl, true, false, msg);
             }
@@ -739,8 +744,9 @@ public class QuarkShareClient {
                 try {
                     JsonNode err = objectMapper.readTree(ex.getResponseBodyAsString());
                     int code = err.path("code").asInt(-1);
+                    String msg = firstText(err.path("message").asText(null), "Quark share unavailable");
+                    if (code == 14001 || msg.contains("Bad Parameter")) return null;
                     if (code > 0) {
-                        String msg = firstText(err.path("message").asText(null), "Quark share unavailable");
                         return new LinkCheckResult(shareUrl, true, false, msg);
                     }
                 } catch (Exception ignored) { /* indeterminate */ }
