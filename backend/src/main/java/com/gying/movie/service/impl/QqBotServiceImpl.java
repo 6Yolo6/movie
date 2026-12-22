@@ -599,7 +599,7 @@ public class QqBotServiceImpl implements IQqBotService {
 
     private String tryBuildLibraryReply(String userKey, String keyword,
             MovieSearchCandidate selected, List<MovieMetadata> localCandidates) {
-        if (originalLinksOnly() || temporarySelfShareMode()) return null;
+        if (originalLinksOnly()) return null;
         List<MovieMetadata> matches;
         if (selected != null && hasText(selected.getLocalMovieId())) {
             MovieMetadata local = movieService.getById(selected.getLocalMovieId());
@@ -1046,6 +1046,25 @@ public class QqBotServiceImpl implements IQqBotService {
                 "已更新可用资源，请选择：\n" + buildResourceSelectionReply(movie, activeResourceCandidates(userKey), notes), diagnostic);
     }
 
+    private boolean isDirectLibraryResource(MovieMetadata movie, ResourceLink link) {
+        if (movie == null || link == null || !hasText(link.getSource()) || !isNormalLink(link)
+                || !isCloudDiskResource(link) || BaiduTemporaryScope.RESOURCE_SOURCE.equals(link.getSource())
+                || "GUANGYA".equalsIgnoreCase(link.getProvider())) {
+            return false;
+        }
+        if (!DriveTransferPolicy.allowed(movie, link.getProvider()) || !permittedQuarkOwnedAccount(link)) {
+            return false;
+        }
+        if ("BAIDU".equalsIgnoreCase(link.getProvider()) && !validateBaiduLink(link)) {
+            return false;
+        }
+        if (confirmedTemporaryInventoryDiscovery(movie, link) != null) {
+            return false;
+        }
+        ResourceDiscoveryResult discovery = findDiscovery(link);
+        return discovery == null || !confirmedLibrarySourceFailure(discovery);
+    }
+
     private List<ResourceLink> loadLibraryResources(MovieMetadata movie, boolean cloudDiskOnly) {
         String movieId = movie.getId();
         List<ResourceLink> stored = resourceLinkService.list(excludeExpiredTemporaryShares(new QueryWrapper<ResourceLink>()
@@ -1066,6 +1085,7 @@ public class QqBotServiceImpl implements IQqBotService {
                     || com.gying.movie.utils.GyingTorrentLinks.isAccountDownload(link.getUrl())
                     || BaiduTemporaryScope.RESOURCE_SOURCE.equals(link.getSource())
                     || cloudDiskOnly && !isCloudDiskResource(link)) continue;
+            if (temporarySelfShareMode() && !isDirectLibraryResource(movie, link)) continue;
             if ("BAIDU".equalsIgnoreCase(link.getProvider()) && !validateBaiduLink(link)) continue;
             try {
                 java.net.URI uri = java.net.URI.create(link.getUrl().trim());
@@ -1259,7 +1279,8 @@ public class QqBotServiceImpl implements IQqBotService {
             for (ResourceLink link : loadLibrarySourceCandidates(movie)) {
                 ResourceDiscoveryResult source = resolveLibrarySource(movie, link);
                 ResourceDiscoveryResult temporary = confirmedTemporaryInventoryDiscovery(movie, link);
-                if (source == null && temporary == null) {
+                boolean directLibrary = isDirectLibraryResource(movie, link);
+                if (source == null && temporary == null && !directLibrary) {
                     log.info("event=qq_library_source_unresolved provider={} resource_link_id={} code=SOURCE_PROVENANCE_UNAVAILABLE",
                             link.getProvider(), link.getId());
                     continue;
@@ -1821,8 +1842,25 @@ public class QqBotServiceImpl implements IQqBotService {
         if (!ResourceTitleMatcher.isCompatibleSeasonResource(currentMovie, choice.name()))
             return rejectMismatchedResourceSelection(userKey, requestedKeyword, candidates, choice,
                     "所选资源的年份、类型或季数与当前目标影片不一致，已停止处理。", "selected resource identity incompatible");
-        if (choice.resourceLink() != null && temporarySelfShareMode())
+        if (choice.resourceLink() != null && temporarySelfShareMode()) {
+            ResourceLink current = choice.resourceLink().getId() == null ? choice.resourceLink()
+                    : resourceLinkService.getById(choice.resourceLink().getId());
+            if (current != null && currentMovie.getId().equals(current.getMovieId())
+                    && "ACTIVE".equalsIgnoreCase(current.getStatus())
+                    && Integer.valueOf(1).equals(current.getAuditStatus())
+                    && current.getDeletedAt() == null
+                    && java.util.Objects.equals(choice.provider(), current.getProvider())
+                    && sameLibraryShare(choice.resourceLink().getUrl(), current.getUrl())
+                    && isDirectLibraryResource(currentMovie, current)) {
+                ResourceCandidates remaining = removeSelectedResource(userKey, candidates, choice);
+                if (remaining == null) resourceCandidates.remove(candidateUserKey(userKey));
+                else resourceCandidates.put(candidateUserKey(userKey), remaining);
+                return finishSearch(userKey, requestedKeyword, "SUCCEEDED", candidates.movieId(), 1,
+                        buildSelectedResourceReply(candidates.movieId(), candidates.movieTitle(), current)
+                                + (remaining == null ? "" : continuationReply(remaining)), null);
+            }
             return completeTemporaryLibrarySelection(userKey, requestedKeyword, candidates, choice, currentMovie);
+        }
         if (choice.resourceLink() != null) {
             ResourceLink selected = choice.resourceLink();
             boolean stillAvailable = selected.getId() == null || resourceLinkService.count(
@@ -3620,8 +3658,9 @@ public class QqBotServiceImpl implements IQqBotService {
         appendLine(reply, "地区", join(movie.getRegions()));
         appendLine(reply, "评分", rating(movie));
         appendLine(reply, "简介", trim(movie.getSummary(), 180));
-        List<ResourceChoice> ownedChoices = temporarySelfShareMode() || links == null ? List.of() : links.stream()
-                .filter(choice -> choice != null && choice.resourceLink() != null)
+        List<ResourceChoice> ownedChoices = links == null ? List.of() : links.stream()
+                .filter(choice -> choice != null && choice.resourceLink() != null
+                        && (!temporarySelfShareMode() || isDirectLibraryResource(movie, choice.resourceLink())))
                 .toList();
         boolean hasTemporaryLibraryChoices = temporarySelfShareMode() && links != null && links.stream()
                 .anyMatch(choice -> choice != null && choice.resourceLink() != null);

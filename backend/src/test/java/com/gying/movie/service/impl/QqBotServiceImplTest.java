@@ -4095,6 +4095,12 @@ class QqBotServiceImplTest {
         return tv;
     }
 
+    private MovieMetadata temporaryOnlyLibraryShow() {
+        var tv = libraryLoki();
+        tv.setRegions(List.of("中国大陆"));
+        return tv;
+    }
+
     private ResourceLink libraryBinding(MovieMetadata movie, String provider, ResourceLink root) {
         var selected = link(provider, movie.getTitleCn() + " 历史绑定版", root.getUrl());
         selected.setId(5932L); selected.setMovieId(movie.getId()); selected.setSource("RESOURCE_BINDING");
@@ -4154,7 +4160,7 @@ class QqBotServiceImplTest {
     @ParameterizedTest
     @CsvSource({"GYING,RAW", "GYING_PUBLISHED,SOURCE_URL", "GYING_PUBLISHED,DISCOVERY", "GYING_PUBLISHED,TASK"})
     void qqLokiBindingUsesProvenRootSourceAndSeparateTemporaryShare(String provenance, String proof) {
-        var cleanup = useTemporaryLibraryService(); var tv = libraryLoki();
+        var cleanup = useTemporaryLibraryService(); var tv = temporaryOnlyLibraryShow();
         String original = "https://pan.quark.cn/s/verified-marvel-original";
         var root = link("QUARK", "漫威影片合集", "RAW".equals(proof) ? original : "https://pan.quark.cn/s/old-published-marvel");
         root.setId(2475L); root.setMovieId("vPW8"); root.setSource(provenance);
@@ -4242,7 +4248,7 @@ class QqBotServiceImplTest {
     @ParameterizedTest
     @ValueSource(strings = {"GYING_PUBLISHED", "RESOURCE_HUB"})
     void qqUnprovenPublishedBindingFindsNewSourcesWithoutRestoringPermanentInventory(String provenance) {
-        useTemporaryLibraryService(); var tv = libraryLoki();
+        useTemporaryLibraryService(); var tv = temporaryOnlyLibraryShow();
         var root = link("QUARK", "永久库存", "https://pan.quark.cn/s/unproven-library-root");
         root.setId(2475L); root.setMovieId("other-marvel-movie"); root.setSource(provenance);
         root.setSourceUrl("https://www.gying.example/movie/marvel");
@@ -4260,7 +4266,7 @@ class QqBotServiceImplTest {
 
     @Test
     void qqCachedInventoryChoiceCannotReturnUnprovenOwnedAddress() throws Exception {
-        useTemporaryLibraryService(); var tv = libraryLoki();
+        useTemporaryLibraryService(); var tv = temporaryOnlyLibraryShow();
         var stored = link("QUARK", tv.getTitleCn() + " 永久库存", "https://pan.quark.cn/s/cached-unproven-owned");
         stored.setId(50031L); stored.setMovieId(tv.getId()); stored.setSource("RESOURCE_HUB");
         var fresh = discovery(50032L, tv.getId(), "QUARK", tv.getTitleCn() + " 新搜索版", "https://pan.quark.cn/s/fresh-cached-replacement");
@@ -4309,7 +4315,7 @@ class QqBotServiceImplTest {
 
     @Test
     void qqLibraryTransferWithoutConfirmedCleanupFallsBackToProvenSourceWithoutPromise() {
-        var cleanup = useTemporaryLibraryService(); var tv = libraryLoki();
+        var cleanup = useTemporaryLibraryService(); var tv = temporaryOnlyLibraryShow();
         var root = link("QUARK", "永久合集", "https://pan.quark.cn/s/library-fallback-owned");
         root.setId(2475L); root.setMovieId("other-movie"); root.setSource("GYING_PUBLISHED");
         root.setSourceUrl("https://pan.quark.cn/s/library-fallback-original");
@@ -4329,7 +4335,7 @@ class QqBotServiceImplTest {
 
     @Test
     void qqBindingCycleDoesNotPretendAnInventoryAddressIsASource() {
-        useTemporaryLibraryService(); var tv = libraryLoki();
+        useTemporaryLibraryService(); var tv = temporaryOnlyLibraryShow();
         var first = link("QUARK", tv.getTitleCn() + " 循环绑定", "https://pan.quark.cn/s/cyclic-library");
         first.setId(50061L); first.setMovieId(tv.getId()); first.setSource("RESOURCE_BINDING"); first.setSourceRef("50062");
         var second = link("QUARK", "合集", first.getUrl()); second.setId(50062L); second.setMovieId("other-movie");
@@ -4585,7 +4591,7 @@ class QqBotServiceImplTest {
     @Test
     void temporarySelfSharePrioritizesUserLibraryResourceAheadOfFreshGyingDiscoveries() {
         var cleanup = useTemporaryLibraryService();
-        var tv = libraryLoki();
+        var tv = temporaryOnlyLibraryShow();
         var libraryQuark = link("QUARK", "洛基全系列合集 4K", "https://pan.quark.cn/s/user-library-quark");
         libraryQuark.setId(51201L);
         libraryQuark.setMovieId(tv.getId());
@@ -4644,14 +4650,14 @@ class QqBotServiceImplTest {
     }
 
     @Test
-    void qqTemporaryModeLabelsLibraryResourcesFirstAndSkipsConfirmedInvalidUserLinks() {
+    void qqTemporaryModePrioritizesValidLibraryReplyWithDirectLinksAndFollowUpList() {
         useTemporaryLibraryService();
         var tv = libraryLoki();
         var validLib = link("QUARK", tv.getTitleCn() + " 库内有效合集", "https://pan.quark.cn/s/lib-valid-owned");
         validLib.setId(51401L);
         validLib.setMovieId(tv.getId());
-        validLib.setSource("GYING");
-        validLib.setSourceUrl("https://pan.quark.cn/s/lib-valid-origin");
+        validLib.setSource("GYING_PUBLISHED");
+        validLib.setCode("Ab12");
         validLib.setLinkStatus("NORMAL");
         var deadUser = link("QUARK", tv.getTitleCn() + " 已失效用户链", "https://pan.quark.cn/s/lib-dead-user");
         deadUser.setId(51402L);
@@ -4672,7 +4678,58 @@ class QqBotServiceImplTest {
         when(resourceDiscoveryService.enqueue(any())).thenReturn(task(51400L));
         when(resourceDiscoveryService.runTask(51400L)).thenReturn(emptyDiscovery(51400L));
 
-        String prompt = service.buildSearchReply(tv.getTitleCn(), "qq:library-label-and-invalid-skip");
+        String user = "qq:library-direct-reply-and-followup";
+        String firstReply = service.buildSearchReply(tv.getTitleCn(), user);
+        assertTrue(firstReply.contains("资源库已有资源："), firstReply);
+        assertTrue(firstReply.contains(validLib.getName()), firstReply);
+        assertTrue(firstReply.contains(validLib.getUrl()), firstReply);
+        assertTrue(firstReply.contains("提取码：Ab12"), firstReply);
+        assertTrue(firstReply.contains("可发送“资源”继续"), firstReply);
+        assertFalse(firstReply.contains(deadUser.getName()), firstReply);
+        assertFalse(firstReply.contains("1分钟"), firstReply);
+
+        String moreReply = service.buildSearchReply("资源", user);
+        assertTrue(moreReply.contains("资源库已有资源（可直接使用）："), moreReply);
+        assertTrue(moreReply.contains(validLib.getUrl()), moreReply);
+        assertTrue(moreReply.contains("1. " + validLib.getName() + " [夸克] [库内已有]"), moreReply);
+        assertTrue(moreReply.contains("2. " + external.getTitle() + " [夸克]"), moreReply);
+        assertFalse(moreReply.contains(deadUser.getName()), moreReply);
+
+        String selectedDirect = service.buildSearchReply("1", user);
+        assertTrue(selectedDirect.contains(validLib.getUrl()), selectedDirect);
+        assertFalse(selectedDirect.contains("1分钟"), selectedDirect);
+    }
+
+    @Test
+    void qqTemporaryModeLabelsDomesticLibraryFirstWithoutDirectPermanentQuarkLink() {
+        useTemporaryLibraryService();
+        var tv = temporaryOnlyLibraryShow();
+        var validLib = link("QUARK", tv.getTitleCn() + " 库内有效合集", "https://pan.quark.cn/s/lib-domestic-owned");
+        validLib.setId(51411L);
+        validLib.setMovieId(tv.getId());
+        validLib.setSource("GYING");
+        validLib.setSourceUrl("https://pan.quark.cn/s/lib-domestic-origin");
+        validLib.setLinkStatus("NORMAL");
+        var deadUser = link("QUARK", tv.getTitleCn() + " 已失效用户链", "https://pan.quark.cn/s/lib-dead-user");
+        deadUser.setId(51412L);
+        deadUser.setMovieId(tv.getId());
+        deadUser.setSource("USER");
+        deadUser.setLinkStatus("INVALID");
+        var external = discovery(51413L, tv.getId(), "QUARK", tv.getTitleCn() + " 外部新发现",
+                "https://pan.quark.cn/s/ext-domestic-discovery");
+        external.setSource("GYING");
+
+        resourceHubProperties.setEnabled(true);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(tv));
+        when(movieService.getById(tv.getId())).thenReturn(tv);
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(List.of(validLib, deadUser));
+        when(resourceLinkService.getById(validLib.getId())).thenReturn(validLib);
+        when(resourceLinkService.getById(deadUser.getId())).thenReturn(deadUser);
+        when(discoveryResultService.list(any(QueryWrapper.class))).thenReturn(List.of(external));
+        when(resourceDiscoveryService.enqueue(any())).thenReturn(task(51410L));
+        when(resourceDiscoveryService.runTask(51410L)).thenReturn(emptyDiscovery(51410L));
+
+        String prompt = service.buildSearchReply(tv.getTitleCn(), "qq:domestic-library-label-and-invalid-skip");
         assertTrue(prompt.contains("库内已有资源已优先排在前面"), prompt);
         assertTrue(prompt.contains("1. " + validLib.getName() + " [夸克] [库内已有]"), prompt);
         assertTrue(prompt.contains("2. " + external.getTitle() + " [夸克]"), prompt);
