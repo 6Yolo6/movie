@@ -2332,4 +2332,102 @@ class GyingSourceWorkflowServiceTest {
         verify(gyingSourceClient, never()).get(org.mockito.ArgumentMatchers.contains("SELECTED2"));
     }
 
+    @Test
+    void checkPublishedResourcesMarksEmptyQuarkShareInvalidWhenPanSouReportsOk() {
+        var quarkShareClient = mock(com.gying.movie.client.QuarkShareClient.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "quarkShareClient", quarkShareClient);
+        String emptyUrl = "https://pan.quark.cn/s/emptyshare123";
+        Map<String, Object> published = Map.of(
+                "source_id", "SRC-EMPTY-1",
+                "type_code", "tv",
+                "mid", "EMPTY1",
+                "provider", "QUARK",
+                "url", emptyUrl,
+                "title", "指环王 4K");
+        when(gyingSourceClient.get("/my-resources?limit=10")).thenReturn(Map.of("items", List.of(published)));
+        when(panSouClient.checkLinksByProvider(anyMap())).thenReturn(Map.of(
+                emptyUrl, new LinkCheckResult(emptyUrl, true, true, "链接有效")));
+        when(quarkShareClient.verifyAnonymousShareNotEmpty(emptyUrl)).thenReturn(
+                new LinkCheckResult(emptyUrl, true, false, "Quark share is empty (files deleted or moved)"));
+
+        Map<String, Object> result = service.checkPublishedResources(10, false);
+
+        assertEquals(1, result.get("checked"));
+        assertEquals(0, result.get("valid"));
+        assertEquals(1, result.get("invalid"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> items = (List<Map<String, Object>>) result.get("items");
+        assertEquals("INVALID", items.get(0).get("checkStatus"));
+    }
+
+    @Test
+    void repairPublishedResourcesCascadesUpdatedUrlToBoundChildLinks() {
+        String oldUrl = "https://pan.quark.cn/s/old-parent-share";
+        String newUrl = "https://pan.quark.cn/s/new-parent-share";
+        MovieMetadata movie = movie("tmdb_tv_parent", "指环王：力量之戒 第三季", "tv", "AVAILABLE");
+        movie.setYear(2026);
+        movie.setRegions(List.of("美国"));
+        ResourceLink parent = new ResourceLink();
+        parent.setId(28989L);
+        parent.setMovieId(movie.getId());
+        parent.setProvider("QUARK");
+        parent.setType("DISK");
+        parent.setSource("GYING_PUBLISHED");
+        parent.setSourceRef("SRC-PARENT-1");
+        parent.setUrl(oldUrl);
+        parent.setLinkStatus("INVALID");
+
+        ResourceLink childBinding = new ResourceLink();
+        childBinding.setId(29442L);
+        childBinding.setMovieId("gying_tv_lKkQ");
+        childBinding.setProvider("QUARK");
+        childBinding.setType("DISK");
+        childBinding.setSource("RESOURCE_BINDING");
+        childBinding.setSourceRef("28989");
+        childBinding.setUrl(oldUrl);
+        childBinding.setLinkStatus("INVALID");
+
+        QuarkTransferTask task = new QuarkTransferTask();
+        task.setId(7001L);
+        task.setMovieId(movie.getId());
+        task.setSavedPath("/GYing Resource Hub/tv/lotr");
+        task.setShareUrl(oldUrl);
+        task.setStatus("SUBMITTED");
+
+        Map<String, Object> published = Map.of(
+                "source_id", "SRC-PARENT-1",
+                "type_code", "tv",
+                "mid", "vBqx",
+                "provider", "QUARK",
+                "url", oldUrl,
+                "title", "指环王：力量之戒 第三季");
+        when(gyingSourceClient.get("/my-resources?limit=10")).thenReturn(Map.of("items", List.of(published)));
+        when(gyingSourceClient.get("/movie/tv/vBqx")).thenReturn(Map.of("ownResources", List.of(
+                Map.of("source_id", "SRC-PARENT-1", "url", newUrl, "provider", "QUARK", "is_own", true))));
+        when(panSouClient.checkLinksByProvider(anyMap())).thenAnswer(call -> {
+            Map<String, String> links = call.getArgument(0);
+            Map<String, LinkCheckResult> res = new java.util.LinkedHashMap<>();
+            for (String u : links.keySet()) {
+                boolean ok = newUrl.equals(u);
+                res.put(u, new LinkCheckResult(u, true, ok, ok ? "ok" : "invalid"));
+            }
+            return res;
+        });
+        when(resourceLinkService.getOne(any(Wrapper.class), eq(false))).thenReturn(parent);
+        when(resourceLinkService.list(any(Wrapper.class))).thenReturn(List.of(childBinding));
+        when(resourceLinkService.updateById(any(ResourceLink.class))).thenReturn(true);
+        when(movieService.getById(movie.getId())).thenReturn(movie);
+        when(transferTaskService.getOne(any(Wrapper.class), eq(false))).thenReturn(task);
+        when(transferTaskService.updateById(any(QuarkTransferTask.class))).thenReturn(true);
+        when(shareService.ensureShareUrl(task)).thenReturn(newUrl);
+
+        Map<String, Object> result = service.repairPublishedResources(10);
+
+        assertEquals(1, result.get("repaired"));
+        assertEquals(newUrl, parent.getUrl());
+        assertEquals(newUrl, childBinding.getUrl());
+        assertEquals("NORMAL", childBinding.getLinkStatus());
+        verify(resourceLinkService).updateById(childBinding);
+    }
+
 }

@@ -2,8 +2,10 @@ package com.gying.movie.client;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.gying.movie.client.PanSouClient.LinkCheckResult;
 import com.gying.movie.config.ResourceHubProperties;
 import com.gying.movie.dto.QuarkShareResult;
+import java.util.regex.Matcher;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.ArrayList;
@@ -34,6 +36,8 @@ public class QuarkShareClient {
             + "(KHTML, like Gecko) quark-cloud-drive/3.14.2 Chrome/112.0.5615.165 Electron/24.1.3.8 Safari/537.36";
     private static final Pattern MEDIA_FILE_PATTERN = Pattern.compile(
             "(?i).+\\.(mp4|mkv|avi|mov|flv|wmv|webm|m4v|ts|m2ts|iso)$");
+    private static final Pattern QUARK_SHARE_PWD_ID_PATTERN = Pattern.compile(
+            "(?i)https?://pan\\.quark\\.cn/s/([A-Za-z0-9]+)");
     private static final int MEDIA_SCAN_MAX_DEPTH = 6;
     private static final int MEDIA_SCAN_PAGE_SIZE = 100;
     private static final int MEDIA_SCAN_MAX_PAGES = 20;
@@ -675,6 +679,75 @@ public class QuarkShareClient {
 
         private Set<String> invalidFids() {
             return invalidFids;
+        }
+    }
+
+    /**
+     * Read-only anonymous verification that a Quark share link both resolves a valid stoken
+     * and still lists at least one file/folder (catches shares whose files were deleted into
+     * Recycle Bin, which still return code=0 on the token endpoint).
+     * Returns null when the URL is not a Quark share or the check is indeterminate.
+     */
+    public LinkCheckResult verifyAnonymousShareNotEmpty(String shareUrl) {
+        if (!hasText(shareUrl)) return null;
+        Matcher matcher = QUARK_SHARE_PWD_ID_PATTERN.matcher(shareUrl.trim());
+        if (!matcher.find()) return null;
+        String pwdId = matcher.group(1);
+        try {
+            HttpHeaders tokenHeaders = new HttpHeaders();
+            tokenHeaders.setContentType(MediaType.APPLICATION_JSON);
+            tokenHeaders.set(HttpHeaders.USER_AGENT, USER_AGENT);
+            String tokenUrl = UriComponentsBuilder.fromHttpUrl(BASE_URL + "/1/clouddrive/share/sharepage/token")
+                    .queryParam("pr", "ucpro").queryParam("fr", "pc").toUriString();
+            ResponseEntity<String> tokenResp = restTemplate.exchange(
+                    tokenUrl, HttpMethod.POST,
+                    new HttpEntity<>(Map.of("pwd_id", pwdId, "passcode", ""), tokenHeaders),
+                    String.class);
+            JsonNode tokenJson = objectMapper.readTree(tokenResp.getBody() == null ? "{}" : tokenResp.getBody());
+            int tokenCode = tokenJson.path("code").asInt(-1);
+            if (tokenCode != 0) {
+                String msg = firstText(tokenJson.path("message").asText(null), "Quark share token invalid");
+                return new LinkCheckResult(shareUrl, true, false, msg);
+            }
+            String stoken = tokenJson.path("data").path("stoken").asText(null);
+            if (!hasText(stoken)) return null;
+
+            HttpHeaders detailHeaders = new HttpHeaders();
+            detailHeaders.set(HttpHeaders.USER_AGENT, USER_AGENT);
+            String detailUrl = UriComponentsBuilder.fromHttpUrl(BASE_URL + "/1/clouddrive/share/sharepage/detail")
+                    .queryParam("pr", "ucpro").queryParam("fr", "pc")
+                    .queryParam("pwd_id", pwdId).queryParam("stoken", stoken)
+                    .queryParam("pdir_fid", "0").queryParam("force", "0")
+                    .queryParam("_page", "1").queryParam("_size", "1")
+                    .toUriString();
+            ResponseEntity<String> detailResp = restTemplate.exchange(
+                    detailUrl, HttpMethod.GET, new HttpEntity<>(detailHeaders), String.class);
+            JsonNode detailJson = objectMapper.readTree(detailResp.getBody() == null ? "{}" : detailResp.getBody());
+            int detailCode = detailJson.path("code").asInt(-1);
+            if (detailCode != 0) {
+                String msg = firstText(detailJson.path("message").asText(null), "Quark share detail invalid");
+                return new LinkCheckResult(shareUrl, true, false, msg);
+            }
+            JsonNode list = detailJson.path("data").path("list");
+            if (!list.isArray()) return null;
+            if (list.isEmpty()) {
+                return new LinkCheckResult(shareUrl, true, false, "Quark share is empty (files deleted or moved)");
+            }
+            return new LinkCheckResult(shareUrl, true, true, "Quark share verified non-empty");
+        } catch (RestClientResponseException ex) {
+            if (ex.getStatusCode().is4xxClientError()) {
+                try {
+                    JsonNode err = objectMapper.readTree(ex.getResponseBodyAsString());
+                    int code = err.path("code").asInt(-1);
+                    if (code > 0) {
+                        String msg = firstText(err.path("message").asText(null), "Quark share unavailable");
+                        return new LinkCheckResult(shareUrl, true, false, msg);
+                    }
+                } catch (Exception ignored) { /* indeterminate */ }
+            }
+            return null;
+        } catch (Exception ignored) {
+            return null;
         }
     }
 

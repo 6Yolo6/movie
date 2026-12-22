@@ -4643,4 +4643,42 @@ class QqBotServiceImplTest {
         assertTrue(reply.contains("暂未找到可用链接"), reply);
     }
 
+    @Test
+    void qqTemporaryModeLabelsLibraryResourcesFirstAndSkipsConfirmedInvalidUserLinks() {
+        useTemporaryLibraryService();
+        var tv = libraryLoki();
+        var validLib = link("QUARK", tv.getTitleCn() + " 库内有效合集", "https://pan.quark.cn/s/lib-valid-owned");
+        validLib.setId(51401L);
+        validLib.setMovieId(tv.getId());
+        validLib.setSource("GYING");
+        validLib.setSourceUrl("https://pan.quark.cn/s/lib-valid-origin");
+        validLib.setLinkStatus("NORMAL");
+        var deadUser = link("QUARK", tv.getTitleCn() + " 已失效用户链", "https://pan.quark.cn/s/lib-dead-user");
+        deadUser.setId(51402L);
+        deadUser.setMovieId(tv.getId());
+        deadUser.setSource("USER");
+        deadUser.setLinkStatus("INVALID");
+        var external = discovery(51403L, tv.getId(), "QUARK", tv.getTitleCn() + " 外部新发现",
+                "https://pan.quark.cn/s/ext-fresh-discovery");
+        external.setSource("GYING");
+
+        resourceHubProperties.setEnabled(true);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(tv));
+        when(movieService.getById(tv.getId())).thenReturn(tv);
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(List.of(validLib, deadUser));
+        when(resourceLinkService.getById(validLib.getId())).thenReturn(validLib);
+        when(resourceLinkService.getById(deadUser.getId())).thenReturn(deadUser);
+        when(discoveryResultService.list(any(QueryWrapper.class))).thenReturn(List.of(external));
+        when(resourceDiscoveryService.enqueue(any())).thenReturn(task(51400L));
+        when(resourceDiscoveryService.runTask(51400L)).thenReturn(emptyDiscovery(51400L));
+
+        String prompt = service.buildSearchReply(tv.getTitleCn(), "qq:library-label-and-invalid-skip");
+        assertTrue(prompt.contains("库内已有资源已优先排在前面"), prompt);
+        assertTrue(prompt.contains("1. " + validLib.getName() + " [夸克] [库内已有]"), prompt);
+        assertTrue(prompt.contains("2. " + external.getTitle() + " [夸克]"), prompt);
+        assertFalse(prompt.contains(external.getTitle() + " [夸克] [库内已有]"), prompt);
+        assertFalse(prompt.contains(deadUser.getName()), prompt);
+        assertFalse(prompt.contains(validLib.getUrl()), prompt);
+    }
+
 }

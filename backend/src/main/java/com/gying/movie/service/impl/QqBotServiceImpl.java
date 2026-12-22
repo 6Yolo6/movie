@@ -918,8 +918,10 @@ public class QqBotServiceImpl implements IQqBotService {
             }
             // These sources store imported addresses. Published/RESOURCE_HUB labels
             // alone cannot turn an old owned address into a new original source.
-            if (Set.of("GYING", "PANSOU", "USER", "ADMIN_MANUAL", ORIGINAL_LINK_SOURCE).contains(java.util.Objects.toString(node.getSource(), "").toUpperCase(Locale.ROOT)))
+            if (Set.of("GYING", "PANSOU", "USER", "ADMIN_MANUAL", ORIGINAL_LINK_SOURCE).contains(java.util.Objects.toString(node.getSource(), "").toUpperCase(Locale.ROOT))) {
+                if ("INVALID".equalsIgnoreCase(node.getLinkStatus())) return null;
                 return librarySource(movie, selected, node.getUrl(), node.getCode(), null, node.getSource());
+            }
             return null;
         }
         return null;
@@ -2729,6 +2731,9 @@ public class QqBotServiceImpl implements IQqBotService {
             reply.append("\n").append(resourceChoiceNumber(candidates, choice)).append(". ")
                     .append(displayResourceChoiceName(choice, candidates.movieTitle()))
                     .append(" [").append(resourceProviderLabel(choice.provider())).append("]");
+            if (temporarySelfShareMode() && choice.resourceLink() != null) {
+                reply.append(" [库内已有]");
+            }
         }
         return reply.append("\n\n").append(resourcePageHint(candidates)).toString();
     }
@@ -3618,10 +3623,14 @@ public class QqBotServiceImpl implements IQqBotService {
         List<ResourceChoice> ownedChoices = temporarySelfShareMode() || links == null ? List.of() : links.stream()
                 .filter(choice -> choice != null && choice.resourceLink() != null)
                 .toList();
+        boolean hasTemporaryLibraryChoices = temporarySelfShareMode() && links != null && links.stream()
+                .anyMatch(choice -> choice != null && choice.resourceLink() != null);
         if (!ownedChoices.isEmpty()) {
             reply.append("\n\n资源库已有资源（可直接使用）：");
             appendGroupedResources(reply, ownedChoices.stream().map(ResourceChoice::resourceLink).toList(), title(movie));
             reply.append("\n\n如需其他版本或网盘，请继续回复下面的资源序号：");
+        } else if (hasTemporaryLibraryChoices) {
+            reply.append("\n\n请选择资源（库内已有资源已优先排在前面，回复序号后再返回对应资源）：");
         } else {
             reply.append("\n\n请选择资源（回复序号后再返回对应资源）：");
         }
@@ -3629,6 +3638,9 @@ public class QqBotServiceImpl implements IQqBotService {
             reply.append("\n").append(resourceChoiceNumber(candidates, choice)).append(". ")
                     .append(displayResourceChoiceName(choice, title(movie)))
                     .append(" [").append(resourceProviderLabel(choice.provider())).append("]");
+            if (temporarySelfShareMode() && choice.resourceLink() != null) {
+                reply.append(" [库内已有]");
+            }
         }
         if (transferNotes != null && !transferNotes.isEmpty()) {
             reply.append("\n\n处理提示：").append(String.join("；", transferNotes));

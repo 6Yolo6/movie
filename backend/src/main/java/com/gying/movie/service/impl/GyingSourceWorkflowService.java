@@ -11,6 +11,7 @@ import com.gying.movie.client.PanSouClient.LinkCheckResult;
 import com.gying.movie.client.TmdbClient;
 import com.gying.movie.client.XunleiClient;
 import com.gying.movie.client.BaiduWebClient;
+import com.gying.movie.client.QuarkShareClient;
 import com.gying.movie.entity.BaiduTransferTask;
 import com.gying.movie.service.IBaiduTransferTaskService;
 import com.gying.movie.service.IBaiduTransferRunnerService;
@@ -103,6 +104,8 @@ public class GyingSourceWorkflowService {
     private IBaiduTransferRunnerService baiduTransferRunnerService;
     @Autowired(required = false)
     private BaiduWebClient baiduWebClient;
+    @Autowired(required = false)
+    private QuarkShareClient quarkShareClient;
 
     @Autowired
     private P2pArchiveTaskService p2pArchiveTaskService;
@@ -1678,8 +1681,23 @@ public class GyingSourceWorkflowService {
                 var results = panSouClient.checkLinksByProvider(legacy);
                 if (results != null) checks.putAll(results);
             } catch (Exception unavailable) { /* Other provider results remain usable. */ }
+            verifyNonEmptyQuarkShares(legacy, checks);
         }
         return checks;
+    }
+
+    private void verifyNonEmptyQuarkShares(Map<String, String> linksByProvider, Map<String, LinkCheckResult> checks) {
+        if (quarkShareClient == null || linksByProvider == null || linksByProvider.isEmpty() || checks == null) return;
+        for (var entry : linksByProvider.entrySet()) {
+            if (!"QUARK".equalsIgnoreCase(entry.getValue())) continue;
+            LinkCheckResult existing = checks.get(entry.getKey());
+            if (existing != null && existing.checked() && existing.valid()) {
+                LinkCheckResult contentCheck = quarkShareClient.verifyAnonymousShareNotEmpty(entry.getKey());
+                if (contentCheck != null && contentCheck.checked() && !contentCheck.valid()) {
+                    checks.put(entry.getKey(), contentCheck);
+                }
+            }
+        }
     }
 
     private Map<String, Object> checkMoviePublishedResources(
@@ -2117,7 +2135,10 @@ public class GyingSourceWorkflowService {
                 linksByProvider.putIfAbsent(url, firstText(stringValue(item.get("provider")), "QUARK"));
             }
         }
-        Map<String, LinkCheckResult> checks = panSouClient.checkLinksByProvider(linksByProvider);
+        Map<String, LinkCheckResult> checks = new LinkedHashMap<>();
+        Map<String, LinkCheckResult> rawChecks = panSouClient.checkLinksByProvider(linksByProvider);
+        if (rawChecks != null) checks.putAll(rawChecks);
+        verifyNonEmptyQuarkShares(linksByProvider, checks);
         int valid = 0;
         int invalid = 0;
         int unclear = 0;
@@ -2482,17 +2503,20 @@ public class GyingSourceWorkflowService {
                                 ? 0 : integerValue(item.get("login_visible"))));
                 verifyPublishedUpdate(typeCode, mid, sourceId, newUrl);
                 ResourceLink updated = local == null ? new ResourceLink() : local;
+                String previousUrl = local == null ? null : local.getUrl();
                 applyRepairedLink(updated, item, movie, title, newUrl,
                         transferOutcome == null ? provider : transferOutcome.discovery().getProvider());
                 if (!(updated.getId() == null ? resourceLinkService.save(updated) : resourceLinkService.updateById(updated))) {
                     throw new IllegalStateException("Repaired resource was not persisted");
                 }
+                int syncedBindings = cascadeRepairedBindingLinks(updated, previousUrl);
                 if (transferOutcome != null) {
                     bindDiscoveryToResource(transferOutcome.discovery(), updated);
                 }
                 item.put("resourceId", updated.getId());
                 item.put("localMovieId", updated.getMovieId());
                 item.put("newUrl", newUrl);
+                if (syncedBindings > 0) item.put("syncedBindings", syncedBindings);
                 item.put("repairStatus", "REPAIRED");
                 item.put("repairMode", repairMode);
                 repaired++;
@@ -3026,6 +3050,39 @@ public class GyingSourceWorkflowService {
         if (creating) {
             link.setCreatedAt(now);
         }
+    }
+
+    private int cascadeRepairedBindingLinks(ResourceLink parent, String previousUrl) {
+        if (parent == null || parent.getId() == null || !hasText(parent.getUrl())) return 0;
+        List<ResourceLink> bindings = resourceLinkService.list(new QueryWrapper<ResourceLink>()
+                .in("source", List.of("RESOURCE_BINDING", "COLLECTION_BINDING"))
+                .eq("source_ref", String.valueOf(parent.getId()))
+                .eq("provider", parent.getProvider())
+                .eq("status", "ACTIVE")
+                .isNull("deleted_at")
+                .last("LIMIT 200"));
+        if (bindings == null || bindings.isEmpty()) return 0;
+        LocalDateTime now = LocalDateTime.now();
+        int updatedCount = 0;
+        for (ResourceLink child : bindings) {
+            if (child == null || child.getId() == null || child.getId().equals(parent.getId())) continue;
+            if (hasText(previousUrl) && hasText(child.getUrl())
+                    && !previousUrl.trim().equals(child.getUrl().trim())
+                    && !parent.getUrl().trim().equals(child.getUrl().trim())) {
+                continue;
+            }
+            child.setUrl(parent.getUrl());
+            child.setUrlHash(parent.getUrlHash());
+            child.setCode(parent.getCode());
+            child.setLinkStatus("NORMAL");
+            child.setValidatedAt(parent.getValidatedAt() == null ? now : parent.getValidatedAt());
+            child.setLastCheckError(null);
+            child.setUpdatedAt(now);
+            if (resourceLinkService.updateById(child)) {
+                updatedCount++;
+            }
+        }
+        return updatedCount;
     }
 
     private MovieMetadata ingestSiteMovie(Map<String, Object> item, Map<String, Object> snapshot) {
