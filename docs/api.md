@@ -130,6 +130,7 @@ source 内部搜索 `/search`、目录 `/catalog`、BT `/bt/{btId}` 与认证 `/
 
 - `/api/qq-bot/health` 仅最小存活；search-reply/onebot 需 Authorization 或 X-QQ-Bot-Token 头，不能用旧 query token。keyword/userKey 最多100字符，userKey 保留5分钟上下文；公网均拒绝。onebot 历史兼容，NapCat已停用。
 - `/movie`、`/search`、搜/找（含无空格）先回进度，再给影片候选；选影片只导元数据并给最多 10 个资源，夸克优先；仅选单资源序号才按 provider 转存并返回最终自有分享。不支持“夸克10”批量；失效/无视频/平台拦截保留候选供另选。
+- QQ 群搜索需要 @机器人。被 @ 后可直接发片名，或使用“搜/找 片名”。资料检索使用显式“考公/考研/电子书/资料 关键词”命令，结果属于独立资料候选。管理员 PUT /api/admin/materials/grants 登记光鸭来源、SHA1、授权主体、HTTPS 授权证据和到期时间后，候选才会出现“转存资料 TOKEN”。
 - `/api/admin/qq-automation` 管理 overview/config/bot-searches/channel-posts；每日推荐属于 backend，模板/目标/官方权限先核对。`POST /api/admin/qq-automation/daily-recommendation/run` 会真实发送，必须核对目标、官方主动消息权限及当前授权。
 - 模板变量 `title/year/genres/rating/summary/resources/detailUrl`；默认不含 localhost 详情地址。原频道 CLI 与独立发布器分开。[发布规则](social-publishing.md)。
 

@@ -11,6 +11,8 @@ public class GuangyaTemporaryTaskState {
     private long revision;
     private String movieId;
     private Long sourceDiscoveryId;
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String materialDigest;
     private String sourceUrl;
     private String sourceUrlHash;
     private String sourceCode;

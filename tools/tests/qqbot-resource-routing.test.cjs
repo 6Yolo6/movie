@@ -32,10 +32,10 @@ test('provider filters, count compatibility and candidate numbers are retained',
   assert.equal(api.extractGyingTextCommand('找测试影片'), '测试影片');
 });
 
-test('short ordinary text keeps natural-language fallback without becoming an explicit gateway command', () => {
+test('short unmentioned text stays outside the gateway while an addressed title reaches movie search', () => {
   const api = load();
   for (const text of ['资源不足', '资源 100', '11', '你好']) {
-    assert.equal(api.extractGyingTextCommand(text), '自然语言：' + text);
+    assert.equal(api.extractGyingTextCommand(text), text);
     assert.equal(api.isGyingMovieSearchCommand(text), false);
   }
   // matchSlashCommand dispatches slash commands before calling the text helper.
@@ -46,6 +46,8 @@ test('short ordinary text keeps natural-language fallback without becoming an ex
   const longChat = '你好'.repeat(38);
   assert.equal(api.extractGyingTextCommand(longChat), null);
   assert.equal(api.isGyingMovieSearchCommand(longChat), false);
+  assert.equal(api.extractGyingTextCommand('考公 行测'), '考公 行测');
+  assert.equal(api.extractGyingTextCommand('电子书 红楼梦'), '电子书 红楼梦');
 });
 
 test('all installer helper copies accept a bare resource command', () => {

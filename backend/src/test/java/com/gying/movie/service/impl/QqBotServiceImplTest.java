@@ -939,6 +939,23 @@ class QqBotServiceImplTest {
     }
 
     @Test
+    void bareMovieTitleSearchRequiresMention() throws Exception {
+        qqBotProperties.setEnabled(true);
+        when(movieService.list(any(QueryWrapper.class))).thenThrow(new IllegalStateException("test failure"));
+        JsonNode mentioned = new ObjectMapper().readTree("""
+                {"post_type":"message","message_type":"group","group_id":123,"user_id":456,"self_id":789,
+                 "message":[{"type":"at","data":{"qq":"789"}},{"type":"text","data":{"text":" 星际穿越"}}]}
+                """);
+        JsonNode ordinary = mentioned.deepCopy();
+        ((com.fasterxml.jackson.databind.node.ArrayNode) ordinary.path("message")).remove(0);
+
+        assertTrue(service.handleOneBotEvent(mentioned));
+        verify(napCatClient, org.mockito.Mockito.timeout(1000))
+                .sendGroupMessage(123L, 456L, "正在搜索资源，请稍后...");
+        assertFalse(service.handleOneBotEvent(ordinary));
+    }
+
+    @Test
     void ignoresUnknownGroupMessageThatDoesNotMentionBot() throws Exception {
         qqBotProperties.setEnabled(true);
         JsonNode event = new ObjectMapper().readTree("""

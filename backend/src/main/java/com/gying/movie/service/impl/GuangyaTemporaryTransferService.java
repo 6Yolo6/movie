@@ -46,6 +46,8 @@ public class GuangyaTemporaryTransferService {
     private static final String CREATE = "/userres/v1/file/create_dir", TRANSFER = "/userres/v1/restore_share",
             SHARE = "/userres/v1/share_file", TASK = "/userres/v1/get_task_status",
             CANCEL = "/userres/v1/delete_share", TRASH = "/userres/v1/file/delete_file";
+    @Autowired
+    private MaterialGrantService grants;
     private final GuangyaProperties properties;
     private final GuangyaWebClient client;
     private final GuangyaTemporaryTaskStore store;
@@ -98,6 +100,25 @@ public class GuangyaTemporaryTransferService {
             String url=GuangyaWebClient.canonicalSourceUrl(source.getOriginalUrl());
             task=store.findOrCreate(source,userKey,url,code,GuangyaWebClient.shareId(url),
                     Objects.toString(properties.getTemporaryParentId(),""),ResourceNamingUtils.resourceName(movie,source));
+            return awaitSelection(task, deadline, discoveryId);
+        } catch (Exception failure) {
+            LOG.warn("event=guangya_qq_allocation discovery_id={} code={}", discoveryId, diagnostic(failure));
+            return outcome(task, "WAITING_SHARE");
+        }
+    }
+
+    SelectionResult selectMaterial(String user, String source, String code, String digest) {
+        if (!isReady() || user == null || user.isBlank() || !GuangyaShareLinks.valid(source)) return null;
+        String shareId = GuangyaWebClient.shareId(source);
+        if (!grants.approved(shareId, digest)) return null;
+        long deadline = clock.millis() + 45_000;
+        String url = "https://www.guangyapan.com/s/" + shareId;
+        var task = store.material(user, url, code, shareId, Objects.toString(properties.getTemporaryParentId(), ""), digest);
+        return awaitSelection(task, deadline, null);
+    }
+
+    private SelectionResult awaitSelection(ResourceHubTask task, long deadline, Long discoveryId) {
+        try {
             Long taskId=task.getId();
             boolean verified=run(taskId,deadline);task=store.get(taskId);var state=store.read(task);
             // Continue only the accepted task, including a transient task-status read rejection, within its original budget.
@@ -190,6 +211,12 @@ public class GuangyaTemporaryTransferService {
     }
     private void advance(GuangyaTemporaryTaskStore.Claimed claim) {
         var s=claim.state();
+        if (s.getMaterialDigest() != null && Set.of("NEW", "PREPARED", "DIRECTORY_READY", "TRANSFERRED").contains(s.getPhase())
+                && !grants.approved(s.getSourceShareId(), s.getMaterialDigest())) {
+            if (s.isDirectoryIntent()) orphan(claim, "SOURCE_AUTHORIZATION_EXPIRED");
+            else throw error("SOURCE_INVALID");
+            return;
+        }
         switch(s.getPhase()) {
             case "NEW" -> {
                 var plan=sourcePlanWithToken(s).plan();s.setSourceRootIds(plan.roots());s.setExpectedFiles(plan.expected());s.setSourceInventoryHash(plan.inventoryHash());
@@ -206,7 +233,14 @@ public class GuangyaTemporaryTransferService {
             case "DIRECTORY_READY" -> {
                 if(!properties.isEnabled()){orphan(claim,"GUANGYA_ADMISSION_PAUSED");return;}
                 requireDirectory(s);if(!client.listOwned(s.getDirectoryId(),false).isEmpty())throw error("GUANGYA_DESTINATION_NOT_EMPTY");
-                var sourcePlan=sourcePlanWithToken(s);
+                SourcePlanWithToken sourcePlan;
+                try {
+                    sourcePlan = sourcePlanWithToken(s);
+                } catch (IllegalStateException changed) {
+                    if (s.getMaterialDigest() == null) throw changed;
+                    orphan(claim, "SOURCE_CHANGED");
+                    return;
+                }
                 var plan=sourcePlan.plan();
                 if(!plan.inventoryHash().equals(s.getSourceInventoryHash()) || !plan.roots().equals(s.getSourceRootIds()) || !plan.expected().equals(s.getExpectedFiles())){orphan(claim,"SOURCE_CHANGED");return;}
                 String access=sourcePlan.accessToken();
@@ -348,7 +382,13 @@ public class GuangyaTemporaryTransferService {
     // dirType=4 scopes the trash query; returned directories can retain dirType=1.
     private boolean inTrash(GuangyaTemporaryTaskState s){return client.listOwned("",true).stream().anyMatch(row->s.getDirectoryId().equals(firstText(row,"fileId")) && s.getDirectoryName().equals(firstText(row,"fileName")) && directory(row));}
     private record SourcePlanWithToken(GuangyaTemporaryFilePlan.Plan plan,String accessToken) { }
-    private SourcePlanWithToken sourcePlanWithToken(GuangyaTemporaryTaskState s){String token=access(s.getSourceShareId(),s.getSourceCode());return new SourcePlanWithToken(plans.source(parent->client.listShareChildren(token,parent)),token);}
+    private SourcePlanWithToken sourcePlanWithToken(GuangyaTemporaryTaskState s) {
+        String token = access(s.getSourceShareId(), s.getSourceCode());
+        var plan = s.getMaterialDigest() == null
+                ? plans.source(parent -> client.listShareChildren(token, parent))
+                : plans.material(parent -> client.listShareChildren(token, parent), s.getMaterialDigest());
+        return new SourcePlanWithToken(plan, token);
+    }
     private boolean destinationMatches(GuangyaTemporaryTaskState s,boolean subset){requireDirectory(s);return plans.matches(parent->client.listOwned(parent,false),s.getDirectoryId(),s.getExpectedFiles(),subset);}
     private List<JsonNode> destinationRootsIfMatching(GuangyaTemporaryTaskState s,boolean subset){
         requireDirectory(s);

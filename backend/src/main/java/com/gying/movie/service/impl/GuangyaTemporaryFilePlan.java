@@ -29,6 +29,16 @@ final class GuangyaTemporaryFilePlan {
     private final ObjectMapper json;
     GuangyaTemporaryFilePlan(GuangyaProperties properties, ObjectMapper json) { this.properties = properties; this.json = json; }
 
+    Plan material(Function<String, List<JsonNode>> reader, String digest) {
+        List<Entry> items = inventory(reader, "", true);
+        if (items.size() != 1) throw error("SOURCE_NO_ALLOWED_FILES");
+        Entry file = items.get(0);
+        if (file.directory() || file.size() <= 0 || !digest.equalsIgnoreCase(file.hash())
+                || !file.name().matches("(?i).+\\.(pdf|epub|mobi|azw3|txt|docx|pptx|xlsx)"))
+            throw error("SOURCE_NO_ALLOWED_FILES");
+        return new Plan(List.of(file.id()), List.of(new ExpectedFile(file.name(), file.size(), false, file.hash())), digest);
+    }
+
     Plan source(Function<String, List<JsonNode>> reader) {
         List<Entry> inventory = inventory(reader, "", false);
         if (inventory.isEmpty()) throw error("SOURCE_INVALID");

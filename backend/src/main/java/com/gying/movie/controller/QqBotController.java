@@ -2,6 +2,8 @@ package com.gying.movie.controller;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.gying.movie.config.QqBotProperties;
+import com.gying.movie.utils.QqSearchIntent;
+import com.gying.movie.service.impl.MaterialSearchService;
 import com.gying.movie.service.IQqBotService;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -49,19 +51,25 @@ public class QqBotController {
         }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("status", "ok");
-        if (aiAssistant != null && keyword.startsWith("自然语言：")) {
-            String question=keyword.substring(5).trim();
-            String interpreted=String.valueOf(aiAssistant.interpret(question).getOrDefault("keyword",""));
-            if(interpreted.isBlank()) {
-                result.put("reply","未识别到明确片名，请用“搜/找 片名”，或重新描述影片。请选择单个影片和资源，不支持批量转存。");
+        if (keyword.startsWith("自然语言：")) {
+            String question = keyword.substring(5).strip();
+            if (MaterialSearchService.isCommand(question)) {
+                keyword = question;
+            } else if (QqSearchIntent.question(question)) {
+                String title = aiAssistant == null ? "" : String.valueOf(aiAssistant.interpret(question).getOrDefault("keyword", "")).strip();
+                if (title.length() < 2 || !question.contains(title) || !QqSearchIntent.searchable(title)
+                        || title.matches("[0-9]+") || MaterialSearchService.isCommand(title)
+                        || com.gying.movie.utils.QqResourcePreferenceParser.parse(title, 5, 10) != null) {
+                    result.put("reply", QqSearchIntent.HELP);
+                    return result;
+                }
+                keyword = title;
+            } else if (QqSearchIntent.searchable(question)) {
+                keyword = QqSearchIntent.title(question);
+            } else {
+                result.put("reply", QqSearchIntent.HELP);
                 return result;
             }
-            String raw=question.toLowerCase(java.util.Locale.ROOT).replaceAll("[\\p{P}\\s]","");
-            String extracted=interpreted.toLowerCase(java.util.Locale.ROOT).replaceAll("[\\p{P}\\s]","");
-            if(!raw.contains(extracted) || question.matches("(?s).*(?:批量|全部|所有|删除|执行|发布|转存|https?://|magnet:).*")) {
-                result.put("reply","请指定单部影片，不支持批量操作。"); return result;
-            }
-            keyword=interpreted;
         }
         result.put("reply", qqBotService.buildSearchReply(keyword, userKey));
         return result;

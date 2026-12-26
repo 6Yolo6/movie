@@ -44,6 +44,7 @@ import com.gying.movie.utils.QqResourcePreferenceParser.ResourcePreference;
 import com.gying.movie.utils.ResourceTitleMatcher;
 import com.gying.movie.utils.BaiduTemporaryScope;
 import com.gying.movie.utils.QqTransferMarker;
+import com.gying.movie.utils.QqSearchIntent;
 import com.gying.movie.client.BaiduWebClient;
 import com.gying.movie.utils.SeasonSearchUtils;
 import java.time.Instant;
@@ -127,6 +128,8 @@ public class QqBotServiceImpl implements IQqBotService {
     private final ThreadLocal<Boolean> temporaryQqReply = new ThreadLocal<>();
     private final ThreadLocal<SearchTiming> searchTiming = new ThreadLocal<>();
     private final ThreadLocal<Map<String, Boolean>> baiduValidation = new ThreadLocal<>();
+    @Autowired
+    private MaterialSearchService materials;
     private BaiduTemporaryTransferService baiduTransfers;
     private GuangyaTemporaryTransferService guangyaTransfers;
     private TransferFailureDiagnosisService transferFailureDiagnosis = new TransferFailureDiagnosisService(null);
@@ -264,7 +267,8 @@ public class QqBotServiceImpl implements IQqBotService {
         Long groupId = number(event.path("group_id"));
         Long userId = number(event.path("user_id"));
         Long selfId = number(event.path("self_id"));
-        if (groupId == null || isOwnMessage(userId, selfId) || !isAllowedGroup(groupId)) {
+        if (groupId == null || userId == null || isOwnMessage(userId, selfId)
+                || !isAllowedGroup(groupId)) {
             return false;
         }
 
@@ -280,7 +284,11 @@ public class QqBotServiceImpl implements IQqBotService {
                 && parseResourcePreference(text) != null) {
             keyword = text.trim();
         }
-        if (!hasText(keyword)) {
+        if (!hasText(keyword) && isBotMentioned(event, selfId)
+                && (MaterialSearchService.isCommand(text) || QqSearchIntent.searchable(text))) {
+            keyword = QqSearchIntent.title(text);
+        }
+        if (!hasText(keyword) || keyword.length() > 80) {
             if (isBotMentioned(event, selfId)) {
                 trySend(groupId, userId, defaultHelpReply());
                 return true;
@@ -427,6 +435,18 @@ public class QqBotServiceImpl implements IQqBotService {
             return finishSearch(userKey, requestedKeyword, "REJECTED", null, 0,
                     defaultHelpReply(), "empty keyword");
         }
+        if (MaterialSearchService.isCommand(requestedKeyword)) {
+            String key = candidateUserKey(userKey);
+            suggestedCandidates.remove(key);
+            originalMovieSuggestions.remove(key);
+            resourceCandidates.remove(key);
+            resourceSearchContexts.remove(key);
+            if (blocked(requestedKeyword)) return blockedReply(userKey, requestedKeyword);
+            if (!allowSearch(userKey)) return "搜索过于频繁，请稍后再试。";
+            searchTiming.get().status = "MATERIAL";
+            return materials.reply(requestedKeyword, userKey, searchKeywordSnapshot.get());
+        }
+        if (materials != null) materials.clear(userKey);
         if (blocked(requestedKeyword)) return blockedReply(userKey, requestedKeyword);
         if (Boolean.TRUE.equals(originalLinkRequested.get())) requestedKeyword = originalQuarkSearchKeyword(requestedKeyword);
         ResourcePreference resourcePreference = parseResourcePreference(requestedKeyword);
@@ -3814,7 +3834,7 @@ public class QqBotServiceImpl implements IQqBotService {
             }
             String command = prefix.trim();
             if (normalized.equals(command)) {
-                return null;
+                return "";
             }
             if (normalized.startsWith(command)) {
                 return normalized.substring(command.length()).trim();
@@ -4016,10 +4036,7 @@ public class QqBotServiceImpl implements IQqBotService {
     }
 
     private String defaultHelpReply() {
-        return firstText(
-                qqBotProperties.getDefaultReply(),
-                "机器人使用方法：@机器人 搜/找 影片名\n"
-                        + "影片和资源候选保留 5 分钟；先选影片，再按资源名称回复序号，确认后才转存。可回复“夸克”、“迅雷”或“百度”筛选；临时分享按清理设置处理，请及时转存自己的网盘。");
+        return firstText(qqBotProperties.getDefaultReply(), QqSearchIntent.HELP);
     }
 
     private String trim(String value, int maxLength) {

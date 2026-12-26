@@ -54,8 +54,14 @@ public class PanSouClient {
             String keyword,
             Set<String> providers,
             int maxResults) {
+        return searchWithStatus(keyword, providers, maxResults).items();
+    }
+
+    public record SearchResult(List<DiscoveredResource> items, boolean partial) {}
+
+    public SearchResult searchWithStatus(String keyword, Set<String> providers, int maxResults) {
         if (!hasText(keyword)) {
-            return List.of();
+            return new SearchResult(List.of(), false);
         }
         Set<String> acceptedProviders = providers == null ? Set.of() : providers;
         RuntimeException localError = null;
@@ -68,11 +74,13 @@ public class PanSouClient {
         }
 
         List<DiscoveredResource> apiResults = List.of();
+        boolean partial = localError != null;
         if (panSouApiClient.isConfigured()) {
             try {
                 apiResults = panSouApiClient.searchClouds(keyword, acceptedProviders, maxResults);
             } catch (RuntimeException e) {
-                log.warn("External PanSou API search failed: {}", e.getMessage());
+                partial = true;
+                log.warn("External PanSou API search failed: {}", e.getClass().getSimpleName());
                 if (localError != null) {
                     localError.addSuppressed(e);
                 }
@@ -81,7 +89,7 @@ public class PanSouClient {
         if (localError != null && localResults.isEmpty() && apiResults.isEmpty()) {
             throw localError;
         }
-        return mergeResults(localResults, apiResults, maxResults);
+        return new SearchResult(mergeResults(localResults, apiResults, maxResults), partial);
     }
 
     private List<DiscoveredResource> searchLocal(

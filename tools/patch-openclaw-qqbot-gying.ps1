@@ -213,7 +213,7 @@ function extractGyingTextCommand(content) {
             return normalized.slice(prefix.length).trim();
         }
     }
-    return normalized.length <= 75 ? "自然语言：" + normalized : null;
+    return normalized.length <= 75 ? normalized : null;
 }
 '@
 $helperPattern = '(?s)(?:function buildGyingDefaultReply\(\)|(?:async\s+)?function runGyingMovieSearch\(ctx, keyword\)).*?(?=// ============ 内置指令 ============)'

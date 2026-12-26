@@ -384,10 +384,12 @@ export default function ResourceHubAdminPage() {
     const [xunleiCredentialForm] = Form.useForm<XunleiCredentialFormValues>();
     const [tmdbForm] = Form.useForm<TmdbFormValues>();
     const [discoveryForm] = Form.useForm<DiscoveryFormValues>();
+    const [materialGrantForm] = Form.useForm();
 
     const [overview, setOverview] = useState<Overview | null>(null);
     const [loading, setLoading] = useState(true);
     const [savingConfig, setSavingConfig] = useState(false);
+    const [savingMaterialGrant, setSavingMaterialGrant] = useState(false);
     const [pausingGyingSource, setPausingGyingSource] = useState<string | null>(null);
     const gyingPausePending = useRef(false);
     const [runningAction, setRunningAction] = useState<string | null>(null);
@@ -501,6 +503,23 @@ export default function ResourceHubAdminPage() {
             setLoading(false);
         }
     }, [configForm, message, requestJson, token]);
+
+    const saveMaterialGrant = async (values: Record<string, string>) => {
+        setSavingMaterialGrant(true);
+        try {
+            await requestJson('/api/admin/materials/grants', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(values),
+            });
+            message.success(tRef.current('materialGrantSaved'));
+            materialGrantForm.resetFields();
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : tRef.current('operationFailed'));
+        } finally {
+            setSavingMaterialGrant(false);
+        }
+    };
 
     const fetchTasks = useCallback(async () => {
         if (!token) return;
@@ -1776,6 +1795,35 @@ export default function ResourceHubAdminPage() {
                                         </Card>
                                     </Col>
                                 </Row>
+                            ),
+                        },
+                        {
+                            key: 'materials',
+                            label: t('materialGrants'),
+                            children: (
+                                <Card title={t('materialGrants')}>
+                                    <Alert className="mb-4" type="info" showIcon message={t('materialGrantScopeHelp')} />
+                                    <Form form={materialGrantForm} layout="vertical" onFinish={saveMaterialGrant}>
+                                        <Row gutter={16}>
+                                            <Col xs={24} lg={12}>
+                                                <Form.Item name="sourceUrl" label={t('materialGrantSourceUrl')} rules={[{ required: true, type: 'url' }]}><Input /></Form.Item>
+                                            </Col>
+                                            <Col xs={24} lg={12}>
+                                                <Form.Item name="sha1" label="SHA1" rules={[{ required: true, pattern: /^[a-fA-F0-9]{40}$/ }]}><Input maxLength={40} /></Form.Item>
+                                            </Col>
+                                            <Col xs={24} lg={12}>
+                                                <Form.Item name="holder" label={t('materialGrantHolder')} rules={[{ required: true }]}><Input maxLength={200} /></Form.Item>
+                                            </Col>
+                                            <Col xs={24} lg={12}>
+                                                <Form.Item name="licenseURL" label={t('materialGrantLicenseUrl')} rules={[{ required: true, type: 'url' }]}><Input /></Form.Item>
+                                            </Col>
+                                            <Col xs={24} lg={12}>
+                                                <Form.Item name="expiresAt" label={t('materialGrantExpiresAt')} rules={[{ required: true, pattern: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/ }]}><Input placeholder="2027-01-31T23:59:59+08:00" /></Form.Item>
+                                            </Col>
+                                        </Row>
+                                        <Button type="primary" htmlType="submit" icon={<SaveOutlined />} loading={savingMaterialGrant}>{t('materialGrantSave')}</Button>
+                                    </Form>
+                                </Card>
                             ),
                         },
                         {
