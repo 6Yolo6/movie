@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import statistics
 import subprocess
 import time
 import uuid
@@ -142,6 +143,32 @@ def mysql_counters(identifier, run_id):
     return result
 
 
+def mysql_statement_counters(identifier, run_id, database):
+    owned(identifier, run_id)
+    if not re.fullmatch(r'heap_fixture_[a-f0-9]{12}', database):
+        raise ValueError('Unexpected isolated database name')
+    statement = ("SELECT COALESCE(SUM(COUNT_STAR),0), COALESCE(SUM(SUM_TIMER_WAIT),0), "
+                 "COALESCE(SUM(SUM_ROWS_EXAMINED),0), COALESCE(SUM(SUM_ROWS_SENT),0), COUNT(*) "
+                 "FROM performance_schema.events_statements_summary_by_digest "
+                 "WHERE SCHEMA_NAME='" + database + "' AND DIGEST IS NOT NULL")
+    output = call([DOCKER, 'exec', identifier, 'mysql', '-h127.0.0.1', '-uroot', '--batch',
+                   '--skip-column-names', '--raw', '-e', statement]).decode().strip()
+    fields = output.split('\t')
+    if len(fields) != 5 or any(not value.isdecimal() for value in fields):
+        raise RuntimeError('MySQL statement summary is unavailable or malformed')
+    names = ('statementCount', 'statementTimerPicoseconds', 'rowsExamined', 'rowsSent', 'digestCount')
+    return dict(zip(names, map(int, fields)))
+
+
+def counter_delta(before, after):
+    if before.keys() != after.keys():
+        raise ValueError('Counter fields changed during the workload')
+    values = {key: after[key] - before[key] for key in before}
+    if any(value < 0 for value in values.values()):
+        raise ValueError('A fixture counter reset during the workload')
+    return values
+
+
 def snapshot(identifier, run_id, clock_ticks=None):
     owned(identifier, run_id)
     raw = call([DOCKER, 'exec', identifier, 'cat', '/tmp/hsperfdata_gying/1'])
@@ -172,11 +199,13 @@ def cleanup(identifier, run_id):
     call([DOCKER, 'rm', identifier])
 
 
-def comparison_matrix(smoke, cpu_diagnostic, capacity_baseline=False):
-    if sum((smoke, cpu_diagnostic, capacity_baseline)) > 1:
-        raise ValueError('Smoke, CPU diagnosis and capacity baseline are separate protocols')
+def comparison_matrix(smoke, cpu_diagnostic, capacity_baseline=False, research_rate_diagnostic=False, research_samples=250):
+    if sum((smoke, cpu_diagnostic, capacity_baseline, research_rate_diagnostic)) > 1:
+        raise ValueError('Smoke, CPU, capacity and Research rate diagnostics are separate protocols')
     if capacity_baseline:
         return 1000, 3, 0
+    if research_rate_diagnostic:
+        return research_samples, 3, 0
     if cpu_diagnostic:
         return 1000, 1, 3
     return (10, 1, 1) if smoke else (1000, 3, 3)
@@ -280,6 +309,75 @@ def capacity_baseline(results, samples, repeats, target_rps, maximum_rps):
             'productionReady': False}
 
 
+def research_rate_diagnostic(results, samples, repeats, rates):
+    concurrency_levels = (1, 2, 4)
+    expected = {(concurrency, rate) for concurrency in concurrency_levels for rate in rates}
+    if repeats != 3 or not 10 <= samples <= 250 or len(results) != repeats or not expected:
+        raise ValueError('Research rate diagnosis requires three complete runs')
+    summaries = {}
+    validated = []
+    measures = {}
+    for round_number, row in enumerate(results, 1):
+        if row.get('mode') != 'baseline' or row.get('round') != round_number or row.get('complete') is not True:
+            raise ValueError('Research rate rows must be complete and in run order')
+        observed = set()
+        for result in row.get('loads', []):
+            key = (result.get('concurrency'), result.get('scheduledRps'))
+            if result.get('case') != 'research' or key not in expected or key in observed:
+                raise ValueError('Unexpected or duplicate Research workload')
+            observed.add(key)
+            sql = result.get('sqlStatementDelta')
+            attribution = result.get('cpuAttribution')
+            if not isinstance(sql, dict) or not isinstance(attribution, dict):
+                raise ValueError('Research workload is missing SQL or JVM counters')
+            achieved = result.get('achievedRps')
+            dispatch_delay = result.get('dispatchDelayP95Ms')
+            process_cpu = attribution.get('processCpuSeconds')
+            if (result.get('samples') != samples or result.get('successful') != samples
+                    or result.get('failures') != 0 or result.get('pacedRps') != result.get('scheduledRps')
+                    or type(achieved) not in (int, float) or not math.isfinite(achieved) or achieved <= 0
+                    or type(dispatch_delay) not in (int, float) or not math.isfinite(dispatch_delay) or dispatch_delay < 0
+                    or any(type(result.get(metric)) not in (int, float) or not math.isfinite(result[metric]) or result[metric] <= 0
+                           for metric in ('p95Ms', 'p99Ms', 'backendCpuUsec'))
+                    or type(result.get('mysqlCpuUsec')) is not int or result['mysqlCpuUsec'] < 0
+                    or any(type(sql.get(metric)) is not int or sql[metric] < 0
+                           for metric in ('statementCount', 'statementTimerPicoseconds', 'rowsExamined', 'rowsSent', 'digestCount'))
+                    or type(process_cpu) not in (int, float) or not math.isfinite(process_cpu) or process_cpu <= 0):
+                raise ValueError('Research workload is incomplete or lacks CPU/SQL measurements')
+            digest = result.get('digest')
+            if not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest):
+                raise ValueError('Research response digest is absent')
+            summaries.setdefault(key, set()).add(digest)
+            measures.setdefault(key, []).append({
+                'achievedRps': achieved,
+                'dispatchDelayP95Ms': dispatch_delay,
+                'httpP95Ms': result['p95Ms'],
+                'backendCpuMsPerRequest': result['backendCpuUsec'] / samples / 1000,
+                'mysqlCpuMsPerRequest': result['mysqlCpuUsec'] / samples / 1000,
+                'sqlStatementsPerRequest': sql['statementCount'] / samples,
+                'sqlTimerMsPerRequest': sql['statementTimerPicoseconds'] / samples / 1_000_000_000,
+            })
+        if observed != expected:
+            raise ValueError('Research run omitted one or more rate/concurrency pairs')
+        validated.append({'round': round_number, 'workloads': len(observed)})
+    if any(len(digests) != 1 for digests in summaries.values()):
+        raise ValueError('Research response digest changed across repeated runs')
+    grouped = []
+    for concurrency in concurrency_levels:
+        for rate in rates:
+            rows = measures[(concurrency, rate)]
+            grouped.append({'concurrency': concurrency, 'scheduledRps': rate, 'rounds': len(rows),
+                            **{metric + 'Median': statistics.median(row[metric] for row in rows)
+                               for metric in rows[0]}})
+    return {'protocol': 'research-open-loop-rate-and-cpu-diagnostic', 'runs': validated,
+            'case': 'research', 'concurrencyLevels': list(concurrency_levels), 'scheduledRatesRps': list(rates),
+            'samplesPerRateAndConcurrency': samples, 'responseDigestsStable': True,
+            'medianByRateAndConcurrency': grouped,
+            'sqlStatementTimersAreWallTime': True,
+            'interpretation': 'SQL statement timers, MySQL cgroup CPU, JVM thread CPU and HTTP latency are reported as separate counters. They are not subtracted from one another or treated as per-request phase durations.',
+            'productionReady': False}
+
+
 def main():
     global DOCKER
     parser = argparse.ArgumentParser(description=__doc__)
@@ -290,6 +388,8 @@ def main():
     protocol.add_argument('--smoke', action='store_true')
     protocol.add_argument('--cpu-diagnostic', action='store_true', help='One 1,000-sample Research AB pair with process/thread CPU clocks; never a complete admission matrix')
     protocol.add_argument('--capacity-baseline', action='store_true', help='Three current-version runs at the fixture request-rate cap, with open-loop arrivals and concurrency 1/2/4')
+    protocol.add_argument('--research-rate-diagnostic', action='store_true', help='Three current-version Research runs at capped open-loop rates with SQL and JVM CPU counters')
+    parser.add_argument('--rate-samples', type=int, default=250, help='Samples per Research rate/concurrency pair, from 10 to 250')
     parser.add_argument('--candidate-jar', type=Path)
     parser.add_argument('--screen-evidence', type=Path)
     parser.add_argument('--compact-gate', type=Path)
@@ -297,6 +397,12 @@ def main():
     args = parser.parse_args()
     if args.capacity_baseline and (args.candidate_jar or args.screen_evidence or args.compact_gate or args.application != 'research'):
         parser.error('Capacity baseline uses only the current backend image and full declared fixture workload')
+    if args.research_rate_diagnostic and (args.candidate_jar or args.screen_evidence or args.compact_gate or args.application != 'research'):
+        parser.error('Research rate diagnosis uses only the current backend image and Research route')
+    if args.research_rate_diagnostic and not 10 <= args.rate_samples <= 250:
+        parser.error('Research rate diagnostics require between 10 and 250 samples')
+    if not args.research_rate_diagnostic and args.rate_samples != 250:
+        parser.error('--rate-samples applies only to Research rate diagnostics')
     docker_path = Path(args.docker)
     if docker_path.is_file():
         DOCKER = str(docker_path.resolve())
@@ -331,8 +437,9 @@ def main():
         raise RuntimeError('Expected production identity is not running')
     production_memory = memory_summary(parse_perf(call([DOCKER, 'exec', backend['Id'], 'cat', '/tmp/hsperfdata_gying/1'])))
     env = dict(item.split('=', 1) for item in backend['Config']['Env'])
-    runtime_options = current_runtime_options(env, production_memory) if args.capacity_baseline else None
-    if not args.capacity_baseline and set(production_memory['memoryFlags']) != set(policy_options('baseline', 'free-ratio', 60000)):
+    current_version_diagnostic = args.capacity_baseline or args.research_rate_diagnostic
+    runtime_options = current_runtime_options(env, production_memory) if current_version_diagnostic else None
+    if not current_version_diagnostic and set(production_memory['memoryFlags']) != set(policy_options('baseline', 'free-ratio', 60000)):
         raise RuntimeError('The baseline policy no longer matches the reviewed production memory flags')
     images = {'backend': backend['Image'], 'worker': source['Image'], 'minio': inspect(MINIO)['Image']}
     for role, tag in (('mysql', 'mysql:8.0'), ('redis', 'redis:7-alpine')):
@@ -341,6 +448,7 @@ def main():
     if maximum_rps < 1:
         raise ValueError('The observed API global request budget is below the fixture minimum')
     target_rps = maximum_rps
+    research_rates = tuple(sorted({min(float(rate), maximum_rps) for rate in (2, 4, 6, 8)}))
     overlay = screen = None
     candidate_jar = args.candidate_jar.resolve(strict=True) if args.candidate_jar else None
     if bool(args.screen_evidence) != bool(candidate_jar):
@@ -396,10 +504,11 @@ def main():
     report = {'startedAt': dt.datetime.now(dt.timezone.utc).isoformat(), 'sourceCommit': call(['git', '-c', 'safe.directory=' + str(repo), 'rev-parse', 'HEAD']).decode().strip(),
               'productionIdentity': original, 'productionMemoryFlags': production_memory['memoryFlags'], 'images': images, 'schemaVersion': schema['version'],
               'triggerGrantObserved': schema['triggerGrantObserved'], 'sourceFingerprints': fingerprints,
-              'comparisonKind': 'capacity-baseline' if args.capacity_baseline else args.application + '-work' if candidate_jar else 'heap-policy', 'applicationOverlay': overlay,
+              'comparisonKind': 'capacity-baseline' if args.capacity_baseline else 'research-rate-diagnostic' if args.research_rate_diagnostic else args.application + '-work' if candidate_jar else 'heap-policy', 'applicationOverlay': overlay,
               'catalogSha256': catalog_sha, 'schemaSha256': hashlib.sha256(schema_raw).hexdigest(),
               'periodicIntervalMs': 60000, 'caseBudgetSeconds': 600, 'complete': False, 'productionChanged': False, 'productionReady': False,
-              'smokeOnly': args.smoke, 'diagnosticOnly': args.cpu_diagnostic, 'capacityBaseline': args.capacity_baseline,
+              'smokeOnly': args.smoke, 'diagnosticOnly': args.cpu_diagnostic or args.research_rate_diagnostic,
+              'capacityBaseline': args.capacity_baseline, 'researchRateDiagnostic': args.research_rate_diagnostic,
               'results': [], 'actions': [], 'cleanup': [],
               'limits': {'backendCpu': 4, 'backendMemoryBytes': original['memory'], 'workerMemoryBytes': 128 * 1024 ** 2,
                          'mysqlMemoryBytes': 768 * 1024 ** 2, 'mysqlDataAndSortBytes': 512 * 1024 ** 2},
@@ -417,6 +526,18 @@ def main():
                                      'mixedTraffic': False,
                                      'limitations': ['Synthetic fixture requests do not call external models, crawlers or publishers',
                                                      'No current production latency SLO or mixed endpoint distribution was provided']}
+    if args.research_rate_diagnostic:
+        report['researchRateProfile'] = {'scheduledRatesRps': list(research_rates),
+                                         'maximumAllowedRps': maximum_rps,
+                                         'concurrencyOrder': [[1, 2, 4], [2, 4, 1], [4, 1, 2]],
+                                         'samplesPerRateAndConcurrency': args.rate_samples,
+                                         'runtimeOptionCount': len(runtime_options),
+                                         'runtimeOptionsSha256': hashlib.sha256(' '.join(runtime_options).encode()).hexdigest(),
+                                         'statementSummary': 'MySQL digest totals filtered to the isolated fixture database; SQL text is not recorded',
+                                         'limitations': ['MySQL statement timers are elapsed time, not CPU time',
+                                                         'JVM thread roles are aggregate counters and do not provide per-request spans',
+                                                         'Warm Research requests use the shared in-memory catalog; occasional SQL may include asynchronous TTL refresh work',
+                                                         'Counter probes and the isolated Linux MySQL engine add measurement overhead']}
     if args.application == 'home':
         from home_sql_work_profile import check_http, recent_digest
         report['homeSqlScreen'] = screen
@@ -427,10 +548,11 @@ def main():
         report['limitations'] += ['One fixed AB pair only; CPU attribution is not a rerun or reversal of the rejected three-pair admission matrix',
                                   'Matching-thread CPU clocks omit exited/new threads and have non-atomic read differences; these are reported, never subtracted from cgroup CPU',
                                   'Production JVM parameters, the original CPU/memory budgets, warmup and workload order remain unchanged']
-    samples, repeats, idle_periods = comparison_matrix(args.smoke, args.cpu_diagnostic, args.capacity_baseline)
+    samples, repeats, idle_periods = comparison_matrix(args.smoke, args.cpu_diagnostic, args.capacity_baseline,
+                                                       args.research_rate_diagnostic, args.rate_samples)
     try:
         for iteration in range(1, repeats + 1):
-            modes = ('baseline',) if args.capacity_baseline else (('baseline', 'candidate') if iteration % 2 else ('candidate', 'baseline'))
+            modes = ('baseline',) if current_version_diagnostic else (('baseline', 'candidate') if iteration % 2 else ('candidate', 'baseline'))
             for mode in modes:
                 run_id = uuid.uuid4().hex[:12]
                 arm = output / (mode + '-' + str(iteration))
@@ -512,7 +634,14 @@ def main():
                     marker = "CREATE TABLE __gying_heap_fixture(run_id CHAR(12) PRIMARY KEY); INSERT INTO __gying_heap_fixture VALUES ('" + run_id + "');"
                     call([DOCKER, 'exec', '-i', mysql, 'mysql', '-h127.0.0.1', '-uroot', value['database']], data=marker.encode())
                     call([DOCKER, 'exec', '-i', mysql, 'mysql', '-h127.0.0.1', '-uroot'],
-                         data=b"UPDATE performance_schema.setup_consumers SET ENABLED='YES' WHERE NAME='events_statements_history_long';")
+                         data=b"UPDATE performance_schema.setup_consumers SET ENABLED='YES' WHERE NAME IN ('events_statements_history_long','statements_digest');")
+                    if args.research_rate_diagnostic:
+                        marker_probe = "SELECT run_id FROM __gying_heap_fixture WHERE run_id='" + run_id + "'"
+                        marker_result = call([DOCKER, 'exec', mysql, 'mysql', '-h127.0.0.1', '-uroot', '--database',
+                                              value['database'], '--batch', '--skip-column-names', '-e', marker_probe]).decode().strip()
+                        marker_summary = mysql_statement_counters(mysql, run_id, value['database'])
+                        if marker_result != run_id or marker_summary['statementCount'] < 1 or marker_summary['statementTimerPicoseconds'] <= 0:
+                            raise RuntimeError('MySQL statement digest instrumentation did not capture its fixture marker')
                     grant = "CREATE USER 'heap_app'@'%' IDENTIFIED BY '" + value['dbPassword'] + "'; GRANT ALL ON `" + value['database'] + "`.* TO 'heap_app'@'%';"
                     call([DOCKER, 'exec', '-i', mysql, 'mysql', '-h127.0.0.1', '-uroot'], data=grant.encode())
                     for role, command, budget in (('redis', ['redis-server', '--save', '', '--appendonly', 'no', '--requirepass', value['redisSecret']], '64m'),
@@ -576,13 +705,13 @@ def main():
                                        '--mount', 'type=bind,source=' + str(arm) + ',target=/results',
                                        *(['--mount', 'type=bind,source=' + str(candidate_jar) + ',target=' + JAR + ',readonly'] if candidate_jar and mode == 'candidate' else []),
                                        '--entrypoint', 'java', images['backend'],
-                                       *(runtime_options if args.capacity_baseline else policy_options('baseline' if candidate_jar else mode, 'free-ratio', 60000)),
+                                       *(runtime_options if current_version_diagnostic else policy_options('baseline' if candidate_jar else mode, 'free-ratio', 60000)),
                                        '-Xlog:gc:file=/results/gc.log:time,uptimemillis,level,tags:filecount=1,filesize=8m', '-jar', JAR]).decode().strip()
                     created.append(identifier)
                     owned(identifier, run_id)
                     call([DOCKER, 'start', identifier])
                     clock_ticks = None
-                    if args.cpu_diagnostic:
+                    if args.cpu_diagnostic or args.research_rate_diagnostic:
                         clock_ticks = int(call([DOCKER, 'exec', identifier, 'getconf', 'CLK_TCK']).decode().strip())
                         if not 1 <= clock_ticks <= 10000:
                             raise RuntimeError('Invalid observed Linux CPU clock frequency')
@@ -613,25 +742,43 @@ def main():
                         time.sleep(max(0, warm_finished + 66 - time.monotonic()))
                         gap = time.monotonic() - warm_finished
                         row['homeProbes'] = {'cold': cold, 'expired': {'minimumGapSeconds': gap, **probe_home('expired')}}
-                    concurrency_order = ((1, 2, 4), (2, 4, 1), (4, 1, 2))[iteration - 1] if args.capacity_baseline else (4,)
+                    concurrency_order = ((1, 2, 4), (2, 4, 1), (4, 1, 2))[iteration - 1] if current_version_diagnostic else (4,)
+                    workload_cases = ['research'] if args.research_rate_diagnostic else row['expectedCases']
+                    rate_order = research_rates[iteration - 1:] + research_rates[:iteration - 1] if args.research_rate_diagnostic else ()
                     for concurrency in concurrency_order:
-                        for kind in row['expectedCases']:
+                        if args.research_rate_diagnostic:
+                            profiles = [('research', rate) for rate in rate_order]
+                        else:
+                            scheduled_rate = target_rps if args.capacity_baseline else None
+                            profiles = [(kind, scheduled_rate) for kind in workload_cases]
+                        for kind, scheduled_rate in profiles:
                             if kind == 'recommendations-personalized':
                                 row['syntheticRecommendationProfiles'] = action('recommendation-profiles', 'recommendation-profiles.json', timeout=180)
                             if args.application == 'home':
                                 mysql_before = mysql_counters(mysql, run_id)
+                            if args.research_rate_diagnostic:
+                                sql_before = mysql_statement_counters(mysql, run_id, value['database'])
+                                mysql_before = mysql_counters(mysql, run_id)
                             before = snapshot(identifier, run_id, clock_ticks)
                             extra = ['--case', kind, '--samples', str(samples), '--concurrency', str(concurrency)]
-                            if args.capacity_baseline:
-                                extra += ['--target-rps', str(target_rps)]
-                            timeout = 1800 if args.capacity_baseline else 600
-                            suffix = '-c' + str(concurrency) if args.capacity_baseline else ''
+                            if scheduled_rate is not None:
+                                extra += ['--target-rps', str(scheduled_rate)]
+                            timeout = 1800 if current_version_diagnostic else 600
+                            suffix = '-c' + str(concurrency) if current_version_diagnostic else ''
+                            if args.research_rate_diagnostic:
+                                suffix += '-r' + format(scheduled_rate, 'g').replace('.', '_')
                             result = action('load', 'load-' + kind + suffix + '.json', extra, timeout=timeout)
                             after = snapshot(identifier, run_id, clock_ticks)
                             if args.application == 'home':
                                 result['mysqlBefore'] = mysql_before
                                 result['mysqlAfter'] = mysql_counters(mysql, run_id)
                                 result['mysqlCpuUsec'] = result['mysqlAfter']['cpuUsec'] - mysql_before['cpuUsec']
+                            if args.research_rate_diagnostic:
+                                sql_after = mysql_statement_counters(mysql, run_id, value['database'])
+                                mysql_after = mysql_counters(mysql, run_id)
+                                result['mysqlCpuUsec'] = counter_delta({'cpuUsec': mysql_before['cpuUsec']},
+                                                                       {'cpuUsec': mysql_after['cpuUsec']})['cpuUsec']
+                                result['sqlStatementDelta'] = counter_delta(sql_before, sql_after)
                             result['backendCpuUsec'] = after['cgroupCpuUsec'] - before['cgroupCpuUsec']
                             result['before'] = before
                             result['after'] = after
@@ -701,7 +848,8 @@ def main():
                 or any(hashlib.sha256(path.read_bytes()).hexdigest() != fingerprints[str(path.relative_to(repo))] for path in scripts)):
             raise RuntimeError('Frozen sources or catalog changed')
         report['acceptance'] = (capacity_baseline(report['results'], samples, repeats, target_rps, maximum_rps)
-                                if args.capacity_baseline else
+                                if args.capacity_baseline else research_rate_diagnostic(report['results'], samples, repeats, research_rates)
+                                if args.research_rate_diagnostic else
                                 compare(report['results'], samples, repeats, application_work=bool(candidate_jar), recommendation_work=args.application == 'recommendation'))
         if candidate_jar:
             report['acceptance']['comparisonKind'] = args.application + '-work'

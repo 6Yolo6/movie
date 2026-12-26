@@ -44,6 +44,24 @@ class FullBackendHeapBoundaryTest(unittest.TestCase):
             results.append({'round': iteration, 'mode': 'baseline', 'complete': True, 'loads': loads})
         return results
 
+    def research_rate_rows(self):
+        results = []
+        rates = (2.0, 4.0, 6.0, 8.0)
+        for iteration in range(1, 4):
+            loads = []
+            for concurrency in (1, 2, 4):
+                for rate in rates:
+                    loads.append({'case': 'research', 'concurrency': concurrency, 'samples': 250,
+                                  'successful': 250, 'failures': 0, 'scheduledRps': rate,
+                                  'pacedRps': rate, 'achievedRps': rate * .95, 'dispatchDelayP95Ms': 2.5,
+                                  'p95Ms': 150, 'p99Ms': 200, 'backendCpuUsec': 10000,
+                                  'mysqlCpuUsec': 5000, 'digest': 'a' * 64,
+                                  'sqlStatementDelta': {'statementCount': 2000, 'statementTimerPicoseconds': 1000000,
+                                                        'rowsExamined': 20000, 'rowsSent': 2000, 'digestCount': 4},
+                                  'cpuAttribution': {'processCpuSeconds': 0.8}})
+            results.append({'round': iteration, 'mode': 'baseline', 'complete': True, 'loads': loads})
+        return results
+
     def test_schema_export_is_valid_python_and_read_only(self):
         syntax = ast.parse(HOST.SCHEMA_QUERY)
         self.assertIn('SET SESSION TRANSACTION READ ONLY', HOST.SCHEMA_QUERY)
@@ -198,6 +216,68 @@ class FullBackendHeapBoundaryTest(unittest.TestCase):
             mutate(rows)
             with self.assertRaises(ValueError):
                 HOST.capacity_baseline(rows, 1000, 3, 16, 16)
+
+    def test_research_rate_diagnostic_requires_complete_sql_and_jvm_cpu_measurements(self):
+        self.assertEqual((250, 3, 0), HOST.comparison_matrix(False, False, False, True))
+        self.assertEqual((10, 3, 0), HOST.comparison_matrix(False, False, False, True, 10))
+        rows = self.research_rate_rows()
+        report = HOST.research_rate_diagnostic(rows, 250, 3, (2.0, 4.0, 6.0, 8.0))
+        self.assertTrue(report['responseDigestsStable'])
+        self.assertTrue(report['sqlStatementTimersAreWallTime'])
+        self.assertFalse(report['productionReady'])
+        self.assertEqual(12, len(report['medianByRateAndConcurrency']))
+        self.assertEqual(2.0, report['medianByRateAndConcurrency'][0]['scheduledRps'])
+        cached = self.research_rate_rows()
+        cached[0]['loads'][0].update(mysqlCpuUsec=0, sqlStatementDelta={
+            'statementCount': 0, 'statementTimerPicoseconds': 0, 'rowsExamined': 0, 'rowsSent': 0, 'digestCount': 0})
+        self.assertTrue(HOST.research_rate_diagnostic(cached, 250, 3, (2.0, 4.0, 6.0, 8.0))['responseDigestsStable'])
+        for mutate in (
+            lambda result: result['loads'].pop(),
+            lambda result: result['loads'][0].update(sqlStatementDelta={'statementCount': 0}),
+            lambda result: result['loads'][1].update(cpuAttribution={}),
+            lambda result: result['loads'][2].update(digest='b' * 64),
+        ):
+            changed = self.research_rate_rows()
+            mutate(changed[0])
+            with self.assertRaises(ValueError):
+                HOST.research_rate_diagnostic(changed, 250, 3, (2.0, 4.0, 6.0, 8.0))
+
+    def test_mysql_statement_summary_is_database_scoped_and_contains_no_sql_text(self):
+        with patch.object(HOST, 'owned'), patch.object(HOST, 'call', return_value=b'100\t2000000\t300\t400\t5\n') as command:
+            result = HOST.mysql_statement_counters('a' * 64, 'abcdef012345', 'heap_fixture_abcdef012345')
+        self.assertEqual({'statementCount': 100, 'statementTimerPicoseconds': 2000000,
+                          'rowsExamined': 300, 'rowsSent': 400, 'digestCount': 5}, result)
+        self.assertIn("SCHEMA_NAME='heap_fixture_abcdef012345'", command.call_args.args[0][-1])
+        self.assertNotIn('SQL_TEXT', command.call_args.args[0][-1])
+        with patch.object(HOST, 'owned'), patch.object(HOST, 'call') as command:
+            with self.assertRaises(ValueError):
+                HOST.mysql_statement_counters('a' * 64, 'abcdef012345', 'production')
+        command.assert_not_called()
+
+    def test_fixture_counter_delta_rejects_reset_and_changed_fields(self):
+        self.assertEqual({'queries': 2}, HOST.counter_delta({'queries': 3}, {'queries': 5}))
+        with self.assertRaises(ValueError):
+            HOST.counter_delta({'queries': 3}, {'queries': 2})
+        with self.assertRaises(ValueError):
+            HOST.counter_delta({'queries': 3}, {'other': 5})
+
+    def test_research_rate_mode_rejects_candidate_artifacts_before_docker(self):
+        arguments = ['full_backend_heap_compare.py', '--catalog', 'unused-input.json', '--output', 'unused-output',
+                     '--research-rate-diagnostic', '--candidate-jar', 'candidate.jar', '--screen-evidence', 'screen.json']
+        with patch.object(sys, 'argv', arguments), patch.object(HOST, 'call') as command, patch('sys.stderr'):
+            with self.assertRaises(SystemExit) as error:
+                HOST.main()
+        self.assertEqual(error.exception.code, 2)
+        command.assert_not_called()
+
+    def test_research_rate_sample_limit_is_checked_before_docker(self):
+        arguments = ['full_backend_heap_compare.py', '--catalog', 'unused-input.json', '--output', 'unused-output',
+                     '--research-rate-diagnostic', '--rate-samples', '9']
+        with patch.object(sys, 'argv', arguments), patch.object(HOST, 'call') as command, patch('sys.stderr'):
+            with self.assertRaises(SystemExit) as error:
+                HOST.main()
+        self.assertEqual(error.exception.code, 2)
+        command.assert_not_called()
 
     def test_capacity_mode_rejects_candidate_artifacts_before_docker(self):
         arguments = ['full_backend_heap_compare.py', '--catalog', 'unused-input.json', '--output', 'unused-output',

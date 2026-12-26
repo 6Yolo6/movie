@@ -6,6 +6,7 @@
 
 | 日期 | 范围与最终结果 | 验证/恢复入口 |
 | --- | --- | --- |
+| 12月27日 Research 低速率与 CPU/SQL 诊断 | 现役 backend 固定片库与隔离依赖下按2/4/6/8 RPS、并发1/2/4交错三轮，每格250次，无生产写入或参数变更 | 9,000次成功、0失败，业务摘要一致，27个fixture设施全部清理。并发1在4 RPS、并发2/4在6 RPS按计划完成，8 RPS出现吞吐受限/排队。JVM HTTP/G1线程CPU较明显，SQL计数稀疏且可能包含TTL刷新。无混合SLO，productionReady=false。[证据与限制](../performance-execution.md#research-rate-diagnostic-20261227) |
 | 12月27日 现役版本容量基线 | 以现役 backend、冻结18,324条片库和隔离 MySQL/Redis/MinIO 建立按路由的开放到达基线，安排速率16 RPS，并发1/2/4交错三轮；没有生产写入或参数变更 | 90,000次请求全部成功，普通9条路由达到约16 RPS；Research约5.57–7.94 RPS，排队P95约60.2–111.0秒。契约、重启恢复、3轮×9设施清理通过，生产身份未变；容量上界和混合流量SLO仍未建立，productionReady=false。[证据与限制](../performance-execution.md#capacity-baseline-20261227) |
 | 12月27日 性能实验工具与交接记录整理 | 增加 Research/推荐配对工作量校验、复核候选类文件限制和隔离源指纹；收紧镜像引用、容器快照及固定镜像TLS测试；整理状态手册、采集频率和现役镜像记录 | Python 12组136项通过（1项仅Windows符号链接能力跳过），爬虫Linux fixture 58项、Linux存储盘点15项、Java17探针编译通过；TLS fixture按现役/历史源SHA在网络隔离容器运行。生产未修改，所有实验仍报告 productionReady=false |
 | 12月27日 Resource Hub / QQ 搜索收尾 | Resource Hub 拆出概览、自动设置、手动操作、资料授权与网盘工作流；非影视资料继续只展示标题候选，转存使用独立授权；QQ 新搜索必须 @机器人，已有候选的序号、筛选与翻页可续选 | 后端258项定向测试、前端58项回归、OpenClaw 7项路由测试及前端生产构建通过；backend materials-20261226-r3 health 正常、管理页200、资料授权匿名401，OpenClaw healthy。资料当前探测的电子书红楼梦和资料 Python 为零候选；TVmaze 任务19668失败候选到重试上限，根因待查。前一组 r2 镜像留作回退 |

@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新时间：2026-12-27（Asia/Shanghai）。当前 backend/frontend 为 materials-20261226-r3，Resource Hub、资料授权与 QQ 搜索门禁已部署并完成真实入口验收。TMDB/GYING 每12小时轮换来源，TVmaze 每3小时有界采集；TVmaze 重试耗尽候选仍待人工复核。现役 backend 容量基线已完成，Research 在16 RPS到达计划下出现持续排队，普通片库读路径达到该隔离入口的16 RPS策略上限。非影视真实检索覆盖不完整，详见[发布台账](history/releases.md)。性能筛选工具和证据校验代码已纳入版本，但未据此改变生产服务或准入性能候选。
+更新时间：2026-12-27（Asia/Shanghai）。当前 backend/frontend 为 materials-20261226-r3，Resource Hub、资料授权与 QQ 搜索门禁已部署并完成真实入口验收。TMDB/GYING 每12小时轮换来源，TVmaze 每3小时有界采集，TVmaze 重试耗尽候选仍待人工复核。现役 backend 容量基线及 Research 低速率分档已完成，Research 并发1在4 RPS、并发2/4在6 RPS仍按计划完成，8 RPS 出现不同程度排队。JVM 线程 CPU 指向 HTTP 工作和 G1 GC 成本，SQL 计数稀疏且可能包含 TTL 刷新，混合流量和产品 SLO 仍缺，productionReady=false。非影视真实检索覆盖不完整，详见[发布台账](history/releases.md)。性能测量未改变生产服务或参数，下一步为隔离 JFR/分配归因。
 
 [文档导航](README.md) · [部署与回退](deployment.md) · [发布台账](history/releases.md) · [问题台账](history/issues.md) · [模型配置](ai-model-providers.md)
 
@@ -153,7 +153,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 | M1 恢复预检 | 12月13日 08:45 的回执含重名 PID 键，保留 `scopePassed=false`。09:23 另一独立空引擎预检通过。12月14日四个旧后端镜像的追加层摘要复现，父镜像分别加载各自 320 个应用类。一个代表镜像已独立导入并核对 JAR。第 20 秒的容器存活记录无法证明 Spring 就绪。[空引擎](performance-execution.md#12月13日维护后复核)、[追加层与类加载](performance-execution.md#m1-layer-20261214) |
 | 主机/依赖 | 11月13日入口已恢复；内存压力、Quark2262远端结果及APP_TRUSTED_PROXIES精确地址失配未解决，MinIO/backend本进程完整业务链仍有验收边界 |
 | AI | 电影身份/核心主题与联网相关性仍缺证；11月4日7轮为部署前开发观测，模型满足3/部分1/缺证2/未满足1、真人0，第一阶段未完成；下一步见[质量诊断与实验设计](ai-evaluation.md#learning-evaluation) |
-| 性能后续 | M0-A/B已交付；M0-C刷新成本未达标而关闭。12月27日对现役 backend 做三轮隔离容量基线，10个路由、并发1/2/4、每项1,000次，共90,000次成功请求、0失败；filters/card/full/home/search/detail/natural/documents/recommendations均达到约16 RPS，Research约5.57–7.94 RPS且排队P95约60.2–111.0秒。这是固定片库和隔离依赖下的分路由下界，不是混合流量上限或生产SLO。生产身份未变，回执和工具见[执行台账](performance-execution.md#capacity-baseline-20261227)，下一步只做Research请求分段/SQL/JVM归因，普通读路径不改限流或部署。 |
+| 性能后续 | M0-A/B已交付，M0-C刷新成本未达标而关闭。12月27日现役 backend 的三轮容量基线共90,000次成功，随后 Research 2/4/6/8 RPS、并发1/2/4再测三轮，共9,000次成功，0失败。并发1在4 RPS、并发2/4在6 RPS按计划完成，8 RPS分别出现吞吐受限或派发队列增长。HTTP线程和G1 GC线程均消耗明显，SQL digest 区间每250次请求为0–6条且可能含异步刷新。两项均为固定片库、隔离依赖下界，混合流量与产品SLO未建立，productionReady=false，无生产参数变更。回执/归因与下一步见[执行台账](performance-execution.md#research-rate-diagnostic-20261227)，继续隔离JFR/分配归因。 |
 | 镜像与 JAR 清理 | 12月14日 01:25 盘点 14,596 份引用，246 个镜像中 220 个保护、26 个待审，14 个容器、19 份 JAR 共 674,340,179 B。原 216 项保护保留，3 项因引用转为保护，实际释放 0 B。候选引擎独有层账面 4,760,948,813 B，逻辑合计 9,340,390,316 B。22:51 引擎已有 248 个镜像，执行任何清理前须重新核对引用。regular 缺 snapshot 1254，净物理回收未知。VHDX 文件长度 104,052,293,632 B。具体删除未授权，无清理或压缩。[恢复来源](performance-execution.md#12月14日-m1候选恢复来源)、[盘点对照](storage-inventory.md#盘点成本复核) |
 | 接口耗时 | 12月9日至13日共 2,601 条 2xx API 记录，QQ 搜索回复 209 次占累计时长 84.25%。换版后截至 14日 17:14 的 28 条服务完成事件中，6 次资源选择占 59.64%。网页片库读的相关推荐与首页合计占该组 70.20%。相关推荐跨 JVM 仅 413/417 项相同，暂停。首页单独 SQL 中位 398.27 → 244.06 毫秒。完整 HTTP 矩阵 66,000 次输出、样本和资源通过，CPU/P95 超限，保留现役。[分段](performance-execution.md#qq-stage-order-20261214)、[排名](performance-execution.md#相关推荐筛选实验)、[首页](performance-execution.md#home-sql-http-20261214) |
 | QQ 读取新鲜度 | 12月14日现役 source 隔离验证显示，首次快照缺入库字段，跳过资源读取会让 3 类异常输入从零提交变成入库。现役 Java 248 项回归通过，分季第二次读取可恢复新候选。28 条完成记录中未命中该重复查询路径。保留独立读取和失败重试。[验证范围](performance-execution.md#qq-metadata-read-20261214) |
