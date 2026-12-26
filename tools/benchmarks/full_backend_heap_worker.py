@@ -22,6 +22,18 @@ APPLICATION_KINDS = KINDS + ('research-previous',)
 RECOMMENDATION_KINDS = APPLICATION_KINDS + ('recommendations-personalized',)
 FIXED_TIME = '2026-12-01 00:00:00'
 HOME_TOTALS = {'recentHot': 18324, 'mv': 11296, 'tv': 4786, 'ac': 2242}
+HOME_CACHE_CONTROL = 'public, max-age=30, stale-while-revalidate=60'
+FILTERS_CACHE_CONTROL = 'public, max-age=60, stale-while-revalidate=120'
+
+
+def arrival_schedule(started, samples, target_rps):
+    if type(samples) is not int or samples < 1 or not math.isfinite(target_rps) or target_rps <= 0:
+        raise ValueError('A positive bounded arrival schedule is required')
+    return tuple(started + index / target_rps for index in range(samples))
+
+
+def expected_cache_control(kind):
+    return {'home': HOME_CACHE_CONTROL, 'filters': FILTERS_CACHE_CONTROL}.get(kind, 'no-store')
 
 
 def catalog_rows(path):
@@ -230,7 +242,7 @@ def seed_recommendation_profiles(value, ids):
 
 
 class Client:
-    def __init__(self, value):
+    def __init__(self, value, target_rps=None):
         self.value = value
         self.next = time.monotonic()
         self.lock = threading.Lock()
@@ -238,13 +250,20 @@ class Client:
         self.bridge_time = 0.0
         self.bridge_lock = threading.Lock()
         self.rate = min(16, value['globalRate'] / 75)
+        if target_rps is not None:
+            if not math.isfinite(target_rps) or target_rps <= 0 or target_rps > self.rate:
+                raise ValueError('Target request rate exceeds the fixture entry budget')
+            self.rate = target_rps
+        self.dispatch_delays_ms = []
+        self.dispatch_lock = threading.Lock()
 
-    def request(self, path, method='GET', body=None, user=1, authorization=True, bridge=False):
+    def request(self, path, method='GET', body=None, user=1, authorization=True, bridge=False, scheduled_at=None):
         import requests
-        with self.lock:
-            reserved = max(self.next, time.monotonic())
-            self.next = reserved + 1 / self.rate
-        time.sleep(max(0, reserved - time.monotonic()))
+        if scheduled_at is None:
+            with self.lock:
+                reserved = max(self.next, time.monotonic())
+                self.next = reserved + 1 / self.rate
+            time.sleep(max(0, reserved - time.monotonic()))
         if not bridge and path != '/api/internal/ai/heartbeat':
             with self.bridge_lock:
                 if time.monotonic() - self.bridge_time >= 8:
@@ -252,6 +271,10 @@ class Client:
                     if result[0] != 200:
                         raise RuntimeError('Synthetic AI bridge heartbeat failed')
                     self.bridge_time = time.monotonic()
+        if scheduled_at is not None:
+            time.sleep(max(0, scheduled_at - time.monotonic()))
+            with self.dispatch_lock:
+                self.dispatch_delays_ms.append(max(0, (time.monotonic() - scheduled_at) * 1000))
         if not hasattr(self.local, 'session'):
             self.local.session = requests.Session()
             self.local.session.trust_env = False
@@ -343,7 +366,7 @@ def home_probe(value):
             for phase in ('miss', 'hit'):
                 reads, stamp = home_counters(cursor)
                 status, data, millis, length, cache = client.request('/api/movies/home', authorization=False)
-                if status != 200 or cache != 'no-store' or not valid_home(data):
+                if status != 200 or cache != HOME_CACHE_CONTROL or not valid_home(data):
                     raise RuntimeError('Anonymous homepage contract failed during ' + phase)
                 updated, _ = home_counters(cursor)
                 fetched = {key: updated[key] - reads[key] for key in ('movie_metadata', 'resource_link')}
@@ -394,11 +417,13 @@ def prepare_previous(client):
     return {'jobId': second['jobId'], 'lease': running['lease'], 'candidateIds': candidates, 'user': user}
 
 
-def workload(value, kind, samples, concurrency, ids):
-    client = Client(value)
+def workload(value, kind, samples, concurrency, ids, target_rps=None):
+    client = Client(value, target_rps)
     previous = prepare_previous(client) if kind == 'research-previous' else None
     renewal_lock = threading.Lock()
     renewed_at = time.monotonic()
+    started = time.monotonic()
+    planned_arrivals = arrival_schedule(started, samples, target_rps) if target_rps is not None else None
     def request(index):
         nonlocal renewed_at
         if previous:
@@ -414,9 +439,11 @@ def workload(value, kind, samples, concurrency, ids):
                 'plan': {'intent': 'search', 'scope': 'previousResults', 'sort': 'year_desc', 'limit': 20}}, True
         else:
             path, method, body, bridge = specification(kind, index, ids)
-        status, data, millis, length, cache = client.request(path, method, body, user=index % 512 + 1, bridge=bridge)
-        if status != 200 or cache != 'no-store':
-            raise RuntimeError('Fixture request failed: case=' + kind + ', status=' + str(status))
+        scheduled_at = planned_arrivals[index] if planned_arrivals is not None else None
+        status, data, millis, length, cache = client.request(path, method, body, user=index % 512 + 1,
+                                                             bridge=bridge, scheduled_at=scheduled_at)
+        if status != 200 or cache != expected_cache_control(kind):
+            raise RuntimeError('Fixture request or cache contract failed: case=' + kind + ', status=' + str(status))
         if kind == 'documents' and (data.get('total') != 18324 or len(data.get('documents', [])) != (24 if index % 184 == 183 else 100)):
             raise RuntimeError('Research document projection lost rows')
         if kind == 'home' and not valid_home(data):
@@ -426,7 +453,6 @@ def workload(value, kind, samples, concurrency, ids):
         if previous and (data.get('total') != len(previous['candidateIds']) or set(movie['id'] for movie in data.get('movies', [])) != set(previous['candidateIds'])):
             raise RuntimeError('Server previous-context scope changed')
         return millis, length, json_digest(data if kind == 'home' else canonical(data))
-    started = time.monotonic()
     try:
         with ThreadPoolExecutor(max_workers=concurrency) as executor:
             results = list(executor.map(request, range(samples)))
@@ -436,9 +462,13 @@ def workload(value, kind, samples, concurrency, ids):
             if status != 200 or data.get('status') != 'FAILED':
                 raise RuntimeError('Synthetic running context was not cancelled')
     timings = sorted(item[0] for item in results)
+    elapsed = time.monotonic() - started
+    queue_delays = sorted(client.dispatch_delays_ms)
     return {'case': kind, 'samples': samples, 'concurrency': concurrency, 'pacedRps': client.rate,
-            'elapsedSeconds': time.monotonic() - started, 'medianMs': statistics.median(timings),
+            'scheduledRps': target_rps, 'achievedRps': samples / elapsed, 'elapsedSeconds': elapsed,
+            'medianMs': statistics.median(timings),
             'p95Ms': timings[math.ceil(len(timings) * .95) - 1], 'p99Ms': timings[math.ceil(len(timings) * .99) - 1],
+            'dispatchDelayP95Ms': (queue_delays[math.ceil(len(queue_delays) * .95) - 1] if queue_delays else None),
             'latenciesMs': timings,
             'responseBytes': sum(item[1] for item in results), 'digest': hashlib.sha256(''.join(item[2] for item in results).encode()).hexdigest(),
             'successful': samples, 'failures': 0}
@@ -507,11 +537,17 @@ def main():
     parser.add_argument('--include-previous', action='store_true')
     parser.add_argument('--samples', type=int, default=1000)
     parser.add_argument('--concurrency', type=int, default=4)
+    parser.add_argument('--target-rps', type=float)
     parser.add_argument('--job')
     args = parser.parse_args()
     value = context(args.context)
     if not 1 <= args.samples <= 1000 or not 1 <= args.concurrency <= 4:
         parser.error('Bounded workload required')
+    if args.target_rps is not None and args.action != 'load':
+        parser.error('Arrival-rate pacing applies only to a load action')
+    if args.target_rps is not None and (not math.isfinite(args.target_rps) or args.target_rps <= 0
+                                        or args.target_rps > min(16, value['globalRate'] / 75)):
+        parser.error('Target request rate exceeds the fixture entry budget')
     if args.action == 'seed':
         result = seed(value, args.schema, args.catalog)
     elif args.action == 'ready':
@@ -547,7 +583,7 @@ def main():
             kinds = APPLICATION_KINDS if args.include_previous else KINDS
             result = {'cases': [workload(value, kind, 184 if kind == 'documents' else 32, 1, ids) for kind in kinds]}
         else:
-            result = workload(value, args.case, args.samples, args.concurrency, ids)
+            result = workload(value, args.case, args.samples, args.concurrency, ids, args.target_rps)
     args.output.write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
     print(json.dumps({'action': args.action, 'complete': True}), flush=True)
 

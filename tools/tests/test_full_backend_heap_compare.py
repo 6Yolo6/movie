@@ -31,6 +31,19 @@ class FullBackendHeapBoundaryTest(unittest.TestCase):
                                 'idle': [{'cgroupMemoryBytes': 100 if mode == 'baseline' else 70, 'rssKiB': 100 if mode == 'baseline' else 70}], 'afterLoad': {'cgroupPeakBytes': 200}})
         return results
 
+    def capacity_rows(self):
+        results = []
+        for iteration in range(1, 4):
+            loads = []
+            for concurrency in (1, 2, 4):
+                for kind in WORKER.KINDS:
+                    loads.append({'case': kind, 'concurrency': concurrency, 'samples': 1000,
+                                  'successful': 1000, 'failures': 0, 'scheduledRps': 16,
+                                  'pacedRps': 16, 'achievedRps': 15.5, 'dispatchDelayP95Ms': 2.5,
+                                  'p95Ms': 10, 'p99Ms': 12, 'backendCpuUsec': 10000})
+            results.append({'round': iteration, 'mode': 'baseline', 'complete': True, 'loads': loads})
+        return results
+
     def test_schema_export_is_valid_python_and_read_only(self):
         syntax = ast.parse(HOST.SCHEMA_QUERY)
         self.assertIn('SET SESSION TRANSACTION READ ONLY', HOST.SCHEMA_QUERY)
@@ -54,6 +67,12 @@ class FullBackendHeapBoundaryTest(unittest.TestCase):
             self.assertNotIn('://', path)
         with self.assertRaises(ValueError):
             WORKER.specification('production', 1, ['fixture-movie'])
+
+    def test_capacity_fixture_matches_current_public_cache_headers(self):
+        self.assertEqual('public, max-age=30, stale-while-revalidate=60', WORKER.expected_cache_control('home'))
+        self.assertEqual('public, max-age=60, stale-while-revalidate=120', WORKER.expected_cache_control('filters'))
+        self.assertEqual('no-store', WORKER.expected_cache_control('card'))
+        self.assertEqual('no-store', WORKER.expected_cache_control('research'))
 
     def homepage(self):
         def page(size, category, total, summary=False):
@@ -98,7 +117,7 @@ class FullBackendHeapBoundaryTest(unittest.TestCase):
             with patch.object(WORKER, 'connection') as connect, patch.object(WORKER.Client, 'request') as request:
                 cursor = connect.return_value.cursor.return_value.__enter__.return_value
                 cursor.fetchall.side_effect = [fetched, updated, first, updated, last, second]
-                request.return_value = (200, self.homepage(), 10, 2048, 'no-store')
+                request.return_value = (200, self.homepage(), 10, 2048, WORKER.HOME_CACHE_CONTROL)
                 if valid:
                     probes = WORKER.home_probe({'globalRate': 1200})
                     self.assertEqual(['miss', 'hit'], [item['phase'] for item in probes])
@@ -161,6 +180,57 @@ class FullBackendHeapBoundaryTest(unittest.TestCase):
         self.assertFalse(result['sufficientSamples'])
         self.assertFalse(result['fullFixtureGatePassed'])
         self.assertFalse(result['productionReady'])
+
+    def test_capacity_baseline_requires_complete_policy_capped_open_loop_runs(self):
+        self.assertEqual((1000, 3, 0), HOST.comparison_matrix(False, False, True))
+        report = HOST.capacity_baseline(self.capacity_rows(), 1000, 3, 16, 16)
+        self.assertTrue(report['entryPolicyBound'])
+        self.assertFalse(report['capacityUpperBoundEstablished'])
+        self.assertFalse(report['productionReady'])
+        for mutate in (
+            lambda rows: rows[0]['loads'].pop(),
+            lambda rows: rows[0]['loads'].__setitem__(1, rows[0]['loads'][0]),
+            lambda rows: rows[1]['loads'][0].update(scheduledRps=20),
+            lambda rows: rows[2]['loads'][0].update(dispatchDelayP95Ms=float('nan')),
+            lambda rows: rows[2]['loads'][0].update(p95Ms=float('inf')),
+        ):
+            rows = self.capacity_rows()
+            mutate(rows)
+            with self.assertRaises(ValueError):
+                HOST.capacity_baseline(rows, 1000, 3, 16, 16)
+
+    def test_capacity_mode_rejects_candidate_artifacts_before_docker(self):
+        arguments = ['full_backend_heap_compare.py', '--catalog', 'unused-input.json', '--output', 'unused-output',
+                     '--capacity-baseline', '--candidate-jar', 'candidate.jar', '--screen-evidence', 'screen.json']
+        with patch.object(sys, 'argv', arguments), patch.object(HOST, 'call') as command, patch('sys.stderr'):
+            with self.assertRaises(SystemExit) as error:
+                HOST.main()
+        self.assertEqual(error.exception.code, 2)
+        command.assert_not_called()
+
+    def test_capacity_arrivals_are_open_loop_and_remain_inside_rate_cap(self):
+        self.assertEqual((10, 10.25, 10.5, 10.75), WORKER.arrival_schedule(10, 4, 4))
+        with self.assertRaises(ValueError):
+            WORKER.arrival_schedule(10, 0, 4)
+        with self.assertRaises(ValueError):
+            WORKER.arrival_schedule(10, 4, 0)
+        self.assertEqual(16, WORKER.Client({'globalRate': 1200}, 16).rate)
+        with self.assertRaises(ValueError):
+            WORKER.Client({'globalRate': 1200}, 16.01)
+
+    def test_capacity_uses_only_verified_current_runtime_arguments(self):
+        options = ('-Duser.timezone=Asia/Shanghai -Xms128m -Xmx512m -XX:MaxMetaspaceSize=160m '
+                   '-XX:ReservedCodeCacheSize=96m -Xss512k -XX:ActiveProcessorCount=4 -XX:+UseG1GC '
+                   '-XX:MaxGCPauseMillis=200 -XX:G1PeriodicGCInterval=300000 -XX:+G1PeriodicGCInvokesConcurrent '
+                   '-XX:+UseStringDeduplication -XX:+ExitOnOutOfMemoryError -Dio.netty.allocator.numDirectArenas=1 '
+                   '-Dio.netty.allocator.numHeapArenas=1 -Dio.netty.allocator.maxOrder=8')
+        memory_flags = [option for option in options.split() if HOST.JVM_FLAG.fullmatch(option)]
+        selected = HOST.current_runtime_options({'JAVA_OPTS': options}, {'memoryFlags': memory_flags})
+        self.assertEqual(options.split(), selected)
+        with self.assertRaises(ValueError):
+            HOST.current_runtime_options({'JAVA_OPTS': options + ' -Dfixture-secret=value'}, {'memoryFlags': memory_flags})
+        with self.assertRaises(ValueError):
+            HOST.current_runtime_options({'JAVA_OPTS': options}, {'memoryFlags': memory_flags[:-1]})
 
     def test_cpu_diagnostic_rejects_missing_artifact_before_docker_or_filesystem_actions(self):
         arguments = ['full_backend_heap_compare.py', '--catalog', 'unused-input.json', '--output', 'unused-output', '--cpu-diagnostic']
