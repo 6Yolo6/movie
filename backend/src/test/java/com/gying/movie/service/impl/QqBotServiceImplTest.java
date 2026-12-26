@@ -953,6 +953,10 @@ class QqBotServiceImplTest {
         verify(napCatClient, org.mockito.Mockito.timeout(1000))
                 .sendGroupMessage(123L, 456L, "正在搜索资源，请稍后...");
         assertFalse(service.handleOneBotEvent(ordinary));
+        for (String text : List.of("搜 星际穿越", "找 星际穿越", "考公 行测", "转存资料 abc12345")) {
+            ((com.fasterxml.jackson.databind.node.ObjectNode) ordinary).put("message", text);
+            assertFalse(service.handleOneBotEvent(ordinary));
+        }
     }
 
     @Test

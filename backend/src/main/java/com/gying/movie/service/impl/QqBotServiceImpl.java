@@ -272,28 +272,33 @@ public class QqBotServiceImpl implements IQqBotService {
             return false;
         }
 
+        boolean mentioned = isBotMentioned(event, selfId);
         String text = extractMessageText(event.path("message"));
+        boolean continuation = !mentioned && (isCandidateSelection(text)
+                && (activeSuggestedCandidates(String.valueOf(userId)) != null
+                        || activeResourceCandidates(String.valueOf(userId)) != null)
+                || isResourcePageCommand(text)
+                        && activeResourceCandidates(String.valueOf(userId)) != null
+                || activeResourceSearchContext(String.valueOf(userId)) != null
+                        && parseResourcePreference(text) != null);
         String keyword = extractKeyword(text);
-        if (!hasText(keyword) && isCandidateSelection(text)
+        if (!hasText(keyword) && !mentioned && isCandidateSelection(text)
                 && (activeSuggestedCandidates(String.valueOf(userId)) != null
                         || activeResourceCandidates(String.valueOf(userId)) != null)) {
             keyword = text.trim();
         }
-        if (!hasText(keyword)
+        if (!hasText(keyword) && !mentioned
                 && activeResourceSearchContext(String.valueOf(userId)) != null
                 && parseResourcePreference(text) != null) {
             keyword = text.trim();
         }
-        if (!hasText(keyword) && isBotMentioned(event, selfId)
-                && (MaterialSearchService.isCommand(text) || QqSearchIntent.searchable(text))) {
+        if (!hasText(keyword) && mentioned && (MaterialSearchService.isCommand(text) || QqSearchIntent.searchable(text))) {
             keyword = QqSearchIntent.title(text);
         }
+        if (!mentioned && !continuation) return false;
         if (!hasText(keyword) || keyword.length() > 80) {
-            if (isBotMentioned(event, selfId)) {
-                trySend(groupId, userId, defaultHelpReply());
-                return true;
-            }
-            return false;
+            trySend(groupId, userId, defaultHelpReply());
+            return true;
         }
 
         String safeKeyword = trim(keyword, 80);

@@ -49,6 +49,15 @@ async function main() {
     await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(body)});
    });
    await page.goto(baseURL+'/admin/resource-hub',{waitUntil:'domcontentloaded'});
+   const openTab = name => page.getByRole('tab',{name,exact:true}).click();
+   await page.getByRole('tab',{name:t.resourceHubDashboard,selected:true}).waitFor();
+   assert.equal(await page.getByTestId('weekly-transfer-settings').count(),0);
+   await openTab(t.materialGrants || t.resourceHubMaterialGrants || 'materials');
+   await page.getByRole('tabpanel').waitFor();
+   assert.ok((await page.locator('[role=tab]').allTextContents()).includes(t.materialGrants));
+   await openTab(t.resourceHubManual);
+   await page.getByText(t.resourceHubBatchActions,{exact:true}).waitFor();
+   await openTab(t.resourceHubAutoSettings);
    const start=page.locator('#tmdbAutoSyncRanges_POPULAR_MOVIE_startPage'),end=page.locator('#tmdbAutoSyncRanges_POPULAR_MOVIE_endPage');
    await end.waitFor();assert.equal(await end.inputValue(),scenario.legacy?'3':'500');
    assert.equal(await page.locator('#gyingAutoSyncRanges_HITS_MOVIE_endPage').inputValue(),scenario.legacy?'3':'50');
@@ -57,8 +66,9 @@ async function main() {
    const weekly=page.getByTestId('weekly-transfer-settings');await weekly.waitFor();
    assert.equal(await weekly.locator('[role=switch]').count(),3);
    assert.equal(await page.locator('#tmdbAutoDiscoveryEnabled, #gyingDiscoveryEnabled, #discoveredRetryEnabled').count(),0);
+   const defaultDays = scenario.legacy ? 1 : 7;
    for(let i=0;i<3;i++){
-    assert.equal(await page.locator('#weeklyTransferSchedules_'+i+'_intervalDays').inputValue(),'7');
+    assert.equal(await page.locator('#weeklyTransferSchedules_'+i+'_intervalDays').inputValue(),String(defaultDays));
     assert.equal(await page.locator('#weeklyTransferSchedules_'+i+'_maxItems').inputValue(),'5');
    }
    await weekly.locator('[role=switch]').nth(1).click();
@@ -90,10 +100,10 @@ async function main() {
    assert.deepEqual(saved[0].gyingAutoSyncRanges.HITS_MOVIE,{startPage:2,endPage:20});
    assert.deepEqual(saved[0].gyingAutoSyncRanges.HITS_TV,scenario.legacy?{startPage:3,endPage:3}:{startPage:40,endPage:50});
    assert.equal(saved[0].gyingAutoSyncPage,undefined);assert.equal(saved[0].gyingAutoSyncEndPage,undefined);
-   assert.deepEqual(saved[0].weeklyTransferSchedules.map(s=>s.intervalDays),[14,3,7]);
+   assert.deepEqual(saved[0].weeklyTransferSchedules.map(s=>s.intervalDays),[14,3,defaultDays]);
    assert.deepEqual(saved[0].weeklyTransferSchedules.map(s=>s.maxItems),[5,5,2]);
    assert.deepEqual(saved[0].weeklyTransferSchedules.map(s=>s.enabled),scenario.legacy?[false,true,false]:[true,false,true]);
-   await page.reload({waitUntil:'domcontentloaded'});await end.waitFor();assert.equal(await end.inputValue(),'12');
+   await page.reload({waitUntil:'domcontentloaded'});await openTab(t.resourceHubAutoSettings);await end.waitFor();assert.equal(await end.inputValue(),'12');
    assert.equal(await page.locator('#weeklyTransferSchedules_0_intervalDays').inputValue(),'14');
    assert.equal(await page.locator('#weeklyTransferSchedules_1_intervalDays').inputValue(),'3');
    assert.equal(await page.locator('#weeklyTransferSchedules_2_maxItems').inputValue(),'2');

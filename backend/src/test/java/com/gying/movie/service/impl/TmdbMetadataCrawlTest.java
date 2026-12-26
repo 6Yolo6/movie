@@ -17,6 +17,7 @@ class TmdbMetadataCrawlTest {
     private final IResourceHubTaskService tasks = mock(IResourceHubTaskService.class);
     private final TmdbClient client = mock(TmdbClient.class);
     private final IMovieMetadataService movies = mock(IMovieMetadataService.class);
+    private final IMovieSourceIdentityService identities = mock(IMovieSourceIdentityService.class);
     private final ResourceHubProperties properties = new ResourceHubProperties();
 
     private TmdbMetadataSyncServiceImpl service() {
@@ -24,7 +25,7 @@ class TmdbMetadataCrawlTest {
         properties.getTmdb().setApiKey("test-only-placeholder");
         properties.getTmdb().setAutoDiscoveryEnabled(true);
         return new TmdbMetadataSyncServiceImpl(client, mock(PosterStorageService.class), properties,
-                movies, mock(IMovieSourceIdentityService.class), tasks,
+                movies, identities, tasks,
                 mock(IResourceDiscoveryService.class), mock(IResourceDiscoveryResultService.class),
                 mock(IResourceLinkService.class), mapper, mock(TmdbGyingResourceFollowUpService.class));
     }
@@ -59,6 +60,31 @@ class TmdbMetadataCrawlTest {
         verify(client, never()).fetchDetails("movie", 3L);
         verify(movies).save(any());
         verify(tasks, never()).enqueue(any());
+        assertEquals(2, mapper.readTree(task.getPayload()).path("crawl").path("nextOffset").asInt());
+    }
+
+    @Test void recentConfirmedMovieAdvancesRangeWithoutDetailRequest() throws Exception {
+        var task = batch();
+        var identity = new com.gying.movie.entity.MovieSourceIdentity();
+        identity.setId(1L);
+        identity.setSource("TMDB");
+        identity.setSourceType("movie");
+        identity.setExternalId("2");
+        identity.setMatchStatus("CONFIRMED");
+        identity.setSeason(0);
+        identity.setMovieId("movie2");
+        var movie = new com.gying.movie.entity.MovieMetadata();
+        movie.setId("movie2");
+        movie.setStatus("ACTIVE");
+        movie.setTmdbId(2L);
+        movie.setTmdbType("movie");
+        movie.setTmdbLastSyncAt(java.time.LocalDateTime.now().minusDays(1));
+        when(identities.getOne(any(), eq(false))).thenReturn(identity);
+        when(movies.getById("movie2")).thenReturn(movie);
+        var result = service().runTask(30L);
+        assertEquals("SUCCEEDED", result.getStatus());
+        assertEquals(0, result.getProcessed());
+        verify(client, never()).fetchDetails(anyString(), anyLong());
         assertEquals(2, mapper.readTree(task.getPayload()).path("crawl").path("nextOffset").asInt());
     }
 

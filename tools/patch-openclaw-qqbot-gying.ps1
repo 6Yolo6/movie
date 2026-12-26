@@ -369,6 +369,10 @@ if ($gatewayContent -match 'if \(!content\.startsWith\("/"\)\) \{\r?\n          
 }
 $gatewayContent = $gatewayContent -replace 'if \(!content\.startsWith\("/"\) && !isGyingMovieSearchCommand\(content\)\) \{',
         'if (!content.startsWith("/") && !isGyingMovieSearchCommand(content) && !isGyingMentionFallback(msg)) {'
+$gatewayContent = [regex]::Replace($gatewayContent,
+        '(?m)^\s*if \(msg\.type === "group" && \(isGyingSearchStartCommand\(content\) \|\| /\^.*?return;\r?\n', '')
+$gatewayContent = $gatewayContent -replace 'const content = \(msg\.content \?\? ""\)\.trim\(\);',
+        ('const content = (msg.content ?? "").trim();' + [Environment]::NewLine + '        if (msg.type === "group" && !isGyingMentionFallback(msg) && (!isGyingMovieSearchCommand(content) || isGyingSearchStartCommand(content))) return;')
 $gatewayContent = $gatewayContent -replace '\r?\n\s*gyingMentionFallback: isGyingMentionFallback\(msg\),', ""
 $gatewayContent = $gatewayContent -replace 'queueSnapshot: msgQueue\.getSnapshot\(peerId\),',
         "queueSnapshot: msgQueue.getSnapshot(peerId),`n            gyingMentionFallback: isGyingMentionFallback(msg),"
@@ -481,14 +485,20 @@ if ($OpenClawContainer -and (Get-Command docker -ErrorAction SilentlyContinue)) 
     $containerRunning = (docker inspect --format '{{.State.Running}}' $OpenClawContainer 2>$null) -eq "true"
 }
 if ($containerRunning) {
-    $containerProject = "/home/node/.openclaw/npm/projects/$($projectDir.Name)"
     # Keep one canonical secured runtime path. OpenClaw may have stale copies from
     # previous installs; loading more than one QQBot package makes patch behavior
     # nondeterministic because the first loaded plugin wins message interception.
     $runtimeProject = "/home/node/.openclaw-runtime-plugins/qqbot-project"
     $runtimePluginPath = "$runtimeProject/node_modules/@tencent-connect/openclaw-qqbot"
     docker exec -u 0 $OpenClawContainer mkdir -p $runtimeProject | Out-Null
-    docker exec -u 0 $OpenClawContainer cp -a "$containerProject/." "$runtimeProject/" | Out-Null
+    docker cp $gatewayPath "${OpenClawContainer}:$runtimePluginPath/dist/src/gateway.js" | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to copy the patched QQBot gateway to its runtime path"
+    }
+    docker cp $path "${OpenClawContainer}:$runtimePluginPath/dist/src/slash-commands.js" | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to copy the patched QQBot command handler to its runtime path"
+    }
     docker exec -u 0 $OpenClawContainer chown -R node:node /home/node/.openclaw-runtime-plugins | Out-Null
     docker exec -u 0 $OpenClawContainer chmod -R go-w /home/node/.openclaw-runtime-plugins | Out-Null
     if ($LASTEXITCODE -ne 0) {

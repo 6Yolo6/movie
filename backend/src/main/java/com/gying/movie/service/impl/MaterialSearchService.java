@@ -100,15 +100,19 @@ public class MaterialSearchService {
         } catch (RuntimeException failure) {
             return reply + "网盘检索超时或暂时不可用，请稍后再试。" + official;
         }
-        if (results.partial()) reply.append("部分来源暂不可用，仅展示已返回的结果。\n");
         Map<String, Candidate> unique = new LinkedHashMap<>();
-        for (var hit : results.items()) {
-            Candidate item = candidate(hit, category, query, year, blocked);
-            if (item == null) continue;
-            String key = item.provider() + ":" + compact(item.title());
-            if (item.choice() != null) unique.put(key, item);
-            else unique.putIfAbsent(key, item);
+        collect(unique, results, category, query, year, blocked);
+        boolean partial = results.partial();
+        if (unique.isEmpty() && !partial) {
+            try {
+                var broader = panSou.searchWithStatus(category, PROVIDERS, 300);
+                collect(unique, broader, category, query, year, blocked);
+                partial = broader.partial();
+            } catch (RuntimeException unavailable) {
+                partial = true;
+            }
         }
+        if (partial) reply.append("部分来源暂不可用，仅展示已返回的结果。\n");
         if (unique.isEmpty()) return reply + "本次返回的标题中未找到匹配资料，试试更短的关键词。" + official;
         reply.append("PanSou · 标题提示，文件可用性待核验\n");
         Map<String, Choice> choices = new HashMap<>();
@@ -125,6 +129,17 @@ public class MaterialSearchService {
         }
         if (!choices.isEmpty()) remember(user, choices);
         return reply + official;
+    }
+
+    private void collect(Map<String, Candidate> unique, PanSouClient.SearchResult results,
+                         String category, String query, String year, String blocked) {
+        for (var hit : results.items()) {
+            Candidate item = candidate(hit, category, query, year, blocked);
+            if (item == null) continue;
+            String key = item.provider() + ":" + compact(item.title());
+            if (item.choice() != null) unique.put(key, item);
+            else unique.putIfAbsent(key, item);
+        }
     }
 
     private Candidate candidate(DiscoveredResource hit, String category, String query, String year, String blocked) {

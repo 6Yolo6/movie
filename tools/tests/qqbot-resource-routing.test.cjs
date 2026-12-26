@@ -85,4 +85,6 @@ test('expired backend context is returned rather than silently dropping the comm
 
 test('installer upgrades the gateway matcher even when it was already patched', () => {
   assert.ok(/\$gatewayContent = \[regex\]::Replace\(\s*\$gatewayContent,\s*'\(\?m\)\^.*?const isGyingMovieSearchCommand.*?',\s*\$gyingMovieSearchCommandLine\)/s.test(script), 'canonical matcher must be installed unconditionally');
+  assert.match(script, /msg\.type === \"group\" && !isGyingMentionFallback\(msg\) && \(!isGyingMovieSearchCommand\(content\)/);
+  assert.ok(!script.includes(String.raw`\u8003\u516c|\u8003\u7814|\u7535\u5b50\u4e66`));
 });

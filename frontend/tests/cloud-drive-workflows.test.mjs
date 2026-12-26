@@ -109,6 +109,8 @@ async function driveSuite({ React, createRoot, loadPage, loadModule, readApiErro
             'react-i18next': { useTranslation: () => ({ t }) },
         };
         mocks['@/components/admin/DuplicateMovieScanner'] = () => null;
+        mocks['@/components/admin/DriveBackupAccounts'] = () => null;
+        mocks['@/components/admin/MaterialGrantPanel'] = () => null;
         mocks['@/lib/cloudDriveWorkflows'] = loadModule('driveWorkflows', mocks);
         mocks['@/components/admin/BaiduAccountConnection'] = loadPage('baiduAccount', mocks);
         mocks['@/components/admin/BaiduBackfillControls'] = loadPage('baiduBackfill', mocks);

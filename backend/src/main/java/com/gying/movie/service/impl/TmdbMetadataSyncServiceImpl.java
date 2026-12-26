@@ -158,6 +158,10 @@ public class TmdbMetadataSyncServiceImpl implements ITmdbMetadataSyncService {
             for (int i = offset; i < offset + limit; i++) {
                 TmdbListItem item = items.get(i);
                 try {
+                    if (listPage != null && confirmedSync(item, LocalDateTime.now().minusDays(7))) {
+                        result.setSkipped(result.getSkipped() + 1);
+                        continue;
+                    }
                     JsonNode details = tmdbClient.fetchDetails(item.getMediaType(), item.getTmdbId());
                     MovieUpsertResult movieResult = upsertMovie(item, details);
                     result.setProcessed(result.getProcessed() + 1);
@@ -172,7 +176,7 @@ public class TmdbMetadataSyncServiceImpl implements ITmdbMetadataSyncService {
                     addError(result, item.getMediaType() + "/" + item.getTmdbId() + ": " + itemError.getMessage());
                 }
             }
-            result.setSkipped(Math.max(items.size() - offset - limit, 0));
+            result.setSkipped(result.getSkipped() + Math.max(items.size() - offset - limit, 0));
             if (listPage == null) crawlPlanner.completed(task, items.size(), limit, result.getFailed());
             else crawlPlanner.completedTmdb(task, listPage, limit, result.getFailed());
             String status = result.getProcessed() == 0 && result.getFailed() > 0 ? "FAILED" : "SUCCEEDED";
@@ -269,7 +273,10 @@ public class TmdbMetadataSyncServiceImpl implements ITmdbMetadataSyncService {
     }
 
     private boolean trustedUpdateCompletion(MetadataUpdatesCheckpoint.Candidate candidate) {
-        TmdbListItem item = updateItem(candidate);
+        return confirmedSync(updateItem(candidate), null);
+    }
+
+    private boolean confirmedSync(TmdbListItem item, LocalDateTime since) {
         MovieSourceIdentity identity = sourceIdentityService.getOne(new QueryWrapper<MovieSourceIdentity>()
                 .eq("source", "TMDB").eq("source_type", item.getMediaType())
                 .eq("external_id", String.valueOf(item.getTmdbId())).eq("match_status", "CONFIRMED")
@@ -281,6 +288,7 @@ public class TmdbMetadataSyncServiceImpl implements ITmdbMetadataSyncService {
         MovieMetadata movie = movieService.getById(identity.getMovieId());
         if (movie == null || !identity.getMovieId().equals(movie.getId()) || movie.getDeletedAt() != null
                 || !"ACTIVE".equals(movie.getStatus()) || movie.getTmdbLastSyncAt() == null
+                || (since != null && movie.getTmdbLastSyncAt().isBefore(since))
                 || !item.getTmdbId().equals(movie.getTmdbId()) || !item.getMediaType().equals(movie.getTmdbType())) return false;
         int season = "movie".equals(item.getMediaType()) || movie.getSeason() == null ? 0 : movie.getSeason();
         return java.util.Objects.equals(season, identity.getSeason());

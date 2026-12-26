@@ -6,7 +6,7 @@ import java.util.regex.Pattern;
 public final class QqSearchIntent {
     public static final String HELP = "@机器人 片名（也可搜/找 片名），例如：星际穿越。\n"
             + "查资料请发：考公 行测、考研 数学、电子书 红楼梦、资料 Python。\n"
-            + "影视候选保留 5 分钟，每次回复一个序号。可按夸克、百度、迅雷或光鸭筛选。";
+            + "已授权资料可用“转存资料 TOKEN”。影视候选保留 5 分钟，每次回复一个序号。可按夸克、百度、迅雷或光鸭筛选。";
     private static final Pattern CHAT = Pattern.compile(
             "(?i)(?:你好啊?|您好|哈[喽啰]|嗨|在吗|谢谢.*|多谢.*|收到|早上好|晚上好|早安|晚安|帮助|菜单|怎么用|如何使用|.*指令|"
             + "你是谁|你能做什么|你在干嘛|聊聊天|测试|普通聊天|hi|hello|help|ok|thanks)[\\s!！。?？~～]*");
@@ -25,7 +25,7 @@ public final class QqSearchIntent {
     public static boolean searchable(String text) {
         if (text == null || text.contains("有没有") || text.contains("有无") || text.contains("吗")
                 || text.contains("呢") || text.contains("？") || text.contains("?")) return false;
-        return text != null && text.length() <= 80 && text.matches(".*[\\p{L}\\p{N}].*")
+        return text.length() <= 80 && text.matches(".*[\\p{L}\\p{N}].*")
                 && !CHAT.matcher(text).matches() && !OPERATION.matcher(text).find()
                 && !text.matches("(?:搜|找|搜索|转存|执行|想看|我想|(?:请问|为什么|怎么|帮我|麻烦|能不能).*)");
     }

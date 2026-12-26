@@ -91,6 +91,8 @@ async function fixture(patch = {}, language = 'en') {
         'react-i18next': { useTranslation: () => ({ t }) },
         '@/components/admin/DriveWorkflowSettings': { default: component('DriveWorkflowSettings') },
         '@/components/admin/DuplicateMovieScanner': { default: component('DuplicateMovieScanner') },
+        '@/components/admin/DriveBackupAccounts': { default: component('DriveBackupAccounts') },
+        '@/components/admin/MaterialGrantPanel': { default: component('MaterialGrantPanel') },
         '@/lib/cloudDriveWorkflows': {},
     };
     function load(code) {

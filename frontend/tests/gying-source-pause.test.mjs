@@ -40,7 +40,7 @@ async function pauseSuite({ React, createRoot, loadPage, loadModule, readApiErro
         const capture = name => function FixtureComponent(props) {
             return React.createElement('div', { 'data-fixture': name,
                 ref: node => { if (node) node.fixtureProps = props; },
-            }, props.children, name === 'Tabs' ? props.items?.map(item => React.createElement(React.Fragment, { key: item.key }, item.children)) : null);
+            }, props.children, name === 'Tabs' ? props.items?.filter(item => ['automation', 'tasks'].includes(item.key)).map(item => React.createElement(React.Fragment, { key: item.key }, item.children)) : null);
         };
         function Form(props) {
             return React.createElement(FormContext.Provider, { value: props.form },
@@ -96,6 +96,8 @@ async function pauseSuite({ React, createRoot, loadPage, loadModule, readApiErro
             'react-i18next': { useTranslation: () => ({ t }) },
         };
         mocks['@/components/admin/DuplicateMovieScanner'] = () => null;
+        mocks['@/components/admin/DriveBackupAccounts'] = () => null;
+        mocks['@/components/admin/MaterialGrantPanel'] = () => null;
         mocks['@/lib/cloudDriveWorkflows'] = loadModule('driveWorkflows', mocks);
         const Ranges = loadPage('crawlRanges', mocks);
         mocks['@/components/admin/BaiduAccountConnection'] = loadPage('baiduAccount', mocks);

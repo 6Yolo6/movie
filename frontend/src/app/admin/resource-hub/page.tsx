@@ -42,6 +42,8 @@ import MetadataCrawlRanges from '@/components/admin/MetadataCrawlRanges';
 import DriveWorkflowSettings from '@/components/admin/DriveWorkflowSettings';
 import DriveBackupAccounts from '@/components/admin/DriveBackupAccounts';
 import DuplicateMovieScanner from '@/components/admin/DuplicateMovieScanner';
+import MaterialGrantPanel from '@/components/admin/MaterialGrantPanel';
+import type { MaterialGrantValues } from '@/components/admin/MaterialGrantPanel';
 import {
     baiduBackfillSettings, baiduBackfillStatus, baiduSessionStatus, canConfigureCloudDrive, cloudDriveWorkflowUpdate,
     type BaiduBackfillDeferRequest, type BaiduBackfillSettings, type BaiduBackfillStatus, type BaiduSessionStatus, type CloudDriveProvider,
@@ -384,7 +386,6 @@ export default function ResourceHubAdminPage() {
     const [xunleiCredentialForm] = Form.useForm<XunleiCredentialFormValues>();
     const [tmdbForm] = Form.useForm<TmdbFormValues>();
     const [discoveryForm] = Form.useForm<DiscoveryFormValues>();
-    const [materialGrantForm] = Form.useForm();
 
     const [overview, setOverview] = useState<Overview | null>(null);
     const [loading, setLoading] = useState(true);
@@ -504,7 +505,7 @@ export default function ResourceHubAdminPage() {
         }
     }, [configForm, message, requestJson, token]);
 
-    const saveMaterialGrant = async (values: Record<string, string>) => {
+    const saveMaterialGrant = async (values: MaterialGrantValues): Promise<boolean> => {
         setSavingMaterialGrant(true);
         try {
             await requestJson('/api/admin/materials/grants', {
@@ -513,9 +514,10 @@ export default function ResourceHubAdminPage() {
                 body: JSON.stringify(values),
             });
             message.success(tRef.current('materialGrantSaved'));
-            materialGrantForm.resetFields();
+            return true;
         } catch (error) {
             message.error(error instanceof Error ? error.message : tRef.current('operationFailed'));
+            return false;
         } finally {
             setSavingMaterialGrant(false);
         }
@@ -1318,37 +1320,6 @@ export default function ResourceHubAdminPage() {
                     />
                 )}
 
-                <Row gutter={[16, 16]} className="mb-6">
-                    <Col xs={12} md={6}>
-                        <Card loading={loading}>
-                            <Statistic
-                                title={(
-                                    <Tooltip title={t('resourceHubPendingTasksHelp')}>
-                                        <span>{t('resourceHubPendingTasks')} <QuestionCircleOutlined /></span>
-                                    </Tooltip>
-                                )}
-                                value={counts.PENDING || 0}
-                                prefix={<DatabaseOutlined />}
-                            />
-                        </Card>
-                    </Col>
-                    <Col xs={12} md={6}>
-                        <Card loading={loading}>
-                            <Statistic title={t('resourceHubDiscovered')} value={overview?.discoveredCount || 0} />
-                        </Card>
-                    </Col>
-                    <Col xs={12} md={6}>
-                        <Card loading={loading}>
-                            <Statistic title={t('resourceHubPendingTransfers')} value={overview?.pendingQuarkTransfers || 0} />
-                        </Card>
-                    </Col>
-                    <Col xs={12} md={6}>
-                        <Card loading={loading}>
-                            <Statistic title={t('resourceHubPendingPublish')} value={overview?.savedDiscoveryCount || 0} />
-                        </Card>
-                    </Col>
-                </Row>
-
                 <Tabs
                     activeKey={activeTab}
                     onChange={(key) => {
@@ -1361,6 +1332,34 @@ export default function ResourceHubAdminPage() {
                             label: t('resourceHubDashboard'),
                             children: (
                                 <Row gutter={[16, 16]}>
+                                    <Col xs={12} md={6}>
+                                        <Card loading={loading}>
+                                            <Statistic
+                                                title={(
+                                                    <Tooltip title={t('resourceHubPendingTasksHelp')}>
+                                                        <span>{t('resourceHubPendingTasks')} <QuestionCircleOutlined /></span>
+                                                    </Tooltip>
+                                                )}
+                                                value={counts.PENDING || 0}
+                                                prefix={<DatabaseOutlined />}
+                                            />
+                                        </Card>
+                                    </Col>
+                                    <Col xs={12} md={6}>
+                                        <Card loading={loading}>
+                                            <Statistic title={t('resourceHubDiscovered')} value={overview?.discoveredCount || 0} />
+                                        </Card>
+                                    </Col>
+                                    <Col xs={12} md={6}>
+                                        <Card loading={loading}>
+                                            <Statistic title={t('resourceHubPendingTransfers')} value={overview?.pendingQuarkTransfers || 0} />
+                                        </Card>
+                                    </Col>
+                                    <Col xs={12} md={6}>
+                                        <Card loading={loading}>
+                                            <Statistic title={t('resourceHubPendingPublish')} value={overview?.savedDiscoveryCount || 0} />
+                                        </Card>
+                                    </Col>
                                     <Col xs={24}>
                                         <Card title={t('resourceHubCollectionStats')} loading={loading}>
                                             <Row gutter={[16, 16]}>
@@ -1464,87 +1463,15 @@ export default function ResourceHubAdminPage() {
                                             </Row>
                                         </Card>
                                     </Col>
-                                    <Col xs={24} xl={10}>
-                                        <Card title={t('resourceHubBatchActions')} loading={loading}>
-                                            <Space direction="vertical" className="w-full">
-                                                <Button
-                                                    block
-                                                    type="primary"
-                                                    icon={<PlayCircleOutlined />}
-                                                    loading={runningAction === 'worker'}
-                                                    onClick={() => runAction('worker', '/api/admin/resource-hub/worker/run-once?force=true')}
-                                                >
-                                                    {t('resourceHubRunWorker')}
-                                                </Button>
-                                                <Text type="secondary">{t('resourceHubRunWorkerHelp')}</Text>
-                                                <Space.Compact block className="[&>button]:h-auto [&>button]:min-h-11 [&>button]:min-w-0 [&>button]:flex-1 [&>button]:whitespace-normal">
-                                                    <InputNumber min={1} max={100} value={publishLimit} onChange={(value) => setPublishLimit(value || 20)} />
-                                                    <Button
-                                                        icon={<ShareAltOutlined />}
-                                                        loading={runningAction === 'publish'}
-                                                        onClick={() => runAction('publish', `/api/admin/resource-hub/discoveries/publish?limit=${publishLimit}`)}
-                                                    >
-                                                        {t('resourceHubPublishPending')}
-                                                    </Button>
-                                                </Space.Compact>
-                                                <Text type="secondary">{t('resourceHubPublishPendingHelp')}</Text>
-                                                <Button
-                                                    block
-                                                    icon={<SearchOutlined />}
-                                                    loading={invalidChecksLoading}
-                                                    onClick={fetchInvalidChecks}
-                                                >
-                                                    {t('resourceHubDetectInvalid')}
-                                                </Button>
-                                                <Text type="secondary">{t('resourceHubDetectInvalidHelp')}</Text>
-                                                <Button
-                                                    block
-                                                    icon={<CloudSyncOutlined />}
-                                                    loading={runningAction === 'repair-invalid'}
-                                                    onClick={repairInvalidResources}
-                                                >
-                                                    {t('resourceHubRepairInvalid')}
-                                                </Button>
-                                                <Text type="secondary">{t('resourceHubRepairInvalidHelp')}</Text>
-                                                {invalidChecks.length > 0 && (
-                                                    <Table
-                                                        size="small"
-                                                        columns={invalidCheckColumns}
-                                                        dataSource={invalidChecks}
-                                                        rowKey="id"
-                                                        pagination={{ pageSize: 5 }}
-                                                        scroll={{ x: 1200 }}
-                                                    />
-                                                )}
-                                                <DuplicateMovieScanner />
-                                                <Space.Compact block className="[&>button]:h-auto [&>button]:min-h-11 [&>button]:min-w-0 [&>button]:flex-1 [&>button]:whitespace-normal">
-                                                    <Button
-                                                        icon={<SearchOutlined />}
-                                                        loading={runningAction === 'pollution-dry'}
-                                                        onClick={() => runResultAction(
-                                                            'pollution-dry',
-                                                            '/api/admin/resource-hub/cleanup/mismatched-resources?dryRun=true&limit=500',
-                                                            (data) => t('resourceHubPollutionDryRunDone', { count: data.candidates || 0 }),
-                                                        )}
-                                                    >
-                                                        {t('resourceHubPollutionDryRun')}
-                                                    </Button>
-                                                    <Button
-                                                        danger
-                                                        loading={runningAction === 'pollution-execute'}
-                                                        onClick={() => runResultAction(
-                                                            'pollution-execute',
-                                                            '/api/admin/resource-hub/cleanup/mismatched-resources?dryRun=false&limit=500',
-                                                            (data) => t('resourceHubPollutionDone', { cleaned: data.cleaned || 0 }),
-                                                        )}
-                                                    >
-                                                        {t('resourceHubPollutionExecute')}
-                                                    </Button>
-                                                </Space.Compact>
-                                            </Space>
-                                        </Card>
-                                    </Col>
-                                    <Col xs={24} xl={14}>
+                                </Row>
+                            ),
+                        },
+                        {
+                            key: 'automation',
+                            label: t('resourceHubAutoSettings'),
+                            children: (
+                                <Row gutter={[16, 16]}>
+                                    <Col xs={24}>
                                         <Card title={t('resourceHubAutoSettings')} loading={loading}>
                                             <Form form={configForm} layout="vertical" onFinish={saveConfig}>
                                                 <Alert className="mb-4" type="info" showIcon
@@ -1748,92 +1675,8 @@ export default function ResourceHubAdminPage() {
                                             </Form>
                                         </Card>
                                     </Col>
-                                    <Col xs={24}>
-                                        <Card title={t('resourceHubXunleiCredentials')} loading={loading}>
-                                            <Form form={xunleiCredentialForm} layout="vertical" onFinish={saveXunleiCredentials}>
-                                                <Alert
-                                                    className="mb-4"
-                                                    type="info"
-                                                    showIcon
-                                                    message={t('resourceHubXunleiCredentialsHelp')}
-                                                />
-                                                <Row gutter={12}>
-                                                    <Col xs={24} md={12}>
-                                                        <Form.Item
-                                                            name="xunleiAuthorization"
-                                                            label={t('resourceHubXunleiAuthorization')}
-                                                            extra={overview?.config.xunleiAuthorizationConfigured
-                                                                ? t('resourceHubCredentialConfiguredKeepBlank')
-                                                                : t('resourceHubCredentialNotConfigured')}
-                                                        >
-                                                            <Input.Password autoComplete="off" placeholder={t('resourceHubXunleiAuthorizationPlaceholder')} />
-                                                        </Form.Item>
-                                                        {overview?.config.xunleiAuthorizationExpiresAt && (
-                                                            <Text type={overview.config.xunleiAuthorizationExpired ? 'danger' : 'secondary'}>
-                                                                {t('resourceHubXunleiAuthorizationExpiresAt', {
-                                                                    value: new Date(overview.config.xunleiAuthorizationExpiresAt).toLocaleString(),
-                                                                })}
-                                                            </Text>
-                                                        )}
-                                                    </Col>
-                                                    <Col xs={24} md={12}>
-                                                        <Form.Item
-                                                            name="xunleiCaptchaToken"
-                                                            label={t('resourceHubXunleiCaptchaToken')}
-                                                            extra={overview?.config.xunleiCaptchaConfigured
-                                                                ? t('resourceHubCredentialConfiguredKeepBlank')
-                                                                : t('resourceHubCredentialNotConfigured')}
-                                                        >
-                                                            <Input.Password autoComplete="off" placeholder={t('resourceHubXunleiCaptchaPlaceholder')} />
-                                                        </Form.Item>
-                                                    </Col>
-                                                </Row>
-                                                <Button type="primary" htmlType="submit" icon={<SaveOutlined />} loading={savingConfig}>
-                                                    {t('resourceHubUpdateXunleiCredentials')}
-                                                </Button>
-                                            </Form>
-                                        </Card>
-                                    </Col>
                                 </Row>
                             ),
-                        },
-                        {
-                            key: 'materials',
-                            label: t('materialGrants'),
-                            children: (
-                                <Card title={t('materialGrants')}>
-                                    <Alert className="mb-4" type="info" showIcon message={t('materialGrantScopeHelp')} />
-                                    <Form form={materialGrantForm} layout="vertical" onFinish={saveMaterialGrant}>
-                                        <Row gutter={16}>
-                                            <Col xs={24} lg={12}>
-                                                <Form.Item name="sourceUrl" label={t('materialGrantSourceUrl')} rules={[{ required: true, type: 'url' }]}><Input /></Form.Item>
-                                            </Col>
-                                            <Col xs={24} lg={12}>
-                                                <Form.Item name="sha1" label="SHA1" rules={[{ required: true, pattern: /^[a-fA-F0-9]{40}$/ }]}><Input maxLength={40} /></Form.Item>
-                                            </Col>
-                                            <Col xs={24} lg={12}>
-                                                <Form.Item name="holder" label={t('materialGrantHolder')} rules={[{ required: true }]}><Input maxLength={200} /></Form.Item>
-                                            </Col>
-                                            <Col xs={24} lg={12}>
-                                                <Form.Item name="licenseURL" label={t('materialGrantLicenseUrl')} rules={[{ required: true, type: 'url' }]}><Input /></Form.Item>
-                                            </Col>
-                                            <Col xs={24} lg={12}>
-                                                <Form.Item name="expiresAt" label={t('materialGrantExpiresAt')} rules={[{ required: true, pattern: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/ }]}><Input placeholder="2027-01-31T23:59:59+08:00" /></Form.Item>
-                                            </Col>
-                                        </Row>
-                                        <Button type="primary" htmlType="submit" icon={<SaveOutlined />} loading={savingMaterialGrant}>{t('materialGrantSave')}</Button>
-                                    </Form>
-                                </Card>
-                            ),
-                        },
-                        {
-                            key: 'drive-workflows',
-                            label: t('cloudDriveWorkflows.title'),
-                            children: <><DriveWorkflowSettings workflows={overview?.config.driveWorkflows} loading={loading} hubEnabled={overview?.config.enabled === true}
-                                onSave={saveDriveWorkflow} onRunTransfers={runDriveTransfers} onReadBaiduSession={readBaiduSession}
-                                onStartBaiduLogin={startBaiduLogin} onBaiduConnected={refreshBaiduConnection}
-                                onReadBaiduBackfill={readBaiduBackfill} onSaveBaiduBackfill={saveBaiduBackfill} onRunBaiduBackfill={runBaiduBackfill} onDeferBaiduUnknown={deferBaiduUnknown} />
-                                <DriveBackupAccounts request={requestJson} /></>,
                         },
                         {
                             key: 'manual',
@@ -1902,6 +1745,154 @@ export default function ResourceHubAdminPage() {
                                                         {t('resourceHubCreateDiscovery')}
                                                     </Button>
                                                 </div>
+                                            </Form>
+                                        </Card>
+                                    </Col>
+                                    <Col xs={24}>
+                                        <Card title={t('resourceHubBatchActions')} loading={loading}>
+                                            <Space direction="vertical" className="w-full">
+                                                <Button
+                                                    block
+                                                    type="primary"
+                                                    icon={<PlayCircleOutlined />}
+                                                    loading={runningAction === 'worker'}
+                                                    onClick={() => runAction('worker', '/api/admin/resource-hub/worker/run-once?force=true')}
+                                                >
+                                                    {t('resourceHubRunWorker')}
+                                                </Button>
+                                                <Text type="secondary">{t('resourceHubRunWorkerHelp')}</Text>
+                                                <Space.Compact block className="[&>button]:h-auto [&>button]:min-h-11 [&>button]:min-w-0 [&>button]:flex-1 [&>button]:whitespace-normal">
+                                                    <InputNumber min={1} max={100} value={publishLimit} onChange={(value) => setPublishLimit(value || 20)} />
+                                                    <Button
+                                                        icon={<ShareAltOutlined />}
+                                                        loading={runningAction === 'publish'}
+                                                        onClick={() => runAction('publish', `/api/admin/resource-hub/discoveries/publish?limit=${publishLimit}`)}
+                                                    >
+                                                        {t('resourceHubPublishPending')}
+                                                    </Button>
+                                                </Space.Compact>
+                                                <Text type="secondary">{t('resourceHubPublishPendingHelp')}</Text>
+                                                <Button
+                                                    block
+                                                    icon={<SearchOutlined />}
+                                                    loading={invalidChecksLoading}
+                                                    onClick={fetchInvalidChecks}
+                                                >
+                                                    {t('resourceHubDetectInvalid')}
+                                                </Button>
+                                                <Text type="secondary">{t('resourceHubDetectInvalidHelp')}</Text>
+                                                <Button
+                                                    block
+                                                    icon={<CloudSyncOutlined />}
+                                                    loading={runningAction === 'repair-invalid'}
+                                                    onClick={repairInvalidResources}
+                                                >
+                                                    {t('resourceHubRepairInvalid')}
+                                                </Button>
+                                                <Text type="secondary">{t('resourceHubRepairInvalidHelp')}</Text>
+                                                {invalidChecks.length > 0 && (
+                                                    <Table
+                                                        size="small"
+                                                        columns={invalidCheckColumns}
+                                                        dataSource={invalidChecks}
+                                                        rowKey="id"
+                                                        pagination={{ pageSize: 5 }}
+                                                        scroll={{ x: 1200 }}
+                                                    />
+                                                )}
+                                                <DuplicateMovieScanner />
+                                                <Space.Compact block className="[&>button]:h-auto [&>button]:min-h-11 [&>button]:min-w-0 [&>button]:flex-1 [&>button]:whitespace-normal">
+                                                    <Button
+                                                        icon={<SearchOutlined />}
+                                                        loading={runningAction === 'pollution-dry'}
+                                                        onClick={() => runResultAction(
+                                                            'pollution-dry',
+                                                            '/api/admin/resource-hub/cleanup/mismatched-resources?dryRun=true&limit=500',
+                                                            (data) => t('resourceHubPollutionDryRunDone', { count: data.candidates || 0 }),
+                                                        )}
+                                                    >
+                                                        {t('resourceHubPollutionDryRun')}
+                                                    </Button>
+                                                    <Button
+                                                        danger
+                                                        loading={runningAction === 'pollution-execute'}
+                                                        onClick={() => runResultAction(
+                                                            'pollution-execute',
+                                                            '/api/admin/resource-hub/cleanup/mismatched-resources?dryRun=false&limit=500',
+                                                            (data) => t('resourceHubPollutionDone', { cleaned: data.cleaned || 0 }),
+                                                        )}
+                                                    >
+                                                        {t('resourceHubPollutionExecute')}
+                                                    </Button>
+                                                </Space.Compact>
+                                            </Space>
+                                        </Card>
+                                    </Col>
+                                </Row>
+                            ),
+                        },
+                        {
+                            key: 'materials',
+                            label: t('materialGrants'),
+                            children: (
+                                <MaterialGrantPanel saving={savingMaterialGrant} onSave={saveMaterialGrant} />
+                            ),
+                        },
+                        {
+                            key: 'drive-workflows',
+                            label: t('cloudDriveWorkflows.title'),
+                            children: (
+                                <Row gutter={[16, 16]}>
+                                    <Col xs={24}>
+                                        <DriveWorkflowSettings workflows={overview?.config.driveWorkflows} loading={loading} hubEnabled={overview?.config.enabled === true}
+                                            onSave={saveDriveWorkflow} onRunTransfers={runDriveTransfers} onReadBaiduSession={readBaiduSession}
+                                            onStartBaiduLogin={startBaiduLogin} onBaiduConnected={refreshBaiduConnection}
+                                            onReadBaiduBackfill={readBaiduBackfill} onSaveBaiduBackfill={saveBaiduBackfill} onRunBaiduBackfill={runBaiduBackfill} onDeferBaiduUnknown={deferBaiduUnknown} />
+                                        <DriveBackupAccounts request={requestJson} />
+                                    </Col>
+                                    <Col xs={24}>
+                                        <Card title={t('resourceHubXunleiCredentials')} loading={loading}>
+                                            <Form form={xunleiCredentialForm} layout="vertical" onFinish={saveXunleiCredentials}>
+                                                <Alert
+                                                    className="mb-4"
+                                                    type="info"
+                                                    showIcon
+                                                    message={t('resourceHubXunleiCredentialsHelp')}
+                                                />
+                                                <Row gutter={12}>
+                                                    <Col xs={24} md={12}>
+                                                        <Form.Item
+                                                            name="xunleiAuthorization"
+                                                            label={t('resourceHubXunleiAuthorization')}
+                                                            extra={overview?.config.xunleiAuthorizationConfigured
+                                                                ? t('resourceHubCredentialConfiguredKeepBlank')
+                                                                : t('resourceHubCredentialNotConfigured')}
+                                                        >
+                                                            <Input.Password autoComplete="off" placeholder={t('resourceHubXunleiAuthorizationPlaceholder')} />
+                                                        </Form.Item>
+                                                        {overview?.config.xunleiAuthorizationExpiresAt && (
+                                                            <Text type={overview.config.xunleiAuthorizationExpired ? 'danger' : 'secondary'}>
+                                                                {t('resourceHubXunleiAuthorizationExpiresAt', {
+                                                                    value: new Date(overview.config.xunleiAuthorizationExpiresAt).toLocaleString(),
+                                                                })}
+                                                            </Text>
+                                                        )}
+                                                    </Col>
+                                                    <Col xs={24} md={12}>
+                                                        <Form.Item
+                                                            name="xunleiCaptchaToken"
+                                                            label={t('resourceHubXunleiCaptchaToken')}
+                                                            extra={overview?.config.xunleiCaptchaConfigured
+                                                                ? t('resourceHubCredentialConfiguredKeepBlank')
+                                                                : t('resourceHubCredentialNotConfigured')}
+                                                        >
+                                                            <Input.Password autoComplete="off" placeholder={t('resourceHubXunleiCaptchaPlaceholder')} />
+                                                        </Form.Item>
+                                                    </Col>
+                                                </Row>
+                                                <Button type="primary" htmlType="submit" icon={<SaveOutlined />} loading={savingConfig}>
+                                                    {t('resourceHubUpdateXunleiCredentials')}
+                                                </Button>
                                             </Form>
                                         </Card>
                                     </Col>
