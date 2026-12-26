@@ -14,6 +14,7 @@ import time
 import uuid
 
 from heap_policy_compare import policy_options
+from jvm_cpu_accounting import READ_PROCESS_CPU, cpu_breakdown, parse_process_cpu
 from jvm_memory_sample import memory_summary, parse_perf
 
 
@@ -126,13 +127,21 @@ def worker_counters(identifier, run_id):
     if not facts['State']['Running']:
         return {'running': False, 'exit': facts['State']['ExitCode'], 'oomKilled': facts['State']['OOMKilled']}
     raw = call(['docker', 'exec', identifier, 'sh', '-ec',
-                "cat /sys/fs/cgroup/memory.events; printf '\nPEAK\n'; cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.current"]).decode()
+                "cat /sys/fs/cgroup/memory.events; printf '\nPEAK\n'; cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.current /sys/fs/cgroup/cpu.stat"]).decode()
     events, sizes = raw.split('\nPEAK\n', 1)
+    peak, current, *cpu = sizes.splitlines()
     return {'running': True, 'memoryEvents': {key: int(value) for key, value in (line.split() for line in events.splitlines())},
-            'peakBytes': int(sizes.splitlines()[0]), 'currentBytes': int(sizes.splitlines()[1])}
+            'peakBytes': int(peak), 'currentBytes': int(current), 'cpuUsec': int(dict(line.split() for line in cpu)['usage_usec'])}
 
 
-def snapshot(identifier, run_id):
+def mysql_counters(identifier, run_id):
+    result = worker_counters(identifier, run_id)
+    if not result['running'] or result['memoryEvents']['oom'] or result['memoryEvents']['oom_kill']:
+        raise RuntimeError('MySQL fixture stopped or exceeded its memory budget')
+    return result
+
+
+def snapshot(identifier, run_id, clock_ticks=None):
     owned(identifier, run_id)
     raw = call(['docker', 'exec', identifier, 'cat', '/tmp/hsperfdata_gying/1'])
     memory = memory_summary(parse_perf(raw))
@@ -149,6 +158,9 @@ def snapshot(identifier, run_id):
                    'memoryStatBytes': {key: memory_stats[key] for key in ('anon', 'file', 'kernel', 'shmem', 'file_mapped') if key in memory_stats},
                    'processRssKiB': {key: int(value) for key, value in re.findall(r'^(RssAnon|RssFile|RssShmem):\s+(\d+)', status, re.M)},
                    'rssKiB': int(re.search(r'^VmRSS:\s+(\d+)', status, re.M).group(1))})
+    if clock_ticks is not None:
+        memory['processCpu'] = parse_process_cpu(call(['docker', 'exec', identifier, 'sh', '-c', READ_PROCESS_CPU]).decode())
+        memory['clockTicksPerSecond'] = clock_ticks
     return memory
 
 
@@ -159,7 +171,15 @@ def cleanup(identifier, run_id):
     call(['docker', 'rm', identifier])
 
 
-def compare(results, samples, repeats):
+def comparison_matrix(smoke, cpu_diagnostic):
+    if smoke and cpu_diagnostic:
+        raise ValueError('Smoke and CPU diagnosis are separate bounded protocols')
+    if cpu_diagnostic:
+        return 1000, 1, 3
+    return (10, 1, 1) if smoke else (1000, 3, 3)
+
+
+def compare(results, samples, repeats, application_work=False, recommendation_work=False):
     if repeats not in (1, 3) or samples not in (10, 1000) or len(results) != 2 * repeats:
         raise ValueError('Only the complete bounded comparison matrices are permitted')
     if len({(row['round'], row['mode']) for row in results}) != len(results):
@@ -170,7 +190,7 @@ def compare(results, samples, repeats):
         if set(pair) != {'baseline', 'candidate'}:
             raise ValueError('A complete paired backend comparison is required')
         old, new = pair['baseline'], pair['candidate']
-        expected = list(WORKER.KINDS)
+        expected = list(WORKER.RECOMMENDATION_KINDS if recommendation_work else WORKER.APPLICATION_KINDS if application_work else WORKER.KINDS)
         if (not old['complete'] or not new['complete'] or expected != new['expectedCases']
                 or len(old['loads']) != len(expected) or len(new['loads']) != len(expected)
                 or [row['case'] for row in old['loads']] != expected or [row['case'] for row in new['loads']] != expected):
@@ -196,8 +216,11 @@ def compare(results, samples, repeats):
     complete_samples = repeats == 3 and samples == 1000
     correctness = all(case['digestEqual'] for pair in pairs for case in pair['cases'])
     performance = all(case['p95Passed'] and case['cpuRatio'] <= 1.05 for pair in pairs for case in pair['cases'])
-    resource = all(pair['idleMemoryRatio'] <= .8 and pair['idleRssRatio'] <= .8 and pair['peakMemoryRatio'] <= 1.05 for pair in pairs)
+    idle_limit = 1.05 if application_work else .8
+    resource = all(pair['idleMemoryRatio'] <= idle_limit and pair['idleRssRatio'] <= idle_limit and pair['peakMemoryRatio'] <= 1.05 for pair in pairs)
     return {'pairs': pairs, 'correctnessPassed': correctness, 'sufficientSamples': complete_samples,
+            'performancePassed': performance, 'resourcePassed': resource,
+            'comparisonKind': 'recommendation-work' if recommendation_work else 'research-work' if application_work else 'heap-policy',
             'fullFixtureGatePassed': complete_samples and correctness and performance and resource,
             'productionReady': False}
 
@@ -206,8 +229,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--catalog', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--smoke', action='store_true')
+    protocol = parser.add_mutually_exclusive_group()
+    protocol.add_argument('--smoke', action='store_true')
+    protocol.add_argument('--cpu-diagnostic', action='store_true', help='One 1,000-sample Research AB pair with process/thread CPU clocks; never a complete admission matrix')
+    parser.add_argument('--candidate-jar', type=Path)
+    parser.add_argument('--screen-evidence', type=Path)
+    parser.add_argument('--compact-gate', type=Path)
+    parser.add_argument('--application', choices=('research', 'recommendation', 'research-compact', 'home'), default='research')
     args = parser.parse_args()
+    if args.application == 'research-compact' and (not args.candidate_jar or not args.screen_evidence or not args.compact_gate or args.cpu_diagnostic):
+        parser.error('Compact Research needs its own screened artifact, predeclared gate and smoke/full protocol')
+    if args.compact_gate and args.application != 'research-compact':
+        parser.error('The compact gate is exclusive to compact Research')
+    if args.application == 'recommendation' and (not args.candidate_jar or args.cpu_diagnostic):
+        parser.error('Recommendation mode requires a screened recommendation JAR and its own full HTTP matrix')
+    if args.application == 'home' and (not args.candidate_jar or not args.screen_evidence or args.cpu_diagnostic):
+        parser.error('Homepage mode requires its screened mapper JAR and the full HTTP workload matrix')
+    if args.cpu_diagnostic and not args.candidate_jar:
+        parser.error('CPU diagnosis requires the same screened Research artifact, not a GC-policy change')
     repo = Path(call(['git', 'rev-parse', '--show-toplevel']).decode().strip()).resolve()
     output = args.output.resolve()
     catalog = args.catalog.resolve(strict=True)
@@ -226,7 +265,35 @@ def main():
     images = {'backend': backend['Image'], 'worker': source['Image'], 'minio': inspect(MINIO)['Image']}
     for role, tag in (('mysql', 'mysql:8.0'), ('redis', 'redis:7-alpine')):
         images[role] = call(['docker', 'image', 'inspect', tag, '--format', '{{.Id}}']).decode().strip()
+    overlay = screen = None
+    candidate_jar = args.candidate_jar.resolve(strict=True) if args.candidate_jar else None
+    if bool(args.screen_evidence) != bool(candidate_jar):
+        parser.error('Research mode requires both candidate JAR and passed screen evidence')
     output.mkdir(parents=True)
+    if candidate_jar:
+        source_jar = output / 'production.jar'
+        call(['docker', 'cp', backend['Id'] + ':' + JAR, str(source_jar)])
+        if args.application == 'research-compact':
+            from catalog_compact_artifact import load_screen, verify_overlay
+            screen = load_screen(args.screen_evidence, args.compact_gate)
+            overlay = verify_overlay(source_jar, candidate_jar)
+        else:
+            from research_runtime_patch import verify_overlay
+            overlay = verify_overlay(source_jar, candidate_jar, scope=args.application)
+            if args.application == 'home':
+                from home_sql_work_profile import load_screen
+                screen = load_screen(args.screen_evidence, source_jar, candidate_jar, catalog_sha, images)
+            else:
+                screen = json.loads(args.screen_evidence.read_text(encoding='utf-8'))
+        if not screen.get('complete') or screen.get('productionChanged') is not False or not screen.get('acceptance', {}).get('screenPassed'):
+            raise ValueError('Application screen has not passed')
+        if screen['candidateClasses'] != overlay['candidateClasses'] or screen['runtimeJarSha256'] != overlay['sourceJarSha256']:
+            raise ValueError('HTTP candidate differs from the screened application')
+        frozen_jar = output / 'candidate.jar'
+        shutil.copyfile(candidate_jar, frozen_jar)
+        if hashlib.sha256(frozen_jar.read_bytes()).hexdigest() != overlay['candidateJarSha256']:
+            raise ValueError('Candidate JAR changed while freezing it')
+        candidate_jar = frozen_jar
     schema_raw = call(['docker', 'exec', source['Id'], 'python', '-c', SCHEMA_QUERY])
     if len(schema_raw) > 2 * 1024 ** 2:
         raise ValueError('Observed schema exceeds its evidence budget')
@@ -235,15 +302,28 @@ def main():
     worker_path = repo / 'tools/benchmarks/full_backend_heap_worker.py'
     shutil.copyfile(worker_path, output / 'worker.py')
     scripts = [Path(__file__).resolve(), worker_path, repo / 'tools/maintenance/heap_policy_compare.py', repo / 'tools/maintenance/jvm_memory_sample.py']
+    if candidate_jar:
+        if args.application == 'research-compact':
+            scripts += [repo / 'tools/maintenance/catalog_compact_artifact.py', repo / 'tools/maintenance/catalog_tokenizer_artifact.py',
+                        repo / 'tools/maintenance/catalog_loaded_profile.py']
+        else:
+            scripts += [repo / 'tools/maintenance/research_runtime_patch.py', repo / 'tools/maintenance/research_work_profile.py']
+            scripts.append(repo / 'tools/maintenance/work_profile_matrix.py')
+        if args.application == 'recommendation':
+            scripts.append(repo / 'tools/maintenance/recommendation_work_profile.py')
+        if args.application == 'home':
+            scripts.append(repo / 'tools/maintenance/home_sql_work_profile.py')
+    scripts.append(repo / 'tools/maintenance/jvm_cpu_accounting.py')
     fingerprints = {str(path.relative_to(repo)): hashlib.sha256(path.read_bytes()).hexdigest() for path in scripts}
     for script in scripts:
         shutil.copyfile(script, output / ('source-' + script.name))
     report = {'startedAt': dt.datetime.now(dt.timezone.utc).isoformat(), 'sourceCommit': call(['git', 'rev-parse', 'HEAD']).decode().strip(),
               'productionIdentity': original, 'productionMemoryFlags': production_memory['memoryFlags'], 'images': images, 'schemaVersion': schema['version'],
               'triggerGrantObserved': schema['triggerGrantObserved'], 'sourceFingerprints': fingerprints,
+              'comparisonKind': args.application + '-work' if candidate_jar else 'heap-policy', 'applicationOverlay': overlay,
               'catalogSha256': catalog_sha, 'schemaSha256': hashlib.sha256(schema_raw).hexdigest(),
               'periodicIntervalMs': 60000, 'caseBudgetSeconds': 600, 'complete': False, 'productionChanged': False, 'productionReady': False,
-              'smokeOnly': args.smoke, 'results': [], 'actions': [], 'cleanup': [],
+              'smokeOnly': args.smoke, 'diagnosticOnly': args.cpu_diagnostic, 'results': [], 'actions': [], 'cleanup': [],
               'limits': {'backendCpu': 4, 'backendMemoryBytes': original['memory'], 'workerMemoryBytes': 128 * 1024 ** 2,
                          'mysqlMemoryBytes': 768 * 1024 ** 2, 'mysqlDataAndSortBytes': 512 * 1024 ** 2},
               'limitations': ['Existing Spring backend image with observed table definitions, public catalog and synthetic resource links/users',
@@ -251,9 +331,17 @@ def main():
                               'External accounts, LLM/embedding runtimes, crawler/publisher work and private histories are not replayed',
                               'HTTP work is paced below existing security quotas; achieved RPS is not unthrottled capacity',
                               'Only fixture gates are evaluated; real entry-point, write-cycle, rollout and long-term gates remain separate']}
+    if args.application == 'home':
+        from home_sql_work_profile import check_http, recent_digest
+        report['homeSqlScreen'] = screen
+        report['expectedRecentDigest'] = recent_digest(WORKER.catalog_rows(catalog))
     if not schema['triggerGrantObserved']:
         report['limitations'].append('Source DB identity has no observed trigger visibility grant; an empty trigger list does not prove absence of production triggers')
-    samples, repeats, idle_periods = (10, 1, 1) if args.smoke else (1000, 3, 3)
+    if args.cpu_diagnostic:
+        report['limitations'] += ['One fixed AB pair only; CPU attribution is not a rerun or reversal of the rejected three-pair admission matrix',
+                                  'Matching-thread CPU clocks omit exited/new threads and have non-atomic read differences; these are reported, never subtracted from cgroup CPU',
+                                  'Production JVM parameters, the original CPU/memory budgets, warmup and workload order remain unchanged']
+    samples, repeats, idle_periods = comparison_matrix(args.smoke, args.cpu_diagnostic)
     env = dict(item.split('=', 1) for item in backend['Config']['Env'])
     try:
         for iteration in range(1, repeats + 1):
@@ -399,37 +487,69 @@ def main():
                                        '--mount', 'type=volume,source=' + volumes[0] + ',target=/app/data',
                                        '--mount', 'type=volume,source=' + volumes[1] + ',target=/run/gying-ai,readonly',
                                        '--tmpfs', '/app/logs:rw,nosuid,size=16m,uid=10001,gid=10001', '--env-file', str(arm / 'backend.env'),
-                                       '--mount', 'type=bind,source=' + str(arm) + ',target=/results', '--entrypoint', 'java', images['backend'],
-                                       *policy_options(mode, 'free-ratio', 60000), '-Duser.timezone=Asia/Shanghai',
+                                       '--mount', 'type=bind,source=' + str(arm) + ',target=/results',
+                                       *(['--mount', 'type=bind,source=' + str(candidate_jar) + ',target=' + JAR + ',readonly'] if candidate_jar and mode == 'candidate' else []),
+                                       '--entrypoint', 'java', images['backend'],
+                                       *policy_options('baseline' if candidate_jar else mode, 'free-ratio', 60000), '-Duser.timezone=Asia/Shanghai',
                                        '-Xlog:gc:file=/results/gc.log:time,uptimemillis,level,tags:filecount=1,filesize=8m', '-jar', JAR]).decode().strip()
                     created.append(identifier)
                     owned(identifier, run_id)
                     call(['docker', 'start', identifier])
+                    clock_ticks = None
+                    if args.cpu_diagnostic:
+                        clock_ticks = int(call(['docker', 'exec', identifier, 'getconf', 'CLK_TCK']).decode().strip())
+                        if not 1 <= clock_ticks <= 10000:
+                            raise RuntimeError('Invalid observed Linux CPU clock frequency')
                     action('ready', 'ready.json')
+                    def probe_home(phase):
+                        before = mysql_counters(mysql, run_id)
+                        requests = action('home-probe', 'home-' + phase + '.json')
+                        after = mysql_counters(mysql, run_id)
+                        print(json.dumps({'mode': mode, 'round': iteration, 'phase': phase,
+                                          'missMs': requests[0]['httpMs'], 'hitMs': requests[1]['httpMs']}), flush=True)
+                        return {'requests': requests, 'mysqlBefore': before, 'mysqlAfter': after}
+                    if args.application == 'home':
+                        cold = probe_home('cold')
                     contract = action('contracts', 'contracts.json')
-                    warm = action('warm', 'warm.json', timeout=600)
-                    row = {'mode': mode, 'round': iteration, 'seed': seeded, 'contracts': contract, 'beforeIdle': snapshot(identifier, run_id),
-                           'expectedCases': list(WORKER.KINDS), 'idle': [], 'loads': [], 'complete': False}
-                    if [item['case'] for item in warm['cases']] != row['expectedCases']:
+                    warm = action('warm', 'warm.json', ('--include-previous',) if candidate_jar else (), timeout=600)
+                    warm_finished = time.monotonic()
+                    warmed_cases = list(WORKER.APPLICATION_KINDS if candidate_jar else WORKER.KINDS)
+                    row = {'mode': mode, 'round': iteration, 'seed': seeded, 'contracts': contract, 'beforeIdle': snapshot(identifier, run_id, clock_ticks),
+                           'expectedCases': list(WORKER.RECOMMENDATION_KINDS) if args.application == 'recommendation' else warmed_cases, 'idle': [], 'loads': [], 'complete': False}
+                    if [item['case'] for item in warm['cases']] != warmed_cases:
                         raise RuntimeError('Not every declared feature was preheated')
                     report['results'].append(row)
                     for period in range(idle_periods):
                         time.sleep(65)
-                        row['idle'].append(snapshot(identifier, run_id))
+                        row['idle'].append(snapshot(identifier, run_id, clock_ticks))
                         print(json.dumps({'mode': mode, 'round': iteration, 'phase': 'idle', 'period': period + 1, 'memoryBytes': row['idle'][-1]['cgroupMemoryBytes']}), flush=True)
+                    if args.application == 'home':
+                        time.sleep(max(0, warm_finished + 66 - time.monotonic()))
+                        gap = time.monotonic() - warm_finished
+                        row['homeProbes'] = {'cold': cold, 'expired': {'minimumGapSeconds': gap, **probe_home('expired')}}
                     for kind in row['expectedCases']:
-                        before = snapshot(identifier, run_id)
+                        if kind == 'recommendations-personalized':
+                            row['syntheticRecommendationProfiles'] = action('recommendation-profiles', 'recommendation-profiles.json', timeout=180)
+                        if args.application == 'home':
+                            mysql_before = mysql_counters(mysql, run_id)
+                        before = snapshot(identifier, run_id, clock_ticks)
                         result = action('load', 'load-' + kind + '.json', ('--case', kind, '--samples', str(samples), '--concurrency', '4'), timeout=600)
-                        after = snapshot(identifier, run_id)
+                        after = snapshot(identifier, run_id, clock_ticks)
+                        if args.application == 'home':
+                            result['mysqlBefore'] = mysql_before
+                            result['mysqlAfter'] = mysql_counters(mysql, run_id)
+                            result['mysqlCpuUsec'] = result['mysqlAfter']['cpuUsec'] - mysql_before['cpuUsec']
                         result['backendCpuUsec'] = after['cgroupCpuUsec'] - before['cgroupCpuUsec']
                         result['before'] = before
                         result['after'] = after
+                        if clock_ticks is not None:
+                            result['cpuAttribution'] = cpu_breakdown(before['processCpu'], after['processCpu'], clock_ticks)
                         if result['backendCpuUsec'] <= 0 or after['memoryEvents']['oom'] != before['memoryEvents']['oom']:
                             raise RuntimeError('Backend fixture counter/OOM gate failed')
                         row['loads'].append(result)
                         print(json.dumps({'mode': mode, 'round': iteration, 'phase': 'load', 'case': kind, 'samples': samples, 'p95Ms': result['p95Ms']}), flush=True)
                         (output / 'summary.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
-                    row['afterLoad'] = snapshot(identifier, run_id)
+                    row['afterLoad'] = snapshot(identifier, run_id, clock_ticks)
                     fresh = action('contracts', 'contracts-before-restart.json')
                     before_restart = state_snapshot(identifier, run_id)
                     owned(identifier, run_id)
@@ -437,6 +557,9 @@ def main():
                     call(['docker', 'start', identifier])
                     action('ready', 'ready-after-restart.json')
                     row['restartRecovery'] = action('restore', 'restore.json', ('--job', fresh['persistedJobId']))
+                    if args.application == 'home':
+                        row['homeProbes']['restart'] = probe_home('restart')
+                        report['homeContracts'] = check_http(report['results'], report['expectedRecentDigest'], samples)
                     after_restart = state_snapshot(identifier, run_id)
                     if after_restart['keySha256'] != before_restart['keySha256']:
                         raise RuntimeError('Fixture restart rotated the encryption key')
@@ -481,9 +604,17 @@ def main():
         if (hashlib.sha256(catalog.read_bytes()).hexdigest() != catalog_sha
                 or any(hashlib.sha256(path.read_bytes()).hexdigest() != fingerprints[str(path.relative_to(repo))] for path in scripts)):
             raise RuntimeError('Frozen sources or catalog changed')
-        report['acceptance'] = compare(report['results'], samples, repeats)
+        report['acceptance'] = compare(report['results'], samples, repeats, application_work=bool(candidate_jar), recommendation_work=args.application == 'recommendation')
+        if candidate_jar:
+            report['acceptance']['comparisonKind'] = args.application + '-work'
         report['complete'] = True
     finally:
+        try:
+            report['productionChanged'] = identity(inspect(BACKEND)) != original
+        except Exception as error:
+            report['productionChanged'] = None
+            report['productionIdentityCheckError'] = type(error).__name__
+            report['complete'] = False
         report['finishedAt'] = dt.datetime.now(dt.timezone.utc).isoformat()
         (output / 'summary.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
 

@@ -1,4 +1,5 @@
 import argparse
+from bisect import bisect_left
 import collections
 import datetime
 import hashlib
@@ -17,7 +18,10 @@ EXCLUDED = {"node_modules", "target", "dist", "bin", "obj", ".git", ".next", "pr
 REFERENCE_SUFFIXES = {".json", ".py", ".ps1", ".md", ".yaml", ".yml", ".xml"}
 RECOVERY_TAG = re.compile(r"rollback|recovery|rescue|backup", re.IGNORECASE)
 KNOWN_BASES = {"maven", "mysql", "node", "python", "eclipse-temurin", "alpine", "busybox", "nginx"}
-HEX_ID = re.compile(r"(?<![0-9a-f])[0-9a-f]{8,64}(?![0-9a-f])", re.IGNORECASE)
+HEX_RUN = re.compile(r"[0-9a-fA-F]{8,}")
+CONTAINER_FORMAT = ('{"id":{{json .Id}},"name":{{json .Name}},"image":{{json .Image}},"state":{{json .State.Status}},'
+                    '"startedAt":{{json .State.StartedAt}},"configFiles":{{with .Config.Labels}}'
+                    '{{json (index . "com.docker.compose.project.config_files")}}{{else}}null{{end}}}')
 
 
 def run(command, timeout=60):
@@ -155,18 +159,41 @@ def previous_protection(path):
     return {"images": images, "archives": archives, "archivePaths": archive_paths, "sha256": hashlib.sha256(contents).hexdigest()}
 
 
-def matching_images(text, images, indexes):
-    matched = set()
-    for value in {match.lower() for match in HEX_ID.findall(text)}:
-        width = len(value)
-        if width not in indexes:
-            indexed = collections.defaultdict(set)
-            for identifier in images:
-                indexed[identifier.split(":", 1)[1][:width]].add(identifier)
-            indexes[width] = indexed
-        matched.update(indexes[width].get(value, ()))
-    matched.update(identifier for identifier, image in images.items() if any(tag in text for tag in image["tags"]))
-    return matched
+class ImageReferences:
+    def __init__(self, images):
+        self.identifiers = sorted(images)
+        self.tags = collections.defaultdict(list)
+        for identifier, image in images.items():
+            for tag in image["tags"]:
+                self.tags[tag[:8]].append((tag, identifier))
+
+    def matches(self, text):
+        matched = set()
+        for run in HEX_RUN.finditer(text):
+            if run.end() - run.start() > 64:
+                continue
+            prefix = "sha256:" + run.group().lower()
+            index = bisect_left(self.identifiers, prefix)
+            while index < len(self.identifiers) and self.identifiers[index].startswith(prefix):
+                matched.add(self.identifiers[index])
+                index += 1
+        for prefix, entries in self.tags.items():
+            if prefix in text:
+                matched.update(identifier for tag, identifier in entries if tag in text)
+        return matched
+
+
+def container_snapshot():
+    identifiers = sorted(output(["docker", "ps", "-aq", "--no-trunc"]).splitlines())
+    rows = []
+    for offset in range(0, len(identifiers), 40):
+        batch = identifiers[offset:offset + 40]
+        raw = output(["docker", "inspect", "--type", "container", "--format", CONTAINER_FORMAT, *batch])
+        rows.extend(json.loads(line) for line in raw.splitlines())
+    rows.sort(key=lambda row: row["id"])
+    if [row["id"] for row in rows] != identifiers:
+        raise RuntimeError("Docker returned an inconsistent container snapshot")
+    return rows
 
 
 def reference_paths(repo, agent, releases):
@@ -200,15 +227,14 @@ def collect(args):
             }
     containers = []
     config_paths = set()
-    for identifier in output(["docker", "ps", "-aq", "--no-trunc"]).splitlines():
-        container = json.loads(output(["docker", "inspect", identifier]))[0]
-        name = container["Name"].lstrip("/")
-        if container["Image"] not in images:
+    initial_containers = container_snapshot()
+    for container in initial_containers:
+        name = container["name"].lstrip("/")
+        if container["image"] not in images:
             raise RuntimeError("Docker image set changed during the read-only inventory")
-        containers.append({"id": identifier, "name": name, "image": container["Image"], "state": container["State"]["Status"]})
-        images[container["Image"]]["containers"].append(name)
-        labels = container.get("Config", {}).get("Labels") or {}
-        config_paths.update(Path(name) for name in labels.get("com.docker.compose.project.config_files", "").split(",") if name)
+        containers.append({"id": container["id"], "name": name, "image": container["image"], "state": container["state"]})
+        images[container["image"]]["containers"].append(name)
+        config_paths.update(Path(path) for path in (container["configFiles"] or "").split(",") if path)
     paths = set(reference_paths(repo, agent, releases)) | {path for path in config_paths if safe_reference(path)}
     runtime = agent / ".local/runtime/backend"
     runtime_info = safe_info(runtime)
@@ -233,13 +259,13 @@ def collect(args):
         digest = archive_digest(path)
         jars.append({"path": str(path), "sizeBytes": path.stat().st_size, "sha256": digest,
                      "directoryHashMatches": path.parent.name == digest, "referencePaths": [], "protection": []})
-    indexes = {}
+    references = ImageReferences(images)
     for path in sorted(paths):
         try:
             text = path.read_text(encoding="utf-8-sig")
         except (UnicodeError, OSError):
             continue
-        for identifier in matching_images(text, images, indexes):
+        for identifier in references.matches(text):
             images[identifier]["referencePaths"].append(str(path))
         for jar in jars:
             if jar["sha256"] in text or Path(jar["path"]).parent.name in text:
@@ -302,9 +328,9 @@ def collect(args):
         observed = image_sizes.get(image["id"], {})
         image["engineImageBytes"] = observed.get("Size")
         image["engineSharedBytes"] = observed.get("SharedSize")
+    partitions = build_cache_partitions()
     current_images = sorted(set(output(["docker", "image", "ls", "-aq", "--no-trunc"]).splitlines()))
-    current_containers = sorted(output(["docker", "ps", "-aq", "--no-trunc"]).splitlines())
-    if current_images != image_ids or current_containers != sorted(container["id"] for container in containers):
+    if current_images != image_ids:
         raise RuntimeError("Docker inventory changed; no stable candidate list can be produced")
     for offset in range(0, len(current_images), 40):
         current = json.loads(output(["docker", "image", "inspect", *current_images[offset:offset + 40]]))
@@ -313,6 +339,8 @@ def collect(args):
             if (sorted(image.get("RepoTags") or []) != sorted(captured["tags"])
                     or image.get("RootFS", {}).get("Layers", []) != captured["layers"]):
                 raise RuntimeError("Docker tags or layers changed during inventory")
+    if container_snapshot() != initial_containers:
+        raise RuntimeError("Docker container identity, configuration or state changed during inventory")
     if not safe_reference(record_path):
         raise ValueError("Agent identity path became unsafe during inventory")
     current_record = json.loads(record_path.read_text(encoding="utf-8-sig"))
@@ -332,7 +360,7 @@ def collect(args):
         "agentRecordedIdentity": {key: record.get(key) for key in ["processId", "startedAt", "instanceId"]},
         "agentReadyIdentityMatches": all(record.get(key) is not None and record.get(key) == ready.get(key)
                                          for key in ["processId", "startedAt", "instanceId"]),
-        "cacheUsage": cache_status, "buildCachePartitions": build_cache_partitions(),
+        "cacheUsage": cache_status, "buildCachePartitions": partitions,
         "imageOnlyUsage": usage, "netReclaimableBytes": None,
         "vhdx": {"path": str(vhdx), "fileLengthBytes": vhdx.stat().st_size} if vhdx else None,
         "summary": {"imageCount": len(images), "protectedImages": len(images) - len(candidates), "reviewCandidateImages": len(candidates),

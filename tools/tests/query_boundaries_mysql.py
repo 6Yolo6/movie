@@ -25,6 +25,8 @@ KIND = 'query-boundaries-mysql'
 MYSQL_HOSTNAME = 'gying-query-fixture'
 IMAGES = {'mysql': 'mysql:8.0', 'maven': 'maven:3.9-eclipse-temurin-17'}
 REQUIRED_TESTS = {'QueryBoundaryMySqlTest': 7, 'MonitoringServiceMySqlTest': 7, 'BaiduTransferTaskMySqlTest': 11, 'BaiduBackfillTaskStoreMySqlTest': 19, 'BaiduTemporaryCleanupMySqlTest': 9, 'BaiduTemporaryTransferMySqlTest': 6}
+SUPPORTED_TESTS = {**REQUIRED_TESTS, 'CatalogAiMySqlTest': 17, 'CatalogRevisionMySqlTest': 20,
+                   'CatalogRevisionSnapshotMySqlTest': 16, 'CatalogSnapshotServiceTest': 11}
 INSPECT = ('{"id":{{json .Id}},"labels":{{json .Config.Labels}},'
            '"network":{{json .HostConfig.NetworkMode}},"ports":{{json .HostConfig.PortBindings}},'
            '"mounts":{{json .Mounts}},"tmpfs":{{json .HostConfig.Tmpfs}},'
@@ -49,6 +51,25 @@ def eligible_source(relative):
                    for part in p.parts)
 
 
+def source_files(repo, source_root=None):
+    if source_root is None:
+        names = subprocess.check_output(['git', 'ls-files', '--cached', '--others', '--exclude-standard', '--', 'backend'],
+                                        cwd=repo, text=True, encoding='utf-8').splitlines()
+        candidates = {name: repo / name for name in names if eligible_source(name)}
+        root = repo
+    else:
+        root = source_root.resolve(strict=True)
+        require(root.is_dir() and (root / 'pom.xml').is_file() and (root / 'src').is_dir(), 'Explicit backend sources need pom.xml and src')
+        names = subprocess.check_output(['rg', '--files', '--no-ignore', 'src'], cwd=root, text=True, encoding='utf-8').splitlines()
+        candidates = {'backend/pom.xml': root / 'pom.xml'}
+        candidates.update({'backend/' + Path(name).as_posix(): root / name for name in names if eligible_source('backend/' + Path(name).as_posix())})
+    require(1 <= len(candidates) <= 5000, 'Bounded backend source files are required')
+    for name, path in candidates.items():
+        require(path.is_file() and path.resolve().is_relative_to(root), 'Unsafe source path: ' + name)
+    require(any(name.endswith('/QueryBoundaryMySqlTest.java') for name in candidates), 'Missing SQL regression test')
+    return dict(sorted(candidates.items()))
+
+
 def own_container(facts, identifier, run_id):
     require(bool(re.fullmatch('[0-9a-f]{64}', identifier)), 'A full container ID is required')
     require(facts.get('id') == identifier, 'Container identity mismatch')
@@ -63,7 +84,8 @@ class FixtureReportError(RuntimeError):
         self.report = report
 
 
-def summary(reports):
+def summary(reports, required_tests=None):
+    required_tests = REQUIRED_TESTS if required_tests is None else required_tests
     totals = dict(tests=0, failures=0, errors=0, skipped=0)
     classes = {}
     for file in sorted(reports.glob('TEST-*.xml')):
@@ -76,18 +98,19 @@ def summary(reports):
     report = {'totals': totals, 'classes': classes, 'required_sql_verified': False}
     if not classes:
         raise FixtureReportError('No Surefire reports were generated', report)
-    for name, minimum in REQUIRED_TESTS.items():
+    for name, minimum in required_tests.items():
         if name not in classes or classes[name]['tests'] < minimum or classes[name]['skipped'] != 0:
             raise FixtureReportError('Required real-MySQL test missing, incomplete or skipped: ' + name, report)
     report['required_sql_verified'] = all(classes[name]['failures'] == 0 and classes[name]['errors'] == 0
-                                          for name in REQUIRED_TESTS)
+                                          for name in required_tests)
     return report
 
 
-def maven_script(full_suite):
+def maven_script(full_suite, required_tests=None):
+    required_tests = REQUIRED_TESTS if required_tests is None else required_tests
     options = ['mvn', '-o', '-B', '-ntp', '-s', '/fixture-settings.xml', '-gs', '/fixture-settings.xml',
                '-DargLine=-Duser.home=/tmp -Duser.timezone=Asia/Shanghai -Dfile.encoding=UTF-8']
-    selection = [] if full_suite else ['-Dtest=' + ','.join(sorted(REQUIRED_TESTS))]
+    selection = [] if full_suite else ['-Dtest=' + ','.join(sorted(required_tests))]
     commands = [shlex.join([*options, *selection, 'test'])]
     if full_suite:
         commands.append(shlex.join([*options, '-q', '-DskipTests', 'compile']))
@@ -127,10 +150,15 @@ class Docker:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run', action='store_true', help='Create and remove this run\'s disposable fixtures')
-    parser.add_argument('--full-suite', action='store_true', help='Run all backend tests and a separate skip-tests compile')
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--full-suite', action='store_true', help='Run all backend tests and a separate skip-tests compile')
+    selection.add_argument('--test-class', action='append', choices=sorted(SUPPORTED_TESTS),
+                           help='Explicitly select required fixture classes without changing the default SQL gates')
     parser.add_argument('--docker', default=shutil.which('docker'))
     parser.add_argument('--maven-repository', type=Path, default=Path.home() / '.m2/repository')
+    parser.add_argument('--source-root', type=Path, help='Explicit backend directory; copies only pom.xml and bounded src files, never runtime state')
     args = parser.parse_args()
+    required_tests = {name: SUPPORTED_TESTS[name] for name in args.test_class} if args.test_class else SUPPORTED_TESTS if args.full_suite else REQUIRED_TESTS
     repo = Path(subprocess.check_output(['git', 'rev-parse', '--show-toplevel'], text=True).strip()).resolve()
     require(args.docker is not None, 'An existing Docker CLI is required')
     maven_repo = args.maven_repository.resolve(strict=True)
@@ -140,16 +168,10 @@ def main():
     for key, tag in IMAGES.items():
         images[key] = docker.call(['image', 'inspect', tag, '--format', '{{.Id}}']).stdout.strip()
         require(bool(re.fullmatch('sha256:[0-9a-f]{64}', images[key])), 'A cached immutable image is required')
-    paths = subprocess.check_output(['git', 'ls-files', '--cached', '--others', '--exclude-standard', '--', 'backend'],
-                                    cwd=repo, text=True, encoding='utf-8').splitlines()
-    files = sorted(set(path for path in paths if eligible_source(path)))
-    for relative in files:
-        src = repo / relative
-        require(src.is_file() and src.resolve().is_relative_to(repo), 'Unsafe source path: ' + relative)
-    require(any(path.endswith('/QueryBoundaryMySqlTest.java') for path in files), 'Missing SQL regression test')
+    files = source_files(repo, args.source_root)
     print(json.dumps({'mode': 'run' if args.run else 'plan-only', 'network': 'none; runner shares only fixture loopback',
                       'host_ports': [], 'production_mounts': [], 'source_files': len(files),
-                      'full_suite': args.full_suite, 'cached_images': images}, indent=2), flush=True)
+                      'full_suite': args.full_suite, 'required_tests': required_tests, 'cached_images': images}, indent=2), flush=True)
     if not args.run:
         return 0
 
@@ -160,10 +182,10 @@ def main():
     require(subprocess.run(['git', 'check-ignore', '--quiet', str(stage)], cwd=repo).returncode == 0,
             'Fixture output directory must be ignored by Git')
     manifest = []
-    for relative in files:
+    for relative, source in files.items():
         dst = stage / relative
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(repo / relative, dst)
+        shutil.copyfile(source, dst)
         manifest.append({'path': relative, 'sha256': hashlib.sha256(dst.read_bytes()).hexdigest()})
     (stage / 'sources.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
     settings = stage / 'maven-settings.xml'
@@ -176,7 +198,10 @@ def main():
               '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pull', 'never']
     created = []
     result = {'run_id': run_id, 'started_at': dt.datetime.now(dt.timezone.utc).isoformat(), 'images': images,
-              'stage': str(stage), 'production_changed': False, 'full_suite': args.full_suite, 'compile_check_requested': args.full_suite, 'cleanup': []}
+              'stage': str(stage), 'production_changed': False, 'full_suite': args.full_suite,
+              'required_tests': required_tests, 'compile_check_requested': args.full_suite, 'cleanup': []}
+    if args.source_root:
+        result['explicit_backend_source_root'] = str(args.source_root.resolve())
     exit_code = 1
     try:
         mysql = docker.create([*common, '--name', 'gying-query-mysql-' + run_id, '--hostname', MYSQL_HOSTNAME,
@@ -224,7 +249,7 @@ def main():
             '--env', 'BAIDU_TEST_MYSQL_URL=jdbc:mysql://127.0.0.1:3306/' + baidu,
             '--env', 'BAIDU_CLEANUP_TEST_MYSQL_URL=jdbc:mysql://127.0.0.1:3306/' + baidu_cleanup,
             '--env', 'MONITORING_TEST_MYSQL_PASSWORD=', '--entrypoint', 'sh', images['maven'],
-            '-ec', maven_script(args.full_suite)])
+            '-ec', maven_script(args.full_suite, required_tests)])
         created.append(runner)
         facts = docker.inspect(runner)
         own_container(facts, runner, run_id)
@@ -240,7 +265,7 @@ def main():
         facts = docker.inspect(runner)
         require(facts['status'] == 'exited', 'Maven container did not exit')
         result['maven_exit'] = facts['exit']
-        result['test_summary'] = summary(stage / 'backend/target/surefire-reports')
+        result['test_summary'] = summary(stage / 'backend/target/surefire-reports', required_tests)
         require(facts['exit'] == 0 and result['test_summary']['totals']['failures'] == 0
                 and result['test_summary']['totals']['errors'] == 0, 'MySQL regression failed; see fixture reports')
         if args.full_suite:

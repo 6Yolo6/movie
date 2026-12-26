@@ -18,7 +18,10 @@ import uuid
 
 
 KINDS = ('filters', 'card', 'full', 'home', 'search', 'detail', 'natural', 'documents', 'research', 'recommendations')
+APPLICATION_KINDS = KINDS + ('research-previous',)
+RECOMMENDATION_KINDS = APPLICATION_KINDS + ('recommendations-personalized',)
 FIXED_TIME = '2026-12-01 00:00:00'
+HOME_TOTALS = {'recentHot': 18324, 'mv': 11296, 'tv': 4786, 'ac': 2242}
 
 
 def catalog_rows(path):
@@ -201,6 +204,31 @@ def canonical(value):
     return value
 
 
+def recommendation_favorites(ids):
+    if len(ids) < 100 or len(set(ids)) != len(ids) or any(not re.fullmatch('[A-Za-z0-9_-]{1,64}', identifier) for identifier in ids):
+        raise ValueError('Synthetic favorites need unique reviewed catalog IDs')
+    return [(user, ids[(user * 37 + offset) % len(ids)], FIXED_TIME) for user in range(1, 513) for offset in range(96)]
+
+
+def seed_recommendation_profiles(value, ids):
+    database = connection(value)
+    favorites = recommendation_favorites(ids)
+    try:
+        with database.cursor() as cursor:
+            cursor.execute('SELECT COUNT(*) AS total FROM user_favorite')
+            if cursor.fetchone()['total'] != 0:
+                raise RuntimeError('Synthetic favorites must start from an empty fixture table')
+            for start in range(0, len(favorites), 250):
+                cursor.executemany('INSERT INTO user_favorite (user_id,movie_id,created_at) VALUES (%s,%s,%s)', favorites[start:start + 250])
+            cursor.execute('SELECT COUNT(*) AS total FROM user_favorite')
+            if cursor.fetchone()['total'] != 49152:
+                raise RuntimeError('Synthetic favorite count differs')
+        database.commit()
+        return {'syntheticUsers': 512, 'favoritesPerUser': 96, 'favoriteRows': len(favorites), 'batchRowsMaximum': 250}
+    finally:
+        database.close()
+
+
 class Client:
     def __init__(self, value):
         self.value = value
@@ -259,25 +287,154 @@ def specification(kind, index, ids):
         return '/api/internal/ai/catalog/documents?' + urlencode({'page': index % 184 + 1, 'size': 100}), 'GET', None, True
     if kind == 'research':
         return '/api/internal/ai/catalog/query', 'POST', {'plan': {'intent': 'search', 'semanticText': query, 'limit': 20}}, True
-    if kind == 'recommendations':
+    if kind in ('recommendations', 'recommendations-personalized'):
         return '/api/ai/recommendations', 'GET', None, False
     raise ValueError('Unknown workload')
 
 
+def valid_home(value):
+    if not isinstance(value, dict) or value.keys() != HOME_TOTALS.keys():
+        return False
+    categories = {}
+    for name, total in HOME_TOTALS.items():
+        page = value[name]
+        if not isinstance(page, dict) or not isinstance(page.get('records'), list):
+            return False
+        size = 8 if name == 'recentHot' else 30
+        if (any(type(page.get(key)) is not int for key in ('current', 'size', 'total', 'pages'))
+                or page['current'] != 1 or page['size'] != size or page['total'] != total
+                or page['pages'] != math.ceil(total / size) or len(page['records']) != size):
+            return False
+        ids = set()
+        for movie in page['records']:
+            if (not isinstance(movie, dict) or not isinstance(movie.get('id'), str)
+                    or not movie['id'] or movie['id'] in ids):
+                return False
+            if name != 'recentHot':
+                if movie.get('category') != name or 'summary' in movie or movie['id'] in categories:
+                    return False
+                categories[movie['id']] = movie
+            elif 'summary' in movie and not isinstance(movie['summary'], str):
+                return False
+            ids.add(movie['id'])
+    return all(categories.get(movie['id']) == {key: item for key, item in movie.items() if key != 'summary'}
+               for movie in value['recentHot']['records'])
+
+
+def json_digest(value):
+    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def home_counters(cursor):
+    cursor.execute("SELECT OBJECT_NAME, COUNT_FETCH FROM performance_schema.table_io_waits_summary_by_table "
+                   "WHERE OBJECT_SCHEMA=DATABASE() AND OBJECT_NAME IN ('movie_metadata','resource_link')")
+    reads = {row['OBJECT_NAME']: row['COUNT_FETCH'] for row in cursor.fetchall()}
+    cursor.execute('SELECT MAX(TIMER_END) AS stamp FROM performance_schema.events_statements_history_long')
+    return reads, cursor.fetchone()['stamp']
+
+
+def home_probe(value):
+    client = Client(value)
+    database = connection(value, root=True)
+    results = []
+    try:
+        with database.cursor() as cursor:
+            for phase in ('miss', 'hit'):
+                reads, stamp = home_counters(cursor)
+                status, data, millis, length, cache = client.request('/api/movies/home', authorization=False)
+                if status != 200 or cache != 'no-store' or not valid_home(data):
+                    raise RuntimeError('Anonymous homepage contract failed during ' + phase)
+                updated, _ = home_counters(cursor)
+                fetched = {key: updated[key] - reads[key] for key in ('movie_metadata', 'resource_link')}
+                cursor.execute('SELECT EVENT_NAME, TIMER_WAIT, ROWS_SENT, ROWS_EXAMINED, SORT_ROWS, CREATED_TMP_TABLES '
+                               'FROM performance_schema.events_statements_history_long '
+                               'WHERE CURRENT_SCHEMA=DATABASE() AND TIMER_END>%s AND ROWS_SENT=90 AND ERRORS=0 '
+                               'ORDER BY TIMER_END LIMIT 2', (stamp,))
+                queries = list(cursor.fetchall())
+                if phase == 'miss' and (len(queries) != 1 or min(fetched.values()) <= 0 or not queries[0]['TIMER_WAIT']):
+                    raise RuntimeError(f'Expected one homepage execution, observed {len(queries)} with fetches {fetched}')
+                if phase == 'hit' and (queries or any(fetched.values())):
+                    raise RuntimeError('An immediate homepage cache hit read the fixture catalog')
+                recent = [(movie['id'], movie.get('summary')) for movie in data['recentHot']['records']]
+                results.append({'phase': phase, 'httpMs': millis, 'bytes': length, 'cacheControl': cache,
+                                'digest': json_digest(data), 'recentDigest': json_digest(recent),
+                                'fetches': fetched, 'queries': queries})
+    finally:
+        database.close()
+    return results
+
+
+def prepare_previous(client):
+    user = 511
+    def required(path, method='GET', body=None, status=200, bridge=False):
+        actual, data, *_ = client.request(path, method, body, user=user, bridge=bridge)
+        if actual != status:
+            raise RuntimeError('Synthetic previous-context setup failed: ' + path + ', status=' + str(actual))
+        return data
+    required('/api/internal/ai/heartbeat', 'POST', bridge=True)
+    message = '联网分析科幻主题 heap-fixture-previous-' + client.value['runId']
+    first = required('/api/ai/query', 'POST', {'message': message, 'requestKey': client.value['runId'] + '-' + uuid.uuid4().hex[:12]}, status=202)
+    claim = required('/api/internal/ai/claim', 'POST', {'leaseProtocol': 1}, bridge=True)
+    if claim.get('jobId') != first['jobId']:
+        raise RuntimeError('Synthetic parent job was not claimed')
+    catalog = required('/api/internal/ai/catalog/query', 'POST',
+                       {'jobId': first['jobId'], 'lease': claim['lease'], 'plan': {'intent': 'search', 'sort': 'year_desc', 'limit': 20}}, bridge=True)
+    receipt = {'lease': claim['lease'], 'result': {'scope': 'gying', 'answer': 'heap-fixture-answer',
+               'trace': [{'kind': 'tool', 'name': 'queryCatalog', 'status': 'success', 'result': {'ok': True, 'data': catalog}}]}}
+    required('/api/internal/ai/jobs/' + first['jobId'], 'POST', receipt, bridge=True)
+    if required('/api/ai/jobs/' + first['jobId']).get('status') != 'SUCCEEDED':
+        raise RuntimeError('Synthetic parent receipt was not retained')
+    second = required('/api/ai/query', 'POST', {'message': message, 'previousJobId': first['jobId'],
+                      'requestKey': client.value['runId'] + '-' + uuid.uuid4().hex[:12]}, status=202)
+    running = required('/api/internal/ai/claim', 'POST', {'leaseProtocol': 1}, bridge=True)
+    candidates = running.get('request', {}).get('context', {}).get('candidateIds', [])
+    if running.get('jobId') != second['jobId'] or not candidates or not set(candidates).issubset({movie['id'] for movie in catalog['movies']}):
+        raise RuntimeError('Previous candidates were not supplied by the server lease')
+    return {'jobId': second['jobId'], 'lease': running['lease'], 'candidateIds': candidates, 'user': user}
+
+
 def workload(value, kind, samples, concurrency, ids):
     client = Client(value)
+    previous = prepare_previous(client) if kind == 'research-previous' else None
+    renewal_lock = threading.Lock()
+    renewed_at = time.monotonic()
     def request(index):
-        path, method, body, bridge = specification(kind, index, ids)
+        nonlocal renewed_at
+        if previous:
+            with renewal_lock:
+                if time.monotonic() - renewed_at >= 15:
+                    status, *_ = client.request('/api/internal/ai/jobs/' + previous['jobId'] + '/renew', 'POST',
+                                               {'lease': previous['lease']}, bridge=True)
+                    if status != 200:
+                        raise RuntimeError('Synthetic context lease renewal failed')
+                    renewed_at = time.monotonic()
+            path, method, body, bridge = '/api/internal/ai/catalog/query', 'POST', {
+                'jobId': previous['jobId'], 'lease': previous['lease'],
+                'plan': {'intent': 'search', 'scope': 'previousResults', 'sort': 'year_desc', 'limit': 20}}, True
+        else:
+            path, method, body, bridge = specification(kind, index, ids)
         status, data, millis, length, cache = client.request(path, method, body, user=index % 512 + 1, bridge=bridge)
         if status != 200 or cache != 'no-store':
             raise RuntimeError('Fixture request failed: case=' + kind + ', status=' + str(status))
         if kind == 'documents' and (data.get('total') != 18324 or len(data.get('documents', [])) != (24 if index % 184 == 183 else 100)):
             raise RuntimeError('Research document projection lost rows')
-        encoded = json.dumps(canonical(data), ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
-        return millis, length, hashlib.sha256(encoded).hexdigest()
+        if kind == 'home' and not valid_home(data):
+            raise RuntimeError('The homepage response violated its four page contracts')
+        if kind == 'recommendations-personalized' and (not data.get('catalog', {}).get('personalized') or data['catalog'].get('total') != 12):
+            raise RuntimeError('Synthetic favorite profile did not produce a complete personalized recommendation')
+        if previous and (data.get('total') != len(previous['candidateIds']) or set(movie['id'] for movie in data.get('movies', [])) != set(previous['candidateIds'])):
+            raise RuntimeError('Server previous-context scope changed')
+        return millis, length, json_digest(data if kind == 'home' else canonical(data))
     started = time.monotonic()
-    with ThreadPoolExecutor(max_workers=concurrency) as executor:
-        results = list(executor.map(request, range(samples)))
+    try:
+        with ThreadPoolExecutor(max_workers=concurrency) as executor:
+            results = list(executor.map(request, range(samples)))
+    finally:
+        if previous:
+            status, data, *_ = client.request('/api/ai/jobs/' + previous['jobId'], 'DELETE', user=previous['user'])
+            if status != 200 or data.get('status') != 'FAILED':
+                raise RuntimeError('Synthetic running context was not cancelled')
     timings = sorted(item[0] for item in results)
     return {'case': kind, 'samples': samples, 'concurrency': concurrency, 'pacedRps': client.rate,
             'elapsedSeconds': time.monotonic() - started, 'medianMs': statistics.median(timings),
@@ -345,8 +502,9 @@ def main():
     parser.add_argument('--catalog', type=Path, required=True)
     parser.add_argument('--schema', type=Path)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--action', choices=('seed', 'ready', 'warm', 'load', 'contracts', 'restore'), required=True)
-    parser.add_argument('--case', choices=KINDS)
+    parser.add_argument('--action', choices=('seed', 'ready', 'warm', 'load', 'contracts', 'restore', 'recommendation-profiles', 'home-probe'), required=True)
+    parser.add_argument('--case', choices=RECOMMENDATION_KINDS)
+    parser.add_argument('--include-previous', action='store_true')
     parser.add_argument('--samples', type=int, default=1000)
     parser.add_argument('--concurrency', type=int, default=4)
     parser.add_argument('--job')
@@ -371,15 +529,23 @@ def main():
         result = {'ready': True, 'rows': data['total']}
     elif args.action == 'contracts':
         result = contracts(value)
+    elif args.action == 'home-probe':
+        result = home_probe(value)
     elif args.action == 'restore':
         status, data, *_ = Client(value).request('/api/ai/jobs/' + args.job)
         if status != 200 or data.get('status') != 'SUCCEEDED':
             raise RuntimeError('Encrypted receipt did not survive backend restart')
         result = {'restartRecovery': True}
+    elif args.action == 'recommendation-profiles':
+        ids = [row['id'] for row in catalog_rows(args.catalog)]
+        result = seed_recommendation_profiles(value, ids)
+        warm = workload(value, 'recommendations-personalized', 32, 1, ids)
+        result['warm'] = {key: warm[key] for key in ('case', 'samples', 'successful', 'failures')}
     else:
         ids = [row['id'] for row in catalog_rows(args.catalog)]
         if args.action == 'warm':
-            result = {'cases': [workload(value, kind, 184 if kind == 'documents' else 32, 1, ids) for kind in KINDS]}
+            kinds = APPLICATION_KINDS if args.include_previous else KINDS
+            result = {'cases': [workload(value, kind, 184 if kind == 'documents' else 32, 1, ids) for kind in kinds]}
         else:
             result = workload(value, args.case, args.samples, args.concurrency, ids)
     args.output.write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')

@@ -21,12 +21,13 @@ WORKER = HOST.WORKER
 
 
 class FullBackendHeapBoundaryTest(unittest.TestCase):
-    def rows(self):
+    def rows(self, application=False):
         results = []
+        kinds = WORKER.APPLICATION_KINDS if application else WORKER.KINDS
         for iteration in range(1, 4):
             for mode in ('baseline', 'candidate'):
-                results.append({'round': iteration, 'mode': mode, 'complete': True, 'expectedCases': list(WORKER.KINDS),
-                                'loads': [{'case': kind, 'samples': 1000, 'successful': 1000, 'failures': 0, 'digest': 'fixture-digest', 'p95Ms': 10, 'backendCpuUsec': 1000} for kind in WORKER.KINDS],
+                results.append({'round': iteration, 'mode': mode, 'complete': True, 'expectedCases': list(kinds),
+                                'loads': [{'case': kind, 'samples': 1000, 'successful': 1000, 'failures': 0, 'digest': 'fixture-digest', 'p95Ms': 10, 'backendCpuUsec': 1000} for kind in kinds],
                                 'idle': [{'cgroupMemoryBytes': 100 if mode == 'baseline' else 70, 'rssKiB': 100 if mode == 'baseline' else 70}], 'afterLoad': {'cgroupPeakBytes': 200}})
         return results
 
@@ -53,6 +54,60 @@ class FullBackendHeapBoundaryTest(unittest.TestCase):
             self.assertNotIn('://', path)
         with self.assertRaises(ValueError):
             WORKER.specification('production', 1, ['fixture-movie'])
+
+    def homepage(self):
+        def page(size, category, total, summary=False):
+            records = [{'id': category + str(index), 'category': category} for index in range(size)]
+            if summary:
+                records[0]['summary'] = 'fixture summary'
+            return {'current': 1, 'size': size, 'total': total, 'pages': (total + size - 1) // size, 'records': records}
+        return {'recentHot': page(8, 'mv', 18324, True), 'mv': page(30, 'mv', 11296),
+                'tv': page(30, 'tv', 4786), 'ac': page(30, 'ac', 2242)}
+
+    def test_home_workload_preserves_four_page_contracts_and_checks_the_real_route(self):
+        path, method, body, bridge = WORKER.specification('home', 1, ['fixture-movie'])
+        self.assertEqual('/api/movies/home', path)
+        self.assertEqual(('GET', None, False), (method, body, bridge))
+        value = self.homepage()
+        self.assertTrue(WORKER.valid_home(value))
+        broken = json.loads(json.dumps(value))
+        broken['tv']['records'][0]['category'] = 'mv'
+        self.assertFalse(WORKER.valid_home(broken))
+        broken = json.loads(json.dumps(value))
+        broken['ac']['records'][0]['summary'] = 'not allowed'
+        self.assertFalse(WORKER.valid_home(broken))
+        broken = json.loads(json.dumps(value))
+        broken['recentHot']['records'][2] = dict(broken['recentHot']['records'][0])
+        self.assertFalse(WORKER.valid_home(broken))
+        for field, replacement in (('current', True), ('pages', 1), ('total', 11295), ('records', [])):
+            broken = self.homepage()
+            broken['mv'][field] = replacement
+            self.assertFalse(WORKER.valid_home(broken))
+        for field, replacement in (('id', 'other'), ('category', 'tv'), ('summary', None), ('titleCn', 'other')):
+            broken = self.homepage()
+            broken['recentHot']['records'][0][field] = replacement
+            self.assertFalse(WORKER.valid_home(broken))
+
+    def test_home_probe_requires_one_sql_execution_then_no_catalog_reads(self):
+        fetched = [{'OBJECT_NAME': name, 'COUNT_FETCH': 0} for name in ('movie_metadata', 'resource_link')]
+        updated = [dict(row, COUNT_FETCH=100) for row in fetched]
+        query = {'ROWS_SENT': 90, 'TIMER_WAIT': 1000}
+        for first, second, last, valid in (([query], [], updated, True), ([], [], updated, False),
+                                          ([query, query], [], updated, False), ([query], [query], updated, False),
+                                          ([query], [], fetched, False)):
+            with patch.object(WORKER, 'connection') as connect, patch.object(WORKER.Client, 'request') as request:
+                cursor = connect.return_value.cursor.return_value.__enter__.return_value
+                cursor.fetchall.side_effect = [fetched, updated, first, updated, last, second]
+                request.return_value = (200, self.homepage(), 10, 2048, 'no-store')
+                if valid:
+                    probes = WORKER.home_probe({'globalRate': 1200})
+                    self.assertEqual(['miss', 'hit'], [item['phase'] for item in probes])
+                    self.assertEqual(probes[0]['digest'], probes[1]['digest'])
+                    request.assert_called_with('/api/movies/home', authorization=False)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        WORKER.home_probe({'globalRate': 1200})
+                connect.return_value.close.assert_called_once()
 
     def test_context_cannot_target_an_existing_production_database(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -93,6 +148,119 @@ class FullBackendHeapBoundaryTest(unittest.TestCase):
                 load['samples'] = 10
                 load['successful'] = 10
         self.assertFalse(HOST.compare(rows, 10, 1)['fullFixtureGatePassed'])
+
+    def test_cpu_diagnostic_keeps_fixed_samples_but_cannot_pass_the_full_matrix(self):
+        self.assertEqual(HOST.comparison_matrix(False, False), (1000, 3, 3))
+        self.assertEqual(HOST.comparison_matrix(True, False), (10, 1, 1))
+        self.assertEqual(HOST.comparison_matrix(False, True), (1000, 1, 3))
+        with self.assertRaises(ValueError):
+            HOST.comparison_matrix(True, True)
+        result = HOST.compare(self.rows(application=True)[:2], 1000, 1, application_work=True)
+        self.assertTrue(result['correctnessPassed'])
+        self.assertTrue(result['performancePassed'])
+        self.assertFalse(result['sufficientSamples'])
+        self.assertFalse(result['fullFixtureGatePassed'])
+        self.assertFalse(result['productionReady'])
+
+    def test_cpu_diagnostic_rejects_missing_artifact_before_docker_or_filesystem_actions(self):
+        arguments = ['full_backend_heap_compare.py', '--catalog', 'unused-input.json', '--output', 'unused-output', '--cpu-diagnostic']
+        with patch.object(sys, 'argv', arguments), patch.object(HOST, 'call') as command, patch('sys.stderr'):
+            with self.assertRaises(SystemExit) as error:
+                HOST.main()
+        self.assertEqual(error.exception.code, 2)
+        command.assert_not_called()
+
+    def test_recommendation_cannot_run_without_its_own_screened_artifact(self):
+        arguments = ['full_backend_heap_compare.py', '--catalog', 'unused-input.json', '--output', 'unused-output', '--application', 'recommendation']
+        with patch.object(sys, 'argv', arguments), patch.object(HOST, 'call') as command, patch('sys.stderr'):
+            with self.assertRaises(SystemExit) as error:
+                HOST.main()
+        self.assertEqual(error.exception.code, 2)
+        command.assert_not_called()
+
+    def test_home_matrix_rejects_missing_screened_mapper_before_system_inspection(self):
+        arguments = ['full_backend_heap_compare.py', '--catalog', 'unused-input.json', '--output', 'unused-output', '--application', 'home']
+        with patch.object(sys, 'argv', arguments), patch.object(HOST, 'call') as command, patch('sys.stderr'):
+            with self.assertRaises(SystemExit) as error:
+                HOST.main()
+        self.assertEqual(error.exception.code, 2)
+        command.assert_not_called()
+
+    def test_recommendation_matrix_cannot_omit_personalized_http_work(self):
+        rows = self.rows(application=True)
+        with self.assertRaises(ValueError):
+            HOST.compare(rows, 1000, 3, application_work=True, recommendation_work=True)
+        for row in rows:
+            row['expectedCases'] = list(WORKER.RECOMMENDATION_KINDS)
+            row['loads'].append(dict(row['loads'][-1], case='recommendations-personalized'))
+        self.assertTrue(HOST.compare(rows, 1000, 3, application_work=True, recommendation_work=True)['fullFixtureGatePassed'])
+
+    def test_synthetic_profiles_are_bounded_unique_and_stay_inside_fixture_users(self):
+        identifiers = ['fixture-' + str(index) for index in range(18324)]
+        favorites = WORKER.recommendation_favorites(identifiers)
+        self.assertEqual(len(favorites), 49152)
+        self.assertEqual(len({(user, movie) for user, movie, _ in favorites}), 49152)
+        self.assertEqual({user for user, _, _ in favorites}, set(range(1, 513)))
+        self.assertTrue(all(movie in identifiers for _, movie, _ in favorites))
+        for invalid in (identifiers[:99], identifiers + [identifiers[0]], ['invalid/id'] * 100):
+            with self.assertRaises(ValueError):
+                WORKER.recommendation_favorites(invalid)
+
+    def test_profile_seed_uses_the_marker_checked_fixture_connection_and_bounded_batches(self):
+        class FakeCursor:
+            def __init__(self):
+                self.rows = 0
+                self.batch_sizes = []
+            def __enter__(self): return self
+            def __exit__(self, *_): return False
+            def execute(self, sql):
+                if sql != 'SELECT COUNT(*) AS total FROM user_favorite':
+                    raise AssertionError('Unexpected SQL')
+            def fetchone(self): return {'total': self.rows}
+            def executemany(self, sql, values):
+                if not sql.startswith('INSERT INTO user_favorite '):
+                    raise AssertionError('Unexpected mutation')
+                self.rows += len(values)
+                self.batch_sizes.append(len(values))
+        cursor = FakeCursor()
+        class FakeConnection:
+            def cursor(self): return cursor
+            def commit(self): self.committed = True
+            def close(self): self.closed = True
+        database = FakeConnection()
+        context = {'runId': 'abcdef012345'}
+        with patch.object(WORKER, 'connection', return_value=database) as connect:
+            result = WORKER.seed_recommendation_profiles(context, ['fixture-' + str(index) for index in range(18324)])
+        connect.assert_called_once_with(context)
+        self.assertEqual(result['favoriteRows'], 49152)
+        self.assertLessEqual(max(cursor.batch_sizes), 250)
+        self.assertTrue(database.committed)
+        self.assertTrue(database.closed)
+
+    def test_cpu_attribution_cannot_discount_the_cgroup_cpu_gate(self):
+        rows = self.rows(application=True)
+        rows[1]['loads'][0].update(backendCpuUsec=1100, cpuAttribution={'threadCpuSeconds': {'compiler': 10, 'http': 0}})
+        self.assertFalse(HOST.compare(rows, 1000, 3, application_work=True)['performancePassed'])
+
+    def test_process_cpu_read_is_opt_in_and_preserves_existing_snapshot_fields(self):
+        identifier = 'a' * 64
+        counters = b'usage_usec 1000\nMEMORY\n1024\n2048\nEVENTS\noom 0\nMEMSTAT\nanon 512\nfile 256\nRSS\nVmRSS: 15 kB\nRssAnon: 10 kB\nRssFile: 5 kB\nRssShmem: 0 kB\n'
+        for clock_ticks in (None, 100):
+            payloads = [b'fixture-perf', counters] + ([b'fixture-cpu'] if clock_ticks is not None else [])
+            with patch.object(HOST, 'owned'), patch.object(HOST, 'parse_perf'), patch.object(HOST, 'memory_summary', return_value={}), \
+                    patch.object(HOST, 'call', side_effect=payloads) as command, patch.object(HOST, 'parse_process_cpu', return_value={'fixture': True}) as parse_cpu:
+                result = HOST.snapshot(identifier, 'fixture-run', clock_ticks)
+            self.assertEqual(result['cgroupCpuUsec'], 1000)
+            self.assertEqual(result['rssKiB'], 15)
+            if clock_ticks is None:
+                self.assertNotIn('processCpu', result)
+                self.assertEqual(command.call_count, 2)
+                parse_cpu.assert_not_called()
+            else:
+                self.assertEqual(result['processCpu'], {'fixture': True})
+                self.assertEqual(result['clockTicksPerSecond'], 100)
+                self.assertEqual(command.call_args.args[0], ['docker', 'exec', identifier, 'sh', '-c', HOST.READ_PROCESS_CPU])
+                parse_cpu.assert_called_once_with('fixture-cpu')
 
     def test_missing_workload_cannot_be_hidden_by_zip(self):
         rows = self.rows()
@@ -153,6 +321,49 @@ class FullBackendHeapBoundaryTest(unittest.TestCase):
         result = HOST.compare(rows, 1000, 3)
         self.assertFalse(result['fullFixtureGatePassed'])
         self.assertEqual(1, result['pairs'][0]['idleRssRatio'])
+
+    def test_application_mode_retains_no_growth_and_previous_context_gates(self):
+        rows = self.rows(application=True)
+        for row in rows:
+            if row['mode'] == 'candidate':
+                row['idle'][-1].update(cgroupMemoryBytes=102, rssKiB=102)
+        result = HOST.compare(rows, 1000, 3, application_work=True)
+        self.assertTrue(result['fullFixtureGatePassed'])
+        self.assertEqual(result['comparisonKind'], 'research-work')
+        self.assertFalse(result['productionReady'])
+        rows[1]['idle'][-1]['rssKiB'] = 106
+        self.assertFalse(HOST.compare(rows, 1000, 3, application_work=True)['fullFixtureGatePassed'])
+        with self.assertRaises(ValueError):
+            HOST.compare(self.rows(), 1000, 3, application_work=True)
+
+    def test_previous_context_is_created_through_server_jobs_and_leases(self):
+        class FakeClient:
+            value = {'runId': 'abcdef012345'}
+            def __init__(self, forged=False):
+                self.calls = []
+                self.submits = 0
+                self.claims = 0
+                self.forged = forged
+            def request(self, path, method='GET', body=None, **options):
+                self.calls.append((path, method, body, options))
+                if path == '/api/ai/query':
+                    self.submits += 1
+                    return 202, {'jobId': 'parent' if self.submits == 1 else 'child'}, 0, 0, 'no-store'
+                if path == '/api/internal/ai/claim':
+                    self.claims += 1
+                    return 200, {'jobId': 'parent' if self.claims == 1 else 'child', 'lease': 'synthetic-lease',
+                                 'request': {'context': {'candidateIds': ['forged'] if self.forged else ['one','two']}}}, 0, 0, 'no-store'
+                if path == '/api/internal/ai/catalog/query':
+                    return 200, {'movies': [{'id': 'one'}, {'id': 'two'}]}, 0, 0, 'no-store'
+                return 200, {'status': 'SUCCEEDED'}, 0, 0, 'no-store'
+        client = FakeClient()
+        previous = WORKER.prepare_previous(client)
+        self.assertEqual(previous['candidateIds'], ['one', 'two'])
+        self.assertEqual(previous['jobId'], 'child')
+        self.assertTrue(all(path.startswith('/api/') and '://' not in path for path, *_ in client.calls))
+        self.assertTrue(any(body and body.get('previousJobId') == 'parent' for _, _, body, _ in client.calls))
+        with self.assertRaises(RuntimeError):
+            WORKER.prepare_previous(FakeClient(forged=True))
 
     def test_fixture_minio_clients_use_generated_context_identity(self):
         syntax = ast.parse((ROOT / 'benchmarks/full_backend_heap_worker.py').read_text(encoding='utf-8'))

@@ -105,6 +105,10 @@ flowchart TD
 
 服务端共享片库仍是默认关闭的实验路径，不改变现役三份缓存。候选让视图和派生索引归属同一generation，只在分词输入完全等价时共享倒排数组，保留AI与Research各自的评分/空值/JSON语义及原文档指纹。是否启用取决于[性能执行门禁](performance-execution.md#m0-c统一数据所有权不能放宽新鲜度)，不能因初始化内存减少就替换现役链路或重建向量索引。
 
+另一条独立的[M0-R候选](performance-execution.md#m0-rresearch只执行本次请求需要的工作)只减少请求中的重复工作：条件列表解析一次，资格判断按候选复用，仅存在相应筛选条件时按原Unicode/ICU规则归一化字段，相同原串的结果局限于本次请求；similar在排序前计算分数，previousResults使用服务端候选ID映射。它不增加跨请求的业务缓存，不改变共享片库开关、文档指纹或向量文件。离线筛选通过，但正式三对66,000次HTTP的CPU及两类P95门禁失败，候选不准入、尚未部署；独立CPU时钟归因不改变这个裁决。
+
+独立的[M0-P候选](performance-execution.md#m0-p推荐只解释最终结果复用已计算的冗余度)仍沿用原推荐分数/过滤/排序与多样性规则，仅为最终选择的影片渲染解释和signals；请求内最大冗余度按每次新选择增量更新，没有合格影片时跳过无用协同聚合。没有跨请求业务缓存或模型/索引版本变化；同JVM五类各三次全字段逐位、三对离线CPU/分配筛选及现役兼容最小产物全量/必需真实SQL已通过。正式72,000次HTTP逐案例响应/恢复一致，但CPU与Research P95门禁失败，候选不准入、不部署；方法级收益不是常驻内存或网站整体收益。
+
 ## 5. 推荐如何利用用户行为
 
 [CatalogRecommendationEngine](../backend/src/main/java/com/gying/movie/service/impl/CatalogRecommendationEngine.java)预计算不可变稀疏影片特征：类型权重0.50、导演0.15、演员0.10、分类0.10，年代/地区/语言各0.05，另有字段归一与类型IDF。这是可解释规则特征，不是训练出来的embedding。

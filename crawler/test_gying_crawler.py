@@ -708,6 +708,46 @@ class PosterIngestContractTest(unittest.TestCase):
         self.session.get.assert_not_called()
         self.client.put_object.assert_not_called()
 
+    def test_poster_wait_preserves_ingest_concurrency_limit(self):
+        handler = self.handler()
+        pool = self.source.DbConnectionPool(max_connections=1, acquire_timeout=0)
+        self.addCleanup(pool.close_all)
+        second = self.handler()
+        second.read_json.return_value['mid'] = 'other'
+
+        def during_download(type_code, movie_id):
+            if movie_id == 'fixture':
+                self.source.GyingSourceApiHandler.do_POST(second)
+            return None
+
+        with patch.object(self.source, '_DB_POOL', pool), \
+             patch.object(self.source, 'get_db_connection', return_value=self.db), \
+             patch.object(self.source, 'upload_image_by_pattern', side_effect=during_download) as download:
+            self.source.GyingSourceApiHandler.do_POST(handler)
+
+        self.assertEqual(502, second.send_json.call_args.args[0])
+        self.assertEqual(200, handler.send_json.call_args.args[0])
+        self.metadata.assert_called_once_with('mv', 'fixture')
+        download.assert_called_once_with('mv', 'fixture')
+        self.db.commit.assert_called_once()
+
+    def test_ingest_write_error_rolls_back_and_discards_connection(self):
+        handler = self.handler()
+        self.client.list_objects.return_value = [Mock(object_name='mv/fixture/384.avif')]
+        self.cursor.execute.side_effect = [None, RuntimeError('upsert failed')]
+        pool = self.source.DbConnectionPool(max_connections=1, acquire_timeout=0)
+        self.addCleanup(pool.close_all)
+        replacement = Mock(open=True)
+        with patch.object(self.source, '_DB_POOL', pool), \
+             patch.object(self.source, 'get_db_connection', side_effect=[self.db, replacement]):
+            self.source.GyingSourceApiHandler.do_POST(handler)
+            self.assertEqual(502, handler.send_json.call_args.args[0])
+            self.db.rollback.assert_called_once()
+            self.db.commit.assert_not_called()
+            self.db.close.assert_called_once()
+            with pool.connection() as next_connection:
+                self.assertIs(replacement, next_connection)
+
     def test_disconnected_client_after_commit_does_not_repeat_the_write(self):
         from contextlib import suppress
 

@@ -34,11 +34,16 @@ public final class CatalogSnapshotProfile {
     private static List<Object> retained;
 
     public static void main(String[] arguments) throws Exception {
-        if (arguments.length != 3 || !List.of("legacy", "shared").contains(arguments[0])) {
-            throw new IllegalArgumentException("Use legacy|shared input.json output.json");
+        if (arguments.length != 3 || !List.of("legacy", "shared", "search-legacy", "search-shared",
+                "ai-legacy", "ai-shared", "research-legacy", "research-shared").contains(arguments[0])) {
+            throw new IllegalArgumentException("Use a reviewed catalog ownership mode with input.json output.json");
         }
         List<Map<String, Object>> rows = MAPPER.readValue(Path.of(arguments[1]).toFile(), new TypeReference<>() { });
         if (rows.isEmpty()) throw new IllegalArgumentException("Public catalog input is empty");
+        if (arguments[0].contains("-")) {
+            consumerOwnership(arguments, rows);
+            return;
+        }
         CatalogResearchService.key("预热");
         CatalogTextIndex.tokens("宇航员太空冒险");
         warm(new FrozenJdbc(rows.subList(0, 1)), false, new AtomicLong(1));
@@ -100,6 +105,79 @@ public final class CatalogSnapshotProfile {
         }
         Files.writeString(Path.of(arguments[2]), MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(result) + "\n");
         System.out.println(MAPPER.writeValueAsString(result));
+    }
+
+    private static void consumerOwnership(String[] arguments, List<Map<String, Object>> rows) throws Exception {
+        String usage = arguments[0].split("-", 2)[0];
+        boolean enabled = arguments[0].endsWith("-shared");
+        List<Object> warm = services(new FrozenJdbc(rows.subList(0, 1)), enabled, new AtomicLong(1));
+        consumerWorkload(warm, usage);
+        warm = null;
+        long baseline = heap();
+        List<Object> roots = services(new FrozenJdbc(rows), enabled, new AtomicLong(1));
+        var process = (com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
+        long allocation = allocated();
+        long cpu = process.getProcessCpuTime();
+        long started = System.nanoTime();
+        ObjectNode results = consumerWorkload(roots, usage);
+        double elapsed = millis(started);
+        long usedCpu = process.getProcessCpuTime() - cpu;
+        long usedAllocation = allocated() - allocation;
+        retained = roots;
+        long warmedHeap = heap();
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("mode", arguments[0]);
+        result.put("rows", rows.size());
+        result.put("java", System.getProperty("java.version"));
+        result.put("maxHeapBytes", Runtime.getRuntime().maxMemory());
+        result.put("processors", Runtime.getRuntime().availableProcessors());
+        result.put("baselineHeapBytes", baseline);
+        result.put("warmedHeapBytes", warmedHeap);
+        result.put("retainedCatalogBytes", warmedHeap - baseline);
+        result.put("initializeAllocatedBytes", usedAllocation);
+        result.put("initializeMillis", elapsed);
+        result.put("initializeProcessCpuMillis", usedCpu / 1_000_000D);
+        result.put("sourceQueries", ((FrozenJdbc) roots.get(0)).queries);
+        result.put("digest", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(MAPPER.writeValueAsBytes(canonical(results)))));
+        result.put("aiOwnsSnapshot", field(roots.get(2), "cached") != null);
+        result.put("researchOwnsSnapshot", field(roots.get(3), "cached") != null);
+        CatalogSnapshotService shared = (CatalogSnapshotService) roots.get(5);
+        Object sharedSnapshot = shared == null ? null : field(shared, "cached");
+        result.put("sharedLoaded", sharedSnapshot != null);
+        result.put("aiViewMaterialized", sharedSnapshot != null && field(sharedSnapshot, "aiView") != null);
+        result.put("researchViewMaterialized", sharedSnapshot != null && field(sharedSnapshot, "researchView") != null);
+        result.put("documentsMaterialized", sharedSnapshot != null && field(sharedSnapshot, "documents") != null);
+        result.put("scope", usage + "-only object ownership; frozen JDBC excludes SQL, connections and revision reads");
+        Files.writeString(Path.of(arguments[2]), MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(result) + "\n");
+        System.out.println(MAPPER.writeValueAsString(result));
+    }
+
+    private static ObjectNode consumerWorkload(List<Object> roots, String usage) {
+        if (usage.equals("search")) return searchWorkload((CatalogSearchIndexService) roots.get(4));
+        ObjectNode result = MAPPER.createObjectNode();
+        for (String query : QUERIES) {
+            ObjectNode response;
+            if (usage.equals("ai")) {
+                response = ((CatalogAiService) roots.get(2)).naturalSearch(query, 1, 20);
+            } else {
+                ObjectNode request = MAPPER.createObjectNode();
+                request.putObject("plan").put("intent", "search").put("semanticText", query).put("limit", 20);
+                response = ((CatalogResearchService) roots.get(3)).query(request, MAPPER.createObjectNode());
+            }
+            clean(response);
+            result.set(query, response);
+        }
+        return result;
+    }
+
+    private static ObjectNode searchWorkload(CatalogSearchIndexService search) {
+        ObjectNode result = MAPPER.createObjectNode();
+        for (String query : QUERIES) result.set("ids:" + query, MAPPER.valueToTree(search.findMatchingIds(query)));
+        for (String category : List.of("", "mv", "tv", "ac")) {
+            result.set("filters:" + category, MAPPER.valueToTree(search.filterOptions(category)));
+        }
+        return result;
     }
 
     private static void warm(FrozenJdbc jdbc, boolean shared, AtomicLong clock) throws Exception {

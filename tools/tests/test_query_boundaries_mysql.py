@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import shlex
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('query_fixture', Path(__file__).with_name('query_boundaries_mysql.py'))
 fixture = importlib.util.module_from_spec(spec)
@@ -11,6 +12,28 @@ spec.loader.exec_module(fixture)
 
 
 class FixtureSafetyTest(unittest.TestCase):
+    def test_explicit_source_root_only_copies_pom_and_valid_sources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'backend'
+            test = source / 'src/test/java/QueryBoundaryMySqlTest.java'
+            test.parent.mkdir(parents=True)
+            test.write_text('fixture', encoding='utf-8')
+            (source / 'pom.xml').write_text('fixture', encoding='utf-8')
+            with patch.object(fixture.subprocess, 'check_output', return_value='src/test/java/QueryBoundaryMySqlTest.java\nsrc/.env\n'):
+                files = fixture.source_files(root, source)
+            self.assertEqual(set(files), {'backend/pom.xml', 'backend/src/test/java/QueryBoundaryMySqlTest.java'})
+
+    def test_explicit_source_root_requires_real_bounded_backend_sources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.assertRaises(RuntimeError):
+                fixture.source_files(root, root)
+            (root / 'pom.xml').write_text('fixture', encoding='utf-8')
+            (root / 'src').mkdir()
+            with patch.object(fixture.subprocess, 'check_output', return_value='src/test/java/Missing.java\n'):
+                with self.assertRaises(RuntimeError):
+                    fixture.source_files(root, root)
     def test_only_backend_sources_and_pom_are_admitted(self):
         for name in ['backend/pom.xml', 'backend/src/main/java/example/Test.java',
                      'backend/src/test/resources/fixture.json']:
@@ -63,6 +86,24 @@ class FixtureSafetyTest(unittest.TestCase):
         self.assertIn('-Dtest=' + ','.join(sorted(fixture.REQUIRED_TESTS)), arguments)
         self.assertNotIn('-DskipTests', arguments)
         self.assertEqual('test', arguments[-1])
+
+    def test_explicit_catalog_selection_preserves_default_gates_and_requires_twenty_cases(self):
+        default = dict(fixture.REQUIRED_TESTS)
+        arguments = shlex.split(fixture.maven_script(False, {'CatalogRevisionMySqlTest': 20}))
+        self.assertIn('-Dtest=CatalogRevisionMySqlTest', arguments)
+        self.assertNotIn('-DskipTests', arguments)
+        self.assertEqual(default, fixture.REQUIRED_TESTS)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            report = root / 'TEST-CatalogRevisionMySqlTest.xml'
+            for count, skipped in [(16, 0), (20, 1)]:
+                report.write_text(f'<testsuite name="example.CatalogRevisionMySqlTest" tests="{count}" failures="0" errors="0" skipped="{skipped}"/>', encoding='utf-8')
+                with self.assertRaises(RuntimeError):
+                    fixture.summary(root, {'CatalogRevisionMySqlTest': 20})
+            report.write_text('<testsuite name="example.CatalogRevisionMySqlTest" tests="20" failures="0" errors="0" skipped="0"/>', encoding='utf-8')
+            self.assertTrue(fixture.summary(root, {'CatalogRevisionMySqlTest': 20})['required_sql_verified'])
+            with self.assertRaises(RuntimeError):
+                fixture.summary(root)
 
     def test_full_suite_requires_tests_then_separate_compile(self):
         lines = fixture.maven_script(True).splitlines()

@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新时间：2026-12-20（Asia/Shanghai，失败记录统计与归档已上线；GYING 新图源前三批下载的 25 张海报均已核对入库记录和公网文件。QQ年番/电影目录识别与12月13日机器人登录恢复已完成；B0单编译器整树源/JAR类归属闭环，新候选构建CPU增6.19%，停止资源准入及完整HTTP，未部署。source自然调用窗口仍不足七日，指定发布调用类与默认传输已核，但原响应预算/恢复及按需净收益未闭环。publisher观测、Research请求算法/推荐/全字段共享候选未通过正式性能门禁；搜索资源计数式季合集、QQ节目范围与日期期数、首季候选过滤及部合集核验、QQ指定账号替补与失败诊断、单季目录AI及资源全量分页监控已上线。各项运行事实保留各自观测日期，详见[发布台账](history/releases.md)）。
+更新时间：2026-12-27（Asia/Shanghai）。当前 backend/frontend 为 materials-20261226-r3，Resource Hub、资料授权与 QQ 搜索门禁已部署并完成真实入口验收。TMDB/GYING 每12小时轮换来源，TVmaze 每3小时有界采集；TVmaze 重试耗尽候选仍待人工复核。非影视真实检索覆盖不完整，详见[发布台账](history/releases.md)。性能筛选工具和证据校验代码已纳入版本，但未据此改变生产服务或准入性能候选。
 
 [文档导航](README.md) · [部署与回退](deployment.md) · [发布台账](history/releases.md) · [问题台账](history/issues.md) · [模型配置](ai-model-providers.md)
 
@@ -19,8 +19,8 @@
 | 主机 | 仓库 D:/gying-movie/movie；Agent D:/ai/local-ai-agent；Docker数据 G:/dockerdesktop/wsl/DockerDesktopWSL |
 | 部署 | 显式 -p gying-movie -f docker-compose.prod.yml，加各服务现役覆盖；私有配置在仓库外 |
 
-- **QQ / 频道**：QQBot每日推荐、原腾讯频道CLI（独立安装于 `LOCALAPPDATA/GYing/tools/tencent-channel-cli` 1.0.10，每日09:00/3篇/间隔300秒）、social-publisher分开维护；NapCat停用，旧secondary/qq-v3为 `enabled=0`。12月13日同镜像修复OpenClaw端口冲突后QQ READY，原登录恢复连续600秒稳定通过；群内新消息与下次频道发帖待自然验证。
-- **隧道与网络**：cloudflared 2026.11.1（`E:/gying-tools/cloudflared/config.yml`，产物 `E:/gying-tools/releases/tunnel-stability-20261123/`），规则模式独立固定美国V6666（30秒健康检查），仅此一条已验出站，有效备用线路待补；BrightData服务已停用并改为手动启动，11月28日13:04复核隧道4/4且公网首页/API均200。
+- **QQ / 频道**：QQBot每日推荐（12月13日22:12只读回读自动开关为false）、原腾讯频道CLI（独立安装于 `LOCALAPPDATA/GYing/tools/tencent-channel-cli` 1.0.10，每日09:00/3篇/间隔300秒）、social-publisher分开维护；NapCat停用，旧secondary/qq-v3为 `enabled=0`。12月13日同镜像修复OpenClaw端口冲突后QQ READY，原登录恢复连续600秒稳定通过；群内新消息与下次频道发帖待自然验证。
+- **隧道与网络**：cloudflared 2026.11.1（`E:/gying-tools/cloudflared/config.yml`，产物 `E:/gying-tools/releases/tunnel-stability-20261123/`），规则模式独立组 `GYing-Tunnel → DIRECT`；保留 `argotunnel.com`、两段边缘 IPv4 分流及 fake-IP 过滤。12月17日21:43只重启原隧道任务后，HTTP/2连接4/4、本机/公网首页与筛选API均200；原美国V6666节点健康检查失败，有效备用线路仍待补。BrightData停用/手动启动沿用11月28日记录。
 - **网盘主账号**：普通QQ国内/国外/未知产地均可使用第一夸克账号或现有百度账号生成自有临时分享，光鸭独立QQ临时流程已上线，当前新任务保留1分钟；第二夸克账号不参与替补，Cookie数组保持。后台永久国内/未知产地夸克禁令及1,382条持久追更停用保持。各盘工作流、百度种子补全、迅雷原关和备用栏位保持。
 
 ## 已具备能力
@@ -44,9 +44,9 @@
 
 | 来源/任务 | 保存的频率与额度 | 范围 |
 | --- | --- | --- |
-| TMDB | 24小时一轮，最多10次详情尝试 | UPDATES；每日电影/剧集趋势及即将上映，各所选榜前2页 |
-| GYING | 24小时一轮，最多10次详情尝试 | UPDATES；时间顺序电影/剧集/动漫，各所选榜前2页 |
-| TVmaze | 6小时一轮，最多10次详情尝试 | 剧集变更ID/上游版本；可配置1–720小时，代码默认24小时 |
+| TMDB | 每12小时轮询一个来源 | 全量范围100–150页；热门电影/热门剧/即将上映电影轮换，单来源约每36小时轮到一次 |
+| GYING | 每12小时轮询一个来源 | 全量范围1–2页；TIME电影/剧集/动漫轮换，单来源约每36小时轮到一次 |
+| TVmaze | 3小时一轮，最多10次详情尝试 | 剧集变更ID/上游版本；12月26日最新轮有83条待处理、16条延后；重试耗尽候选使单轮标失败，后续仍继续处理 |
 | TMDB→GYING资源跟进 | 独立预算每24小时10次，单项最多3次，失败至少24小时后再试 | 新TMDB元数据严格匹配GYING，再交既有P2P归档；未上映延后 |
 | 百度存量种子补全 | enabled=true，每10分钟1条 | 父17583；11月18日阻塞恢复，原deferred UNKNOWN保留 |
 | 迅雷网盘工作流 | 六开关全部false | 11月13日暂停，保持关闭 |
@@ -54,7 +54,7 @@
 
 12月5日保存并回读三类每日计划；下次到期均为12月6日00:01:31（Asia/Shanghai），Worker每60秒按类顺次领取，实际开始可能略晚。旧首轮失败审计18604/18605/18606保留，本次未立即触发转存或发布；首页最近更新真实读取电影/剧集/动漫各12部，新的自然发布结果待观察。
 
-Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图保留，当前使用UPDATES。榜单前2页和请求上限不代表全库已采完；仅集数/清晰度/资源变化仍需手动刷新。TVmaze只补剧集元数据，按精确跨库ID关联，不近似猜片；保留中文/人工字段及TVmaze、CC BY-SA 4.0署名。
+Worker=true，每60秒检查到期；TMDB与GYING运行RANGE并保留游标，来源轮询间隔12小时，三来源轮换后同来源约36小时再访。TMDB每来源51页，估算巡回约76.5天；GYING每来源两页、每页48条、每任务最多20条，估算巡回约9天。GYING依完成凭证跳过已完成项目；TMDB对最近7天内已确认且同步完成的项目跳过详情请求，其他条目照常处理。TVmaze每3小时检查、每轮最多10次详情尝试；截至12月26日任务19668有83条待处理、16条延后，失败候选达到三次上限使该轮标记失败，根因尚未定位。TVmaze只补元数据并按精确跨库ID关联，保留本地中文/人工字段和CC BY-SA 4.0署名。
 
 - 私有.env、Cookie、JWT/API key、备份私钥和完整inspect只保存在受限外部位置。
 - 安全最近记录仍为58 PASS/11 FAIL/1 UNKNOWN，G01–G11未关闭；专用DB/MinIO身份、IPv6、轮换、Access/origin JWT和异机恢复见[风险表](security/risk-register.md)。
@@ -62,6 +62,8 @@ Worker=true，每60秒检查到期；TMDB/GYING旧RANGE游标和CSCORE暂停图�
 - 应用非root、nginx/backend为loopback；Quark/MinIO绑定和共享网络等遗留风险保留。Access管理路径策略已启用，本人OTP、角色及origin JWT验收未闭环。
 
 ## 当前部署与恢复基线
+
+2026年12月27日 Resource Hub 拆分、非影视候选授权入口与 QQ 搜索体验更新上线：影视资源中心按概览、自动设置、手动操作、资料授权和网盘工作流分区；群内新搜索要求 @机器人，未 @ 的闲聊与新搜索忽略，已有候选可不 @ 回复序号、筛选或翻页。资料搜索只展示标题候选，转存仍需用户持有效授权令牌。后端258项定向测试、前端58项回归、OpenClaw 7项路由测试通过，前端生产构建通过；backend health 正常、管理页200、资料授权匿名请求401、OpenClaw healthy。backend 镜像 sha256:6fc35c0dd05de332bce756bcc09c317078bcacb69f0870b83e8ebc3fd76c079f，frontend 镜像 sha256:fb2d67b9457db6a1e81edbc7e4521587f3c3cb0517afdcc835edefe6e5b039e8。回退保留前一组 r2 镜像。PanSou 历史考公972、考研795、电子书810是12月18日的上游记录数；本次已知生产探测中考公/考研有候选，电子书红楼梦和资料 Python 仍为零个过滤后候选，不能据历史记录数称当前检索通过。
 
 2026年12月20日 失败记录统计与归档已上线：新增 /api/admin/monitoring/transfer-failures，按夸克/百度/迅雷、来源记录、QQ搜索和后台任务分开统计；每15分钟有界补录，失败事件写入持久化 JSONL，重试后的历史原因仍保留，并显示当前记录状态。失败原因按目录、年份、类型、范围、空文件、认证、网络、分享、清理、配额、平台限制、配置和未知分类；原始 URL、Cookie、Token、用户标识脱敏。后台支持完整分页、按影片/网盘/分类/记录类型/日期筛选和管理导航，不会触发修复、转存、分享或发布。gying_ac_Ybb7 有8条夸克目录范围失败，tmdb_movie_1003596 有7条电影目录识别失败，均可复盘。后端/前端窄部署验收：Java 360项、前端模型22项、管理页面中英×明暗×390/1280 8组及分页/异常/部分采集11组通过；12月20日20:14只读复核后台接口总计12478条、6类数据源OK、QQ health和启动ERROR0通过；Java 17全量Maven compile通过。上线镜像 backend sha256:96f1ede7d66fc9012b25e0d5e1f45a709d07ca36515bf5a4429d9281fe8c249 / JAR 4cd76b5a09b2d71f8ad1684efd4e76dc45c72113a0c00e7a2a2d3804acd71461，frontend sha256:fb1bd0739cc7ab667d3198fe5dbb8e432766ee3ff5be8d0aba00d72ef0bc36f7；统计修复轮次将单轮归档限制为每次最多两批各100条，以保持管理接口响应。资源中心既有 Out of sort memory WARN 是原有调度查询告警，未改动其业务流程。详见失败统计接口（api.md#resource-hub）与失败复盘（cloud-drive-workflows.md#失败记录归档与定时统计）。
 
@@ -97,12 +99,13 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 12月8日网页模型测试已上线：`/admin/ai-models` 按用途、主站/备用站独立测试已保存配置，显示HTTP、耗时和安全结果；模型测试总预算30秒，专用网关45秒，其他API限时保持。配置版本18同步及加密原字节保持，本次不更新Agent、不重建索引或转存发布。
 
 21:14 只读回读模型配置为版本 21，Agent 已应用：目录/聊天/研究均为 chatflow / gpt-6.1-sol / Responses，当前三个用途均无备用站点，向量仍本地 BGE-M3。本轮发布没有修改模型配置；版本18和星驰备用属于此前观测。每日视频计划、主备账号与本地索引未由本轮重建。
+12月26日恢复 `/admin/ai-models` 私有存储：backend 已挂载既有只读 `gying-movie_ai-state-key` 卷并配置 `/app/data/ai-state/queue.bin`；保留 AI 队列，旧模型密文移存 `queue.bin.models.pre-rebuild-20261226`，仓库外密文备份见 `E:\gying-tools\backups\ai-model-config-pre-rebuild-20261226-123522`。加密模型配置为空白版本，四用途及备用站点需重新填写；Compose 覆盖与回退入口见 `E:\gying-tools\releases\ai-model-private-storage-20261226-123522\services-overlay.json`。
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:bffe1b1b2190ae9c35b2c573b35dd82c3d0435315ff15554166d006eca21392a | 2026-12-21T21:43:11+08:00 上线：P2 公开目录缓存头（`/api/movies/home` `public, max-age=30, stale-while-revalidate=60`、`/api/movies/filters` `public, max-age=60, stale-while-revalidate=120`，其余 `/api/**` 保持 `no-store`）与每日分批索引日志留存服务 `MonitoringLogRetentionService`（`site_access_log` 30 天、`resource_operation_log` 强制 ≥90 天保护 AI 推荐窗口）；8 套 79 项 Java 单测全过，14.2s 启动、0 ERROR、RSS 343.3 MiB / PIDs 50，备份后首次清理 `site_access_log` 140,932→11,416 行（-91.9%）、`resource_operation_log` 清理 86 行（90 天推荐视图完整保留），Baidu PIN 已同步；回退标签 `gying-movie-backend:rollback-perf-p2-20261221`（`sha256:5ad7064f...`），overlay `E:\gying-tools\releases\perf-p2-20261221\services-overlay.json`。 |
-| quark-auto-save | sha256:3f7943df2091432359ded021c0c3d5af12a18226b421f5a34be36a9931a87207 | 2026-12-11 01:21:28；指定账号QQ执行、合法Cookie标识及写入前回执 |
-| frontend | sha256:5cbeb6a40a4a458886ff8d8747ecce81f4917cb8b40f99c44d32da7636416b52 | 2026-12-21T21:45:40+08:00 上线：P2 `/movie/[id]` 切换为 60s ISR（`revalidate=60` + `generateStaticParams` + 异常分支 `connection()` 防缓存错误页）并将 `cacheMaxMemorySize` 调整为 `8MiB`；2 项缓存单测、`tsc --noEmit` 与 Next 16 生产构建（`● /movie/[id]`）全过，RSS 56.39 MiB / PIDs 7、0 ERROR，实测详情页热命中 197.3→16.6–18.5 ms（`X-Next-Cache: HIT/STALE`、`s-maxage=60`）；回退标签 `gying-movie-frontend:rollback-perf-p2-20261221`（`sha256:ba1e40fb...`），overlay `E:\gying-tools\releases\perf-p2-20261221\services-overlay.json`。 |
+| backend | sha256:6fc35c0dd05de332bce756bcc09c317078bcacb69f0870b83e8ebc3fd76c079f | 2026-12-27上线 Resource Hub / QQ 搜索改进 / TMDB 近期同步去重。后端258项定向测试通过，health正常、0启动ERROR，资料授权匿名请求401。前一版 r2 镜像保留用于回退。 |
+| quark-auto-save | sha256:c64f53ac32959e4b7c704f7666cd39b7328470134ec0978009b4a60dfb500867 | 2026-12-14 18:48:41 启动，23:48 只读核对运行身份 |
+| frontend | sha256:fb2d67b9457db6a1e81edbc7e4521587f3c3cb0517afdcc835edefe6e5b039e8 | 2026-12-27上线 Resource Hub 标签拆分与资料授权入口。前端58项定向回归和生产构建通过，管理页200。前一版 r2 镜像保留用于回退。 |
 | gying-source | sha256:5b1cf71b22a708e52583698b6ff1e2f55204820ef8d8b1dc79d4ac3a162a7e27 | 2026-12-21T14:03:48+08:00 上线：Phase 5 补齐 glibc `MALLOC_ARENA_MAX=2`/trim 阈值与 `HTTPAdapter` 连接池收紧（保留 `GYING_ACTIVITY_ENABLED=true` 与原有存储/常驻模式）；101 项爬虫测试通过，RSS 54.59→33.91 MiB、0 ERROR；回退标签 `gying-movie-gying-source:rollback-perf-phase5-20261221`（`sha256:f3d69655...`）。 |
 | 本机Agent | JAR 8a055bff84a1181e169aa2179d5b77be0fda0906d40583d4c5d7a4852684e022 | 2026-12-08 21:58:12；Keep-Alive/长轮询；正常排空后独立受管PID25608 |
 | social-publisher | sha256:8ca5c786949bb35ed2eb64b9ed327c4bb8da6635894146e0e70aea9925f57337 | 2026-12-21T14:03:48+08:00 上线：Phase 5 `playwright-core` 与 `sharp` 改为按需动态懒加载，并收紧 `NODE_OPTIONS`/`UV_THREADPOOL_SIZE`/glibc trim 阈值；50 项单测全过，RSS 86.81→20.47 MiB（-76.4%）、PIDs 12→7、0 ERROR；回退标签 `gying-movie-social-publisher:rollback-perf-phase5-20261221`（`sha256:355833bd...`）。 |
@@ -117,6 +120,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 | 本次混写节目目录 | `gying-movie-backend:rollback-mixed-title-20261218` 保留 `sha256:0e4fa340ffcb892e6bb3d6fd7d71abe7ef1b2d263a811578aa5299512385edff`；仓库根执行 `python -B -X utf8 E:/gying-tools/releases/mixed-title-20261218/release.py rollback`，沿现役Compose仅回退backend并同步宿主百度扫码助手PIN；保留任务、保存目录、账号绑定及UNKNOWN意图 |
 | 本次网盘目录识别 | `gying-movie-backend:rollback-drive-directory-20261217` 保留 `sha256:ca5189442a0b3a6f4195cc8a0788de610f86f8ee36401a03a2e331b5922d4674`；仓库根执行 `python -B -X utf8 E:/gying-tools/releases/drive-directory-20261217/release.py rollback`，沿现役Compose仅回退backend并同步宿主百度扫码助手PIN；保留当前SQL、任务、保存目录、账号绑定及UNKNOWN意图 |
 | 12月15日 海报图源 | `gying-source:rollback-poster-20261215` 指向 `e2e0ddbb…`。仓库根执行 `python -B -X utf8 E:/gying-tools/releases/performance-m0-20261208/poster-origin-20261215/deliver.py rollback`，校验空闲和账号后仅回退 source，保留观测，不重放入库 |
+| 12月14日 QQ 目录核验 | `gying-movie-backend:rollback-qq-season-failures-20261214` 指向 `05ea0148…`，仅回退本次后端并同步宿主扫码助手镜像指向。[原发布记录](history/qq-season-failures-20261214.md) |
 | 本次QQ首轮候选召回 | 保留backend `efc38fbae25c676125d6b6a89855bdbbf9e333b23da6e4c2f8f43cab245ba34d`；恢复外部pin `E:/gying-tools/releases/qq-candidate-recall-20261213/backend-overlay-before-first-round-candidates-20261213.json` 后沿现役Compose链仅替换backend；无SQL、账号或任务迁移 |
 | 本次QQ年番与电影目录 | 保留backend `e9571d192905…`；`python -X utf8 E:/gying-tools/releases/qq-directory-recognition-20261213/delivery.py rollback` 仅恢复后端和原56层Compose链并同步Baidu host PIN，保留任务、账号和原分享状态 |
 | 本次OpenClaw端口恢复 | 原退出容器 `openclaw-openclaw-gateway-1-port-rollback-552c8ca45d60` 与原镜像3814fb1f…保留；脚本回退在 `E:/gying-tools/releases/qq-directory-recognition-20261213/openclaw-port-repair/previous-runtime/`；3978仍受排除时不得切回原端口，原10分钟恢复日志与认证备份保留 |
@@ -146,17 +150,25 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 | 自然元数据轮次 | TVmaze真实6小时间隔、版本变化/积压，以及TMDB→GYING新资源上传仍待自然观测；11月19日22:37最后回读仍是18190，不能据预计时间补记次轮成功 |
 | 百度 | 当前专用账号INFO/TOKEN已验证正常；自动采集仅种子；临时搜索视频在清理开启时允许；QQ新任务1分钟，旧10分钟标记和已排deadline保持。22日QQ7/8仍CHALLENGE_REQUIRED需官方验证；来源格式误报已修。17584/17606/17622等deferred UNKNOWN保留 |
 | 重复影片 | 11月11日66组、11月17日新增6组已成功；7组运行态/清理/身份阻塞及排除理由保留，候选不等于已确认重复 |
-| M1恢复预检 | 12月13日08:45独立空dockerd运行、私有API及限额/清理的语义回执经独立审查接纳：0镜像/0容器、6GiB文件上的ext4容量约6.249GB，0.5CPU/384MiB/swap0、峰值约87.93MiB/无OOM，四服务身份保持；cgroup/loop/native目录与原Windows磁盘对象已移除。原JSON的进程ID与PID namespace键重名，原`scopePassed=false`与自动预检未放行保持；字段修正仅为未执行的后续源，不重跑追认。官方支持的regular-cache排除过滤仍失败在同一qz记录/1254，不能绕过或记零。没有镜像导入/展开/应用恢复、生产部署或清理授权；[范围与后续门禁](performance-execution.md#近期可执行工作单) |
+| M1 恢复预检 | 12月13日 08:45 的回执含重名 PID 键，保留 `scopePassed=false`。09:23 另一独立空引擎预检通过。12月14日四个旧后端镜像的追加层摘要复现，父镜像分别加载各自 320 个应用类。一个代表镜像已独立导入并核对 JAR。第 20 秒的容器存活记录无法证明 Spring 就绪。[空引擎](performance-execution.md#12月13日维护后复核)、[追加层与类加载](performance-execution.md#m1-layer-20261214) |
 | 主机/依赖 | 11月13日入口已恢复；内存压力、Quark2262远端结果及APP_TRUSTED_PROXIES精确地址失配未解决，MinIO/backend本进程完整业务链仍有验收边界 |
 | AI | 电影身份/核心主题与联网相关性仍缺证；11月4日7轮为部署前开发观测，模型满足3/部分1/缺证2/未满足1、真人0，第一阶段未完成；下一步见[质量诊断与实验设计](ai-evaluation.md#learning-evaluation) |
 | 性能后续 | M0-A/B已交付；M0-C刷新成本未达标而关闭。M2文件无稳态读优势；全量18,359对象原生/9P隔离均核验、均捕获后台扫描，尚无迁移净收益，生产MinIO/挂载保持。B0有30分钟61点：MinIO无网卡增量耗82.78CPU秒、backend约780.60MiB平坦；自然周期/进程归因未闭环。OpenClaw为QQ网关/扩展、Next有动态详情SSR/404，均保留；迅雷需SDK而非本机MinIO。M3暂不改SQL；M1见下行，仍未清理/压缩。证据/门禁见[执行台账](performance-execution.md#8-阶段交付与下一执行单元)、[能力清单](performance-capability-inventory.md)与[存储契约](poster-files.md) |
-| 镜像与JAR清理 | 12月13日06:39清单仍为241镜像/211保护/30待审，旧208保护继承；原2份70.88MB JAR候选保持，镜像独有层账面9.34GB、净物理回收未知。source.local181条展示估算2.73GB，regular缺snapshot1254不能相加。07:09最大旧OpenClaw的34序位/29独有blob全部压缩digest、gzip完整性及diffID通过；实际流式下载1,137,207,123B/解压3,120,789,504B，无根文件系统副本，非引擎或可运行恢复。0.5CPU/128MiB/swap0、峰值约16.84MiB，Windows/Linux各18项新工具回归通过、两个临时设施已清理、生产身份不变。07:09受管Agent OS PID/创建时点与记录微秒精度相符，但本会话不能读取命令行/可执行路径，实际加载JAR未验。完整缓存引用、独立恢复及具体删除授权仍缺；不清理业务镜像/JAR、prune或压缩VHDX，原静态报告仅为历史。[本次清单与边界](performance-execution.md#近期可执行工作单)、[盘点规则](storage-inventory.md) |
+| 镜像与 JAR 清理 | 12月14日 01:25 盘点 14,596 份引用，246 个镜像中 220 个保护、26 个待审，14 个容器、19 份 JAR 共 674,340,179 B。原 216 项保护保留，3 项因引用转为保护，实际释放 0 B。候选引擎独有层账面 4,760,948,813 B，逻辑合计 9,340,390,316 B。22:51 引擎已有 248 个镜像，执行任何清理前须重新核对引用。regular 缺 snapshot 1254，净物理回收未知。VHDX 文件长度 104,052,293,632 B。具体删除未授权，无清理或压缩。[恢复来源](performance-execution.md#12月14日-m1候选恢复来源)、[盘点对照](storage-inventory.md#盘点成本复核) |
+| 接口耗时 | 12月9日至13日共 2,601 条 2xx API 记录，QQ 搜索回复 209 次占累计时长 84.25%。换版后截至 14日 17:14 的 28 条服务完成事件中，6 次资源选择占 59.64%。网页片库读的相关推荐与首页合计占该组 70.20%。相关推荐跨 JVM 仅 413/417 项相同，暂停。首页单独 SQL 中位 398.27 → 244.06 毫秒。完整 HTTP 矩阵 66,000 次输出、样本和资源通过，CPU/P95 超限，保留现役。[分段](performance-execution.md#qq-stage-order-20261214)、[排名](performance-execution.md#相关推荐筛选实验)、[首页](performance-execution.md#home-sql-http-20261214) |
+| QQ 读取新鲜度 | 12月14日现役 source 隔离验证显示，首次快照缺入库字段，跳过资源读取会让 3 类异常输入从零提交变成入库。现役 Java 248 项回归通过，分季第二次读取可恢复新候选。28 条完成记录中未命中该重复查询路径。保留独立读取和失败重试。[验证范围](performance-execution.md#qq-metadata-read-20261214) |
+| QQ 成功回复 | 12月14日 18:50–23:02，`05ea0148…` 的 23 条服务完成记录共 276.811 秒，同窗 23 条 HTTP 200 共 302.104 秒。两次最长成功回复共 132.883 秒，各对应一条同片百度临时任务，任务合计 114.361 秒。五日旧样本没有同类首次成功。23:39 后新版另行计时。缺共同请求标识，保留回复前复查。[时间与证据](performance-execution.md#qq-success-20261214) |
 | MySQL I/O995 | 12月11日原日志/源码/AIO堆栈/PID支持官方Bug30567295致命重试缺陷；最初取消源未知，12项Linux及独立核对通过。候选8.4.13源码已无旧断言，但现役Win11专业版23H2过支持期、旧认证选项在8.4移除、账号分布1142未知；12月6日历史49份认证回执匹配，本次只SQL密文SHA/认证通过，完整限额核验未放行/恢复未验。15份公开材料/进程/配置/原策略复核通过，`readyForEngineUpgrade=false`。现役8.0.28、bootstrap6340/child26156及30/60秒策略保持，未升级/重启/改防护或权限；[诊断与预检](mysql-io-995.md#候选与恢复预检) |
 | MinIO共同输入/服务生命周期 | 12月11日128原图文件探针、清单回执绑定守卫和最终47项Linux回归通过；唯一的新合并全量19,687文件/40,425目录创建及复制通过，但原1,800秒门限内仅持久化审计12,640文件/26,554目录，重开/回放未执行，不准入迁移。独立清理、生产四身份/运行态与128MiB/swap0保持，当前形态结束，不重复同实现全量或扫描矩阵。source同代首次覆盖24小时、206请求/忙时2.62%，非七日/每条外部定时链证明；publisher浏览器本已按需，扫码/CLI内存状态阻止直接停进程。保留MinIO/两服务，下一单元M1/M4，见[最终裁决](performance-capability-inventory.md#全量合并实现的最终裁决)与[生命周期](service-activity.md#publisher生命周期的源码边界) |
-| M4自然使用/调用者 | 12月13日05:35同代58.39小时/516请求，06:07保留3,531摘要覆盖58.92小时，保守静默95.32%、最长11.45小时；53工具回归/原字节复核通过，七日/跨代/末端与时钟差保持未知。首页解码候选小页CPU+19.55%已撤回；随后两版常驻事件等待77/80及77/86回归、48,000请求摘要/退出一致，但401案例CPU1.21070/1.13716超门槛，均否决，125秒空闲矩阵未执行、不申报唤醒/CPU收益。10相关设施清理、113文件证据独立冻结，生产保持；06:35账户ENV/账号目标与环境一致/连接0、原09:30:30计划及维护源SHA已核，未来执行未验。两服务继续常驻，原publisher18条7日DB POSTED/4条UNKNOWN仍是12日00:02冻结观察；原调用者预算/暖会话/在途/UNKNOWN恢复门禁保持，下一自然跨代/M1恢复。[最新裁决](service-activity.md#12月13日常驻事件等待筛选)、[窗口](service-activity.md#12月13日保守空闲窗口与成本裁决) |
+| M4 自然使用 | 12月14日 23:02 复核前代 62.32 小时/517 次请求，后代 37.39 小时/216 次、忙时 959.654 秒，19 次入库均 2xx。两代累计 99.71 小时，保守静默 96.08%，距七日仍缺 68.29 小时。代际间隙、账号和暖会话恢复仍待验证。publisher 的 18 条 POSTED 与 4 条 UNKNOWN 沿用 12 日 00:02 观察。两服务常驻。[分代复核](service-activity.md#source-20261214-2302)、[等待策略](service-activity.md#12月13日常驻事件等待筛选) |
+| M4 海报传输 | 12月14日现役 source 镜像隔离 HTTPS 回环 9 项全过。调用方 120 秒超时时尚未提交，随后替身数据库提交一次，处理器总时长 124.118 秒，监控记一次 aborted/5xx。历史写入、图源与出站原因未核，保留原预算、重试和证书策略，未知结果禁止重放。[证据与限定](service-activity.md#12月13日采集与海报等待) |
+| M1 候选恢复来源 | 12 月 14 日核对 10 月 29 日加密镜像与四个候选的 28 个共享层。扣除 24 个增量数据块后账面差额 321.67 MB，若为此额外保留旧整包则反增约 1.17 GB。另用同 ID 留存镜像和临时 MySQL、Redis 通过两轮启动及 13 个 HTTP 请求。独立恢复产物至业务的连续验证、MinIO 和原数据恢复仍缺。原 14 个容器身份保持，未释放空间。[来源与预算](performance-execution.md#m1-shared-20261214)、[验收范围](performance-execution.md#m1-http-20261214) |
 | M3任务查询 | 12月12日状态分组累计19,050行，估算18,998行；代表metadata/P2P/follow-up SELECT根节点约0.44/4.82/1.73ms、已有索引且当下无可领取项。累计digest权限1142，长期CPU/锁热点未证；不增加列/索引、不改JSON/重试/Redis/no-store。[测量口径](performance-execution.md#m312月12日任务查询测量) |
 | B0类加载/紧凑表示 | 12月13日干净cea9db8的487源/单17.0.20整树构建、原样2,145项（1,994通过/151跳过）与167类XML通过，无旧源覆盖/套件排除。当前API memo新962dda0e…/54f458cd…两臂各2,147项（1,996通过/151跳过/0失败错误）、168类XML与156响应一致；原57、显式mapper变体及两项无自动时钟契约分别保留，JAR仅Research四类变化，源/JAR类归属闭环。构建CPU+6.19%、峰值-10.3%，旧警告及旧SHA的活对象/SQL边界保留，不抵消或移用；普通薄JAR非部署入口。685/866份证据独立复核、4设施清理、生产保持；停止本候选资源准入和完整HTTP/部署，同版不重跑。可部署包装/现役兼容、新SHA筛选/SQL、总资源/任务峰值/恢复仍缺；有新成本证据才重开，否则转独立M4/M1。[整树与资源裁决](performance-class-loading.md#12月13日唯一编译链与整树候选) |
 | JVM资源候选 | B0-H三对真实60秒周期、10接口共60,000次成功调用完成，响应摘要/已列契约一致；RSS中位约778.46→722.44MiB，仅降7.2%，多案例CPU超限，推荐一批P95退化59.26ms。门禁失败、候选结束不发布；生产JRE/堆上限/GC参数保持，任务/模型峰值及自然周期仍未覆盖，见[最终裁决](performance-execution.md#全后端60秒周期隔离协议) |
+| Research请求成本 | M0-R离线12场景三对筛选通过；生产兼容产物1,602通过/134环境跳过，独立compile及同字节码回归通过。正式三对66,000次HTTP响应/已列契约/资源通过，但CPU/P95超门禁，完整候选不准入、不部署。54项设施清理、冻结来源/JAR及门禁重算一致；单对22,000次CPU归因完成、18项设施清理，只定位成本落点、不重裁旧失败。[范围、产物与放行条件](performance-execution.md#m0-rresearch只执行本次请求需要的工作) |
+| 推荐重复工作 | M0-P只渲染最终解释/信号并增量复用冗余度，空结果跳过无用协同聚合；原权重/过滤/排序/同系列规则保持，无跨请求缓存。同JVM逐位、三对1,500次离线筛选、现役兼容产物1,725项（1,706通过、19环境跳过）与83项必需真实SQL通过；正式72,000次HTTP响应/已列契约/资源/恢复一致，但逐案例CPU与Research P95门禁失败，候选不准入/部署。54项设施清理、生产身份未变；不全局舍入、扣JIT/GC或降低门禁。[证据与下一验证](performance-execution.md#m0-p推荐只解释最终结果复用已计算的冗余度) |
+| 片库可靠变化检测 | 12月10日34个保护触发器经DEFINER入口核验，“零可见=无触发器”推断撤回。账本SQL三对54,120次成功，读CPU少53.9%–86.6%，但单行写CPU增0.9%–52.8%、binlog增15.62%、表文件约15.11MiB；47项定向全过，独立暂存全量1,799通过/33环境跳过及compile通过。搜索提前加载使独用活对象14.16→114.94MiB，按需接管修复后与现役接近；AI独用仍95.40→164.84MiB（约+73%），三对摘要一致但占用失败。12月13日当前源码三对profile摘要一致：共享使初始化分配降36%、保留堆仅降12.8%，但未变刷新慢4.46倍、热工作组慢8%；FrozenJdbc不含实际SQL。新编译106项定向与独立MySQL 36项通过，但净成本仍未证明，M0-C继续不准入、SQL/共享开关保持关闭、生产无DDL/部署。[门禁与证据](performance-execution.md#m0-c统一数据所有权不能放宽新鲜度) |
 | 低占空比/向量实验 | publisher观测候选50项回归通过但正式7例CPU/1例P95失败，不部署，见[调用观测](service-activity.md)。S2原策略九次服务端2.509–6.381秒、加载占84.9%–97.5%仍为历史诊断；12月12日日志前缀延伸后embedding仍10次。部署包离线查询/建库缓存与失效验证、11项已有构建测试及独立SHA/数字通过；每任务0/1次语义调用，未证重复向量热点。保持原批处理/缓存/CPU卸载、模型/索引/配置；当前argv不可读，完整真实任务/资源/质量未验，不申报生产收益。[范围与复现](performance-execution.md#s2bge-m3-运行时实验) |
 | 安全/维护 | G01–G11、完整自然备份/重启/登录恢复、异机与离线私钥验证未闭环 |
 | QQ/发布/UI | 真实群内端到端、主动消息权限、周榜、临时删除/配额、外部发布、真机/部分真实事务、Gmail免费域拒收仍待处理 |

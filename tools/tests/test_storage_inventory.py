@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import tempfile
@@ -129,18 +130,49 @@ class StorageInventoryTest(unittest.TestCase):
             self.assertEqual({repo / 'docs/status.md', agent / 'docs/status.md', valid}, set(paths))
 
     def test_indexed_image_matching_preserves_legacy_prefix_and_tag_rules(self):
-        images = {'sha256:' + 'a' * 12 + 'b' * 52: {'tags': ['gying:old']},
-                  'sha256:' + 'a' * 12 + 'c' * 52: {'tags': []},
-                  'sha256:' + 'd' * 64: {'tags': ['python:3.12']}}
-        indexes = {}
-        for text in ('a' * 12, 'A' * 12 + 'B' * 52, 'a' * 7, 'd' * 65, 'base python:3.12', 'gying:old', 'unrelated'):
-            hashes = {value.lower() for value in INVENTORY.HEX_ID.findall(text)}
+        images = {'sha256:' + 'a' * 12 + 'b' * 52: {'tags': ['gying:old', 'python:3']},
+                  'sha256:' + 'a' * 12 + 'c' * 52: {'tags': ['gying:old-extra']},
+                  'sha256:' + 'd' * 64: {'tags': ['python:3.12', 'x:y']},
+                  'sha256:' + 'e' * 64: {'tags': []}}
+        references = INVENTORY.ImageReferences(images)
+        legacy = re.compile(r'(?<![0-9a-f])[0-9a-f]{8,64}(?![0-9a-f])', re.IGNORECASE)
+        cases = ['a' * 12, 'A' * 12 + 'B' * 52, 'a' * 7, 'd' * 65, 'base python:3.12', 'gying:old', 'unrelated',
+                 'gying:old-extra' * 100, 'prefix-x:y', 'GYING:OLD', 'd' * 10000 + '|' + 'e' * 64, '']
+        cases.extend('sha256:' + identifier[7:7 + width].upper() for identifier in images for width in range(8, 65))
+        for text in cases:
+            hashes = {value.lower() for value in legacy.findall(text)}
             expected = {identifier for identifier, image in images.items()
                         if any(identifier.split(':', 1)[1].startswith(value) for value in hashes)
                         or any(tag in text for tag in image['tags'])}
-            with self.subTest(text=text):
-                self.assertEqual(expected, INVENTORY.matching_images(text, images, indexes))
-        self.assertTrue(all(8 <= width <= 64 for width in indexes))
+            with self.subTest(text=text[:80]):
+                self.assertEqual(expected, references.matches(text))
+
+    def test_container_snapshot_uses_bounded_batches_without_environment_values(self):
+        identifiers = [f'{number:064x}' for number in range(83)]
+        batches = []
+
+        def output(command):
+            if command[1] == 'ps':
+                return '\n'.join(reversed(identifiers))
+            self.assertEqual(['docker', 'inspect', '--type', 'container', '--format'], command[:5])
+            self.assertNotIn('.Env', command[5])
+            self.assertIn('com.docker.compose.project.config_files', command[5])
+            self.assertIn('.State.StartedAt', command[5])
+            batch = command[6:]
+            batches.append(len(batch))
+            return '\n'.join(json.dumps({'id': identifier}) for identifier in reversed(batch))
+
+        with mock.patch.object(INVENTORY, 'output', side_effect=output):
+            self.assertEqual(identifiers, [row['id'] for row in INVENTORY.container_snapshot()])
+        self.assertEqual([40, 40, 3], batches)
+
+    def test_container_snapshot_rejects_missing_duplicate_and_unrequested_rows(self):
+        identifiers = ['a' * 64, 'b' * 64]
+        for rows in (identifiers[:1], [identifiers[0]] * 2, [identifiers[0], 'c' * 64]):
+            records = '\n'.join(json.dumps({'id': identifier}) for identifier in rows)
+            with self.subTest(rows=rows), mock.patch.object(INVENTORY, 'output', side_effect=['\n'.join(identifiers), records]):
+                with self.assertRaises(RuntimeError):
+                    INVENTORY.container_snapshot()
 
     def test_archive_hash_uses_bounded_reads_and_keeps_original_bytes(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -174,8 +206,8 @@ class StorageInventoryTest(unittest.TestCase):
                    'RootFS': {'Layers': ['sha256:' + 'f' * 64]}, 'Config': {'Env': ['FIXTURE_SECRET=fixture-not-exported']}}
                   for name in 'abcde']
         images[1]['RepoTags'] = ['gying:rollback-fixture']
-        container = {'Name': '/fixture-backend', 'Image': images[0]['Id'], 'State': {'Status': 'running'},
-                     'Config': {'Labels': {}, 'Env': ['FIXTURE_SECRET=fixture-not-exported']}}
+        container = {'id': '2' * 64, 'name': '/fixture-backend', 'image': images[0]['Id'], 'state': 'running',
+                     'startedAt': 'fixture-start', 'configFiles': str(receipt)}
         def output(command):
             if command == ['git', 'rev-parse', '--show-toplevel']:
                 return str(repo)
@@ -188,7 +220,7 @@ class StorageInventoryTest(unittest.TestCase):
             if command == ['docker', 'ps', '-aq', '--no-trunc']:
                 return '2' * 64
             if command[:2] == ['docker', 'inspect']:
-                return json.dumps([container])
+                return json.dumps(container)
             if command == ['docker', 'image', 'ls', '--format', 'json']:
                 return '\n'.join(json.dumps({'ID': image['Id'][7:19], 'Size': '1kB'}) for image in images)
             raise AssertionError('Unexpected command: ' + command[0])
@@ -227,6 +259,9 @@ class StorageInventoryTest(unittest.TestCase):
                 altered = json.loads(result)
                 altered[3]['RepoTags'] = ['gying:new-required-tag']
                 return json.dumps(altered)
+            if churn in ('startedAt', 'name', 'image', 'state', 'configFiles') and command[:2] == ['docker', 'inspect'] \
+                    and command_counts[tuple(command)] > 1:
+                return json.dumps({**json.loads(result), churn: 'changed'})
             return result
         original_read = Path.read_text
         def read(path, *arguments, **keywords):
@@ -238,7 +273,7 @@ class StorageInventoryTest(unittest.TestCase):
                 return json.dumps(value)
             return result
         with mock.patch.object(INVENTORY, 'output', new=observed_output), \
-                mock.patch.object(INVENTORY, 'reference_paths', return_value=[document, receipt]), \
+                mock.patch.object(INVENTORY, 'reference_paths', return_value=[document]), \
                 mock.patch.object(INVENTORY, 'run', return_value=subprocess.CompletedProcess([], 1, '', 'fixture-missing-snapshot')), \
                 mock.patch.object(INVENTORY, 'image_usage', return_value=usage), \
                 mock.patch.object(INVENTORY, 'build_cache_partitions', return_value={'partitions': [], 'netReclaimableBytes': None}), \
@@ -268,7 +303,7 @@ class StorageInventoryTest(unittest.TestCase):
         self.assertFalse(result['summary']['candidateImageUsageComplete'])
 
     def test_changed_docker_or_agent_snapshot_cannot_produce_a_candidate_list(self):
-        for churn in ('images', 'containers', 'agent', 'tags'):
+        for churn in ('images', 'containers', 'agent', 'tags', 'startedAt', 'name', 'image', 'state', 'configFiles'):
             with self.subTest(churn=churn), tempfile.TemporaryDirectory() as directory, self.assertRaises(RuntimeError):
                 self.collect_fixture(Path(directory).resolve(), churn=churn)
 
