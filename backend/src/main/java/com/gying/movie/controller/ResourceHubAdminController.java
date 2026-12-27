@@ -295,6 +295,10 @@ public class ResourceHubAdminController {
         Page<ResourceHubTask> result = taskService.page(
                 new Page<>(Math.max(page, 1), Math.min(Math.max(size, 1), 100)),
                 query);
+        // Task details include source links, extraction codes and short-lived URLs.
+        for (ResourceHubTask task : result.getRecords()) {
+            if ("QQ_MATERIAL_TRANSFER".equals(task.getTaskType())) task.setPayload(null);
+        }
         return ApiResponse.ok(result);
     }
 

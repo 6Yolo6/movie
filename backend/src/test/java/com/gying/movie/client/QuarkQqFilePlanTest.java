@@ -30,6 +30,26 @@ class QuarkQqFilePlanTest {
         return data;
     }
 
+    @Test void materialSelectionChecksActualPathsAndDropsOtherFiles() {
+        var policy = new MaterialFiles("电子书", "红楼梦", "广告", Long.MAX_VALUE);
+        var tree = Map.of(ROOT, listing(folder("scope", "红楼梦"), file("z", "其他书籍.pdf")),
+                SCOPE, listing(file("a", "原文.epub"), file("b", "影片.mp4"), file("c", "启动.exe"),
+                        file("d", "下载.torrent"), file("e", "广告.txt"), file("f", "课件.docx")));
+        var plan = new QuarkQqFilePlan(tree::get, "广告", true, policy).buildMaterials(ROOT);
+        assertTrue(plan.selection().get("0").endsWith(":10"));
+        assertTrue(plan.selection().get("scope").endsWith(":100000"));
+        assertEquals(2, plan.entries().size());
+        assertTrue(plan.entries().contains(new MaterialFiles.Entry("红楼梦/原文.epub", false, 123)));
+        refuses("FILTERED", () -> new QuarkQqFilePlan(url -> listing(file("x", "红楼梦.mp4")), "", true, policy).buildMaterials(ROOT));
+    }
+
+    @Test void requestedExamYearMustMatchTheActualDocument() {
+        var policy = new MaterialFiles("考公", "2026 行测", "", Long.MAX_VALUE);
+        assertFalse(policy.accept("2026 行测/2025 真题.pdf", 15));
+        assertTrue(policy.accept("2026 行测/真题.pdf", 15));
+        assertFalse(policy.accept("2026 行测/真题.zip", 15));
+    }
+
     private static void refuses(String reason, Runnable call) {
         assertEquals("QUARK_FILE_PLAN_" + reason, assertThrows(IllegalStateException.class, call::run).getMessage());
     }

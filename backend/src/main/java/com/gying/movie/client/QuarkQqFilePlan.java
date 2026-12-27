@@ -41,6 +41,8 @@ final class QuarkQqFilePlan {
     private final Function<String, JsonNode> rawReader;
     private final String blockedKeywords;
     private final boolean torrentAllowed;
+    private final MaterialFiles materials;
+    private final List<MaterialFiles.Entry> expected = new ArrayList<>();
     private final Map<String, Directory> cache = new HashMap<>();
     private final Set<String> allowedFolders = new HashSet<>();
     private final Set<String> seen = new HashSet<>();
@@ -49,6 +51,11 @@ final class QuarkQqFilePlan {
     private boolean allowedVideo;
 
     QuarkQqFilePlan(Function<String, JsonNode> rawReader, String blockedKeywords, boolean torrentAllowed) {
+        this(rawReader, blockedKeywords, torrentAllowed, null);
+    }
+
+    QuarkQqFilePlan(Function<String, JsonNode> rawReader, String blockedKeywords, boolean torrentAllowed, MaterialFiles materials) {
+        this.materials = materials;
         this.rawReader = rawReader;
         this.blockedKeywords = blockedKeywords;
         this.torrentAllowed = torrentAllowed;
@@ -108,32 +115,48 @@ final class QuarkQqFilePlan {
 
     Map<String, String> build(String selectedShareUrl, boolean recursive) {
         Map<String, String> plan = new LinkedHashMap<>();
-        if (!collect(selectedShareUrl, recursive, 0, plan)) throw new IllegalStateException(FILTERED);
+        if (!collect(selectedShareUrl, recursive, 0, plan, "")) throw new IllegalStateException(FILTERED);
         return plan;
     }
 
-    private boolean collect(String url, boolean recursive, int depth, Map<String, String> plan) {
+    MaterialFiles.Plan buildMaterials(String url) {
+        if (materials == null || !expected.isEmpty()) throw new IllegalStateException(INVALID);
+        Map<String, String> selection = build(url, true);
+        return new MaterialFiles.Plan(Map.copyOf(selection), List.copyOf(expected));
+    }
+
+    private boolean collect(String url, boolean recursive, int depth, Map<String, String> plan, String prefix) {
         if (depth > 6) throw new IllegalStateException(LIMIT);
+        if (materials != null) materials.checkBudget(cache.size());
         String folder = scope(url);
         if (!cache.containsKey(folder)) read(url);
         Directory directory = cache.get(folder);
         StringBuilder bits = new StringBuilder();
         Set<String> names = new HashSet<>();
-        boolean hasVideo = false;
+        boolean matched = false;
         for (Item item : directory.items()) {
+            String path = prefix + item.name();
             boolean select = item.allowed();
             if (select && item.directory()) {
-                if (recursive) hasVideo |= collect(baseUrl + "#/list/share/" + item.fid(), true, depth + 1, plan);
+                if (recursive && (materials == null || materials.acceptDirectory(path))) {
+                    matched |= collect(baseUrl + "#/list/share/" + item.fid(), true, depth + 1, plan, path + "/");
+                }
                 select = plan.containsKey(item.fid());
+            } else if (select && materials != null) {
+                select = materials.accept(path, item.size());
+                matched |= select;
             } else if (select) {
-                hasVideo |= QuarkAutoSaveClient.isVideoFile(item.name());
+                matched |= QuarkAutoSaveClient.isVideoFile(item.name());
+            }
+            if (select && materials != null) {
+                expected.add(new MaterialFiles.Entry(path, item.directory(), item.directory() ? 0 : item.size()));
             }
             if (select && !names.add(item.name())) throw new IllegalStateException(INVALID);
             bits.append(select ? '1' : '0');
         }
         // Keep subtitle-only branches when a sibling contains the video, but omit empty branches entirely.
         if (!names.isEmpty()) plan.put(folder, directory.digest() + ":" + bits);
-        return hasVideo;
+        return matched;
     }
 
     private String scope(String url) {

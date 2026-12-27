@@ -2,6 +2,7 @@ package com.gying.movie.service.impl;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -14,6 +15,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gying.movie.client.QuarkAutoSaveClient;
 import com.gying.movie.client.QuarkShareClient;
@@ -29,11 +31,13 @@ import com.gying.movie.service.IResourceLinkService;
 import com.gying.movie.service.ISysConfigService;
 import com.gying.movie.service.IXunleiTransferTaskService;
 import com.gying.movie.utils.QqTransferMarker;
+import com.gying.movie.utils.ResourceHubHashUtils;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 class QqQuarkAccountCleanupTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -44,17 +48,22 @@ class QqQuarkAccountCleanupTest {
     void aBoundCleanupDeletesOnlyTheOwnerFolderBeforeInvalidatingItsResource() throws Exception {
         var f = new Fixture();
         f.marker(OWNER, PATH);
+        f.bindTemporaryResource();
 
         f.service.cleanupDueTransfers();
 
         var order = inOrder(f.accountClient, f.resources, f.discoveries);
         order.verify(f.accountClient).trashPath(PATH, OWNER);
-        order.verify(f.resources).updateById(f.resource);
-        order.verify(f.discoveries).updateById(f.discovery);
+        var linkUpdate = ArgumentCaptor.forClass(UpdateWrapper.class);
+        var discoveryUpdate = ArgumentCaptor.forClass(UpdateWrapper.class);
+        order.verify(f.resources).update(linkUpdate.capture());
+        order.verify(f.discoveries).update(discoveryUpdate.capture());
+        assertTrue(linkUpdate.getValue().getSqlSegment().contains("source_url"));
+        assertTrue(linkUpdate.getValue().getParamNameValuePairs().containsValue(f.task.getShareUrl()));
+        assertTrue(discoveryUpdate.getValue().getSqlSegment().contains("resource_link_id"));
+        assertTrue(discoveryUpdate.getValue().getParamNameValuePairs().containsValue(f.resource.getId()));
         verify(f.primaryClient, never()).deletePath(anyString());
         assertEquals("SUCCEEDED", f.job.getStatus());
-        assertEquals("DELETED", f.resource.getStatus());
-        assertEquals("IGNORED", f.discovery.getStatus());
         assertNotNull(f.job.getFinishedAt());
         assertEquals(1, f.job.getAttempts());
     }
@@ -99,19 +108,23 @@ class QqQuarkAccountCleanupTest {
     }
 
     @Test
-    void anOwnerSpecificDeletionFailureNeverRetriesOnThePrimaryAccount() throws Exception {
+    void anUnconfirmedOwnerDeletionIsNotReplayedOnEitherAccount() throws Exception {
         var f = new Fixture();
         f.marker(OWNER, PATH);
-        doThrow(new IllegalStateException("QUARK_ACCOUNT_NOT_CONFIGURED"))
+        f.bindTemporaryResource();
+        doThrow(new IllegalStateException("QUARK_DELETE_RESPONSE_TIMEOUT"))
                 .when(f.accountClient).trashPath(PATH, OWNER);
 
+        f.service.cleanupDueTransfers();
         f.service.cleanupDueTransfers();
 
         verify(f.accountClient).trashPath(PATH, OWNER);
         verify(f.primaryClient, never()).deletePath(anyString());
-        verify(f.resources, never()).updateById(any());
-        verify(f.discoveries, never()).updateById(any());
-        assertEquals("FAILED", f.job.getStatus());
+        verify(f.resources, never()).update(any(UpdateWrapper.class));
+        verify(f.discoveries, never()).update(any(UpdateWrapper.class));
+        assertEquals("UNKNOWN", f.job.getStatus());
+        assertNull(f.job.getFinishedAt());
+        assertEquals(1, f.job.getAttempts());
         assertEquals("ACTIVE", f.resource.getStatus());
     }
 
@@ -269,6 +282,25 @@ class QqQuarkAccountCleanupTest {
             if (owner != null) marker.put(QqTransferMarker.QUARK_ACCOUNT_ID, owner);
             if (owner != null) marker.put(QqTransferMarker.QUARK_EXECUTION_STATE, "TRANSFER_COMPLETE");
             task.setRequestPayload(MAPPER.writeValueAsString(marker));
+        }
+
+        void bindTemporaryResource() {
+            task.setShareUrl("https://pan.quark.cn/s/owned-fixture");
+            task.setOriginalUrl("https://pan.quark.cn/s/source-fixture");
+            task.setDiscoveryResultId(discovery.getId());
+            resource.setMovieId(task.getMovieId());
+            resource.setProvider(job.getProvider());
+            resource.setUrl(task.getShareUrl());
+            resource.setUrlHash(ResourceHubHashUtils.sha256(task.getShareUrl()));
+            resource.setSource("RESOURCE_HUB");
+            resource.setSourceUrl(task.getOriginalUrl());
+            discovery.setMovieId(task.getMovieId());
+            discovery.setProvider(job.getProvider());
+            discovery.setResourceLinkId(resource.getId());
+            discovery.setShareUrl(task.getShareUrl());
+            discovery.setShareUrlHash(resource.getUrlHash());
+            discovery.setOriginalUrl(task.getOriginalUrl());
+            when(resources.update(any(UpdateWrapper.class))).thenReturn(true);
         }
         void assertNoDelete() {
             verify(primaryClient, never()).deletePath(anyString());

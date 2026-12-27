@@ -8,12 +8,37 @@ export interface SearchTurn {
     reply: string;
     links: SearchLink[];
     createdAt: number;
+    expiresAt?: number;
 }
 export type ReplyPart = { type: 'text'; text: string } | {
     type: 'choice'; command: string; title: string; badge?: string; kind: 'movie' | 'resource';
 };
 
 export const MAX_SEARCH_TURNS = 20;
+const EXPIRED_MATERIAL_REPLY = '资料临时分享已到期，请重新搜索获取新的自有分享。';
+
+function materialExpiry(reply: string, createdAt: number): number | undefined {
+    const full = reply.match(/临时分享至北京时间 (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/);
+    if (full) {
+        const expiry = Date.parse(full[1].replace(' ', 'T') + '+08:00');
+        return Number.isFinite(expiry) ? expiry : undefined;
+    }
+    const time = reply.match(/临时分享至北京时间 (\d{2}:\d{2}:\d{2})/);
+    if (!time) return undefined;
+    const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).formatToParts(createdAt);
+    const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+    let expiry = Date.parse(values.year + '-' + values.month + '-' + values.day + 'T' + time[1] + '+08:00');
+    if (!Number.isFinite(expiry)) return undefined;
+    if (expiry < createdAt) expiry += 24 * 60 * 60 * 1000;
+    return expiry;
+}
+
+export function expireSearchTurn(turn: SearchTurn, now = Date.now()): SearchTurn {
+    if (turn.expiresAt === undefined || now < turn.expiresAt) return turn;
+    return { ...turn, expiresAt: undefined, reply: EXPIRED_MATERIAL_REPLY, links: [] };
+}
 
 export function safeSearchLinks(value: unknown): SearchLink[] {
     if (!Array.isArray(value)) return [];
@@ -91,10 +116,15 @@ export function readSearchHistory(raw: string | null): SearchTurn[] {
             && typeof item.command === 'string' && typeof item.label === 'string'
             && ['pending', 'done', 'error'].includes(item.status) && typeof item.reply === 'string'
             && typeof item.createdAt === 'number' && Number.isFinite(item.createdAt))
-            .slice(-MAX_SEARCH_TURNS).map(item => ({
-                id: item.id, command: item.command.slice(0, 80), label: item.label.slice(0, 200),
-                status: item.status, reply: item.reply.slice(0, 20000),
-                links: safeSearchLinks(item.links), createdAt: item.createdAt,
-            }));
+            .slice(-MAX_SEARCH_TURNS).map(item => {
+                const reply = item.reply.slice(0, 20000);
+                const createdAt = item.createdAt;
+                const expiresAt = typeof item.expiresAt === 'number' && Number.isFinite(item.expiresAt)
+                    ? item.expiresAt : materialExpiry(reply, createdAt);
+                return expireSearchTurn({
+                    id: item.id, command: item.command.slice(0, 80), label: item.label.slice(0, 200),
+                    status: item.status, reply, links: safeSearchLinks(item.links), createdAt, expiresAt,
+                });
+            });
     } catch { return []; }
 }

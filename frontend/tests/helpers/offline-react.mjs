@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 
 const require = createRequire(import.meta.url);
-const frontend = fileURLToPath(new URL('../../', import.meta.url));
+const frontend = path.resolve(fileURLToPath(new URL('../../', import.meta.url)));
 
 function bootstrap(modules, suite) {
     // Only fixture modules run: no Next server, persisted auth, dotenv or real API.
@@ -88,8 +88,10 @@ export async function runOfflineReact(suite, extraEntries = {}) {
     const html = '<!doctype html><html><head><meta charset="utf-8">' +
         '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; connect-src \'none\'">' +
         '</head><body><script>' + script.replace(/<\/script/gi, '<\\/script') + '</script></body></html>';
-    // The temporary profile and HTML stay under frontend, never use a real browser profile.
-    const directory = await mkdtemp(path.join(frontend, '.async-list-test-'));
+    const temporaryRoot = process.env.GYING_TEST_TEMP_DIR
+        ? path.resolve(process.env.GYING_TEST_TEMP_DIR)
+        : frontend;
+    const directory = await mkdtemp(path.join(temporaryRoot, '.async-list-test-'));
     try {
         const file = path.join(directory, 'fixture.html');
         await writeFile(file, html);
@@ -120,7 +122,7 @@ export async function runOfflineReact(suite, extraEntries = {}) {
         return result;
     } finally {
         // Verify the exact, newly created workspace child before recursive cleanup.
-        assert.equal(path.dirname(path.resolve(directory)), path.resolve(frontend));
+        assert.equal(path.dirname(path.resolve(directory)), temporaryRoot);
         assert.ok(path.basename(directory).startsWith('.async-list-test-'));
         await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }

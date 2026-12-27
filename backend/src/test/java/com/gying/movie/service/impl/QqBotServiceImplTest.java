@@ -133,6 +133,7 @@ class QqBotServiceImplTest {
                 gyingSourceWorkflowService,
                 null,
                 rateLimiter);
+        enableGuangya(service);
         when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(List.of());
     }
 
@@ -903,7 +904,7 @@ class QqBotServiceImplTest {
     }
 
     @Test
-    void repliesWithHelpAndMentionsUserForUnknownAtMessage() throws Exception {
+    void staysSilentForMentionedChatter() throws Exception {
         qqBotProperties.setEnabled(true);
         JsonNode event = new ObjectMapper().readTree("""
                 {
@@ -919,11 +920,8 @@ class QqBotServiceImplTest {
                 }
                 """);
 
-        assertTrue(service.handleOneBotEvent(event));
-        verify(napCatClient).sendGroupMessage(
-                123L,
-                456L,
-                qqBotProperties.getDefaultReply());
+        assertFalse(service.handleOneBotEvent(event));
+        org.mockito.Mockito.verifyNoInteractions(napCatClient, movieService, panSouClient);
     }
 
     @Test
@@ -1870,11 +1868,26 @@ class QqBotServiceImplTest {
     }
 
     private QqBotServiceImpl qqServiceWithCleanup(QqTransferCleanupService cleanup) {
-        return new QqBotServiceImpl(qqBotProperties, resourceHubProperties, napCatClient, panSouClient,
+        var configured = new QqBotServiceImpl(qqBotProperties, resourceHubProperties, napCatClient, panSouClient,
                 mock(QqOfficialBotClient.class), movieService, resourceLinkService, resourceDiscoveryService,
                 discoveryResultService, quarkShareService, quarkTransferTaskService, quarkTransferRunnerService,
                 xunleiTransferTaskService, xunleiTransferRunnerService, resourceHubPublishService, tmdbMetadataSyncService,
                 mock(IQqBotSearchLogService.class), gyingSourceWorkflowService, cleanup, rateLimiter);
+        enableGuangya(configured);
+        return configured;
+    }
+
+    private void enableGuangya(QqBotServiceImpl target) {
+        var properties = new com.gying.movie.config.GuangyaProperties();
+        properties.setEnabled(true);
+        org.springframework.test.util.ReflectionTestUtils.setField(target, "guangya", properties);
+    }
+
+    @Test
+    void pausedGuangyaFilterRejectsOldSelections() {
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "guangya", new com.gying.movie.config.GuangyaProperties());
+        assertTrue(service.buildSearchReply("光鸭网盘", "qq:user").contains("暂停"));
+        org.mockito.Mockito.verifyNoInteractions(panSouClient);
     }
 
     @Test
@@ -4251,6 +4264,7 @@ class QqBotServiceImplTest {
     @ValueSource(strings = {"BAIDU", "GUANGYA"})
     void qqLibraryBindingUsesProviderScopedTemporarySelection(String provider) {
         var cleanup = useTemporaryLibraryService(); var tv = libraryLoki();
+        if ("GUANGYA".equals(provider)) enableGuangya(service);
         String host = "BAIDU".equals(provider) ? "https://pan.baidu.com/s/1" : "https://www.guangyapan.com/s/";
         var root = link(provider, "永久合集", host + "old-library-root");
         root.setId(2475L); root.setMovieId("other-marvel-movie"); root.setSource("GYING_PUBLISHED");

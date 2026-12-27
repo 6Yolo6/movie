@@ -2,13 +2,13 @@ package com.gying.movie.controller;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.gying.movie.config.QqBotProperties;
-import com.gying.movie.utils.QqSearchIntent;
-import com.gying.movie.service.impl.MaterialSearchService;
 import com.gying.movie.service.IQqBotService;
-import java.util.LinkedHashMap;
-import java.util.Map;
+import com.gying.movie.service.impl.MaterialSearchService;
+import com.gying.movie.utils.QqSearchIntent;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -51,28 +51,32 @@ public class QqBotController {
         }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("status", "ok");
-        if (keyword.startsWith("自然语言：")) {
+        if (keyword.startsWith("续选：")) {
+            keyword = keyword.substring(3).strip();
+            if (!qqBotService.hasContinuation(keyword, userKey)) return silent();
+        } else if (keyword.startsWith("自然语言：")) {
             String question = keyword.substring(5).strip();
             if (MaterialSearchService.isCommand(question)) {
                 keyword = question;
             } else if (QqSearchIntent.question(question)) {
                 String title = aiAssistant == null ? "" : String.valueOf(aiAssistant.interpret(question).getOrDefault("keyword", "")).strip();
                 if (title.length() < 2 || !question.contains(title) || !QqSearchIntent.searchable(title)
-                        || title.matches("[0-9]+") || MaterialSearchService.isCommand(title)
-                        || com.gying.movie.utils.QqResourcePreferenceParser.parse(title, 5, 10) != null) {
-                    result.put("reply", QqSearchIntent.HELP);
-                    return result;
+                        || MaterialSearchService.isCommand(title)) {
+                    return silent();
                 }
                 keyword = title;
             } else if (QqSearchIntent.searchable(question)) {
                 keyword = QqSearchIntent.title(question);
             } else {
-                result.put("reply", QqSearchIntent.HELP);
-                return result;
+                return silent();
             }
         }
         result.put("reply", qqBotService.buildSearchReply(keyword, userKey));
         return result;
+    }
+
+    private Map<String, Object> silent() {
+        return Map.of("status", "ok", "silent", true, "reply", "");
     }
 
     @PostMapping("/onebot")

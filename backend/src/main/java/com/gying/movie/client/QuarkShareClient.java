@@ -188,7 +188,7 @@ public class QuarkShareClient {
     }
 
     private QuarkShareResult createShare(String cookie, List<String> fids, String title) {
-        String taskId = createShareTask(cookie, fids, title);
+        String taskId = createShareTask(cookie, fids, title, properties.getQuark().getShareExpiredType());
         String shareId = pollShareId(cookie, taskId);
         return submitShare(cookie, shareId);
     }
@@ -296,6 +296,94 @@ public class QuarkShareClient {
 
     private String accountCookie(String accountId) {
         return accountId == null ? quarkAutoSaveClient.getPrimaryCookie() : quarkAutoSaveClient.getAccountCookie(accountId);
+    }
+
+    public record MaterialFolder(String fid, Map<String, String> fileIds) {}
+
+    /** The helper accepts only quark-<number> in the existing temporary root. */
+    public MaterialFolder inspectMaterials(String path, String owner, List<MaterialFiles.Entry> plan) {
+        if (owner == null || !owner.matches("[a-f0-9]{64}") || path == null
+                || !path.matches("/[^\\\\%\\r\\n]+/quark-[1-9][0-9]*") || path.contains("..") || path.contains("//")) {
+            throw new IllegalStateException("QUARK_MATERIAL_PATH_CHANGED");
+        }
+        String cookie = accountCookie(owner);
+        JsonNode response = post(cookie, "/1/clouddrive/file/info/path_list", Map.of("file_path", List.of(path), "namespace", "0"));
+        ensureOk(response, "QUARK_MATERIAL_LOOKUP_FAILED");
+        JsonNode data = response.path("data");
+        if (!data.isArray() || data.size() > 1) throw new IllegalStateException("QUARK_MATERIAL_PATH_CHANGED");
+        if (data.isEmpty()) return null;
+        JsonNode folder = data.get(0);
+        String fid = folder.path("fid").asText("");
+        if (!path.equals(folder.path("file_path").asText()) || !fid.matches("[a-zA-Z0-9_-]{1,128}") || "0".equals(fid)
+                || !folder.path("dir").asBoolean(true)) throw new IllegalStateException("QUARK_MATERIAL_PATH_CHANGED");
+        Map<String, String> ids = new LinkedHashMap<>();
+        if (plan != null) {
+            Map<String, MaterialFiles.Entry> expected = new LinkedHashMap<>();
+            for (var item : plan) expected.put(item.path(), item);
+            if (expected.isEmpty() || expected.size() != plan.size()) throw new IllegalStateException("QUARK_MATERIAL_TREE_CHANGED");
+            readMaterialFolder(cookie, fid, "", expected, ids);
+            if (ids.containsValue(fid) || new HashSet<>(ids.values()).size() != ids.size()) {
+                throw new IllegalStateException("QUARK_MATERIAL_TREE_CHANGED");
+            }
+        }
+        return new MaterialFolder(fid, Map.copyOf(ids));
+    }
+
+    private void readMaterialFolder(String cookie, String fid, String prefix,
+            Map<String, MaterialFiles.Entry> expected, Map<String, String> ids) {
+        for (int page = 1; page <= MEDIA_SCAN_MAX_PAGES; page++) {
+            JsonNode data = get(cookie, "/1/clouddrive/file/sort", Map.of("pdir_fid", fid,
+                    "_page", Integer.toString(page), "_size", Integer.toString(MEDIA_SCAN_PAGE_SIZE), "_fetch_total", "1", "_fetch_sub_dirs", "0",
+                    "sort", "file_type:asc,updated_at:desc"));
+            ensureOk(data, "QUARK_MATERIAL_LIST_FAILED");
+            JsonNode entries = data.path("data").path("list");
+            if (!entries.isArray()) throw new IllegalStateException("QUARK_MATERIAL_LIST_FAILED");
+            for (JsonNode row : entries) {
+                String name = row.path("file_name").asText("");
+                String path = prefix + name;
+                var item = expected.get(path);
+                String id = row.path("fid").asText("");
+                if (item == null || name.contains("/") || !hasText(id) || "0".equals(id) || ids.put(path, id) != null
+                        || !row.path("dir").isBoolean() || item.directory() != row.path("dir").asBoolean()
+                        || !item.directory() && item.size() != row.path("size").asLong(-1)) {
+                    throw new IllegalStateException("QUARK_MATERIAL_TREE_CHANGED");
+                }
+                if (item.directory()) readMaterialFolder(cookie, id, path + "/", expected, ids);
+            }
+            if (entries.size() < MEDIA_SCAN_PAGE_SIZE) return;
+        }
+        throw new IllegalStateException("QUARK_MATERIAL_SCAN_LIMIT");
+    }
+
+    public String startMaterialShare(String owner, MaterialFolder folder, String title) {
+        if (!properties.getQuark().isShareEnabled() || folder.fileIds().isEmpty()) {
+            throw new IllegalStateException("QUARK_MATERIAL_SHARE_DISABLED");
+        }
+        return createShareTask(accountCookie(owner), List.of(folder.fid()), title, 2);
+    }
+
+    public String materialShareId(String owner, String taskId) {
+        String shareId = pollShareId(accountCookie(owner), taskId);
+        if (!hasText(shareId) || !shareId.matches("[a-zA-Z0-9_-]{1,128}")) {
+            throw new IllegalStateException("QUARK_MATERIAL_SHARE_RESPONSE_INVALID");
+        }
+        return shareId;
+    }
+
+    public String materialShareUrl(String owner, String shareId) {
+        if (!hasText(shareId) || !shareId.matches("[a-zA-Z0-9_-]{1,128}")) {
+            throw new IllegalStateException("QUARK_MATERIAL_SHARE_RESPONSE_INVALID");
+        }
+        return submitShare(accountCookie(owner), shareId).getShareUrl();
+    }
+
+    public void trashMaterialFolder(String owner, String path, List<MaterialFiles.Entry> plan, MaterialFolder expected) {
+        if (expected == null || !expected.equals(inspectMaterials(path, owner, plan))) {
+            throw new IllegalStateException("QUARK_MATERIAL_TREE_CHANGED");
+        }
+        JsonNode deleted = post(accountCookie(owner), "/1/clouddrive/file/delete", Map.of(
+                "action_type", 2, "filelist", List.of(expected.fid()), "exclude_fids", List.of()));
+        ensureOk(deleted, "QUARK_MATERIAL_TRASH_FAILED");
     }
 
     /** QQ cleanup goes to the recycle bin of the recorded owner, never to another configured account. */
@@ -422,12 +510,12 @@ public class QuarkShareClient {
         return new PathInfo(fid, item.path("file_name").asText(lastPathSegment(normalizedPath)));
     }
 
-    private String createShareTask(String cookie, List<String> fids, String title) {
+    private String createShareTask(String cookie, List<String> fids, String title, int expiryType) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("fid_list", fids);
         payload.put("title", title);
         payload.put("url_type", properties.getQuark().getShareUrlType());
-        payload.put("expired_type", properties.getQuark().getShareExpiredType());
+        payload.put("expired_type", expiryType);
         if (properties.getQuark().getShareUrlType() == 2 && hasText(properties.getQuark().getSharePasscode())) {
             payload.put("passcode", properties.getQuark().getSharePasscode().trim());
         }
@@ -697,6 +785,7 @@ public class QuarkShareClient {
         if (!matcher.find()) return null;
         String pwdId = matcher.group(1);
         try {
+            String passcode = UriComponentsBuilder.fromUriString(shareUrl).build().getQueryParams().getFirst("pwd");
             HttpHeaders tokenHeaders = new HttpHeaders();
             tokenHeaders.setContentType(MediaType.APPLICATION_JSON);
             tokenHeaders.set(HttpHeaders.USER_AGENT, USER_AGENT);
@@ -704,7 +793,7 @@ public class QuarkShareClient {
                     .queryParam("pr", "ucpro").queryParam("fr", "pc").toUriString();
             ResponseEntity<String> tokenResp = restTemplate.exchange(
                     tokenUrl, HttpMethod.POST,
-                    new HttpEntity<>(Map.of("pwd_id", pwdId, "passcode", ""), tokenHeaders),
+                    new HttpEntity<>(Map.of("pwd_id", pwdId, "passcode", hasText(passcode) ? passcode : ""), tokenHeaders),
                     String.class);
             JsonNode tokenJson = objectMapper.readTree(tokenResp.getBody() == null ? "{}" : tokenResp.getBody());
             int tokenCode = tokenJson.path("code").asInt(-1);

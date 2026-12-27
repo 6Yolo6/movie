@@ -1,5 +1,7 @@
 package com.gying.movie.service.impl;
 
+import static com.gying.movie.utils.QqSearchIntent.isCandidateSelection;
+
 import jakarta.annotation.PreDestroy;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -9,6 +11,7 @@ import com.gying.movie.client.QuarkAutoSaveClient;
 import com.gying.movie.client.PanSouClient.LinkCheckResult;
 import com.gying.movie.client.QqOfficialBotClient;
 import com.gying.movie.config.QqBotProperties;
+import com.gying.movie.config.GuangyaProperties;
 import com.gying.movie.config.ResourceHubProperties;
 import com.gying.movie.dto.MovieSearchCandidate;
 import com.gying.movie.dto.QuarkTransferRunResult;
@@ -82,7 +85,13 @@ public class QqBotServiceImpl implements IQqBotService {
     private QuarkAutoSaveClient quarkCollectionClient;
 
     private static final Logger log = LoggerFactory.getLogger(QqBotServiceImpl.class);
-    private static final Set<String> SOURCE_SHARE_PROVIDERS = Set.of("QUARK", "XUNLEI", "BAIDU", "GUANGYA");
+    private List<String> shareProviders() {
+        return guangya.isEnabled() ? List.of("BAIDU", "XUNLEI", "QUARK", "GUANGYA") : List.of("BAIDU", "XUNLEI", "QUARK");
+    }
+
+    private boolean pausedProvider(String provider) {
+        return !guangya.isEnabled() && "GUANGYA".equalsIgnoreCase(provider);
+    }
     private static final int MAX_REPLY_RESOURCES = 5;
     private static final int RESOURCE_PAGE_SIZE = 10;
     private static final int MAX_SELECTABLE_RESOURCES = 300;
@@ -102,6 +111,8 @@ public class QqBotServiceImpl implements IQqBotService {
     private static final String PERMANENT_LINK_INVALID_REASON = "Re-shared link is still invalid; possible policy violation";
 
     private final QqBotProperties qqBotProperties;
+    @Autowired
+    private GuangyaProperties guangya = new GuangyaProperties();
     private final ResourceHubProperties resourceHubProperties;
     private final NapCatClient napCatClient;
     private final PanSouClient panSouClient;
@@ -274,32 +285,19 @@ public class QqBotServiceImpl implements IQqBotService {
 
         boolean mentioned = isBotMentioned(event, selfId);
         String text = extractMessageText(event.path("message"));
-        boolean continuation = !mentioned && (isCandidateSelection(text)
-                && (activeSuggestedCandidates(String.valueOf(userId)) != null
-                        || activeResourceCandidates(String.valueOf(userId)) != null)
-                || isResourcePageCommand(text)
-                        && activeResourceCandidates(String.valueOf(userId)) != null
-                || activeResourceSearchContext(String.valueOf(userId)) != null
-                        && parseResourcePreference(text) != null);
-        String keyword = extractKeyword(text);
-        if (!hasText(keyword) && !mentioned && isCandidateSelection(text)
-                && (activeSuggestedCandidates(String.valueOf(userId)) != null
-                        || activeResourceCandidates(String.valueOf(userId)) != null)) {
-            keyword = text.trim();
+        String keyword;
+        if (mentioned) {
+            keyword = extractKeyword(text);
+            if (!hasText(keyword) && hasContinuation(text, String.valueOf(userId))) {
+                keyword = text;
+            } else if (!hasText(keyword) && (MaterialSearchService.isCommand(text) || QqSearchIntent.searchable(text))) {
+                keyword = QqSearchIntent.title(text);
+            }
+        } else {
+            if (!hasContinuation(text, String.valueOf(userId))) return false;
+            keyword = text;
         }
-        if (!hasText(keyword) && !mentioned
-                && activeResourceSearchContext(String.valueOf(userId)) != null
-                && parseResourcePreference(text) != null) {
-            keyword = text.trim();
-        }
-        if (!hasText(keyword) && mentioned && (MaterialSearchService.isCommand(text) || QqSearchIntent.searchable(text))) {
-            keyword = QqSearchIntent.title(text);
-        }
-        if (!mentioned && !continuation) return false;
-        if (!hasText(keyword) || keyword.length() > 80) {
-            trySend(groupId, userId, defaultHelpReply());
-            return true;
-        }
+        if (!hasText(keyword) || keyword.length() > 80) return false;
 
         String safeKeyword = trim(keyword, 80);
         trySend(groupId, userId, "正在搜索资源，请稍后...");
@@ -317,6 +315,16 @@ public class QqBotServiceImpl implements IQqBotService {
             trySend(groupId, userId, "\u641c\u7d22\u4efb\u52a1\u8f83\u591a\uff0c\u8bf7\u7a0d\u540e\u518d\u8bd5");
         }
         return true;
+    }
+
+    @Override
+    public boolean hasContinuation(String text, String userKey) {
+        if (!hasText(userKey)) return false;
+        if (isCandidateSelection(text)) {
+            return activeSuggestedCandidates(userKey) != null || activeResourceCandidates(userKey) != null;
+        }
+        if (QqSearchIntent.pageDirection(text) != 0 && activeResourceCandidates(userKey) != null) return true;
+        return parseResourcePreference(text) != null && activeResourceSearchContext(userKey) != null;
     }
 
     @PreDestroy
@@ -375,6 +383,11 @@ public class QqBotServiceImpl implements IQqBotService {
 
     @Override
     public String buildSearchReply(String keyword, String userKey) {
+        return search(keyword, userKey).text();
+    }
+
+    @Override
+    public SearchReply search(String keyword, String userKey) {
         String fallback = java.util.Objects.toString(qqBotProperties.getBlockedKeywords(), "");
         String configured = searchLimitConfig == null ? fallback
                 : searchLimitConfig.getConfigValue("qq.bot.blocked_keywords", fallback);
@@ -385,7 +398,19 @@ public class QqBotServiceImpl implements IQqBotService {
         searchTiming.set(timing);
         baiduValidation.set(new java.util.HashMap<>());
         try {
-            return buildSearchReplyWithPolicy(keyword, userKey);
+            String command = trim(keyword, 80);
+            if (MaterialSearchService.isCommand(command)) {
+                String key = candidateUserKey(userKey);
+                suggestedCandidates.remove(key);
+                originalMovieSuggestions.remove(key);
+                resourceCandidates.remove(key);
+                resourceSearchContexts.remove(key);
+                if (blocked(command)) return new SearchReply(blockedReply(userKey, command));
+                if (!allowSearch(userKey)) return new SearchReply("搜索过于频繁，请稍后再试。");
+                timing.status = "MATERIAL";
+                return timedSearchStage("material_reply", () -> materials.reply(command, userKey, searchKeywordSnapshot.get()));
+            }
+            return new SearchReply(buildSearchReplyWithPolicy(keyword, userKey));
         } finally {
             log.info("event=qq_search_completed status={} elapsed_ms={} stages_ms={} stage_calls={}",
                     timing.status, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - timing.started),
@@ -448,25 +473,16 @@ public class QqBotServiceImpl implements IQqBotService {
             return finishSearch(userKey, requestedKeyword, "REJECTED", null, 0,
                     defaultHelpReply(), "empty keyword");
         }
-        if (MaterialSearchService.isCommand(requestedKeyword)) {
-            String key = candidateUserKey(userKey);
-            suggestedCandidates.remove(key);
-            originalMovieSuggestions.remove(key);
-            resourceCandidates.remove(key);
-            resourceSearchContexts.remove(key);
-            if (blocked(requestedKeyword)) return blockedReply(userKey, requestedKeyword);
-            if (!allowSearch(userKey)) return "搜索过于频繁，请稍后再试。";
-            searchTiming.get().status = "MATERIAL";
-            String command = requestedKeyword;
-            return timedSearchStage("material_reply", () -> materials.reply(command, userKey, searchKeywordSnapshot.get()));
-        }
-        if (materials != null) materials.clear(userKey);
         if (blocked(requestedKeyword)) return blockedReply(userKey, requestedKeyword);
         if (Boolean.TRUE.equals(originalLinkRequested.get())) requestedKeyword = originalQuarkSearchKeyword(requestedKeyword);
         ResourcePreference resourcePreference = parseResourcePreference(requestedKeyword);
+        if (resourcePreference != null && pausedProvider(resourcePreference.provider())) {
+            return "光鸭已暂停，请选择夸克、百度或迅雷。";
+        }
         ResourceSearchContext policyContext = activeResourceSearchContext(userKey);
-        if (policyContext != null && (resourcePreference != null || isCandidateSelection(requestedKeyword)
-                || isResourcePageCommand(requestedKeyword))) {
+        boolean candidateSelection = isCandidateSelection(requestedKeyword);
+        int pageDirection = QqSearchIntent.pageDirection(requestedKeyword);
+        if (policyContext != null && (resourcePreference != null || candidateSelection || pageDirection != 0)) {
             MovieMetadata contextMovie = movieService.getById(policyContext.movieId());
             originalLinkMovie.set(contextMovie);
             if (blocked(policyContext.keyword()) || blockedMovie(contextMovie)) {
@@ -476,21 +492,19 @@ public class QqBotServiceImpl implements IQqBotService {
         if (resourcePreference != null) {
             return buildResourcePreferenceReply(requestedKeyword, userKey, resourcePreference);
         }
-        boolean candidateSelection = isCandidateSelection(requestedKeyword);
         if (candidateSelection && removeExpiredResourceCandidates(userKey)) {
             return finishSearch(userKey, requestedKeyword, "EXPIRED", null, 0,
                     "资源候选已过期，请重新搜索影片并选择资源。",
                     "resource candidates expired");
         }
         ResourceCandidates activeResources = activeResourceCandidates(userKey);
-        if (activeResources != null && (candidateSelection || isResourcePageCommand(requestedKeyword))
+        if (activeResources != null && (candidateSelection || pageDirection != 0)
                 && (blocked(activeResources.movieTitle()) || activeResources.allResources().stream()
                         .anyMatch(choice -> blocked(choice.name())))) {
             return blockedReply(userKey, requestedKeyword);
         }
-        if (activeResources != null && isResourcePageCommand(requestedKeyword)) {
-            return changeResourcePage(userKey, requestedKeyword, activeResources,
-                    isPreviousResourcePage(requestedKeyword) ? -1 : 1);
+        if (activeResources != null && pageDirection != 0) {
+            return changeResourcePage(userKey, requestedKeyword, activeResources, pageDirection);
         }
         if (activeResources != null && candidateSelection) {
             int number = Integer.parseInt(requestedKeyword.trim());
@@ -514,7 +528,7 @@ public class QqBotServiceImpl implements IQqBotService {
         } else if (!candidateSelection) originalMovieSuggestions.remove(candidateUserKey(userKey));
         MovieSearchCandidate selectedCandidate = resolveSuggestedCandidate(activeSuggestions, requestedKeyword);
         String selectedKeyword = candidateTitle(selectedCandidate);
-        if (isCandidateSelection(requestedKeyword) && activeSuggestions != null && selectedCandidate == null) {
+        if (candidateSelection && activeSuggestions != null && selectedCandidate == null) {
             return finishSearch(userKey, requestedKeyword, "AMBIGUOUS", null, 0,
                     "序号无效，请回复 1-" + activeSuggestions.candidates().size() + " 之间的序号。",
                     "invalid candidate selection");
@@ -1112,7 +1126,7 @@ public class QqBotServiceImpl implements IQqBotService {
         Map<String, ResourceLink> unique = new LinkedHashMap<>();
         if (stored == null) return List.of();
         for (ResourceLink link : stored) {
-            if (link == null || !DriveTransferPolicy.allowedQqTemporary(movie, link.getProvider()) || !permittedQuarkOwnedAccount(link)
+            if (link == null || pausedProvider(link.getProvider()) || !DriveTransferPolicy.allowedQqTemporary(movie, link.getProvider()) || !permittedQuarkOwnedAccount(link)
                     || !movieId.equals(link.getMovieId()) || !Integer.valueOf(1).equals(link.getAuditStatus())
                     || !"ACTIVE".equalsIgnoreCase(link.getStatus()) || link.getDeletedAt() != null
                     || !isNormalLink(link) || !hasText(link.getUrl()) || blocked(link.getName())
@@ -1147,7 +1161,7 @@ public class QqBotServiceImpl implements IQqBotService {
 
     // Provider alone is insufficient: P2P metadata archives also use QUARK/XUNLEI shares.
     private boolean isCloudDiskResource(ResourceLink link) {
-        if (link == null || !"DISK".equalsIgnoreCase(link.getType()) || !hasText(link.getUrl())) {
+        if (link == null || pausedProvider(link.getProvider()) || !"DISK".equalsIgnoreCase(link.getType()) || !hasText(link.getUrl())) {
             return false;
         }
         try {
@@ -1229,9 +1243,9 @@ public class QqBotServiceImpl implements IQqBotService {
                 && !DriveTransferPolicy.allowedQqTemporary(movie, preference.provider());
         String requestedProvider = redirectedByPolicy ? QqResourcePreferenceParser.ALL : preference.provider();
         boolean allProviders = QqResourcePreferenceParser.ALL.equals(requestedProvider);
-        if (!allProviders && !SOURCE_SHARE_PROVIDERS.contains(preference.provider())) {
+        if (!allProviders && !shareProviders().contains(preference.provider())) {
             return finishSearch(userKey, requestedCommand, "UNSUPPORTED_PROVIDER", movie.getId(), 0,
-                    "目前支持夸克、迅雷、百度和光鸭资源链接。", "unsupported cloud provider");
+                    "目前支持夸克、迅雷和百度资源链接。", "unsupported cloud provider");
         }
         List<String> searchNotes = new ArrayList<>();
         if (redirectedByPolicy) searchNotes.add(DriveTransferPolicy.userMessage(movie, preference.provider()));
@@ -1477,7 +1491,7 @@ public class QqBotServiceImpl implements IQqBotService {
 
     private boolean isUsableOriginalResource(MovieMetadata movie, ResourceDiscoveryResult row) {
         if (row == null || !movie.getId().equals(row.getMovieId())
-                || !SOURCE_SHARE_PROVIDERS.contains(java.util.Objects.toString(row.getProvider(), "").toUpperCase(Locale.ROOT))
+                || !shareProviders().contains(java.util.Objects.toString(row.getProvider(), "").toUpperCase(Locale.ROOT))
                 || blocked(row.getTitle()) || !ResourceTitleMatcher.isCompatibleSeasonResource(movie, row.getTitle())
                 || transferFailureDiagnosis.isConfirmedSourceIdentityMismatch(row.getFailureReason())
                 || transferFailureDiagnosis.isConfirmedUnavailableSource(row.getProvider(), row.getFailureReason())
@@ -1519,7 +1533,7 @@ public class QqBotServiceImpl implements IQqBotService {
         Set<Long> seenRows = new LinkedHashSet<>();
         for (int page = 0; page < MAX_DISCOVERY_PAGES; page++) {
             List<ResourceDiscoveryResult> rows = discoveryResultService.list(new QueryWrapper<ResourceDiscoveryResult>()
-                    .eq("movie_id", movie.getId()).in("provider", originalLinksOnly() ? SOURCE_SHARE_PROVIDERS : allowedTransferProviders(movie))
+                    .eq("movie_id", movie.getId()).in("provider", originalLinksOnly() ? shareProviders() : allowedTransferProviders(movie))
                     .and(q -> q.isNull("source_ref").or().notLikeRight("source_ref", BaiduTemporaryScope.DISCOVERY_PREFIX))
                     .in("status", List.of("DISCOVERED", "FAILED", "DUPLICATE", "IGNORED"))
                     .orderByAsc("CASE WHEN source = 'GYING' OR source_ref LIKE 'ORIGINAL:GYING:%' THEN 0 ELSE 1 END")
@@ -1545,7 +1559,7 @@ public class QqBotServiceImpl implements IQqBotService {
                 .filter(row -> excluded.isEmpty() || !excluded.contains(resourceChoiceIdentity(ResourceChoice.discovery(row))))
                 .toList();
         List<ResourceDiscoveryResult> current = discoveries.stream().filter(java.util.Objects::nonNull)
-                .filter(row -> DriveTransferPolicy.allowedQqTemporary(movie, row.getProvider()))
+                .filter(row -> !pausedProvider(row.getProvider()) && DriveTransferPolicy.allowedQqTemporary(movie, row.getProvider()))
                 .filter(row -> !BaiduTemporaryScope.isTemporaryDiscovery(row))
                 .filter(row -> excluded.isEmpty() || !excluded.contains(resourceChoiceIdentity(ResourceChoice.discovery(row))))
                 .toList();
@@ -1810,7 +1824,7 @@ public class QqBotServiceImpl implements IQqBotService {
                     request.setMaxResults(MAX_SELECTABLE_RESOURCES);
                     request.setDeferTransfer(true);
                     if (gyingFetched) request.setSkipGying(true);
-                    request.setProviders(List.of("BAIDU", "XUNLEI", "QUARK", "GUANGYA").stream()
+                    request.setProviders(shareProviders().stream()
                             .filter(provider -> originalLinksOnly() || DriveTransferPolicy.allowedQqTemporary(movie, provider)).toList());
                     ResourceHubTask task = timedSearchStage("discovery_enqueue",
                             () -> resourceDiscoveryService.enqueue(request));
@@ -1848,6 +1862,7 @@ public class QqBotServiceImpl implements IQqBotService {
     }
 
     private String completeResourceSelection(String userKey, String keyword, ResourceCandidates candidates, ResourceChoice choice) {
+        if (pausedProvider(choice.provider())) return "光鸭已暂停，请重新搜索或选择其他网盘。";
         try { return completeResourceSelectionWithTransfer(userKey, keyword, candidates, choice); }
         catch (RuntimeException failure) {
             return fallbackOriginalResourceSelection(userKey, keyword, candidates, choice, "SELECTION_" + failure.getClass().getSimpleName());
@@ -2668,10 +2683,6 @@ public class QqBotServiceImpl implements IQqBotService {
                 : hasText(mediaType) ? "movie" : "";
     }
 
-    private boolean isCandidateSelection(String value) {
-        return hasText(value) && value.trim().matches("(?:[1-9]|10)");
-    }
-
     private String candidateUserKey(String userKey) {
         return hasText(userKey) ? userKey.trim() : "anonymous";
     }
@@ -2684,17 +2695,6 @@ public class QqBotServiceImpl implements IQqBotService {
                 now().plusSeconds(RESOURCE_CONTEXT_TTL_SECONDS),
                 movie.getId(),
                 keyword.trim(), Set.of()));
-    }
-
-    private boolean isResourcePageCommand(String value) {
-        String normalized = value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
-        return Set.of("下一页", "下页", "更多", "more", "next", "上一页", "上页", "prev", "previous")
-                .contains(normalized);
-    }
-
-    private boolean isPreviousResourcePage(String value) {
-        String normalized = value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
-        return Set.of("上一页", "上页", "prev", "previous").contains(normalized);
     }
 
     private String changeResourcePage(
@@ -2750,7 +2750,7 @@ public class QqBotServiceImpl implements IQqBotService {
     }
 
     private Set<String> allowedTransferProviders(MovieMetadata movie) {
-        return SOURCE_SHARE_PROVIDERS.stream().filter(provider -> DriveTransferPolicy.allowedQqTemporary(movie, provider))
+        return shareProviders().stream().filter(provider -> DriveTransferPolicy.allowedQqTemporary(movie, provider))
                 .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
     }
 
@@ -3135,6 +3135,7 @@ public class QqBotServiceImpl implements IQqBotService {
     private List<ResourceChoice> prioritizeResourceChoices(List<ResourceChoice> candidates, Set<ResourceChoice> deferred) {
         Map<String, ResourceChoice> unique = new LinkedHashMap<>();
         for (ResourceChoice candidate : candidates.stream().filter(java.util.Objects::nonNull)
+                .filter(choice -> !pausedProvider(choice.provider()))
                 .sorted(Comparator.comparing((ResourceChoice choice) -> choice.resourceLink() == null)
                         .thenComparing(choice -> !choice.gyingSource())).toList()) {
             if (hasText(candidate.identity())) {
@@ -4050,7 +4051,8 @@ public class QqBotServiceImpl implements IQqBotService {
     }
 
     private String defaultHelpReply() {
-        return firstText(qqBotProperties.getDefaultReply(), QqSearchIntent.HELP);
+        String help = firstText(qqBotProperties.getDefaultReply(), QqSearchIntent.HELP);
+        return help.contains("转存资料") || !guangya.isEnabled() && help.contains("光鸭") ? QqSearchIntent.HELP : help;
     }
 
     private String trim(String value, int maxLength) {

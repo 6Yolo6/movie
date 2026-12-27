@@ -767,6 +767,9 @@ class ResourceDiscoveryServiceImplTest {
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"QQ_BOT", "QQ_BOT_ORIGINAL_LINK"})
     void scopedQqGuangyaDiscoveryPersistsOnlyOriginalSourceWithoutOwnedShareWork(String source) throws Exception {
+        var guangya = new com.gying.movie.config.GuangyaProperties();
+        guangya.setEnabled(true);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "guangyaSettings", guangya);
         movie.setRegions(List.of("中国大陆"));
         var baiduTasks = mock(com.gying.movie.service.IBaiduTransferTaskService.class);
         org.springframework.test.util.ReflectionTestUtils.setField(service, "baiduTransferTaskService", baiduTasks);

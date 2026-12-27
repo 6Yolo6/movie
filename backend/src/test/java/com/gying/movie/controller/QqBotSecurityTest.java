@@ -49,6 +49,20 @@ class QqBotSecurityTest {
         mvc.perform(get("/api/qq-bot/search-reply").param("keyword","自然语言：帮我找电影").header("X-QQ-Bot-Token",fixture)).andExpect(status().isOk());
         verify(service,never()).buildSearchReply(eq("编造片名"),any());
     }
+    @Test void unsolicitedChatterAndInactiveContinuationsAreSilent() throws Exception {
+        for (String keyword : java.util.List.of("自然语言：谢谢你", "自然语言：你好", "续选：下一页", "续选：1", "续选：资料 Python")) {
+            mvc.perform(get("/api/qq-bot/search-reply").param("keyword", keyword).param("userKey", "member")
+                    .header("X-QQ-Bot-Token", fixture)).andExpect(status().isOk()).andExpect(jsonPath("$.silent").value(true));
+        }
+        verifyNoInteractions(ai);
+        verify(service, never()).buildSearchReply(any(), any());
+    }
+    @Test void pendingPageIsScopedToTheMember() throws Exception {
+        when(service.hasContinuation("下一页", "member")).thenReturn(true);
+        when(service.buildSearchReply("下一页", "member")).thenReturn("第二页");
+        mvc.perform(get("/api/qq-bot/search-reply").param("keyword", "续选：下一页").param("userKey", "member")
+                .header("X-QQ-Bot-Token", fixture)).andExpect(status().isOk()).andExpect(jsonPath("$.reply").value("第二页"));
+    }
     @Test void healthDoesNotDiscloseGroupIdentifiers() throws Exception {
         mvc.perform(get("/api/qq-bot/health")).andExpect(status().isOk()).andExpect(jsonPath("$.allowedGroups").doesNotExist());
     }

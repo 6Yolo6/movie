@@ -6,11 +6,13 @@ import static org.mockito.Mockito.*;
 
 import com.gying.movie.config.ResourceHubProperties;
 import com.gying.movie.dto.QuarkTransferRunResult;
+import com.gying.movie.entity.MovieMetadata;
 import com.gying.movie.entity.QuarkTransferTask;
 import com.gying.movie.entity.XunleiTransferTask;
 import com.gying.movie.entity.ResourceDiscoveryResult;
 import com.gying.movie.service.*;
 import com.gying.movie.utils.AuthHelper;
+import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -35,6 +37,12 @@ class CloudDriveDiscoveryDispatchTest {
     void discoveryTransferDispatchesItsOwnProviderAndChecksThatProvidersShare(String provider) {
         properties.setEnabled(true); properties.getXunlei().setEnabled(true);
         var discovery = discovery(provider);
+        if ("QUARK".equals(provider)) {
+            var movie = new MovieMetadata();
+            movie.setId(discovery.getMovieId());
+            movie.setRegions(List.of("US"));
+            when(movies.getById(movie.getId())).thenReturn(movie);
+        }
         var quarkTask = new QuarkTransferTask(); quarkTask.setId(7L);
         var xunleiTask = new XunleiTransferTask(); xunleiTask.setId(8L);
         when(quarkTasks.getOne(any(), eq(false))).thenReturn(quarkTask);

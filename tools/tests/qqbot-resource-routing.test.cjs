@@ -7,10 +7,16 @@ const vm = require('node:vm');
 const script = fs.readFileSync(path.join(__dirname, '..', 'patch-openclaw-qqbot-gying.ps1'), 'utf8');
 const helper = script.match(/\$desiredHelper = @'\r?\n([\s\S]*?)\r?\n'@/)[1];
 const gatewayLine = script.match(/\$gyingMovieSearchCommandLine = '([^\r\n]+)'/)[1];
+const groupGateLine = script.match(/\$groupGate = '([^\r\n]+)'/)[1];
+function installerLine(name) {
+  return script.split(/\r?\n/).find(line => line.startsWith('$' + name + " = '")).split("'")[1];
+}
+const route = [gatewayLine, installerLine('gyingSearchStartCommandLine'), installerLine('mentionLine'),
+  'function accepts(msg) { const content = msg.content;', groupGateLine, 'return true; }'].join('\n');
 function load(overrides = {}) {
-  return vm.runInNewContext(helper + '\n' + gatewayLine
-    + '\n({ extractGyingTextCommand, isGyingMovieSearchCommand, runGyingMovieSearch })', {
-    URL, console, process: { env: {} }, ...overrides,
+  return vm.runInNewContext(helper + '\n' + route
+    + '\n({ extractGyingTextCommand, isGyingMovieSearchCommand, isGyingSearchStartCommand, accepts, runGyingMovieSearch })', {
+    URL, console, process: { env: {} }, isAdminSlashCommand: () => false, ...overrides,
   });
 }
 
@@ -35,7 +41,7 @@ test('provider filters, count compatibility and candidate numbers are retained',
 test('short unmentioned text stays outside the gateway while an addressed title reaches movie search', () => {
   const api = load();
   for (const text of ['资源不足', '资源 100', '11', '你好']) {
-    assert.equal(api.extractGyingTextCommand(text), text);
+    assert.equal(api.extractGyingTextCommand(text), "自然语言：" + text);
     assert.equal(api.isGyingMovieSearchCommand(text), false);
   }
   // matchSlashCommand dispatches slash commands before calling the text helper.
@@ -43,7 +49,7 @@ test('short unmentioned text stays outside the gateway while an addressed title 
   for (const text of ['/approve', '/stop', '/config']) {
     assert.equal(api.isGyingMovieSearchCommand(text), false);
   }
-  const longChat = '你好'.repeat(38);
+  const longChat = '你好'.repeat(41);
   assert.equal(api.extractGyingTextCommand(longChat), null);
   assert.equal(api.isGyingMovieSearchCommand(longChat), false);
   assert.equal(api.extractGyingTextCommand('考公 行测'), '考公 行测');
@@ -52,7 +58,7 @@ test('short unmentioned text stays outside the gateway while an addressed title 
 
 test('all installer helper copies accept a bare resource command', () => {
   const lines = [...script.matchAll(/const resourcePreferencePattern = (\/\^.*?\$\/iu);/g)];
-  assert.equal(lines.length, 4);
+  assert.equal(lines.length, 1);
   for (const [, literal] of lines) {
     const pattern = vm.runInNewContext(literal);
     assert.equal(pattern.test('资源'), true);
@@ -83,8 +89,56 @@ test('expired backend context is returned rather than silently dropping the comm
   assert.match(result, /请先发送/);
 });
 
-test('installer upgrades the gateway matcher even when it was already patched', () => {
-  assert.ok(/\$gatewayContent = \[regex\]::Replace\(\s*\$gatewayContent,\s*'\(\?m\)\^.*?const isGyingMovieSearchCommand.*?',\s*\$gyingMovieSearchCommandLine\)/s.test(script), 'canonical matcher must be installed unconditionally');
-  assert.match(script, /msg\.type === \"group\" && !isGyingMentionFallback\(msg\) && \(!isGyingMovieSearchCommand\(content\)/);
-  assert.ok(!script.includes(String.raw`\u8003\u516c|\u8003\u7814|\u7535\u5b50\u4e66`));
+test('group routes require a mention for every new search, with or without a prefix', () => {
+  const api = load();
+  for (const content of ['星际穿越', '搜 星际穿越', '找片名', '/movie 星际穿越', '资料 Python',
+          '考公 行测', '考研 数学', '电子书 红楼梦', '#资料：Python']) {
+    assert.ok(!api.accepts({type: 'group', content}));
+    assert.ok(api.accepts({type: 'group', content, eventType: 'GROUP_AT_MESSAGE_CREATE'}));
+    assert.ok(api.accepts({type: 'group', content, mentions: [{is_you: true}]}));
+  }
+  for (const content of ['考公 行测', '考研 数学', '电子书 红楼梦', '资料 Python']) {
+    assert.equal(api.extractGyingTextCommand(content), content);
+    assert.equal(api.isGyingSearchStartCommand(content), true);
+  }
+  assert.equal(api.extractGyingTextCommand('星际穿越'), '自然语言：星际穿越');
+  assert.equal(api.extractGyingTextCommand('搜索 星际穿越'), '星际穿越');
+  for (const content of ['1', '资源', '百度', '上页', '下一页', '上一页', 'next']) {
+    assert.ok(api.accepts({type: 'group', content}));
+    assert.equal(api.extractGyingTextCommand(content), content);
+  }
+});
+
+test('silent backend result never becomes a chat message or delegate request', async () => {
+  const calls = [];
+  const api = load({fetch: async url => {
+    calls.push(url.searchParams.get('keyword'));
+    return {ok: true, text: async () => JSON.stringify({silent: true, reply: ''})};
+  }});
+  const context = {senderId: 'member', accountConfig: {gyingSearchUrl: 'http://localhost.test/search'}};
+  const message = await api.runGyingMovieSearch(context, api.extractGyingTextCommand('你好'));
+  assert.equal(message.gyingSilent, true);
+  const continuation = await api.runGyingMovieSearch({...context, gyingContinuation: true}, '下一页');
+  assert.equal(continuation.gyingSilent, true);
+  assert.deepEqual(calls, ['自然语言：你好', '续选：下一页']);
+  const handle = vm.runInNewContext('(reply) => { if (reply?.gyingSilent) return; return "send"; }');
+  assert.equal(handle(message), undefined);
+});
+
+test('administrator commands require a configured identity and UTF-8 progress is preserved', async () => {
+  const log = [];
+  const block = script.match(/\$authorizationBlock = @'\r?\n([\s\S]*?)\r?\n'@/)[1];
+  const api = vm.runInNewContext(block + '\n({isAdminCommandAuthorized, isAdminSlashCommand, sendUnauthorizedCommandReply})', {
+    account: {config: {allowFrom: ['qqbot:member_fixture']}}, cfg: {commands: {ownerAllowFrom: ['123456']}},
+    getAccessToken: async () => 'fixture', sendGroupMessage: async (_token, _group, text) => log.push(text),
+  });
+  assert.ok(api.isAdminCommandAuthorized({senderId: 'MEMBER_FIXTURE'}));
+  assert.ok(api.isAdminCommandAuthorized({senderId: '123456'}));
+  assert.equal(api.isAdminCommandAuthorized({senderId: 'visitor'}), false);
+  assert.ok(api.isAdminSlashCommand('/approve'));
+  await api.sendUnauthorizedCommandReply({type: 'group', senderId: 'visitor', groupOpenid: 'group'});
+  assert.deepEqual(log, ['<@visitor> 无权执行管理命令。']);
+  const progress = script.match(/\$progressTextBlock = @'\r?\n([\s\S]*?)\r?\n'@/)[1];
+  assert.equal(vm.runInNewContext(progress + '\nprogressText', {msg: {type: 'group', senderId: 'member'}}),
+    '<@member> 正在搜索资源，请稍后...');
 });

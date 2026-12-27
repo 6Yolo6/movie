@@ -47,94 +47,9 @@ if (-not (Test-Path $qrPackage)) {
 $path = $pluginFile.FullName
 $content = Get-Content -Raw -Encoding UTF8 $path
 
-if ($content -notmatch "function runGyingMovieSearch") {
-    $helper = @'
-function buildGyingDefaultReply() {
-    return "\u673a\u5668\u4eba\u4f7f\u7528\u65b9\u6cd5\uff1a@\u673a\u5668\u4eba \u641c/\u627e \u5f71\u7247\u540d\n\u5148\u9009\u62e9\u5f71\u7247\uff0c\u518d\u4ece\u8d44\u6e90\u540d\u79f0/\u753b\u8d28\u5019\u9009\u4e2d\u56de\u590d\u5355\u4e2a\u5e8f\u53f7\uff1b\u53ef\u7528\u201c\u5938\u514b\u201d\u6216\u201c\u8fc5\u96f7\u201d\u7b5b\u9009\uff0c\u4e0d\u652f\u6309\u6570\u91cf\u6279\u91cf\u8f6c\u5b58\u3002";
-}
-async function buildGyingQrMediaUrls(reply) {
-    const matches = String(reply ?? "").match(/https:\/\/pan\.quark\.cn\/s\/[^\s]+/giu) ?? [];
-    const urls = [...new Set(matches)].slice(0, 5);
-    if (urls.length === 0) {
-        return [];
-    }
-    try {
-        const imported = await import("qrcode");
-        const qrcode = imported.default ?? imported;
-        return await Promise.all(urls.map((url) => qrcode.toDataURL(url, {
-            errorCorrectionLevel: "M",
-            margin: 2,
-            width: 420,
-        })));
-    } catch (err) {
-        console.warn(`[gying-qqbot] QR generation failed: ${err instanceof Error ? err.message : String(err)}`);
-        return [];
-    }
-}
-async function runGyingMovieSearch(ctx, keyword) {
-    const safeKeyword = String(keyword ?? "").trim();
-    if (!safeKeyword) {
-        return buildGyingDefaultReply();
-    }
-    const searchUrl = ctx.accountConfig?.gyingSearchUrl ?? process.env.GYING_QQBOT_SEARCH_URL;
-    const searchToken = ctx.accountConfig?.gyingSearchToken ?? process.env.GYING_QQBOT_SEARCH_TOKEN;
-    if (!searchUrl) {
-        return "\u8d44\u6e90\u641c\u7d22\u63a5\u53e3\u672a\u914d\u7f6e\u3002";
-    }
-    const url = new URL(searchUrl);
-    url.searchParams.set("keyword", safeKeyword);
-    if (ctx.senderId) {
-        url.searchParams.set("userKey", String(ctx.senderId));
-    }
-    const headers = {};
-    if (searchToken) {
-        headers.Authorization = `Bearer ${searchToken}`;
-    }
-    try {
-        const response = await fetch(url, { headers });
-        const raw = await response.text();
-        let body = {};
-        try {
-            body = raw ? JSON.parse(raw) : {};
-        } catch {
-            body = {};
-        }
-        if (!response.ok) {
-            return `\u8d44\u6e90\u641c\u7d22\u5931\u8d25\uff1aHTTP ${response.status}`;
-        }
-        const reply = body.reply || "\u6682\u65f6\u6ca1\u6709\u53ef\u7528\u56de\u590d\u3002";
-        const mediaUrls = await buildGyingQrMediaUrls(reply);
-        return mediaUrls.length > 0 ? { text: reply, mediaUrls } : reply;
-    } catch (err) {
-        return `\u8d44\u6e90\u641c\u7d22\u5931\u8d25\uff1a${err instanceof Error ? err.message : String(err)}`;
-    }
-}
-function extractGyingTextCommand(content) {
-    const normalized = String(content ?? "").replace(/\u3000/g, " ").trim();
-    if (/^(?:[1-9]|10)$/.test(normalized)) {
-        return normalized;
-    }
-    const resourcePreferencePattern = /^(?:(?:\u7f51\u76d8|\u4e91\u76d8)?\s*(?:\u5938\u514b|\u767e\u5ea6(?:\u7f51\u76d8|\u4e91\u76d8|\u4e91)?|\u963f\u91cc(?:\u4e91\u76d8|\u7f51\u76d8|\u4e91)?|uc(?:\u7f51\u76d8|\u4e91\u76d8)?|\u8fc5\u96f7(?:\u7f51\u76d8)?|115(?:\u7f51\u76d8|\u4e91\u76d8)?|123(?:\u7f51\u76d8|\u4e91\u76d8)?|pikpak|\u5929\u7ffc(?:\u7f51\u76d8|\u4e91\u76d8)?|(?:\u4e2d\u56fd)?\u79fb\u52a8(?:\u7f51\u76d8|\u4e91\u76d8)?|\u5168\u90e8|\u6240\u6709|\u4efb\u610f|\u7efc\u5408)(?:\s*\d{1,2}\s*(?:\u6761|\u4e2a)?)?|(?:\u8d44\u6e90|\u66f4\u591a)(?:\s*\d{1,2}\s*(?:\u6761|\u4e2a)?)?)$/iu;
-    if (resourcePreferencePattern.test(normalized)) {
-        return normalized;
-    }
-    for (const prefix of ["\u641c", "\u627e"]) {
-        if (normalized === prefix) {
-            return "";
-        }
-        if (normalized.startsWith(prefix)) {
-            return normalized.slice(prefix.length).trim();
-        }
-    }
-    return null;
-}
-'@
-    $content = $content -replace "function registerCommand\(cmd\) \{\r?\n    commands\.set\(cmd\.name\.toLowerCase\(\), cmd\);\r?\n\}", "function registerCommand(cmd) {`n    commands.set(cmd.name.toLowerCase(), cmd);`n}`n$helper"
-}
-
 $desiredHelper = @'
 function buildGyingDefaultReply() {
-    return "\u673a\u5668\u4eba\u4f7f\u7528\u65b9\u6cd5\uff1a@\u673a\u5668\u4eba \u641c/\u627e \u5f71\u7247\u540d\n\u5148\u9009\u62e9\u5f71\u7247\uff0c\u518d\u4ece\u8d44\u6e90\u540d\u79f0/\u753b\u8d28\u5019\u9009\u4e2d\u56de\u590d\u5355\u4e2a\u5e8f\u53f7\uff1b\u53ef\u7528\u201c\u5938\u514b\u201d\u6216\u201c\u8fc5\u96f7\u201d\u7b5b\u9009\uff0c\u4e0d\u652f\u6309\u6570\u91cf\u6279\u91cf\u8f6c\u5b58\u3002";
+    return "@机器人 片名（也可搜/找 片名）。\n查资料请发 考公 行测、考研 数学、电子书 红楼梦、资料 Python。\n资料自动转存后返回临时分享，请在到期前保存。";
 }
 async function buildGyingQrMediaUrls(reply) {
     const matches = String(reply ?? "").match(/https:\/\/pan\.quark\.cn\/s\/[^\s]+/giu) ?? [];
@@ -166,7 +81,7 @@ async function runGyingMovieSearch(ctx, keyword) {
         return "\u8d44\u6e90\u641c\u7d22\u63a5\u53e3\u672a\u914d\u7f6e\u3002";
     }
     const url = new URL(searchUrl);
-    url.searchParams.set("keyword", safeKeyword);
+    url.searchParams.set("keyword", ctx.gyingContinuation ? "续选：" + safeKeyword : safeKeyword);
     if (ctx.senderId) {
         url.searchParams.set("userKey", String(ctx.senderId));
     }
@@ -186,6 +101,7 @@ async function runGyingMovieSearch(ctx, keyword) {
         if (!response.ok) {
             return `\u8d44\u6e90\u641c\u7d22\u5931\u8d25\uff1aHTTP ${response.status}`;
         }
+        if (body.silent === true) return { gyingSilent: true };
         const reply = body.reply || "\u6682\u65f6\u6ca1\u6709\u53ef\u7528\u56de\u590d\u3002";
         const mediaUrls = await buildGyingQrMediaUrls(reply);
         return mediaUrls.length > 0 ? { text: reply, mediaUrls } : reply;
@@ -199,13 +115,16 @@ function extractGyingTextCommand(content) {
         return normalized;
     }
     const resourcePreferencePattern = /^(?:(?:\u7f51\u76d8|\u4e91\u76d8)?\s*(?:\u5938\u514b|\u767e\u5ea6(?:\u7f51\u76d8|\u4e91\u76d8|\u4e91)?|\u963f\u91cc(?:\u4e91\u76d8|\u7f51\u76d8|\u4e91)?|uc(?:\u7f51\u76d8|\u4e91\u76d8)?|\u8fc5\u96f7(?:\u7f51\u76d8)?|115(?:\u7f51\u76d8|\u4e91\u76d8)?|123(?:\u7f51\u76d8|\u4e91\u76d8)?|pikpak|\u5929\u7ffc(?:\u7f51\u76d8|\u4e91\u76d8)?|(?:\u4e2d\u56fd)?\u79fb\u52a8(?:\u7f51\u76d8|\u4e91\u76d8)?|\u5168\u90e8|\u6240\u6709|\u4efb\u610f|\u7efc\u5408)(?:\s*\d{1,2}\s*(?:\u6761|\u4e2a)?)?|(?:\u8d44\u6e90|\u66f4\u591a)(?:\s*\d{1,2}\s*(?:\u6761|\u4e2a)?)?)$/iu;
-    if (resourcePreferencePattern.test(normalized)) {
+    if (/^(?:上一页|上页|下一页|下页|more|next|prev|previous)$/iu.test(normalized)
+            || /^#?(?:资料|电子书|考公|考研)(?:[\s:：]+.*)?$/u.test(normalized)
+            || resourcePreferencePattern.test(normalized)) {
         return normalized;
     }
+    if (/^(?:帮助|菜单|怎么用|如何使用|help)$/iu.test(normalized)) return "";
     if (/^(?:帮|请|能|可以|有没有|有无|想|我想|麻烦|找一下|搜索一下|搜索.*(?:资源|吗)|搜.*(?:资源|吗))/u.test(normalized)) {
-        return normalized.length <= 75 ? "自然语言：" + normalized : null;
+        return normalized.length <= 80 ? "自然语言：" + normalized : null;
     }
-    for (const prefix of ["\u641c", "\u627e"]) {
+    for (const prefix of ["搜索", "搜", "找"]) {
         if (normalized === prefix) {
             return "";
         }
@@ -213,38 +132,20 @@ function extractGyingTextCommand(content) {
             return normalized.slice(prefix.length).trim();
         }
     }
-    return normalized.length <= 75 ? normalized : null;
+    if (!normalized || normalized.length > 80) return null;
+    return "自然语言：" + normalized;
 }
 '@
 $helperPattern = '(?s)(?:function buildGyingDefaultReply\(\)|(?:async\s+)?function runGyingMovieSearch\(ctx, keyword\)).*?(?=// ============ 内置指令 ============)'
 if ($content -match $helperPattern) {
-    $content = [regex]::Replace($content, $helperPattern, $desiredHelper + "`n", 1)
+    $content = [regex]::Replace($content, $helperPattern, { $desiredHelper + [Environment]::NewLine })
+} elseif ($content -notmatch 'function runGyingMovieSearch') {
+    $anchor = '// ============ 内置指令 ============'
+    if (!$content.Contains($anchor)) { throw 'Cannot locate QQBot command registry' }
+    $content = $content.Replace($anchor, $desiredHelper + [Environment]::NewLine + $anchor)
+} else {
+    throw 'Unknown QQBot helper layout'
 }
-$content = $content -replace '(?m)^\s*const urls = \[\.\.\.new Set\(matches.*$',
-        '    const urls = [...new Set(matches)].slice(0, 5);'
-
-if ($content -notmatch 'url\.searchParams\.set\("userKey", String\(ctx\.senderId\)\);') {
-    $content = $content -replace 'url\.searchParams\.set\("keyword", safeKeyword\);',
-            "url.searchParams.set(`"keyword`", safeKeyword);`n    if (ctx.senderId) {`n        url.searchParams.set(`"userKey`", String(ctx.senderId));`n    }"
-}
-
-if ($content -notmatch '\^\(\?:\[1-9\]\|10\)\$') {
-    $content = $content -replace 'function extractGyingTextCommand\(content\) \{\r?\n    const normalized = String\(content \?\? ""\)\.replace\(/\\u3000/g, " "\)\.trim\(\);',
-            "function extractGyingTextCommand(content) {`n    const normalized = String(content ?? `"`").replace(/\u3000/g, `" `").trim();`n    if (/^(?:[1-9]|10)$/.test(normalized)) {`n        return normalized;`n    }"
-}
-
-if ($content -notmatch "resourcePreferencePattern") {
-    $resourcePreferenceHandler = @'
-    const resourcePreferencePattern = /^(?:(?:\u7f51\u76d8|\u4e91\u76d8)?\s*(?:\u5938\u514b|\u767e\u5ea6(?:\u7f51\u76d8|\u4e91\u76d8|\u4e91)?|\u963f\u91cc(?:\u4e91\u76d8|\u7f51\u76d8|\u4e91)?|uc(?:\u7f51\u76d8|\u4e91\u76d8)?|\u8fc5\u96f7(?:\u7f51\u76d8)?|115(?:\u7f51\u76d8|\u4e91\u76d8)?|123(?:\u7f51\u76d8|\u4e91\u76d8)?|pikpak|\u5929\u7ffc(?:\u7f51\u76d8|\u4e91\u76d8)?|(?:\u4e2d\u56fd)?\u79fb\u52a8(?:\u7f51\u76d8|\u4e91\u76d8)?|\u5168\u90e8|\u6240\u6709|\u4efb\u610f|\u7efc\u5408)(?:\s*\d{1,2}\s*(?:\u6761|\u4e2a)?)?|(?:\u8d44\u6e90|\u66f4\u591a)(?:\s*\d{1,2}\s*(?:\u6761|\u4e2a)?)?)$/iu;
-    if (resourcePreferencePattern.test(normalized)) {
-        return normalized;
-    }
-'@
-    $content = $content -replace '(if \(/\^\(\?:\[1-9\]\|10\)\$/\.test\(normalized\)\) \{\r?\n        return normalized;\r?\n    \})', "`$1`n$resourcePreferenceHandler"
-}
-
-$resourcePreferencePatternLine = '    const resourcePreferencePattern = /^(?:(?:\u7f51\u76d8|\u4e91\u76d8)?\s*(?:\u5938\u514b|\u767e\u5ea6(?:\u7f51\u76d8|\u4e91\u76d8|\u4e91)?|\u963f\u91cc(?:\u4e91\u76d8|\u7f51\u76d8|\u4e91)?|uc(?:\u7f51\u76d8|\u4e91\u76d8)?|\u8fc5\u96f7(?:\u7f51\u76d8)?|115(?:\u7f51\u76d8|\u4e91\u76d8)?|123(?:\u7f51\u76d8|\u4e91\u76d8)?|pikpak|\u5929\u7ffc(?:\u7f51\u76d8|\u4e91\u76d8)?|(?:\u4e2d\u56fd)?\u79fb\u52a8(?:\u7f51\u76d8|\u4e91\u76d8)?|\u5168\u90e8|\u6240\u6709|\u4efb\u610f|\u7efc\u5408)(?:\s*\d{1,2}\s*(?:\u6761|\u4e2a)?)?|(?:\u8d44\u6e90|\u66f4\u591a)(?:\s*\d{1,2}\s*(?:\u6761|\u4e2a)?)?)$/iu;'
-$content = $content -replace '(?m)^\s*const resourcePreferencePattern = .*;$', $resourcePreferencePatternLine
 
 if ($content -notmatch 'name: "movie"') {
     $movieCommand = @'
@@ -278,8 +179,8 @@ $content = $content -replace 'return null;\r?\n    \}\r?\n    // 解析指令名
 $content = $content -replace 'if \(!cmd\)\r?\n        return null; // 不是插件级指令，交给框架',
         "if (!cmd)`n        return ctx.gyingMentionFallback ? buildGyingDefaultReply() : null; // 不是插件级指令，交给框架"
 
-[System.IO.File]::WriteAllText($path, $content, [System.Text.UTF8Encoding]::new($false))
-
+$content = $content.Replace('return ctx.gyingMentionFallback ? buildGyingDefaultReply() : null;',
+        'return ctx.gyingMentionFallback ? { gyingSilent: true } : null;')
 $gatewayPath = $gatewayFile.FullName
 $gatewayContent = Get-Content -Raw -Encoding UTF8 $gatewayPath
 $progressTextBlock = @'
@@ -295,9 +196,9 @@ if ($gatewayContent -notmatch 'sendC2CImageMessage') {
     $gatewayContent = $gatewayContent -replace 'sendC2CMessage, sendChannelMessage, sendGroupMessage,',
             'sendC2CMessage, sendChannelMessage, sendGroupMessage, sendC2CImageMessage, sendGroupImageMessage,'
 }
-$gatewayContent = $gatewayContent -replace 'const isGyingMovieSearchCommand = \(text\) => .*?;\r?\n', ""
-$gatewayContent = $gatewayContent -replace '\s*const isGyingSearchStartCommand = \(text\) => .*?;\r?\n', "`n"
-$gatewayContent = $gatewayContent -replace '\s*const isGyingMentionFallback = \(msg\) => .*?;\r?\n', "`n"
+$gatewayContent = $gatewayContent -replace '(?m)^[ \t]*const isGyingMovieSearchCommand = \(text\) => .*?;\r?\n', ""
+$gatewayContent = $gatewayContent -replace '(?m)^[ \t]*const isGyingSearchStartCommand = \(text\) => .*?;\r?\n', ''
+$gatewayContent = $gatewayContent -replace '(?m)^[ \t]*const isGyingMentionFallback = \(msg\) => .*?;\r?\n', ''
 $authorizationBlock = @'
     const getAdminAllowFrom = () => {
         const accountAllowFrom = Array.isArray(account.config?.allowFrom) ? account.config.allowFrom : [];
@@ -329,6 +230,17 @@ $authorizationBlock = @'
 if ($gatewayContent -notmatch 'const isAdminCommandAuthorized') {
     $gatewayContent = $gatewayContent -replace 'const URGENT_COMMANDS = \["/stop", "/approve"\];', ('const URGENT_COMMANDS = ["/stop", "/approve"];' + [Environment]::NewLine + [Environment]::NewLine + $authorizationBlock.TrimStart().TrimEnd())
 }
+$gyingMovieSearchCommandLine = '    const isGyingMovieSearchCommand = (text) => /^(?:(?:\u641c|\u627e)(?:\s+.+)?|(?:[1-9]|10)|上一页|上页|下一页|下页|more|next|prev|previous|#?(?:考公|考研|电子书|资料)(?:[\s:：]+.*)?|(?:(?:\u7f51\u76d8|\u4e91\u76d8)?\s*(?:\u5938\u514b|\u767e\u5ea6(?:\u7f51\u76d8|\u4e91\u76d8|\u4e91)?|\u963f\u91cc(?:\u4e91\u76d8|\u7f51\u76d8|\u4e91)?|uc(?:\u7f51\u76d8|\u4e91\u76d8)?|\u8fc5\u96f7(?:\u7f51\u76d8)?|115(?:\u7f51\u76d8|\u4e91\u76d8)?|123(?:\u7f51\u76d8|\u4e91\u76d8)?|pikpak|\u5929\u7ffc(?:\u7f51\u76d8|\u4e91\u76d8)?|(?:\u4e2d\u56fd)?\u79fb\u52a8(?:\u7f51\u76d8|\u4e91\u76d8)?|\u5168\u90e8|\u6240\u6709|\u4efb\u610f|\u7efc\u5408)(?:\s*\d{1,2}\s*(?:\u6761|\u4e2a)?)?|(?:\u8d44\u6e90|\u66f4\u591a)(?:\s*\d{1,2}\s*(?:\u6761|\u4e2a)?)?))$/iu.test(String(text ?? "").trim());'
+$gyingSearchStartCommandLine = '    const isGyingSearchStartCommand = (text) => /^(?:(?:\/movie|\/search)\s+.+|(?:搜|找)\s*.*|#?(?:考公|考研|电子书|资料)(?:[\s:：]+.*)?)$/iu.test(String(text ?? "").trim());'
+$mentionLine = '    const isGyingMentionFallback = (msg) => msg?.type === "group" && (msg?.eventType === "GROUP_AT_MESSAGE_CREATE" || msg?.mentions?.some((mention) => mention?.is_you));'
+$urgentLine = 'const URGENT_COMMANDS = ["/stop", "/approve"];'
+$gatewayContent = $gatewayContent.Replace($urgentLine, ($urgentLine, $gyingMovieSearchCommandLine, $gyingSearchStartCommandLine, $mentionLine -join "`n"))
+
+if ($gatewayContent -match 'if \(!content\.startsWith\("/"\)\) \{\r?\n            msgQueue\.enqueue\(msg\);\r?\n            return;\r?\n        \}') {
+    $gatewayContent = $gatewayContent -replace 'if \(!content\.startsWith\("/"\)\) \{\r?\n            msgQueue\.enqueue\(msg\);\r?\n            return;\r?\n        \}', "if (!content.startsWith(`"/`") && !isGyingMovieSearchCommand(content) && !isGyingMentionFallback(msg)) {`n            msgQueue.enqueue(msg);`n            return;`n        }"
+}
+$gatewayContent = $gatewayContent -replace 'if \(!content\.startsWith\("/"\) && !isGyingMovieSearchCommand\(content\)\) \{',
+        'if (!content.startsWith("/") && !isGyingMovieSearchCommand(content) && !isGyingMentionFallback(msg)) {'
 if ($gatewayContent -notmatch 'isAdminSlashCommand\(content\) && !isAdminCommandAuthorized\(msg\)') {
     $authorizationGuard = @'
         if (isAdminSlashCommand(content) && !isAdminCommandAuthorized(msg)) {
@@ -344,38 +256,16 @@ if ($gatewayContent -notmatch 'isAdminSlashCommand\(content\) && !isAdminCommand
 '@
     $gatewayContent = $gatewayContent -replace '(if \(!content\.startsWith\("/"\) && !isGyingMovieSearchCommand\(content\) && !isGyingMentionFallback\(msg\)\) \{\r?\n            msgQueue\.enqueue\(msg\);\r?\n            return;\r?\n        \})', ('$1' + "`n" + $authorizationGuard.TrimEnd())
 }
-if ($gatewayContent -notmatch "const isGyingMovieSearchCommand") {
-    $gatewayContent = $gatewayContent -replace 'const URGENT_COMMANDS = \["/stop", "/approve"\];', "const URGENT_COMMANDS = [`"/stop`", `"/approve`"];`n    const isGyingMovieSearchCommand = (text) => /^(?:(?:\u641c|\u627e)(?:\s+.+)?|(?:[1-9]|10)|(?:(?:\u7f51\u76d8|\u4e91\u76d8)?\s*(?:\u5938\u514b|\u767e\u5ea6(?:\u7f51\u76d8|\u4e91\u76d8|\u4e91)?|\u963f\u91cc(?:\u4e91\u76d8|\u7f51\u76d8|\u4e91)?|uc(?:\u7f51\u76d8|\u4e91\u76d8)?|\u8fc5\u96f7(?:\u7f51\u76d8)?|115(?:\u7f51\u76d8|\u4e91\u76d8)?|123(?:\u7f51\u76d8|\u4e91\u76d8)?|pikpak|\u5929\u7ffc(?:\u7f51\u76d8|\u4e91\u76d8)?|(?:\u4e2d\u56fd)?\u79fb\u52a8(?:\u7f51\u76d8|\u4e91\u76d8)?|\u5168\u90e8|\u6240\u6709|\u4efb\u610f|\u7efc\u5408)(?:\s*\d{1,2}\s*(?:\u6761|\u4e2a)?)?|(?:\u8d44\u6e90|\u66f4\u591a)(?:\s*\d{1,2}\s*(?:\u6761|\u4e2a)?)?))$/iu.test(String(text ?? `"`").trim());`n    const isGyingMentionFallback = (msg) => msg?.type === `"group`" && (msg?.eventType === `"GROUP_AT_MESSAGE_CREATE`" || msg?.mentions?.some((mention) => mention?.is_you));"
-}
-# Update an already-patched gateway too; otherwise bare resource commands stay on the old route.
-$gyingMovieSearchCommandLine = '    const isGyingMovieSearchCommand = (text) => /^(?:(?:\u641c|\u627e)(?:\s+.+)?|(?:[1-9]|10)|(?:(?:\u7f51\u76d8|\u4e91\u76d8)?\s*(?:\u5938\u514b|\u767e\u5ea6(?:\u7f51\u76d8|\u4e91\u76d8|\u4e91)?|\u963f\u91cc(?:\u4e91\u76d8|\u7f51\u76d8|\u4e91)?|uc(?:\u7f51\u76d8|\u4e91\u76d8)?|\u8fc5\u96f7(?:\u7f51\u76d8)?|115(?:\u7f51\u76d8|\u4e91\u76d8)?|123(?:\u7f51\u76d8|\u4e91\u76d8)?|pikpak|\u5929\u7ffc(?:\u7f51\u76d8|\u4e91\u76d8)?|(?:\u4e2d\u56fd)?\u79fb\u52a8(?:\u7f51\u76d8|\u4e91\u76d8)?|\u5168\u90e8|\u6240\u6709|\u4efb\u610f|\u7efc\u5408)(?:\s*\d{1,2}\s*(?:\u6761|\u4e2a)?)?|(?:\u8d44\u6e90|\u66f4\u591a)(?:\s*\d{1,2}\s*(?:\u6761|\u4e2a)?)?))$/iu.test(String(text ?? "").trim());'
-$gatewayContent = [regex]::Replace(
-        $gatewayContent,
-        '(?m)^\s*const isGyingMovieSearchCommand = .*?;\s*$',
-        $gyingMovieSearchCommandLine)
-
-if ($gatewayContent -notmatch "const isGyingSearchStartCommand") {
-    $gatewayContent = $gatewayContent -replace '(const isGyingMovieSearchCommand = .*?;\r?\n)',
-            "`$1    const isGyingSearchStartCommand = (text) => /^(?:(?:\\/movie|\\/search)\\s+.+|(?:\\u641c|\\u627e)\\s+.+)$/iu.test(String(text ?? `"`").trim());`n"
-}
-
-$gatewayContent = [regex]::Replace(
-        $gatewayContent,
-        '(?m)^\s*const isGyingSearchStartCommand = .*?;\s*$',
-        '    const isGyingSearchStartCommand = (text) => /^(?:(?:\/movie|\/search)\s+.+|(?:\u641c|\u627e)\s*.+)$/iu.test(String(text ?? "").trim());')
-
-if ($gatewayContent -match 'if \(!content\.startsWith\("/"\)\) \{\r?\n            msgQueue\.enqueue\(msg\);\r?\n            return;\r?\n        \}') {
-    $gatewayContent = $gatewayContent -replace 'if \(!content\.startsWith\("/"\)\) \{\r?\n            msgQueue\.enqueue\(msg\);\r?\n            return;\r?\n        \}', "if (!content.startsWith(`"/`") && !isGyingMovieSearchCommand(content) && !isGyingMentionFallback(msg)) {`n            msgQueue.enqueue(msg);`n            return;`n        }"
-}
-$gatewayContent = $gatewayContent -replace 'if \(!content\.startsWith\("/"\) && !isGyingMovieSearchCommand\(content\)\) \{',
-        'if (!content.startsWith("/") && !isGyingMovieSearchCommand(content) && !isGyingMentionFallback(msg)) {'
+$groupGate = '        if (msg.type === "group" && !isGyingMentionFallback(msg) && !isAdminSlashCommand(content) && (!isGyingMovieSearchCommand(content) || isGyingSearchStartCommand(content))) return;'
 $gatewayContent = [regex]::Replace($gatewayContent,
-        '(?m)^\s*if \(msg\.type === "group" && \(isGyingSearchStartCommand\(content\) \|\| /\^.*?return;\r?\n', '')
+        '(?m)^[ \t]*if \(msg\.type === "group" && (?:\(isGyingSearchStartCommand\(content\)|!isGyingMentionFallback\(msg\)).*?return;\r?\n', '')
 $gatewayContent = $gatewayContent -replace 'const content = \(msg\.content \?\? ""\)\.trim\(\);',
-        ('const content = (msg.content ?? "").trim();' + [Environment]::NewLine + '        if (msg.type === "group" && !isGyingMentionFallback(msg) && (!isGyingMovieSearchCommand(content) || isGyingSearchStartCommand(content))) return;')
-$gatewayContent = $gatewayContent -replace '\r?\n\s*gyingMentionFallback: isGyingMentionFallback\(msg\),', ""
+        ('const content = (msg.content ?? "").trim();' + [Environment]::NewLine + $groupGate)
+$gatewayContent = $gatewayContent -replace '\r?\n[ \t]*gying(?:MentionFallback|Continuation): .*?,\r?(?=\n)', ''
 $gatewayContent = $gatewayContent -replace 'queueSnapshot: msgQueue\.getSnapshot\(peerId\),',
-        "queueSnapshot: msgQueue.getSnapshot(peerId),`n            gyingMentionFallback: isGyingMentionFallback(msg),"
+        'queueSnapshot: msgQueue.getSnapshot(peerId),
+            gyingMentionFallback: isGyingMentionFallback(msg),
+            gyingContinuation: msg.type === "group" && !isGyingMentionFallback(msg),'
 if ($gatewayContent -notmatch 'Gying search progress sent') {
     $progressHandler = @'
             let gyingProgressToken = null;
@@ -445,6 +335,18 @@ if ($gatewayContent -notmatch 'Gying QR image sent') {
             '$1' + "`n" + $mediaHandler + '$2',
             1)
 }
+$matched = 'const reply = await matchSlashCommand(cmdCtx);'
+$silentGate = '            if (reply?.gyingSilent || (reply === null && msg.type === "group" && !content.startsWith("/"))) return;'
+if (!$gatewayContent.Contains($silentGate)) {
+    $gatewayContent = $gatewayContent.Replace($matched, $matched + [Environment]::NewLine + $silentGate)
+}
+foreach ($line in @($groupGate, $silentGate, $gyingMovieSearchCommandLine, $gyingSearchStartCommandLine, $mentionLine,
+        'gyingContinuation: msg.type === "group"', 'isAdminSlashCommand(content) && !isAdminCommandAuthorized(msg)')) {
+    if ([regex]::Matches($gatewayContent, [regex]::Escape($line)).Count -ne 1) {
+        throw 'Unexpected QQBot routing layout'
+    }
+}
+
 # A matched plugin command must stay handled even if its QQ reply cannot be sent.
 # Only the explicit unmatched/delegate branches may enqueue a message for the agent.
 $slashCommandErrorFallback = @'
@@ -477,6 +379,7 @@ if ($gatewayContent.Contains($slashCommandErrorFallback) -or
     throw "QQBot command error handler verification failed"
 }
 
+[System.IO.File]::WriteAllText($path, $content, [System.Text.UTF8Encoding]::new($false))
 [System.IO.File]::WriteAllText($gatewayPath, $gatewayContent, [System.Text.UTF8Encoding]::new($false))
 
 $runtimePluginPath = $null

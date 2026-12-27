@@ -275,6 +275,27 @@ class BaiduWebClientTest {
         assertEquals("SOURCE_CHANGED",assertThrows(BaiduActionException.class,()->client.transfer(plan())).code());
         assertEquals(0,transport.count("POST","/share/transfer")); assertEquals(0,transport.count("POST","/api/create"));
     }
+    @Test void materialPlanSelectsOnlyMatchingDocumentsAndRestrictsTemporarySharing() {
+        String target = "/GYing QQ Temp/materials/baidu-7";
+        String name = "Python 入门.pdf";
+        transport.shared.put("root", "[" + file("12", name, "/" + name, 100, false, null) + ","
+                + file("13", "Python.mp4", "/Python.mp4", 100, false, null) + ","
+                + file("14", "Java.pdf", "/Java.pdf", 100, false, null) + "]");
+        var plan = client.planMaterials("https://pan.baidu.com/s/1source", target,
+                new MaterialFiles("资料", "Python", "", System.currentTimeMillis() + 45_000));
+        assertEquals(List.of("12"), plan.sourceRootFsids());
+        transport.owned.put("/GYing QQ Temp/materials", "[" + file("20", "baidu-7", target, 0, true, null) + "]");
+        transport.owned.put(target, "[" + file("21", name, target + "/" + name, 100, false, null) + "]");
+        var evidence = client.inspectMaterialTransfer(plan);
+        assertTrue(BaiduWebClient.matchesDestinationEvidence(plan, evidence));
+        assertTrue(client.createMaterialShare(evidence).startsWith("https://pan.baidu.com/s/1owned?pwd="));
+        var post = transport.requests.stream().filter(r -> r.uri().getPath().equals("/share/pset")).findFirst().orElseThrow();
+        assertEquals("1", query(body(post)).get("period"));
+        transport.owned.put(target, "[" + file("22", name, target + "/" + name, 100, false, null) + "]");
+        assertThrows(BaiduActionException.class, () -> client.createMaterialShare(evidence));
+        assertEquals(1, transport.count("POST", "/share/pset"));
+    }
+
     @Test void moviePlanSelectsOnlyTheNestedFilmAndTransferRevalidatesThatScope() {
         movieCollection();
         var movie = new com.gying.movie.entity.MovieMetadata(); movie.setCategory("mv"); movie.setTitleCn("银翼杀手2049"); movie.setYear(2017);

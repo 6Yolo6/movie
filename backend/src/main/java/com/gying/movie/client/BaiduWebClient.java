@@ -202,6 +202,27 @@ public class BaiduWebClient {
         return plan;
     }
 
+    /** Select individual documents. A directory id would also transfer its excluded descendants. */
+    public TransferPlan planMaterials(String sourceUrl, String destination, MaterialFiles policy) {
+        String normalized = normalizedShareUrl(sourceUrl, null);
+        String code = extractShareCode(normalized);
+        Auth auth = currentAuth();
+        ShareContext share = openShare(normalized, code, auth);
+        Map<String, RemoteFile> inventory = sharedInventory(share, auth);
+        Map<String, String> selected = new LinkedHashMap<>();
+        for (var entry : inventory.entrySet()) {
+            RemoteFile file = entry.getValue();
+            if (!file.directory() && policy.accept(entry.getKey(), file.size())) {
+                selected.putIfAbsent(file.name(), file.fsid());
+            }
+        }
+        if (selected.isEmpty()) throw action("SOURCE_NO_ALLOWED_FILES", false, true, false);
+        var plan = scopedPlan(normalized, code, safeDirectory(destination), share, inventory, List.copyOf(selected.values()));
+        validatePlan(plan);
+        if (findOwnedEntry(destination, auth) != null) throw action("DESTINATION_CONFLICT", false, true, false);
+        return plan;
+    }
+
     private static boolean isVideoName(String name) {
         int dot = name.lastIndexOf('.');
         return dot >= 0 && VIDEOS.contains(name.substring(dot + 1).toLowerCase(Locale.ROOT));
@@ -272,6 +293,19 @@ public class BaiduWebClient {
         List<ExpectedFile> actual = new ArrayList<>();
         for (RemoteFile root : roots) walkOwned(auth, root, root.name(), actual, new LinkedHashSet<>(), 0);
         return sorted(actual).equals(sorted(plan.expectedFiles()));
+    }
+
+    /** Read back partial saves as well, strictly scoped to the planned document subset. */
+    public DestinationEvidence inspectMaterialTransfer(TransferPlan plan) {
+        validatePlan(plan);
+        synchronized (vault) {
+            Auth auth = currentAuth();
+            DestinationEvidence found = readDestinationEvidence(plan.destination(), auth);
+            if (found == null) return null;
+            if (!plan.expectedFiles().containsAll(geometry(found))) throw action("DESTINATION_CHANGED", false, true, false);
+            requireAccount(currentAuth(), auth.uid());
+            return found;
+        }
     }
 
     /** Read only, under the same account lock as transfer/share/delete. */
@@ -423,7 +457,8 @@ public class BaiduWebClient {
     private static void validateEvidence(DestinationEvidence evidence) {
         if (evidence == null || evidence.accountUid() == null || !evidence.accountUid().matches("[0-9]{1,30}")
                 || evidence.directoryId() == null || !evidence.directoryId().matches("[1-9][0-9]{0,29}") || evidence.files() == null
-                || evidence.files().isEmpty() || evidence.files().size() > MAX_ITEMS) throw action("CLEANUP_EVIDENCE_INVALID", false, true, false);
+                || evidence.files().isEmpty() && (evidence.destination() == null || !evidence.destination().matches(".*/materials/baidu-[1-9][0-9]*"))
+                || evidence.files().size() > MAX_ITEMS) throw action("CLEANUP_EVIDENCE_INVALID", false, true, false);
         safeDirectory(evidence.destination());
         Set<String> ids = new LinkedHashSet<>(); ids.add(evidence.directoryId());
         Map<String, DestinationFile> paths = new LinkedHashMap<>();
@@ -463,10 +498,19 @@ public class BaiduWebClient {
     /** Null only after a complete bounded own-record search proves no active matching share. */
     public String findOwnShare(String path) {
         String destination = safeDirectory(path);
-        return findOwnShare(destination, currentAuth());
+        return findOwnShare(destination, currentAuth(), null);
     }
 
-    private String findOwnShare(String destination, Auth auth) {
+    /** Finds a matching own share after the temporary directory has moved to the recycle bin. */
+    public String findOwnShare(String path, String expectedDirectoryId) {
+        String destination = safeDirectory(path);
+        if (expectedDirectoryId == null || !expectedDirectoryId.matches("[1-9][0-9]{0,29}")) {
+            throw action("SHARE_RECORD_INVALID", false, true, false);
+        }
+        return findOwnShare(destination, currentAuth(), expectedDirectoryId);
+    }
+
+    private String findOwnShare(String destination, Auth auth, String expectedDirectoryId) {
         for (int page = 1; page <= MAX_PAGES; page++) {
             JsonNode response = json("GET", "/share/record", Map.of("page", Integer.toString(page), "desc", "1", "order", "time"), null, auth.cookies(), null, false);
             JsonNode list = response.path("list");
@@ -482,8 +526,13 @@ public class BaiduWebClient {
                 if (expiry > 0 && expiry <= Instant.now().getEpochSecond()) continue;
                 String owner = firstText(record.path("uk"), record.path("uid"));
                 if (owner != null && !auth.uid().equals(owner)) throw action("SHARE_OWNER_MISMATCH", false, true, false);
-                RemoteFile directory = findOwnedEntry(destination, auth);
-                if (directory == null || !directory.directory() || !directory.fsid().equals(fsids.path(0).asText())) continue;
+                String fileId = fsids.path(0).asText();
+                if (expectedDirectoryId != null) {
+                    if (!expectedDirectoryId.equals(fileId)) continue;
+                } else {
+                    RemoteFile directory = findOwnedEntry(destination, auth);
+                    if (directory == null || !directory.directory() || !directory.fsid().equals(fileId)) continue;
+                }
                 String shareId = numeric(first(record.path("shareId"), record.path("shareid")), "SHARE_RECORD_INVALID");
                 JsonNode details = json("GET", "/share/surlinfoinrecord", Map.of("shareid", shareId, "sign", shareInfoSign(shareId)), null, auth.cookies(), null, false);
                 String normalized = ownRecordShareUrl(record, details);
@@ -528,20 +577,39 @@ public class BaiduWebClient {
     }
 
     public String createOwnShare(String path) {
-        String destination = safeDirectory(path);
+        return createOwnShare(safeDirectory(path), null);
+    }
+
+    public String createMaterialShare(DestinationEvidence folder) {
+        requireTemporaryEvidence(folder);
+        if (folder.files().isEmpty()) throw action("DESTINATION_CHANGED", false, true, false);
+        synchronized (vault) {
+            return createOwnShare(folder.destination(), folder);
+        }
+    }
+
+    private String createOwnShare(String destination, DestinationEvidence folder) {
         Auth auth = currentAuth();
-        String existing = findOwnShare(destination, auth);
+        if (folder != null) requireAccount(auth, folder.accountUid());
+        String existing = findOwnShare(destination, auth, folder == null ? null : folder.directoryId());
+        if (folder != null && inspectTemporaryDirectory(folder, auth) != DestinationState.MATCHING) {
+            throw action("DESTINATION_CHANGED", false, true, false);
+        }
         if (existing != null) return existing;
-        RemoteFile directory = findOwnedEntry(destination, auth);
-        if (directory == null || !directory.directory()) throw action("PATH_NOT_FOUND", false, true, false);
+        if (folder == null) {
+            RemoteFile directory = findOwnedEntry(destination, auth);
+            if (directory == null || !directory.directory()) throw action("PATH_NOT_FOUND", false, true, false);
+        }
         String code = randomCode();
         JsonNode response = json("POST", "/share/pset", Map.of("bdstoken", auth.bdstoken()), Map.of(
-                "path_list", encodeJson(List.of(destination)), "schannel", "4", "channel_list", "[]", "period", "0", "pwd", code, "share_type", "9"), auth.cookies(), ORIGIN + "/disk/main", true);
+                "path_list", encodeJson(List.of(destination)), "schannel", "4", "channel_list", "[]", "period", folder == null ? "0" : "1", "pwd", code, "share_type", "9"), auth.cookies(), ORIGIN + "/disk/main", true);
         String url = firstText(response.path("link"), response.path("shorturl"), response.path("data").path("link"));
         if (url == null) throw action("SHARE_RESPONSE_INVALID", false, false, true);
         String normalized;
         try { normalized = normalizedShareUrl(url, code); }
         catch (IllegalArgumentException ignored) { throw action("SHARE_RESPONSE_INVALID", false, false, true); }
+        // Persist the returned URL before the material worker verifies it. A timeout cannot lose the share.
+        if (folder != null) return normalized;
         try {
             if (!validateOwnShare(normalized)) throw action("OWN_SHARE_NOT_READY", true, false, true);
         } catch (BaiduActionException error) {

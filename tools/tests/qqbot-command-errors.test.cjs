@@ -126,7 +126,7 @@ test('an explicit delegate result still queues its processed prompt', async () =
 });
 
 const patchStart = installer.indexOf('$slashCommandErrorFallback =');
-const patchEnd = installer.indexOf('[System.IO.File]::WriteAllText($gatewayPath', patchStart);
+const patchEnd = installer.indexOf('[System.IO.File]::WriteAllText($path,', patchStart);
 assert.ok(patchStart >= 0 && patchEnd > patchStart, 'error patch must precede writing the gateway');
 const patchCode = installer.slice(patchStart, patchEnd);
 const powershell = ['pwsh', 'powershell.exe'].find(executable => {
@@ -137,18 +137,19 @@ const powershell = ['pwsh', 'powershell.exe'].find(executable => {
 });
 function applyInstallerPatch(source, count = 1) {
   const base64 = Buffer.from(source, 'utf8').toString('base64');
+  const encodedSource = source.replace(/'/g, "''");
   const command = [
     '$ErrorActionPreference = "Stop"',
-    "$gatewayContent = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('" + base64 + "'))",
+    "$gatewayContent = '" + encodedSource + "'",
     ...Array.from({ length: count }, () => patchCode),
-    '[System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($gatewayContent))',
+    'Write-Output -NoEnumerate $gatewayContent',
   ].join('\n');
   const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', command], {
     encoding: 'utf8', windowsHide: true,
   });
   return {
     ...result,
-    source: result.status === 0 ? Buffer.from(result.stdout.trim(), 'base64').toString('utf8').replace(/\r\n/g, '\n') : null,
+    source: result.status === 0 ? result.stdout.replace(/\r\n/g, '\n').replace(/\n$/, '') : null,
   };
 }
 

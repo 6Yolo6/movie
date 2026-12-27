@@ -66,7 +66,7 @@ public class WebResourceSearchController {
         String keyword = body == null || body.get("keyword") == null
                 ? "" : String.valueOf(body.get("keyword")).trim();
         if (keyword.isBlank() || keyword.length() > 80) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请输入 1-80 个字符的影片名或候选序号");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请输入 1-80 个字符的片名、资料指令或候选序号");
         }
         Instant cutoff = Instant.now().minusSeconds(900);
         jobs.values().removeIf(job -> job.finishedAt != null && job.finishedAt.isBefore(cutoff));
@@ -97,7 +97,7 @@ public class WebResourceSearchController {
         SearchJob job = jobs.get(jobId);
         if (job == null || !job.userId.equals(user.getId())
                 || (job.finishedAt != null && job.finishedAt.isBefore(Instant.now().minusSeconds(900)))) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "搜索任务已过期或服务已重启，请重新搜索影片");
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "搜索任务已过期或服务已重启，请重新搜索");
         }
         return snapshot(job);
     }
@@ -105,13 +105,15 @@ public class WebResourceSearchController {
     private void run(SearchJob job, String keyword) {
         job.status = "RUNNING";
         try {
-            String reply = qqBotService.buildSearchReply(keyword, "web:" + job.userId);
+            var response = qqBotService.search(keyword, "web:" + job.userId);
+            String reply = response.text();
             job.result = Map.of("reply", reply == null ? "" : reply, "links", extractLinks(reply));
+            job.resultExpiresAt = response.expiresAt();
             job.status = "SUCCEEDED";
         } catch (Exception error) {
             // Upstream exception bodies can contain private URLs or credentials.
             log.warn("Web resource search failed: type={}", error.getClass().getSimpleName());
-            job.result = Map.of("message", "资源查询暂时不可用，请稍后重新搜索影片；不要重复提交转存序号。");
+            job.result = Map.of("message", "资源查询暂时不可用，请稍后重新搜索。");
             job.status = "FAILED";
         } finally {
             job.finishedAt = Instant.now();
@@ -124,7 +126,18 @@ public class WebResourceSearchController {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("jobId", job.id);
         result.put("status", status);
-        if ("SUCCEEDED".equals(status) || "FAILED".equals(status)) result.putAll(job.result);
+        if ("SUCCEEDED".equals(status) || "FAILED".equals(status)) {
+            Instant expiresAt = job.resultExpiresAt;
+            if (expiresAt != null) {
+                result.put("expiresAt", expiresAt.toEpochMilli());
+                if (!expiresAt.isAfter(Instant.now())) {
+                    result.put("reply", "资料临时分享已到期，请重新搜索获取新的自有分享。");
+                    result.put("links", List.of());
+                    return result;
+                }
+            }
+            result.putAll(job.result);
+        }
         return result;
     }
 
@@ -136,6 +149,7 @@ public class WebResourceSearchController {
         final Long userId;
         volatile String status = "QUEUED";
         volatile Instant finishedAt;
+        volatile Instant resultExpiresAt;
         Map<String, Object> result = Map.of();
         SearchJob(Long userId) { this.userId = userId; }
     }

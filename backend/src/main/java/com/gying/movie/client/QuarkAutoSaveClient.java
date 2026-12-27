@@ -137,6 +137,11 @@ public class QuarkAutoSaveClient {
         return qqFilePlan.build(selectedShareUrl, recursive);
     }
 
+    public MaterialFiles.Plan planMaterials(String shareUrl, MaterialFiles files) {
+        requireConfigured();
+        return new QuarkQqFilePlan(this::loadShareDetailData, files.blocked(), false, files).buildMaterials(shareUrl);
+    }
+
     private void checkFilteredVideos() {
         if (qqFilePlan != null && qqFilePlan.allVideosFiltered()) {
             throw new IllegalStateException("QUARK_FILE_PLAN_FILTERED");

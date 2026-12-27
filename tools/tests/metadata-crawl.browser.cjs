@@ -49,12 +49,28 @@ async function main() {
     await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(body)});
    });
    await page.goto(baseURL+'/admin/resource-hub',{waitUntil:'domcontentloaded'});
-   const openTab = name => page.getByRole('tab',{name,exact:true}).click();
+   const openTab = async name => {
+    const tab = page.getByRole('tab',{name,exact:true});
+    const more = page.getByRole('tablist').locator('button[aria-haspopup="listbox"]');
+    if (await more.isVisible()) {
+     await more.click();
+     await page.getByRole('listbox').waitFor();
+     const option = page.getByRole('option',{name,exact:true});
+     if (await option.isVisible()) {
+      await option.click();
+      return;
+     }
+     await more.press('Escape');
+    }
+    await tab.click();
+   };
    await page.getByRole('tab',{name:t.resourceHubDashboard,selected:true}).waitFor();
    assert.equal(await page.getByTestId('weekly-transfer-settings').count(),0);
-   await openTab(t.materialGrants || t.resourceHubMaterialGrants || 'materials');
-   await page.getByRole('tabpanel').waitFor();
-   assert.ok((await page.locator('[role=tab]').allTextContents()).includes(t.materialGrants));
+   const authorizationTab = scenario.lang === 'zh' ? '资料授权' : 'Material Grants';
+   assert.equal(await page.getByRole('tab',{name:authorizationTab,exact:true}).count(),0);
+   await openTab(t.cloudDriveWorkflows.title);
+   await page.getByRole('tab',{name:t.cloudDriveWorkflows.title,selected:true}).waitFor();
+   await page.getByText(t.cloudDriveWorkflows.unavailable,{exact:true}).waitFor();
    await openTab(t.resourceHubManual);
    await page.getByText(t.resourceHubBatchActions,{exact:true}).waitFor();
    await openTab(t.resourceHubAutoSettings);

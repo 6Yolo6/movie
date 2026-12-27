@@ -7,12 +7,12 @@ import { App, Alert, Button, Card, Input, QRCode, Tag, Typography } from 'antd';
 import type { InputRef } from 'antd';
 import { ArrowLeftOutlined, ArrowRightOutlined, QrcodeOutlined, SearchOutlined, SendOutlined } from '@ant-design/icons';
 import { api, readApiError } from '../../lib/api';
-import { MAX_SEARCH_TURNS, parseSearchReply, readSearchHistory, safeSearchLinks, stripSearchUrls } from '../../lib/resourceSearch';
+import { MAX_SEARCH_TURNS, expireSearchTurn, parseSearchReply, readSearchHistory, safeSearchLinks, stripSearchUrls } from '../../lib/resourceSearch';
 import type { SearchLink, SearchTurn } from '../../lib/resourceSearch';
 import { useSearchParams } from 'next/navigation';
 import { useAuthStore } from '../../store/authStore';
 
-interface SearchJob { jobId: string; status: string; reply?: string; links?: SearchLink[]; message?: string; }
+interface SearchJob { jobId: string; status: string; reply?: string; links?: SearchLink[]; message?: string; expiresAt?: number; }
 
 function ResourceLinks({ links }: { links: SearchLink[] }) {
     const groups = [
@@ -113,8 +113,8 @@ function SearchConversation({ userId, entryKeyword = '', autoSearch = false }: {
             const history = readSearchHistory(sessionStorage.getItem(historyKey));
             const saved = sessionStorage.getItem(storageKey);
             const pending = saved && /^[a-zA-Z0-9-]{1,100}$/.test(saved) ? saved : null;
-            setTurns(history.map(turn => turn.status === 'pending' && turn.id !== pending
-                ? { ...turn, status: 'error', reply: '任务状态已失效，请重新搜索片名。' } : turn));
+            setTurns(history.map(turn => expireSearchTurn(turn.status === 'pending' && turn.id !== pending
+                ? { ...turn, status: 'error', reply: '任务状态已失效，请重新搜索。' } : turn)));
             if (pending) { setJobId(pending); setLoading(true); busy.current = true; }
         } catch { /* Session storage is optional. */ }
         setReady(true);
@@ -137,11 +137,11 @@ function SearchConversation({ userId, entryKeyword = '', autoSearch = false }: {
         let stopped = false;
         let timer: ReturnType<typeof setTimeout>;
         const controller = new AbortController();
-        const finish = (status: 'done' | 'error', reply: string, links: SearchLink[] = []) => {
+        const finish = (status: 'done' | 'error', reply: string, links: SearchLink[] = [], expiresAt?: number) => {
             if (stopped) return;
             setTurns(current => {
                 const existing = current.find(turn => turn.id === jobId);
-                const result: SearchTurn = { id: jobId, command: existing?.command || '', label: existing?.label || '继续上次请求', createdAt: existing?.createdAt || Date.now(), status, reply, links };
+                const result: SearchTurn = expireSearchTurn({ id: jobId, command: existing?.command || '', label: existing?.label || '继续上次请求', createdAt: existing?.createdAt || Date.now(), status, reply, links, expiresAt });
                 return (existing ? current.map(turn => turn.id === jobId ? result : turn) : [...current, result]).slice(-MAX_SEARCH_TURNS);
             });
             setActiveReplyId(status === 'done' ? jobId : null);
@@ -153,14 +153,14 @@ function SearchConversation({ userId, entryKeyword = '', autoSearch = false }: {
                 const response = await api(`/api/resource-search/jobs/${encodeURIComponent(jobId)}`, { signal: controller.signal });
                 if (stopped) return;
                 if ([404, 401, 403].includes(response.status)) {
-                    finish('error', await readApiError(response, '任务不可用，请重新搜索片名'));
+                    finish('error', await readApiError(response, '任务不可用，请重新搜索'));
                     return;
                 }
                 if (!response.ok) throw new Error('poll unavailable');
                 const job: SearchJob = await response.json();
                 if (stopped) return;
-                if (job.status === 'SUCCEEDED') { finish('done', job.reply || '处理完成，暂无更多回复。', safeSearchLinks(job.links)); return; }
-                if (job.status === 'FAILED') { finish('error', job.message || '搜索暂时不可用，请重新搜索片名。'); return; }
+                if (job.status === 'SUCCEEDED') { finish('done', job.reply || '处理完成，暂无更多回复。', safeSearchLinks(job.links), job.expiresAt); return; }
+                if (job.status === 'FAILED') { finish('error', job.message || '搜索暂时不可用，请重新搜索。'); return; }
                 setProgress(job.status === 'QUEUED' ? '请求已收到，正在排队…' : '正在查询来源或处理转存，请稍候…');
             } catch {
                 if (stopped) return;
@@ -172,10 +172,19 @@ function SearchConversation({ userId, entryKeyword = '', autoSearch = false }: {
         return () => { stopped = true; clearTimeout(timer); controller.abort(); };
     }, [jobId, storageKey]);
 
+    useEffect(() => {
+        const nextExpiry = Math.min(...turns.map(turn => turn.expiresAt ?? Infinity));
+        if (!Number.isFinite(nextExpiry)) return;
+        const timer = window.setTimeout(() => {
+            setTurns(current => current.map(turn => expireSearchTurn(turn)));
+        }, Math.max(0, nextExpiry - Date.now()));
+        return () => window.clearTimeout(timer);
+    }, [turns]);
+
     const submit = async (command?: string, label?: string) => {
         if (busy.current || !ready) return;
         const value = (command ?? keyword).trim();
-        if (!value) { inputRef.current?.focus(); message.warning('请输入片名，或点击上方候选'); return; }
+        if (!value) { inputRef.current?.focus(); message.warning('请输入片名、资料指令或点击上方候选'); return; }
         busy.current = true; setLoading(true); setSendError('');
         const controller = new AbortController(); postController.current = controller;
         try {
@@ -224,15 +233,15 @@ function SearchConversation({ userId, entryKeyword = '', autoSearch = false }: {
     const latest = turns[turns.length - 1];
     return <main className="mx-auto max-w-4xl px-3 py-5 sm:px-6 sm:py-8">
         <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
-            <div><Typography.Title level={3} className="!mb-1">搜索影片资源</Typography.Title><p className="text-sm text-slate-500">先查片库已有资源 → 点击链接或扫码保存</p></div>
+            <div><Typography.Title level={3} className="!mb-1">搜索影视与资料</Typography.Title><p className="text-sm text-slate-500">影视可直接输入片名。资料转存成功后，请在临时分享到期前保存。</p></div>
             <Tag color="blue">网盘 / 磁力 / 种子</Tag>
         </div>
         <Card styles={{ body: { padding: 0 } }} className="overflow-hidden shadow-sm">
             <div ref={scrollRef} data-testid="search-conversation" className="space-y-6 overflow-y-auto overscroll-contain p-4 sm:p-6" style={{ minHeight: 260, maxHeight: 'min(65dvh, 760px)' }}>
                 {!turns.length && !loading && <div className="flex min-h-56 flex-col items-center justify-center gap-3 text-center">
                     <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-50 text-2xl text-blue-500 dark:bg-blue-950"><SearchOutlined /></div>
-                    <Typography.Text strong>想找什么影片？</Typography.Text>
-                    <p className="max-w-sm text-sm leading-6 text-slate-500">在下方输入片名，结果会显示在这里。<br />有多个候选时，直接点击即可继续，不用手动输入序号。</p>
+                    <Typography.Text strong>想找什么资源？</Typography.Text>
+                    <p className="max-w-sm text-sm leading-6 text-slate-500">影视可输入「星际穿越」，有多个候选时点击选择。<br />资料可输入「考公 行测」「考研 数学」「电子书 红楼梦」或「资料 Python」。</p>
                 </div>}
                 {turns.map((turn, index) => <section key={turn.id} data-testid="search-turn" aria-label={`第 ${index + 1} 次请求`}>
                     <div className="mb-3 flex justify-end"><div className="max-w-[90%] break-words rounded-2xl rounded-tr-sm bg-blue-600 px-4 py-2.5 text-sm leading-6 text-white">{turn.label}</div></div>
@@ -251,7 +260,7 @@ function SearchConversation({ userId, entryKeyword = '', autoSearch = false }: {
                     <Input ref={inputRef} value={keyword} onChange={event => setKeyword(event.target.value)}
                         onPressEnter={event => { if (!event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); void submit(); } }}
                         aria-label="影片名或回复" allowClear size="large" autoComplete="off" maxLength={80}
-                        placeholder={loading ? '可以先写下一条，当前任务完成后发送' : turns.length ? '回复序号，或输入新的片名…' : '输入影片名开始搜索…'} />
+                        placeholder={loading ? '可以先写下一条，当前任务完成后发送' : turns.length ? '回复序号，或输入片名、资料指令…' : '输入片名或资料指令…'} />
                     <Button type="primary" size="large" icon={<SendOutlined />} loading={loading} disabled={!ready || !keyword.trim()} onClick={() => void submit()} className="shrink-0">发送</Button>
                 </div>
                 <p role="status" aria-live="polite" className="mb-0 mt-2 text-xs leading-5 text-slate-500">{loading ? progress || '正在提交…' : '发送后自动清空输入框 · 按 Enter 发送 · 历史回复保留在当前标签页'}</p>

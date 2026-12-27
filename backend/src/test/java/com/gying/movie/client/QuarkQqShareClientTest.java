@@ -71,6 +71,21 @@ class QuarkQqShareClientTest {
         verify(autoSave, never()).getPrimaryCookie();
     }
 
+    @Test void materialShareRequiresTheExactFileInventoryAndUsesTemporaryExpiry() {
+        server.expect(requestTo(containsString("/1/clouddrive/file/info/path_list?")))
+                .andExpect(header(HttpHeaders.COOKIE, COOKIE))
+                .andRespond(withSuccess("{\"code\":0,\"data\":[{\"fid\":\"folder\",\"file_path\":\"" + PATH + "\"}]}", MediaType.APPLICATION_JSON));
+        list("folder", "{\"fid\":\"pdf\",\"file_name\":\"Python.pdf\",\"dir\":false,\"size\":100}");
+        server.expect(requestTo(containsString("/1/clouddrive/share?"))).andExpect(method(HttpMethod.POST))
+                .andExpect(header(HttpHeaders.COOKIE, COOKIE))
+                .andExpect(content().json("{\"fid_list\":[\"folder\"],\"expired_type\":2}"))
+                .andRespond(withSuccess("{\"code\":0,\"data\":{\"task_id\":\"share-task\"}}", MediaType.APPLICATION_JSON));
+        var actual = client.inspectMaterials(PATH, OWNER, java.util.List.of(new MaterialFiles.Entry("Python.pdf", false, 100)));
+        assertEquals("pdf", actual.fileIds().get("Python.pdf"));
+        assertEquals("share-task", client.startMaterialShare(OWNER, actual, "Python"));
+        server.verify();
+    }
+
     @Test void allFolderReadsStayWithTheRecordedOwnerThroughNestedSeasons() {
         path();
         list(FOLDER, "{\"fid\":\"owner-season\",\"file_name\":\"第4季\",\"dir\":true}");

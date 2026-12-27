@@ -8,6 +8,7 @@ import com.gying.movie.client.BaiduWebClient;
 import com.gying.movie.entity.BaiduTransferTask;
 import com.gying.movie.service.IBaiduTransferTaskService;
 import com.gying.movie.client.PanSouClient.LinkCheckResult;
+import com.gying.movie.config.GuangyaProperties;
 import com.gying.movie.config.ResourceHubProperties;
 import com.gying.movie.dto.DiscoveredResource;
 import com.gying.movie.dto.ResourceDiscoveryRequest;
@@ -57,6 +58,8 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
     private static final int MAX_RESULTS_LIMIT = 50;
     static final String ORIGINAL_LINK_SOURCE = "QQ_BOT_ORIGINAL_LINK";
 
+    @Autowired
+    private GuangyaProperties guangyaSettings = new GuangyaProperties();
     private final ResourceHubProperties resourceHubProperties;
     private final PanSouClient panSouClient;
     private final GyingSourceWorkflowService gyingSourceWorkflowService;
@@ -439,7 +442,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                 boolean runQuark = requestsProvider(payload, "QUARK") && isDiscoveryProviderEnabled(payload, "QUARK");
                 boolean runXunlei = requestsProvider(payload, "XUNLEI") && isDiscoveryProviderEnabled(payload, "XUNLEI");
                 boolean runBaidu = requestsProvider(payload, "BAIDU") && isDiscoveryProviderEnabled(payload, "BAIDU");
-                boolean runGuangya = requestsProvider(payload, "GUANGYA");
+                boolean runGuangya = guangyaSettings.isEnabled() && requestsProvider(payload, "GUANGYA");
                 int enabledCount = (runGying ? 1 : 0) + (runQuark ? 1 : 0) + (runXunlei ? 1 : 0)
                         + (runBaidu ? 1 : 0) + (runGuangya ? 1 : 0);
                 boolean parallel = enabledCount > 1;
@@ -792,7 +795,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
     }
 
     private boolean isDiscoveryProviderEnabled(DiscoveryPayload payload, String provider) {
-        if ("GUANGYA".equalsIgnoreCase(provider)) return isInteractiveDiscovery(payload);
+        if ("GUANGYA".equalsIgnoreCase(provider)) return guangyaSettings.isEnabled() && isInteractiveDiscovery(payload);
         return isInteractiveDiscovery(payload) ? resourceHubProperties.isDriveDiscoveryEnabled(provider)
                 : resourceHubProperties.isDriveShareCollectionEnabled(provider);
     }

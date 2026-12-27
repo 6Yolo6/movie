@@ -46,8 +46,6 @@ public class GuangyaTemporaryTransferService {
     private static final String CREATE = "/userres/v1/file/create_dir", TRANSFER = "/userres/v1/restore_share",
             SHARE = "/userres/v1/share_file", TASK = "/userres/v1/get_task_status",
             CANCEL = "/userres/v1/delete_share", TRASH = "/userres/v1/file/delete_file";
-    @Autowired
-    private MaterialGrantService grants;
     private final GuangyaProperties properties;
     private final GuangyaWebClient client;
     private final GuangyaTemporaryTaskStore store;
@@ -105,16 +103,6 @@ public class GuangyaTemporaryTransferService {
             LOG.warn("event=guangya_qq_allocation discovery_id={} code={}", discoveryId, diagnostic(failure));
             return outcome(task, "WAITING_SHARE");
         }
-    }
-
-    SelectionResult selectMaterial(String user, String source, String code, String digest) {
-        if (!isReady() || user == null || user.isBlank() || !GuangyaShareLinks.valid(source)) return null;
-        String shareId = GuangyaWebClient.shareId(source);
-        if (!grants.approved(shareId, digest)) return null;
-        long deadline = clock.millis() + 45_000;
-        String url = "https://www.guangyapan.com/s/" + shareId;
-        var task = store.material(user, url, code, shareId, Objects.toString(properties.getTemporaryParentId(), ""), digest);
-        return awaitSelection(task, deadline, null);
     }
 
     private SelectionResult awaitSelection(ResourceHubTask task, long deadline, Long discoveryId) {
@@ -211,10 +199,15 @@ public class GuangyaTemporaryTransferService {
     }
     private void advance(GuangyaTemporaryTaskStore.Claimed claim) {
         var s=claim.state();
-        if (s.getMaterialDigest() != null && Set.of("NEW", "PREPARED", "DIRECTORY_READY", "TRANSFERRED").contains(s.getPhase())
-                && !grants.approved(s.getSourceShareId(), s.getMaterialDigest())) {
-            if (s.isDirectoryIntent()) orphan(claim, "SOURCE_AUTHORIZATION_EXPIRED");
-            else throw error("SOURCE_INVALID");
+        // Reconcile already submitted operations even after admission has stopped.
+        if ((s.getMaterialDigest() != null || !properties.isEnabled())
+                && Set.of("NEW", "PREPARED", "DIRECTORY_READY", "TRANSFERRED").contains(s.getPhase())) {
+            if (s.isDirectoryIntent()) orphan(claim, "GUANGYA_ADMISSION_PAUSED");
+            else {
+                s.setPhase("REJECTED");
+                s.setFailureCode("GUANGYA_ADMISSION_PAUSED");
+                store.save(claim);
+            }
             return;
         }
         switch(s.getPhase()) {
@@ -223,7 +216,6 @@ public class GuangyaTemporaryTransferService {
                 s.setPhase("PREPARED");store.save(claim);
             }
             case "PREPARED" -> {
-                if(!properties.isEnabled())return;
                 if(s.isDirectoryIntent() || !directories(s).isEmpty())throw error("GUANGYA_DIRECTORY_PREEXISTS");
                 s.setDirectoryIntent(true);s.setPhase("DIRECTORY_SUBMITTING");store.save(claim);
                 JsonNode response=mutation(CREATE,object().put("parentId",s.getParentId()).put("dirName",s.getDirectoryName()).put("failIfNameExist",true));
@@ -231,7 +223,6 @@ public class GuangyaTemporaryTransferService {
             }
             case "DIRECTORY_SUBMITTING" -> reconcileDirectory(claim);
             case "DIRECTORY_READY" -> {
-                if(!properties.isEnabled()){orphan(claim,"GUANGYA_ADMISSION_PAUSED");return;}
                 requireDirectory(s);if(!client.listOwned(s.getDirectoryId(),false).isEmpty())throw error("GUANGYA_DESTINATION_NOT_EMPTY");
                 SourcePlanWithToken sourcePlan;
                 try {
@@ -255,7 +246,6 @@ public class GuangyaTemporaryTransferService {
                 if(!destinationMatches(s,false))return;s.setPhase("TRANSFERRED");s.setFailureCode(null);store.save(claim);
             }
             case "TRANSFERRED" -> {
-                if(!properties.isEnabled()){orphan(claim,"GUANGYA_ADMISSION_PAUSED");return;}
                 List<JsonNode> rootRows=destinationRootsIfMatching(s,false);
                 if(rootRows==null)throw error("GUANGYA_DESTINATION_CHANGED");
                 s.setOwnedRootIds(rootRows.stream().map(row->opaque(text(row,"fileId"))).toList());

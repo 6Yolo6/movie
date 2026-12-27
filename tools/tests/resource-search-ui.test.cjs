@@ -93,3 +93,16 @@ test('Baidu resources preserve case-sensitive short codes, archive type and prov
     assert.equal(history[0].links[0].url, url);
     assert.equal(history[0].links[0].type, 'TORRENT');
 });
+
+test('material expiration clears links, QR inputs and extraction codes once, including after refresh', () => {
+    const url = 'https://pan.baidu.com/s/1owned?pwd=abcd';
+    const turn = {id: 'doc', command: '资料 Python', label: '资料 Python', status: 'done',
+        reply: url + '\n提取码：abcd', links: [{url}], createdAt: 500, expiresAt: 1000};
+    const { expireSearchTurn } = exportsObject;
+    assert.equal(expireSearchTurn(turn, 999), turn);
+    const expired = expireSearchTurn(turn, 1000);
+    assert.equal(expired.links.length, 0);
+    assert.match(expired.reply, /已到期/);
+    assert.equal(expireSearchTurn(expired, 1001), expired);
+    assert.doesNotMatch(JSON.stringify(readSearchHistory(JSON.stringify([turn]))), /abcd|1owned/);
+});

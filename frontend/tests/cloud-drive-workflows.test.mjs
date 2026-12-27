@@ -110,7 +110,6 @@ async function driveSuite({ React, createRoot, loadPage, loadModule, readApiErro
         };
         mocks['@/components/admin/DuplicateMovieScanner'] = () => null;
         mocks['@/components/admin/DriveBackupAccounts'] = () => null;
-        mocks['@/components/admin/MaterialGrantPanel'] = () => null;
         mocks['@/lib/cloudDriveWorkflows'] = loadModule('driveWorkflows', mocks);
         mocks['@/components/admin/BaiduAccountConnection'] = loadPage('baiduAccount', mocks);
         mocks['@/components/admin/BaiduBackfillControls'] = loadPage('baiduBackfill', mocks);

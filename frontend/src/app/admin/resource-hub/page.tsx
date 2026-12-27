@@ -42,8 +42,6 @@ import MetadataCrawlRanges from '@/components/admin/MetadataCrawlRanges';
 import DriveWorkflowSettings from '@/components/admin/DriveWorkflowSettings';
 import DriveBackupAccounts from '@/components/admin/DriveBackupAccounts';
 import DuplicateMovieScanner from '@/components/admin/DuplicateMovieScanner';
-import MaterialGrantPanel from '@/components/admin/MaterialGrantPanel';
-import type { MaterialGrantValues } from '@/components/admin/MaterialGrantPanel';
 import {
     baiduBackfillSettings, baiduBackfillStatus, baiduSessionStatus, canConfigureCloudDrive, cloudDriveWorkflowUpdate,
     type BaiduBackfillDeferRequest, type BaiduBackfillSettings, type BaiduBackfillStatus, type BaiduSessionStatus, type CloudDriveProvider,
@@ -391,7 +389,6 @@ export default function ResourceHubAdminPage() {
     const [overview, setOverview] = useState<Overview | null>(null);
     const [loading, setLoading] = useState(true);
     const [savingConfig, setSavingConfig] = useState(false);
-    const [savingMaterialGrant, setSavingMaterialGrant] = useState(false);
     const [pausingGyingSource, setPausingGyingSource] = useState<string | null>(null);
     const gyingPausePending = useRef(false);
     const [runningAction, setRunningAction] = useState<string | null>(null);
@@ -506,24 +503,6 @@ export default function ResourceHubAdminPage() {
             setLoading(false);
         }
     }, [configForm, message, requestJson, token]);
-
-    const saveMaterialGrant = async (values: MaterialGrantValues): Promise<boolean> => {
-        setSavingMaterialGrant(true);
-        try {
-            await requestJson('/api/admin/materials/grants', {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(values),
-            });
-            message.success(tRef.current('materialGrantSaved'));
-            return true;
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : tRef.current('operationFailed'));
-            return false;
-        } finally {
-            setSavingMaterialGrant(false);
-        }
-    };
 
     const fetchTasks = useCallback(async () => {
         if (!token) return;
@@ -1324,6 +1303,7 @@ export default function ResourceHubAdminPage() {
 
                 <Tabs
                     activeKey={activeTab}
+                    more={{ trigger: 'click' }}
                     onChange={(key) => {
                         setActiveTab(key);
                         setVisitedTabs((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
@@ -1836,13 +1816,6 @@ export default function ResourceHubAdminPage() {
                                         </Card>
                                     </Col>
                                 </Row>
-                            ),
-                        },
-                        {
-                            key: 'materials',
-                            label: t('materialGrants'),
-                            children: (
-                                <MaterialGrantPanel saving={savingMaterialGrant} onSave={saveMaterialGrant} />
                             ),
                         },
                         {

@@ -41,39 +41,23 @@ public class GuangyaTemporaryTaskStore {
 
     public ResourceHubTask findOrCreate(ResourceDiscoveryResult source, String userKey, String url,
             String code, String shareId, String parentId, String resourceName) {
-        return allocate(source.getMovieId(), source.getId(), userKey, url, code, shareId, parentId, resourceName, null);
-    }
-
-    ResourceHubTask material(String userKey, String url, String code, String shareId, String parentId, String digest) {
-        return allocate(null, null, userKey, url, code, shareId, parentId, "学习资料", digest);
-    }
-
-    private ResourceHubTask allocate(String movieId, Long discoveryId, String userKey, String url,
-            String code, String shareId, String parentId, String resourceName, String digest) {
-        boolean material = digest != null;
-        String type = material ? MATERIAL : TYPE;
+        String movieId = source.getMovieId();
+        Long discoveryId = source.getId();
         String hash = ResourceHubHashUtils.sha256(url + "\n" + Objects.toString(code, ""));
-        String scope = material ? "material:" + digest : movieId;
-        String request = ResourceHubHashUtils.sha256(Objects.toString(userKey, "") + "\n" + scope + "\n" + hash);
+        String request = ResourceHubHashUtils.sha256(Objects.toString(userKey, "") + "\n" + movieId + "\n" + hash);
         ResourceHubTask result = transactions.execute(tx -> {
-            if (material) {
-                // Serialize allocation across tabs and workers, even before the first task exists.
-                jdbc.queryForObject("SELECT id FROM sys_config WHERE config_key=? FOR UPDATE", Long.class,
-                        MaterialGrantService.key(shareId));
-            } else {
-                List<String> movie = jdbc.queryForList("SELECT id FROM movie_metadata WHERE id=? AND status='ACTIVE' AND deleted_at IS NULL FOR UPDATE",
-                        String.class, movieId);
-                if (movie.size() != 1) throw new IllegalStateException("GUANGYA_MOVIE_UNAVAILABLE");
-            }
+            List<String> movie = jdbc.queryForList("SELECT id FROM movie_metadata WHERE id=? AND status='ACTIVE' AND deleted_at IS NULL FOR UPDATE",
+                    String.class, movieId);
+            if (movie.size() != 1) throw new IllegalStateException("GUANGYA_MOVIE_UNAVAILABLE");
             ResourceHubTask existing = tasks.getOne(new QueryWrapper<ResourceHubTask>()
-                    .eq("task_type", type).eq(!material, "movie_id", movieId).isNull(material, "movie_id")
+                    .eq("task_type", TYPE).eq("movie_id", movieId)
                     .apply("JSON_UNQUOTE(JSON_EXTRACT(payload, '$.requestHash')) = {0}", request)
                     .orderByDesc("id").last("LIMIT 1 FOR UPDATE"), false);
             if (existing != null) {
                 GuangyaTemporaryTaskState state = read(existing);
                 if (!request.equals(state.getRequestHash()) || !hash.equals(state.getSourceUrlHash())
                         || !url.equals(state.getSourceUrl()) || !Objects.equals(code, state.getSourceCode())
-                        || !Objects.equals(movieId, state.getMovieId()) || !Objects.equals(digest, state.getMaterialDigest())) throw new IllegalStateException("GUANGYA_SCOPE_CHANGED");
+                        || !Objects.equals(movieId, state.getMovieId())) throw new IllegalStateException("GUANGYA_SCOPE_CHANGED");
                 boolean cleaned = "SUCCEEDED".equals(existing.getStatus()) && "CLEANED".equals(state.getPhase());
                 boolean neverSentBudget = "FAILED".equals(existing.getStatus()) && "BUDGET_REJECTED".equals(state.getPhase())
                         && !state.isDirectoryIntent() && !state.isTransferIntent() && !state.isShareIntent() && state.getDirectoryId() == null;
@@ -81,11 +65,11 @@ public class GuangyaTemporaryTaskStore {
             }
             LocalDateTime now = LocalDateTime.now(clock);
             GuangyaTemporaryTaskState state = new GuangyaTemporaryTaskState();
-            state.setMovieId(movieId); state.setSourceDiscoveryId(discoveryId); state.setMaterialDigest(digest); state.setSourceUrl(url);
+            state.setMovieId(movieId); state.setSourceDiscoveryId(discoveryId); state.setSourceUrl(url);
             state.setSourceUrlHash(hash); state.setSourceCode(code); state.setSourceShareId(shareId); state.setRequestHash(request);
             state.setScopeKey(UUID.randomUUID().toString()); state.setParentId(parentId); state.setResourceName(resourceName);
             ResourceHubTask task = new ResourceHubTask();
-            task.setTaskType(type); task.setMovieId(movieId); task.setSource("GUANGYA"); task.setStatus("PENDING");
+            task.setTaskType(TYPE); task.setMovieId(movieId); task.setSource("GUANGYA"); task.setStatus("PENDING");
             task.setPriority(0); task.setAttempts(0); task.setMaxAttempts(3); task.setScheduledAt(now); task.setCreatedAt(now); task.setUpdatedAt(now);
             task.setPayload(write(state));
             if (!tasks.save(task) || task.getId() == null || task.getId() <= 0) throw new IllegalStateException("GUANGYA_TASK_NOT_PERSISTED");

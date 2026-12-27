@@ -463,7 +463,7 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
         }
     }
 
-    private boolean hasQqTransferCompletion(String output) {
+    static boolean hasQqTransferCompletion(String output) {
         if (output == null || output.isBlank()) return false;
         boolean completed = false;
         for (String line : output.split("\\R")) {
