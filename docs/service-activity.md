@@ -62,6 +62,8 @@ publisher12例CPU比率0.500–1.983，多例CPU及P95失败；不按平均收�
 
 12月11日00:40读取同一source启动代约19,828.85秒：103次请求、忙时并集1,740.54秒（8.78%）、峰值并发2、摘要丢弃0、最大间隔60.36秒，末时请求/连接均0。包含45次ingest、47次movie读取与2次publish接口调用；3次ingest断连不证明业务失败或应重放，计数增量只定位在00:09–00:10、00:21–00:22、00:23–00:24分钟边界，均早于其他交付00:37的后端重建。回执同根`service-activity-natural-20261211-0040.json`与`service-activity-abort-bounds-20261211.json`；这只覆盖约5.5小时且不独立验证远端发布，不能裁决停服务。源码已有8/16连接池和登录/PoW暖会话，不能重复实现连接复用或假设退出后账号ENV足以恢复全部会话。
 
+12月27日现役 gying-source 当前代摘要累计覆盖 118.32 小时，最大摘要间隔 60.49 秒，丢弃 0，采样末端在途请求为 0。多回执合并区分 6 个 generation 并保留 15 项未知区间；单代连续七日完整覆盖尚未成立。证据回执保存在 E:/gying-tools/releases/performance-m0-20261208/service-activity-current-20261227.json 与 service-activity-merged-20261227.json。
+
 ## source首轮生命周期裁决
 
 12月11日03:52–03:53（Asia/Shanghai）以现役Python3.12.14/source镜像和代码SHA`623f727769a1c8963438504d4e92f9cf7de6fc38deb844e2dfc320b4913d11c3`运行三个顺序子进程；整个fixture共享1CPU/256MiB、无外网/宿主端口/生产挂载。执行真实`/recent`处理器、HTTP/PoW/登录和非空页面解析，但上游为loopback替身，保留1秒请求间隔与3秒PoW最小等待。匿名账号读取401、各业务响应完整摘要相同；双并发仅一次PoW和一次登录，紧接的暖请求不再认证。

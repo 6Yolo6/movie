@@ -261,6 +261,26 @@ class FullBackendHeapBoundaryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             HOST.counter_delta({'queries': 3}, {'other': 5})
 
+    def test_research_flight_recording_requires_a_complete_ttl_window_and_http_samples(self):
+        load = {'case': 'research', 'concurrency': 1, 'scheduledRps': 4, 'samples': 320, 'successful': 320,
+                'failures': 0, 'windowStartEpochNs': 1, 'windowEndEpochNs': 80_000_000_000}
+        row = {'mode': 'baseline', 'complete': True, 'loads': [load]}
+        with tempfile.TemporaryDirectory() as directory, patch.object(HOST, 'call') as command:
+            recording = Path(directory) / 'recording.jfr'
+            recording.write_bytes(b'fixture')
+            command.return_value = b'allocationSamples\thttp\t5\nallocationWeight.role\thttp\t20\nexecutionSamples.role\thttp\t8\n'
+            result = HOST.research_flight_summary(row, recording, 'Summary.java')
+            self.assertFalse(result['productionReady'])
+            self.assertEqual(20, result['metrics']['allocationWeight.role']['http'])
+            command.return_value = b'allocationSamples\tother\t3\n'
+            with self.assertRaises(ValueError):
+                HOST.research_flight_summary(row, recording, 'Summary.java')
+            command.reset_mock()
+            for change in ({'successful': 319}, {'windowEndEpochNs': 30_000_000_000}, {'case': 'detail'}):
+                with self.assertRaises(ValueError):
+                    HOST.research_flight_summary({**row, 'loads': [{**load, **change}]}, recording, 'Summary.java')
+            command.assert_not_called()
+
     def test_research_rate_mode_rejects_candidate_artifacts_before_docker(self):
         arguments = ['full_backend_heap_compare.py', '--catalog', 'unused-input.json', '--output', 'unused-output',
                      '--research-rate-diagnostic', '--candidate-jar', 'candidate.jar', '--screen-evidence', 'screen.json']

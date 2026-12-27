@@ -309,6 +309,29 @@ def capacity_baseline(results, samples, repeats, target_rps, maximum_rps):
             'productionReady': False}
 
 
+def research_flight_summary(row, recording, reducer):
+    if row['mode'] != 'baseline' or not row['complete'] or len(row['loads']) != 1:
+        raise ValueError('JFR requires one complete current-version load')
+    load = row['loads'][0]
+    if (load['case'] != 'research' or load['concurrency'] != 1 or load['scheduledRps'] != 4
+            or load['samples'] != 320 or load['successful'] != 320 or load['failures'] != 0
+            or load['windowEndEpochNs'] - load['windowStartEpochNs'] < 75_000_000_000
+            or not 0 < recording.stat().st_size <= 48 * 1024 ** 2):
+        raise ValueError('Incomplete Research JFR load or unbounded recording')
+    raw = call(['java', '-Xmx192m', str(reducer), str(recording),
+                str(load['windowStartEpochNs']), str(load['windowEndEpochNs'])])
+    metrics = {}
+    for line in raw.decode().splitlines():
+        metric, key, value = line.split('\t')
+        metrics.setdefault(metric, {})[key] = int(value)
+    if any(metrics.get(metric, {}).get('http', 0) <= 0
+           for metric in ('allocationSamples', 'allocationWeight.role', 'executionSamples.role')):
+        raise ValueError('Missing HTTP samples in JFR window')
+    return {'protocol': 'research-jfr', 'productionReady': False, 'metrics': metrics,
+            'recordingSha256': hashlib.sha256(recording.read_bytes()).hexdigest(),
+            'interpretation': 'Allocation weights are estimates. Top 20 per group. Execution samples are not CPU durations.'}
+
+
 def research_rate_diagnostic(results, samples, repeats, rates):
     concurrency_levels = (1, 2, 4)
     expected = {(concurrency, rate) for concurrency in concurrency_levels for rate in rates}
@@ -389,6 +412,7 @@ def main():
     protocol.add_argument('--cpu-diagnostic', action='store_true', help='One 1,000-sample Research AB pair with process/thread CPU clocks; never a complete admission matrix')
     protocol.add_argument('--capacity-baseline', action='store_true', help='Three current-version runs at the fixture request-rate cap, with open-loop arrivals and concurrency 1/2/4')
     protocol.add_argument('--research-rate-diagnostic', action='store_true', help='Three current-version Research runs at capped open-loop rates with SQL and JVM CPU counters')
+    protocol.add_argument('--research-jfr', action='store_true', help='One bounded 80s Research flight recording on the current fixture image')
     parser.add_argument('--rate-samples', type=int, default=250, help='Samples per Research rate/concurrency pair, from 10 to 250')
     parser.add_argument('--candidate-jar', type=Path)
     parser.add_argument('--screen-evidence', type=Path)
@@ -397,8 +421,9 @@ def main():
     args = parser.parse_args()
     if args.capacity_baseline and (args.candidate_jar or args.screen_evidence or args.compact_gate or args.application != 'research'):
         parser.error('Capacity baseline uses only the current backend image and full declared fixture workload')
-    if args.research_rate_diagnostic and (args.candidate_jar or args.screen_evidence or args.compact_gate or args.application != 'research'):
-        parser.error('Research rate diagnosis uses only the current backend image and Research route')
+    research_diagnostic = args.research_rate_diagnostic or args.research_jfr
+    if research_diagnostic and (args.candidate_jar or args.screen_evidence or args.compact_gate or args.application != 'research'):
+        parser.error('Research diagnosis uses only the current backend image and Research route')
     if args.research_rate_diagnostic and not 10 <= args.rate_samples <= 250:
         parser.error('Research rate diagnostics require between 10 and 250 samples')
     if not args.research_rate_diagnostic and args.rate_samples != 250:
@@ -437,7 +462,7 @@ def main():
         raise RuntimeError('Expected production identity is not running')
     production_memory = memory_summary(parse_perf(call([DOCKER, 'exec', backend['Id'], 'cat', '/tmp/hsperfdata_gying/1'])))
     env = dict(item.split('=', 1) for item in backend['Config']['Env'])
-    current_version_diagnostic = args.capacity_baseline or args.research_rate_diagnostic
+    current_version_diagnostic = args.capacity_baseline or research_diagnostic
     runtime_options = current_runtime_options(env, production_memory) if current_version_diagnostic else None
     if not current_version_diagnostic and set(production_memory['memoryFlags']) != set(policy_options('baseline', 'free-ratio', 60000)):
         raise RuntimeError('The baseline policy no longer matches the reviewed production memory flags')
@@ -447,6 +472,8 @@ def main():
     maximum_rps = min(16, int(env.get('API_GLOBAL_RATE_LIMIT_PER_MINUTE', '1200')) / 75)
     if maximum_rps < 1:
         raise ValueError('The observed API global request budget is below the fixture minimum')
+    if args.research_jfr and maximum_rps < 4:
+        raise ValueError('Research JFR requires an allowed rate of 4 RPS')
     target_rps = maximum_rps
     research_rates = tuple(sorted({min(float(rate), maximum_rps) for rate in (2, 4, 6, 8)}))
     overlay = screen = None
@@ -498,16 +525,24 @@ def main():
         if args.application == 'home':
             scripts.append(repo / 'tools/maintenance/home_sql_work_profile.py')
     scripts.append(repo / 'tools/maintenance/jvm_cpu_accounting.py')
+    flight_options = []
+    if args.research_jfr:
+        reducer = repo / 'tools/benchmarks/ResearchFlightSummary.java'
+        scripts.append(reducer)
+        flight_options = ['-XX:StartFlightRecording=filename=/results/active.jfr,settings=profile,maxsize=32m,dumponexit=true']
     fingerprints = {str(path.relative_to(repo)): hashlib.sha256(path.read_bytes()).hexdigest() for path in scripts}
     for script in scripts:
         shutil.copyfile(script, output / ('source-' + script.name))
     report = {'startedAt': dt.datetime.now(dt.timezone.utc).isoformat(), 'sourceCommit': call(['git', '-c', 'safe.directory=' + str(repo), 'rev-parse', 'HEAD']).decode().strip(),
               'productionIdentity': original, 'productionMemoryFlags': production_memory['memoryFlags'], 'images': images, 'schemaVersion': schema['version'],
               'triggerGrantObserved': schema['triggerGrantObserved'], 'sourceFingerprints': fingerprints,
-              'comparisonKind': 'capacity-baseline' if args.capacity_baseline else 'research-rate-diagnostic' if args.research_rate_diagnostic else args.application + '-work' if candidate_jar else 'heap-policy', 'applicationOverlay': overlay,
+              'comparisonKind': ('capacity-baseline' if args.capacity_baseline else 'research-jfr' if args.research_jfr
+                                 else 'research-rate-diagnostic' if args.research_rate_diagnostic
+                                 else args.application + '-work' if candidate_jar else 'heap-policy'),
+              'applicationOverlay': overlay,
               'catalogSha256': catalog_sha, 'schemaSha256': hashlib.sha256(schema_raw).hexdigest(),
               'periodicIntervalMs': 60000, 'caseBudgetSeconds': 600, 'complete': False, 'productionChanged': False, 'productionReady': False,
-              'smokeOnly': args.smoke, 'diagnosticOnly': args.cpu_diagnostic or args.research_rate_diagnostic,
+              'smokeOnly': args.smoke, 'diagnosticOnly': args.cpu_diagnostic or research_diagnostic,
               'capacityBaseline': args.capacity_baseline, 'researchRateDiagnostic': args.research_rate_diagnostic,
               'results': [], 'actions': [], 'cleanup': [],
               'limits': {'backendCpu': 4, 'backendMemoryBytes': original['memory'], 'workerMemoryBytes': 128 * 1024 ** 2,
@@ -550,6 +585,9 @@ def main():
                                   'Production JVM parameters, the original CPU/memory budgets, warmup and workload order remain unchanged']
     samples, repeats, idle_periods = comparison_matrix(args.smoke, args.cpu_diagnostic, args.capacity_baseline,
                                                        args.research_rate_diagnostic, args.rate_samples)
+    if args.research_jfr:
+        samples, repeats, idle_periods = 320, 1, 0
+        report['flightOptions'] = flight_options
     try:
         for iteration in range(1, repeats + 1):
             modes = ('baseline',) if current_version_diagnostic else (('baseline', 'candidate') if iteration % 2 else ('candidate', 'baseline'))
@@ -635,7 +673,7 @@ def main():
                     call([DOCKER, 'exec', '-i', mysql, 'mysql', '-h127.0.0.1', '-uroot', value['database']], data=marker.encode())
                     call([DOCKER, 'exec', '-i', mysql, 'mysql', '-h127.0.0.1', '-uroot'],
                          data=b"UPDATE performance_schema.setup_consumers SET ENABLED='YES' WHERE NAME IN ('events_statements_history_long','statements_digest');")
-                    if args.research_rate_diagnostic:
+                    if research_diagnostic:
                         marker_probe = "SELECT run_id FROM __gying_heap_fixture WHERE run_id='" + run_id + "'"
                         marker_result = call([DOCKER, 'exec', mysql, 'mysql', '-h127.0.0.1', '-uroot', '--database',
                                               value['database'], '--batch', '--skip-column-names', '-e', marker_probe]).decode().strip()
@@ -706,12 +744,12 @@ def main():
                                        *(['--mount', 'type=bind,source=' + str(candidate_jar) + ',target=' + JAR + ',readonly'] if candidate_jar and mode == 'candidate' else []),
                                        '--entrypoint', 'java', images['backend'],
                                        *(runtime_options if current_version_diagnostic else policy_options('baseline' if candidate_jar else mode, 'free-ratio', 60000)),
-                                       '-Xlog:gc:file=/results/gc.log:time,uptimemillis,level,tags:filecount=1,filesize=8m', '-jar', JAR]).decode().strip()
+                                       *flight_options, '-Xlog:gc:file=/results/gc.log:time,uptimemillis,level,tags:filecount=1,filesize=8m', '-jar', JAR]).decode().strip()
                     created.append(identifier)
                     owned(identifier, run_id)
                     call([DOCKER, 'start', identifier])
                     clock_ticks = None
-                    if args.cpu_diagnostic or args.research_rate_diagnostic:
+                    if args.cpu_diagnostic or research_diagnostic:
                         clock_ticks = int(call([DOCKER, 'exec', identifier, 'getconf', 'CLK_TCK']).decode().strip())
                         if not 1 <= clock_ticks <= 10000:
                             raise RuntimeError('Invalid observed Linux CPU clock frequency')
@@ -743,11 +781,13 @@ def main():
                         gap = time.monotonic() - warm_finished
                         row['homeProbes'] = {'cold': cold, 'expired': {'minimumGapSeconds': gap, **probe_home('expired')}}
                     concurrency_order = ((1, 2, 4), (2, 4, 1), (4, 1, 2))[iteration - 1] if current_version_diagnostic else (4,)
-                    workload_cases = ['research'] if args.research_rate_diagnostic else row['expectedCases']
+                    if args.research_jfr:
+                        concurrency_order = (1,)
+                    workload_cases = ['research'] if research_diagnostic else row['expectedCases']
                     rate_order = research_rates[iteration - 1:] + research_rates[:iteration - 1] if args.research_rate_diagnostic else ()
                     for concurrency in concurrency_order:
-                        if args.research_rate_diagnostic:
-                            profiles = [('research', rate) for rate in rate_order]
+                        if research_diagnostic:
+                            profiles = [('research', rate) for rate in ((4,) if args.research_jfr else rate_order)]
                         else:
                             scheduled_rate = target_rps if args.capacity_baseline else None
                             profiles = [(kind, scheduled_rate) for kind in workload_cases]
@@ -756,7 +796,7 @@ def main():
                                 row['syntheticRecommendationProfiles'] = action('recommendation-profiles', 'recommendation-profiles.json', timeout=180)
                             if args.application == 'home':
                                 mysql_before = mysql_counters(mysql, run_id)
-                            if args.research_rate_diagnostic:
+                            if research_diagnostic:
                                 sql_before = mysql_statement_counters(mysql, run_id, value['database'])
                                 mysql_before = mysql_counters(mysql, run_id)
                             before = snapshot(identifier, run_id, clock_ticks)
@@ -773,7 +813,7 @@ def main():
                                 result['mysqlBefore'] = mysql_before
                                 result['mysqlAfter'] = mysql_counters(mysql, run_id)
                                 result['mysqlCpuUsec'] = result['mysqlAfter']['cpuUsec'] - mysql_before['cpuUsec']
-                            if args.research_rate_diagnostic:
+                            if research_diagnostic:
                                 sql_after = mysql_statement_counters(mysql, run_id, value['database'])
                                 mysql_after = mysql_counters(mysql, run_id)
                                 result['mysqlCpuUsec'] = counter_delta({'cpuUsec': mysql_before['cpuUsec']},
@@ -797,6 +837,8 @@ def main():
                     before_restart = state_snapshot(identifier, run_id)
                     owned(identifier, run_id)
                     call([DOCKER, 'stop', '--time', '20', identifier], timeout=40)
+                    if args.research_jfr:
+                        (arm / 'active.jfr').rename(arm / 'research.jfr')
                     call([DOCKER, 'start', identifier])
                     action('ready', 'ready-after-restart.json')
                     row['restartRecovery'] = action('restore', 'restore.json', ('--job', fresh['persistedJobId']))
@@ -847,10 +889,15 @@ def main():
         if (hashlib.sha256(catalog.read_bytes()).hexdigest() != catalog_sha
                 or any(hashlib.sha256(path.read_bytes()).hexdigest() != fingerprints[str(path.relative_to(repo))] for path in scripts)):
             raise RuntimeError('Frozen sources or catalog changed')
-        report['acceptance'] = (capacity_baseline(report['results'], samples, repeats, target_rps, maximum_rps)
-                                if args.capacity_baseline else research_rate_diagnostic(report['results'], samples, repeats, research_rates)
-                                if args.research_rate_diagnostic else
-                                compare(report['results'], samples, repeats, application_work=bool(candidate_jar), recommendation_work=args.application == 'recommendation'))
+        if args.research_jfr:
+            report['acceptance'] = research_flight_summary(report['results'][0], output / 'baseline-1/research.jfr', reducer)
+        elif args.capacity_baseline:
+            report['acceptance'] = capacity_baseline(report['results'], samples, repeats, target_rps, maximum_rps)
+        elif args.research_rate_diagnostic:
+            report['acceptance'] = research_rate_diagnostic(report['results'], samples, repeats, research_rates)
+        else:
+            report['acceptance'] = compare(report['results'], samples, repeats, application_work=bool(candidate_jar),
+                                           recommendation_work=args.application == 'recommendation')
         if candidate_jar:
             report['acceptance']['comparisonKind'] = args.application + '-work'
         report['complete'] = True

@@ -422,6 +422,7 @@ def workload(value, kind, samples, concurrency, ids, target_rps=None):
     previous = prepare_previous(client) if kind == 'research-previous' else None
     renewal_lock = threading.Lock()
     renewed_at = time.monotonic()
+    window_start = time.time_ns()
     started = time.monotonic()
     planned_arrivals = arrival_schedule(started, samples, target_rps) if target_rps is not None else None
     def request(index):
@@ -461,10 +462,12 @@ def workload(value, kind, samples, concurrency, ids, target_rps=None):
             status, data, *_ = client.request('/api/ai/jobs/' + previous['jobId'], 'DELETE', user=previous['user'])
             if status != 200 or data.get('status') != 'FAILED':
                 raise RuntimeError('Synthetic running context was not cancelled')
+    window_end = time.time_ns()
     timings = sorted(item[0] for item in results)
     elapsed = time.monotonic() - started
     queue_delays = sorted(client.dispatch_delays_ms)
     return {'case': kind, 'samples': samples, 'concurrency': concurrency, 'pacedRps': client.rate,
+            'windowStartEpochNs': window_start, 'windowEndEpochNs': window_end,
             'scheduledRps': target_rps, 'achievedRps': samples / elapsed, 'elapsedSeconds': elapsed,
             'medianMs': statistics.median(timings),
             'p95Ms': timings[math.ceil(len(timings) * .95) - 1], 'p99Ms': timings[math.ceil(len(timings) * .99) - 1],
