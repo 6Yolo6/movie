@@ -1824,8 +1824,9 @@
   "resourceHubTvmazeTitle": "TVmaze 剧集增量",
   "resourceHubTvmazeAutoSync": "自动检查 TVmaze 剧集更新",
   "resourceHubTvmazeHelp": "无需 API Key，按设置间隔（最短1小时）检查剧集变更 ID。优先更新已绑定剧集，每轮最多尝试10条详情；新发现候选最多保留100条、7天过期，通过 IMDb／TVDB 精确关联 TMDB。补空资料，不确定的身份留待复核。",
-  "resourceHubTvmazeProgress": "状态 {{status}} · 最近检查 {{checkedAt}} · 本轮尝试 {{attempted}} / 更新 {{processed}} · 待处理 {{pending}} · 未关联候选 {{deferred}}",
+  "resourceHubTvmazeProgress": "状态 {{status}} · 最近检查 {{checkedAt}} · 本轮尝试 {{attempted}} / 更新 {{processed}} / 失败 {{failed}} · 待处理 {{pending}} · 暂缓关联 {{deferred}}",
   "resourceHubTvmazeNoChecks": "尚无检查记录，保存并启用后按设置自动检查。",
-  "resourceHubTvmazeReview": "存在三次失败的条目，或漏跑超过一个月；请查看 TVmaze 任务后复核。",
+  "resourceHubTvmazeReview": "待处理项中有 {{exhausted}} 条已尝试三次，暂缓关联项中有 {{years}} 条需核对首播年份。",
+  "resourceHubTvmazeGap": "两次成功扫描间隔超过 30 天，变更列表可能缺失。",
   "tvmazeAttribution": "部分剧集资料经整理自"
 }

@@ -1824,8 +1824,9 @@
   "resourceHubTvmazeTitle": "TVmaze show updates",
   "resourceHubTvmazeAutoSync": "Check TVmaze show updates automatically",
   "resourceHubTvmazeHelp": "No API key needed. Track changed show IDs at the configured interval (at least 1 hour), prioritizing bound shows with at most 10 detail attempts per round. New discoveries share a 100-item pool and expire after 7 days. Link exact IMDb/TVDB identities to TMDB, fill missing fields, and retain uncertain matches for review.",
-  "resourceHubTvmazeProgress": "Status {{status}} · Last check {{checkedAt}} · Attempted {{attempted}} / updated {{processed}} · Pending {{pending}} · Unmatched {{deferred}}",
+  "resourceHubTvmazeProgress": "Status {{status}} · Last check {{checkedAt}} · Attempted {{attempted}} / updated {{processed}} / failed {{failed}} · Pending {{pending}} · Deferred {{deferred}}",
   "resourceHubTvmazeNoChecks": "No checks yet. Save and enable to check automatically on this schedule.",
-  "resourceHubTvmazeReview": "Some items failed three times, or checks were missed for over a month. Review the TVmaze tasks.",
+  "resourceHubTvmazeReview": "{{exhausted}} pending items have reached three attempts. Check premiere years for {{years}} deferred items.",
+  "resourceHubTvmazeGap": "The previous successful scan was over 30 days earlier. Some updates may be missing.",
   "tvmazeAttribution": "Some show metadata adapted from"
 }

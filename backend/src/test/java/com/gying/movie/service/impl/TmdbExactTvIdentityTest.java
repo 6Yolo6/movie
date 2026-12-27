@@ -55,7 +55,9 @@ class TmdbExactTvIdentityTest {
         verify(movies,never()).save(any());verify(movies).updateById(canonical);
     }
     @Test void wrongYearAndWrongRemoteIdCannotWriteMetadata() {
-        assertThrows(IllegalStateException.class,()->sync.syncExactTv(204541,2022));
+        assertThrows(ITmdbMetadataSyncService.TvYearConflict.class,()->sync.syncExactTv(204541,2022));
+        when(tmdb.fetchDetails("tv",204541)).thenReturn(mapper.createObjectNode().put("id",204541));
+        assertThrows(ITmdbMetadataSyncService.TvYearConflict.class,()->sync.syncExactTv(204541,2023));
         when(tmdb.fetchDetails("tv",204541)).thenReturn(mapper.createObjectNode().put("id",99999).put("first_air_date","2023-01-15"));
         assertThrows(IllegalStateException.class,()->sync.syncExactTv(204541,2023));
         verifyNoInteractions(movies,identities);

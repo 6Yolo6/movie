@@ -124,6 +124,7 @@ interface ResourceHubConfig {
         taskId: number; status: string; checkedAt?: string; window?: string;
         attempted: number; processed: number; skipped: number; pending: number;
         deferred: number; exhausted: number; coverageGap: boolean;
+        failed?: number; yearReview?: number;
     } | null;
     workerEnabled: boolean;
     workerFixedDelayMs: number;
@@ -425,6 +426,7 @@ export default function ResourceHubAdminPage() {
     const [invalidChecks, setInvalidChecks] = useState<InvalidResourceCheck[]>([]);
     const [invalidChecksLoading, setInvalidChecksLoading] = useState(false);
 
+    const tvmaze = overview?.config.tvmazeSyncProgress;
     const authHeaders = useMemo(() => ({
         Authorization: `Bearer ${token}`,
     }), [token]);
@@ -1569,19 +1571,24 @@ export default function ResourceHubAdminPage() {
                                                                 </Col>
                                                             </Row>
                                                             <Text type="secondary">
-                                                                {overview?.config.tvmazeSyncProgress
-                                                                    ? t('resourceHubTvmazeProgress', {
-                                                                        status: overview.config.tvmazeSyncProgress.status,
-                                                                        checkedAt: overview.config.tvmazeSyncProgress.checkedAt
-                                                                            ? new Date(overview.config.tvmazeSyncProgress.checkedAt).toLocaleString() : '—',
-                                                                        attempted: overview.config.tvmazeSyncProgress.attempted,
-                                                                        processed: overview.config.tvmazeSyncProgress.processed,
-                                                                        pending: overview.config.tvmazeSyncProgress.pending,
-                                                                        deferred: overview.config.tvmazeSyncProgress.deferred,
-                                                                    }) : t('resourceHubTvmazeNoChecks')}
+                                                                {tvmaze ? t('resourceHubTvmazeProgress', {
+                                                                    status: tvmaze.status,
+                                                                    checkedAt: tvmaze.checkedAt ? new Date(tvmaze.checkedAt).toLocaleString() : '—',
+                                                                    attempted: tvmaze.attempted,
+                                                                    processed: tvmaze.processed,
+                                                                    failed: tvmaze.failed ?? '—',
+                                                                    pending: tvmaze.pending,
+                                                                    deferred: tvmaze.deferred,
+                                                                }) : t('resourceHubTvmazeNoChecks')}
                                                             </Text>
-                                                            {(overview?.config.tvmazeSyncProgress?.coverageGap || Boolean(overview?.config.tvmazeSyncProgress?.exhausted)) &&
-                                                                <Alert className="mt-3" type="warning" showIcon title={t('resourceHubTvmazeReview')} />}
+                                                            {tvmaze && (tvmaze.exhausted > 0 || (tvmaze.yearReview ?? 0) > 0) && (
+                                                                <Alert className="mt-3" type="warning" showIcon title={t('resourceHubTvmazeReview', {
+                                                                    exhausted: tvmaze.exhausted, years: tvmaze.yearReview ?? '—',
+                                                                })} />
+                                                            )}
+                                                            {tvmaze?.coverageGap && (
+                                                                <Alert className="mt-3" type="warning" showIcon title={t('resourceHubTvmazeGap')} />
+                                                            )}
                                                         </Card>
                                                     </Col>
                                                     <Col xs={24}>

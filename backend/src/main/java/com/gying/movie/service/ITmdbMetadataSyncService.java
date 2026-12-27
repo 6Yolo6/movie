@@ -22,6 +22,11 @@ public interface ITmdbMetadataSyncService {
 
     MovieMetadata syncSelectedCandidate(MovieSearchCandidate candidate);
 
+    /** A confirmed remote ID still needs a matching premiere year before any metadata write. */
+    final class TvYearConflict extends IllegalStateException {
+        public TvYearConflict() { super("Exact TV premiere year missing or different"); }
+    }
+
     /** Exact TV identity only; ambiguous local records require review. */
     MovieMetadata syncExactTv(long tmdbId, Integer expectedYear);
 

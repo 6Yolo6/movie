@@ -17,6 +17,7 @@ import java.util.Map;
 /** TVmaze's upstream timestamps and bounded discoveries live independently of list/RANGE cursors. */
 public final class TvmazeUpdatesCheckpoint {
     public static final String PROVIDER = "TVMAZE";
+    static final String YEAR_REVIEW = "TMDB_YEAR_REVIEW";
     public static final int DISCOVERY_LIMIT = 100;
     public static final long DISCOVERY_TTL = 7 * 86400L;
     private static final int KNOWN_LIMIT = 10000;
@@ -176,14 +177,18 @@ public final class TvmazeUpdatesCheckpoint {
         if (task == null) return null;
         try {
             JsonNode state = read(task).path("crawl"), summary = state.path("lastRound");
-            int exhausted = 0;
+            int exhausted = 0, yearReview = 0;
+            for (JsonNode item : state.path("deferred")) {
+                if (YEAR_REVIEW.equals(item.path("reason").asText())) yearReview++;
+            }
             for (JsonNode item : state.path("pending")) if (item.path("attempts").asInt() >= 3) exhausted++;
             return new TvmazeSyncProgress(task.getId(), task.getStatus(), state.path("checkedAt").asText(null),
                     state.path("window").asText(null), state.path("roundAttempts").asInt(),
                     summary.path("processed").asInt(), summary.path("skipped").asInt(), state.path("pending").size(),
-                    state.path("deferred").size(), exhausted, state.path("coverageGap").asBoolean());
+                    state.path("deferred").size(), exhausted, state.path("coverageGap").asBoolean(),
+                    summary.path("failed").asInt("FAILED".equals(task.getStatus()) ? 1 : 0), yearReview);
         } catch (IllegalArgumentException error) {
-            return new TvmazeSyncProgress(task.getId(), "REVIEW_REQUIRED", null, null, 0, 0, 0, 0, 0, 0, false);
+            return new TvmazeSyncProgress(task.getId(), "REVIEW_REQUIRED", null, null, 0, 0, 0, 0, 0, 0, false, 0, 0);
         }
     }
 }

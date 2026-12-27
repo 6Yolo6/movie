@@ -244,6 +244,21 @@ test('TVmaze saves its own schedule without writing progress or changing existin
     assert.ok(f.text(f.all('Card').find(node => node.props['data-testid'] === 'tvmaze-settings')).includes('Pending 90'));
 });
 
+test('TVmaze distinguishes current failures, exhausted retries, year conflicts and scan gaps', async () => {
+    const progress = { status: 'SUCCEEDED', attempted: 10, processed: 8, failed: 0,
+        pending: 78, deferred: 18, exhausted: 6, yearReview: 2, coverageGap: false };
+    const f = await fixture({ tvmazeSyncProgress: progress }, 'zh');
+    const card = f.all('Card').find(node => node.props['data-testid'] === 'tvmaze-settings');
+    assert.ok(f.text(card).includes('本轮尝试 10 / 更新 8 / 失败 0'));
+    const warnings = f.all('Alert').map(node => node.props.title).join(' ');
+    assert.match(warnings, /6 条.*2 条需核对首播年份/);
+    assert.doesNotMatch(warnings, /30 天/);
+    const gap = await fixture({ tvmazeSyncProgress: { ...progress, coverageGap: true, yearReview: 0, exhausted: 0 } });
+    const titles = gap.all('Alert').map(node => node.props.title).join(' ');
+    assert.match(titles, /30 days/);
+    assert.doesNotMatch(titles, /premiere years/);
+});
+
 test('TVmaze input limits and Chinese help explain exact identities and bounded discoveries', async () => {
     const f = await fixture({}, 'zh');
     const item = key => f.all('Form.Item').find(node => node.props.name === key).props.children;

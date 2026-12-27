@@ -263,7 +263,8 @@ class QqBotServiceImplTest {
     }
 
     @Test
-    void retriesPanSouWithoutYearWhenYearQueryFindsNoQuarkResources() {
+    @org.junit.jupiter.api.extension.ExtendWith(org.springframework.boot.test.system.OutputCaptureExtension.class)
+    void retriesPanSouWithoutYearWhenYearQueryFindsNoQuarkResources(org.springframework.boot.test.system.CapturedOutput output) {
         resourceHubProperties.setEnabled(true);
         MovieMetadata movie = movie("tv_2", "福尔摩斯：基本演绎法", 2012);
         when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(movie));
@@ -272,6 +273,16 @@ class QqBotServiceImplTest {
         when(resourceDiscoveryService.runTask(2L)).thenReturn(emptyDiscovery(2L));
 
         service.buildSearchReply("福尔摩斯：基本演绎法", "user-2");
+
+        String event = output.getOut().lines().filter(line -> line.contains("event=qq_search_completed")).findFirst().orElseThrow();
+        assertFalse(event.contains("user-2"));
+        assertFalse(event.contains("福尔摩斯"));
+        assertTrue(event.contains("stage_calls="));
+        String calls = event.substring(event.indexOf("stage_calls="));
+        assertTrue(calls.contains("discovery_enqueue=2"));
+        assertTrue(calls.contains("discovery_execute=2"));
+        assertTrue(calls.contains("discovery_candidate_load=2"));
+        assertFalse(calls.contains("discovery_candidate_validation"));
 
         ArgumentCaptor<ResourceDiscoveryRequest> requests = ArgumentCaptor.forClass(ResourceDiscoveryRequest.class);
         verify(resourceDiscoveryService, times(2)).enqueue(requests.capture());

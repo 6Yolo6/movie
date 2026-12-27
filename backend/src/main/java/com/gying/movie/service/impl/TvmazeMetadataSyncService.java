@@ -64,10 +64,25 @@ public class TvmazeMetadataSyncService {
         if (!properties.isEnabled() || !config.isAutoSyncEnabled()) return null;
         if (tasks.count(checkpoint.query().in("status", "PENDING", "RUNNING")) > 0) return null;
         ResourceHubTask latest = checkpoint.latest();
-        LocalDateTime cutoff = LocalDateTime.now(clock.withZone(java.time.ZoneId.systemDefault()))
-                .minusHours(Math.max(config.getAutoSyncIntervalHours(), 1));
-        if (latest != null && latest.getCreatedAt() != null && !latest.getCreatedAt().isBefore(cutoff)) return null;
+        if (latest != null) {
+            LocalDateTime cutoff = LocalDateTime.now(clock.withZone(java.time.ZoneId.systemDefault()))
+                    .minusSeconds(intervalSeconds());
+            if (latest.getCreatedAt() != null && latest.getCreatedAt().isAfter(cutoff)) return null;
+            // The worker may start well after enqueue. Wait for the actual detail budget and Retry-After.
+            JsonNode state = checkpoint.read(latest).path("crawl");
+            long now = clock.instant().getEpochSecond();
+            if (state.path("nextRequestAt").asLong() > now || !budgetDue(state, now)) return null;
+        }
         return checkpoint.enqueue(latest, config.getAutoSyncMaxItems());
+    }
+
+    private long intervalSeconds() {
+        return Math.max(properties.getTvmaze().getAutoSyncIntervalHours(), 1) * 3600L;
+    }
+
+    private boolean budgetDue(JsonNode state, long now) {
+        long started = state.path("budgetStartedAt").asLong();
+        return started == 0 || now - started >= intervalSeconds();
     }
 
     public TmdbSyncResult runTask(Long id) {
@@ -99,8 +114,7 @@ public class TvmazeMetadataSyncService {
                 checkpoint.persist(task, payload);
             }
             // Keep the legacy checkpoint fields while renewing their budget at the configured interval.
-            long budgetIntervalSeconds = Math.max(properties.getTvmaze().getAutoSyncIntervalHours(), 1) * 3600L;
-            if (state.path("budgetStartedAt").asLong() == 0 || now - state.path("budgetStartedAt").asLong() >= budgetIntervalSeconds) {
+            if (budgetDue(state, now)) {
                 state.put("budgetStartedAt", now); state.put("dailyAttempts", 0);
             }
             int budget = Math.min(state.path("roundBudget").asInt(), Math.min(Math.max(properties.getTvmaze().getAutoSyncMaxItems(), 1), 10));
@@ -121,10 +135,21 @@ public class TvmazeMetadataSyncService {
                             || show.path("updated").asLong() < item.path("updated").asLong()) {
                         throw new IllegalStateException("TVmaze cached detail is older than the change feed");
                     }
-                    MovieMetadata saved = transactions.execute(status -> collect(showId, show));
+                    MovieMetadata saved;
+                    String reason = "NO_EXACT_TMDB_ID";
+                    try {
+                        saved = transactions.execute(status -> collect(showId, show));
+                    } catch (ITmdbMetadataSyncService.TvYearConflict conflict) {
+                        // A repeat of this discovery version cannot resolve conflicting premiere years.
+                        // Defer only after rollback, never demote a known identity into the discovery pool.
+                        if (item.path("known").asBoolean()) throw conflict;
+                        saved = null;
+                        reason = TvmazeUpdatesCheckpoint.YEAR_REVIEW;
+                    }
                     if (saved == null) {
                         ObjectNode candidate = item.deepCopy();
-                        candidate.put("reason", "NO_EXACT_TMDB_ID"); candidate.put("title", show.path("name").asText());
+                        candidate.remove("lastErrorCategory");
+                        candidate.put("reason", reason); candidate.put("title", show.path("name").asText());
                         candidate.put("premiered", show.path("premiered").asText(null));
                         candidate.set("externals", show.path("externals").deepCopy());
                         deferred.set(key, candidate); result.setSkipped(result.getSkipped() + 1);
@@ -147,11 +172,11 @@ public class TvmazeMetadataSyncService {
             ObjectNode summary = state.putObject("lastRound");
             summary.put("processed", result.getProcessed()); summary.put("failed", result.getFailed());
             summary.put("skipped", result.getSkipped());
-            boolean exhausted = false;
-            for (JsonNode item : state.path("pending")) if (item.path("attempts").asInt() >= 3) exhausted = true;
             checkpoint.persist(task, payload);
-            checkpoint.finish(task, result.getFailed() > 0 || exhausted ? "FAILED" : "SUCCEEDED",
-                    exhausted ? "TVmaze items require review after three failures" : result.getFailed() > 0 ? "TVmaze items retained for retry" : null);
+            // Exhaustion is a backlog warning in progress(), not a failure of every subsequent scan.
+            boolean failed = result.getFailed() > 0;
+            checkpoint.finish(task, failed ? "FAILED" : "SUCCEEDED",
+                    failed ? "TVmaze items retained for retry or review" : null);
         } catch (Exception failure) {
             if (failure instanceof TvmazeClient.RateLimited rateLimit) {
                 state.put("nextRequestAt", rateLimit.retryAt().getEpochSecond());

@@ -387,8 +387,9 @@ public class QqBotServiceImpl implements IQqBotService {
         try {
             return buildSearchReplyWithPolicy(keyword, userKey);
         } finally {
-            log.info("event=qq_search_completed status={} elapsed_ms={} stages_ms={}",
-                    timing.status, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - timing.started), timing.stages);
+            log.info("event=qq_search_completed status={} elapsed_ms={} stages_ms={} stage_calls={}",
+                    timing.status, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - timing.started),
+                    timing.stages, timing.calls);
             searchTiming.remove();
             searchKeywordSnapshot.remove();
             baiduValidation.remove();
@@ -420,17 +421,24 @@ public class QqBotServiceImpl implements IQqBotService {
     }
 
     private <T> T timedSearchStage(String stage, java.util.function.Supplier<T> work) {
+        return timedSearchStage(searchTiming.get(), stage, work);
+    }
+
+    private static <T> T timedSearchStage(SearchTiming timing, String stage, java.util.function.Supplier<T> work) {
+        if (timing == null) return work.get();
         long started = System.nanoTime();
-        try { return work.get(); } finally {
-            SearchTiming timing = searchTiming.get();
-            if (timing != null) timing.stages.merge(stage,
-                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), Long::sum);
+        try {
+            return work.get();
+        } finally {
+            timing.stages.merge(stage, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), Long::sum);
+            timing.calls.merge(stage, 1, Integer::sum);
         }
     }
 
     private static class SearchTiming {
         final long started = System.nanoTime();
         final Map<String, Long> stages = Collections.synchronizedMap(new LinkedHashMap<>());
+        final Map<String, Integer> calls = Collections.synchronizedMap(new LinkedHashMap<>());
         String status = "ERROR";
     }
 
@@ -449,7 +457,8 @@ public class QqBotServiceImpl implements IQqBotService {
             if (blocked(requestedKeyword)) return blockedReply(userKey, requestedKeyword);
             if (!allowSearch(userKey)) return "搜索过于频繁，请稍后再试。";
             searchTiming.get().status = "MATERIAL";
-            return materials.reply(requestedKeyword, userKey, searchKeywordSnapshot.get());
+            String command = requestedKeyword;
+            return timedSearchStage("material_reply", () -> materials.reply(command, userKey, searchKeywordSnapshot.get()));
         }
         if (materials != null) materials.clear(userKey);
         if (blocked(requestedKeyword)) return blockedReply(userKey, requestedKeyword);
@@ -1803,20 +1812,16 @@ public class QqBotServiceImpl implements IQqBotService {
                     if (gyingFetched) request.setSkipGying(true);
                     request.setProviders(List.of("BAIDU", "XUNLEI", "QUARK", "GUANGYA").stream()
                             .filter(provider -> originalLinksOnly() || DriveTransferPolicy.allowedQqTemporary(movie, provider)).toList());
-                    ResourceHubTask task = resourceDiscoveryService.enqueue(request);
-                    ResourceDiscoveryRunResult result = resourceDiscoveryService.runTask(task.getId());
+                    ResourceHubTask task = timedSearchStage("discovery_enqueue",
+                            () -> resourceDiscoveryService.enqueue(request));
+                    ResourceDiscoveryRunResult result = timedSearchStage("discovery_execute",
+                            () -> resourceDiscoveryService.runTask(task.getId()));
                     if (result != null) gyingFetched = true;
-                    discoveries = loadDiscoveredResourceCandidates(movie, movieChecks, excluded);
+                    discoveries = timedSearchStage("discovery_candidate_load",
+                            () -> loadDiscoveredResourceCandidates(movie, movieChecks, excluded));
                     if (originalLinksOnly() && !discoveries.isEmpty()) return discoveries;
                     if (result != null && (result.getDiscovered() > 0 || result.getDuplicate() > 0)
-                            && discoveries.stream().filter(java.util.Objects::nonNull)
-                            .filter(candidate -> !BaiduTemporaryScope.isTemporaryDiscovery(candidate))
-                            .filter(candidate -> ResourceTitleMatcher.isCompatibleSeasonResource(movie, candidate.getTitle()))
-                            .filter(candidate -> !movieChecks.confirmedUnavailableSources.containsKey(candidateSourceIdentity(candidate)))
-                            .filter(candidate -> !isConfirmedFailedDiscovery(movie, candidate))
-                            .anyMatch(candidate -> checkFailedQuarkMovieCandidate(movie, candidate, movieChecks).allowed()
-                                    && checkPendingQuarkCollection(movie, candidate, movieChecks)))
-                        return discoveries;
+                            && hasSelectableDiscovery(movie, discoveries, movieChecks)) return discoveries;
                     if (result != null && result.getErrors() != null && !result.getErrors().isEmpty())
                         errors.add(safeError(result.getErrors().get(0)));
                 } catch (Exception error) {
@@ -1828,6 +1833,18 @@ public class QqBotServiceImpl implements IQqBotService {
                     : "资源搜索失败：" + String.join("；", errors));
             return discoveries;
         });
+    }
+
+    private boolean hasSelectableDiscovery(MovieMetadata movie, List<ResourceDiscoveryResult> candidates,
+            ResourceCandidateChecks checks) {
+        return timedSearchStage("discovery_candidate_validation", () -> candidates.stream()
+                .filter(java.util.Objects::nonNull)
+                .filter(candidate -> !BaiduTemporaryScope.isTemporaryDiscovery(candidate))
+                .filter(candidate -> ResourceTitleMatcher.isCompatibleSeasonResource(movie, candidate.getTitle()))
+                .filter(candidate -> !checks.confirmedUnavailableSources.containsKey(candidateSourceIdentity(candidate)))
+                .filter(candidate -> !isConfirmedFailedDiscovery(movie, candidate))
+                .anyMatch(candidate -> checkFailedQuarkMovieCandidate(movie, candidate, checks).allowed()
+                        && checkPendingQuarkCollection(movie, candidate, checks)));
     }
 
     private String completeResourceSelection(String userKey, String keyword, ResourceCandidates candidates, ResourceChoice choice) {
@@ -2473,17 +2490,9 @@ public class QqBotServiceImpl implements IQqBotService {
                 .toList();
         SearchTiming callerTiming = searchTiming.get();
         java.util.concurrent.CompletableFuture<List<MovieSearchCandidate>> tmdbFuture =
-                java.util.concurrent.CompletableFuture.supplyAsync(() -> {
-                    long started = System.nanoTime();
-                    try {
-                        return tmdbMetadataSyncService.searchCandidatesByKeyword(keyword, MAX_CANDIDATE_SUGGESTIONS);
-                    } finally {
-                        if (callerTiming != null) {
-                            callerTiming.stages.merge("tmdb_candidates",
-                                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), Long::sum);
-                        }
-                    }
-                }, candidateIoExecutor);
+                java.util.concurrent.CompletableFuture.supplyAsync(() -> timedSearchStage(callerTiming,
+                        "tmdb_candidates", () -> tmdbMetadataSyncService.searchCandidatesByKeyword(
+                                keyword, MAX_CANDIDATE_SUGGESTIONS)), candidateIoExecutor);
         List<MovieSearchCandidate> gying;
         try {
             gying = timedSearchStage("gying_candidates", () -> gyingSourceWorkflowService.suggestCandidates(keyword, MAX_CANDIDATE_SUGGESTIONS));

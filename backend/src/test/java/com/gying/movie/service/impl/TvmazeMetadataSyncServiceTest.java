@@ -153,7 +153,10 @@ class TvmazeMetadataSyncServiceTest {
     @Test void failedItemsExhaustAfterThreeVersionsPreservingTheirAttemptsAcrossRestarts() throws Exception {
         when(tvmaze.fetchShow(1)).thenThrow(new IllegalStateException("fixture unavailable"));
         for(int i=0;i<3;i++) { task(); assertEquals("FAILED",sync.runTask(latest.getId()).getStatus()); clock.advance(86401); }
-        task(); assertEquals("FAILED",sync.runTask(latest.getId()).getStatus());
+        assertEquals(1, checkpoint.progress().failed());
+        task(); assertEquals("SUCCEEDED",sync.runTask(latest.getId()).getStatus());
+        assertEquals(0, checkpoint.progress().failed());
+        assertEquals(1, checkpoint.progress().exhausted());
         verify(tvmaze,times(3)).fetchShow(1);
         assertEquals(3,mapper.readTree(latest.getPayload()).path("crawl").path("pending").path("1").path("attempts").asInt());
     }
@@ -182,6 +185,7 @@ class TvmazeMetadataSyncServiceTest {
     @Test void rateLimitStopsTheWholeRoundAndHonorsRetryAfterAcrossRestarts() throws Exception {
         when(tvmaze.fetchUpdates(anyString())).thenThrow(new TvmazeClient.RateLimited(clock.instant().plusSeconds(3600)));
         task(); assertEquals("FAILED",sync.runTask(latest.getId()).getStatus());
+        assertEquals(1, checkpoint.progress().failed());
         assertEquals(epoch()+3600,mapper.readTree(latest.getPayload()).path("crawl").path("nextRequestAt").asLong());
         clock.advance(60); assertEquals("FAILED",sync.runTask(latest.getId()).getStatus());
         verify(tvmaze,times(1)).fetchUpdates(anyString()); verify(tvmaze,never()).fetchShow(anyLong());
@@ -191,6 +195,53 @@ class TvmazeMetadataSyncServiceTest {
         properties.getTvmaze().setAutoSyncEnabled(true); when(tasks.update(any())).thenReturn(false);
         sync.runTask(latest.getId()); verifyNoInteractions(tvmaze); verify(tasks,never()).updateById(any());
     }
+    @Test void automaticScanWaitsForDelayedWorkerBudgetAndLongRetryAfter() {
+        properties.getTvmaze().setAutoSyncIntervalHours(3);
+        assertNotNull(sync.enqueueAutomatic());
+        clock.advance(60);
+        sync.runTask(latest.getId());
+        clock.advance(3 * 3600 - 30);
+        assertNull(sync.enqueueAutomatic());
+        clock.advance(30);
+        assertNotNull(sync.enqueueAutomatic());
+        when(tvmaze.fetchUpdates(anyString())).thenThrow(new TvmazeClient.RateLimited(clock.instant().plusSeconds(15000)));
+        assertEquals("FAILED", sync.runTask(latest.getId()).getStatus());
+        clock.advance(14999);
+        assertNull(sync.enqueueAutomatic());
+        clock.advance(1);
+        assertNotNull(sync.enqueueAutomatic());
+        verify(tvmaze, times(2)).fetchUpdates(anyString());
+    }
+
+    @Test void conflictingYearsAreDeferredAfterRollbackAndRecheckedOnlyForANewerVersion() {
+        ObjectNode details = show(1);
+        ((ObjectNode) details.path("externals")).put("imdb", "tt20242042");
+        when(tvmaze.fetchShow(1)).thenReturn(details);
+        when(tmdb.findTvByExternalId("tt20242042", "imdb_id")).thenReturn(List.of(204541L));
+        when(tmdbSync.syncExactTv(204541, 2023)).thenThrow(new ITmdbMetadataSyncService.TvYearConflict());
+        task();
+        var first = sync.runTask(latest.getId());
+        assertEquals("SUCCEEDED", first.getStatus());
+        assertEquals(0, first.getProcessed());
+        assertEquals(1, checkpoint.progress().yearReview());
+        assertEquals(1, checkpoint.progress().deferred());
+        assertEquals(0, checkpoint.progress().pending());
+        verify(manager).rollback(any());
+        clock.advance(86401);
+        task();
+        sync.runTask(latest.getId());
+        verify(tvmaze, times(1)).fetchShow(1);
+        verify(identities, never()).save(any());
+        when(tvmaze.fetchUpdates(anyString())).thenReturn(Map.of(1L, epoch()));
+        details.put("updated", epoch());
+        doReturn(movie()).when(tmdbSync).syncExactTv(204541, 2023);
+        clock.advance(86401);
+        task();
+        assertEquals(1, sync.runTask(latest.getId()).getProcessed());
+        assertEquals(0, checkpoint.progress().yearReview());
+        verify(tvmaze, times(2)).fetchShow(1);
+    }
+
     @Test void dailySchedulerCannotCreateAnotherRoundBeforeTheInterval() {
         assertNotNull(sync.enqueueAutomatic()); assertNull(sync.enqueueAutomatic());
         clock.advance(86401); assertNotNull(sync.enqueueAutomatic());

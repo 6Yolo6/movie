@@ -365,9 +365,11 @@ public class TmdbMetadataSyncServiceImpl implements ITmdbMetadataSyncService {
         if (tmdbId <= 0 || expectedYear == null) throw new IllegalArgumentException("Exact TV identity requires a year");
         JsonNode details = tmdbClient.fetchDetails("tv", tmdbId);
         if (details == null || !details.path("id").isIntegralNumber()
-                || details.path("id").asLong() != tmdbId
-                || !java.util.Objects.equals(expectedYear, parseYear(details.path("first_air_date").asText(null)))) {
-            throw new IllegalStateException("Exact external TV identity/year requires review");
+                || details.path("id").asLong() != tmdbId) {
+            throw new IllegalStateException("Exact external TV identity requires review");
+        }
+        if (!expectedYear.equals(parseYear(details.path("first_air_date").asText(null)))) {
+            throw new TvYearConflict();
         }
         Map<String, MovieMetadata> retained = new LinkedHashMap<>();
         for (MovieMetadata row : movieService.list(new QueryWrapper<MovieMetadata>()
