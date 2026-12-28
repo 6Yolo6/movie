@@ -321,10 +321,12 @@ public class QqBotServiceImpl implements IQqBotService {
     public boolean hasContinuation(String text, String userKey) {
         if (!hasText(userKey)) return false;
         if (isCandidateSelection(text)) {
-            return activeSuggestedCandidates(userKey) != null || activeResourceCandidates(userKey) != null;
+            return materials != null && materials.hasChoices(userKey)
+                    || activeSuggestedCandidates(userKey) != null || activeResourceCandidates(userKey) != null;
         }
         if (QqSearchIntent.pageDirection(text) != 0 && activeResourceCandidates(userKey) != null) return true;
-        return parseResourcePreference(text) != null && activeResourceSearchContext(userKey) != null;
+        return parseResourcePreference(text) != null
+                && (materials != null && materials.hasChoices(userKey) || activeResourceSearchContext(userKey) != null);
     }
 
     @PreDestroy
@@ -335,6 +337,7 @@ public class QqBotServiceImpl implements IQqBotService {
 
     @Scheduled(fixedDelay = 300_000L, initialDelay = 300_000L)
     public void pruneExpiredContexts() {
+        if (materials != null) materials.prune();
         Instant cutoff = now();
         suggestedCandidates.entrySet().removeIf(entry -> entry.getValue().expiresAt().isBefore(cutoff));
         originalMovieSuggestions.entrySet().removeIf(entry -> !entry.getValue().isAfter(cutoff));
@@ -398,7 +401,28 @@ public class QqBotServiceImpl implements IQqBotService {
         searchTiming.set(timing);
         baiduValidation.set(new java.util.HashMap<>());
         try {
-            String command = trim(keyword, 80);
+            String input = trim(keyword, 80);
+            String command = input == null ? "" : input.replaceFirst("^(?:搜索|搜|找)[\\s　]+", "");
+            if (materials != null && isCandidateSelection(input)) {
+                SearchReply selected = timedSearchStage("material_selection",
+                        () -> materials.choose(userKey, Integer.parseInt(input), searchKeywordSnapshot.get()));
+                if (selected != null) {
+                    timing.status = "MATERIAL_SELECTION";
+                    return selected;
+                }
+            } else if (materials != null) {
+                if (command.equals(input) && materials.hasChoices(userKey)) {
+                    ResourcePreference filter = parseResourcePreference(input);
+                    if (filter != null) {
+                        SearchReply filtered = materials.filter(userKey, filter.provider(), searchKeywordSnapshot.get());
+                        if (filtered != null) {
+                            timing.status = "MATERIAL_FILTER";
+                            return filtered;
+                        }
+                    }
+                }
+                materials.clear(userKey);
+            }
             if (MaterialSearchService.isCommand(command)) {
                 String key = candidateUserKey(userKey);
                 suggestedCandidates.remove(key);
@@ -410,7 +434,7 @@ public class QqBotServiceImpl implements IQqBotService {
                 timing.status = "MATERIAL";
                 return timedSearchStage("material_reply", () -> materials.reply(command, userKey, searchKeywordSnapshot.get()));
             }
-            return new SearchReply(buildSearchReplyWithPolicy(keyword, userKey));
+            return new SearchReply(buildSearchReplyWithPolicy(command, userKey));
         } finally {
             log.info("event=qq_search_completed status={} elapsed_ms={} stages_ms={} stage_calls={}",
                     timing.status, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - timing.started),
@@ -662,8 +686,9 @@ public class QqBotServiceImpl implements IQqBotService {
                 && movie.getDeletedAt() == null && !blockedMovie(movie)).toList();
         if (matches.isEmpty()) return null;
         if (selected == null && isUnqualifiedFranchiseKeyword(keyword)
-                && matches.stream().anyMatch(movie -> isSubtitleStemMatch(movie, keyword)
-                        || isUnqualifiedSeriesTitleMatch(movie, keyword))) {
+                && (matches.stream().anyMatch(movie -> isSubtitleStemMatch(movie, keyword)
+                        || isUnqualifiedSeriesTitleMatch(movie, keyword))
+                        || !adaptationTitles(localCandidates, keyword).isEmpty())) {
             List<MovieSearchCandidate> initialCandidates = findSearchCandidates(keyword, localCandidates);
             List<MovieSearchCandidate> expandedCandidates = expandRelatedCandidates(keyword, initialCandidates);
             if (expandedCandidates.size() > 1) {
@@ -829,6 +854,12 @@ public class QqBotServiceImpl implements IQqBotService {
             }
 
             Map<String, MovieSearchCandidate> prioritizedCandidates = new LinkedHashMap<>();
+            // Expanded seasons must not crowd out a film/series pair from the first pass.
+            relatedCandidates.stream().filter(c -> relatedCandidates.stream().anyMatch(other ->
+                    compactTitle(c.getTitle()).equals(compactTitle(other.getTitle()))
+                            && !java.util.Objects.equals(normalizeCandidateMediaType(c.getMediaType()),
+                                    normalizeCandidateMediaType(other.getMediaType()))))
+                    .forEach(c -> addPrioritizedCandidate(prioritizedCandidates, c));
             expandedSeriesCandidates.stream()
                     .filter(candidate -> isRelatedCandidate(candidate, keyword))
                     .forEach(candidate -> addPrioritizedCandidate(prioritizedCandidates, candidate));
@@ -2406,8 +2437,9 @@ public class QqBotServiceImpl implements IQqBotService {
 
     private List<MovieMetadata> findMovieCandidates(String keyword) {
         List<String> lookupKeywords = buildLookupKeywords(keyword);
+        String compact = compactTitle(keyword);
         List<MovieMetadata> candidates = movieService.list(new QueryWrapper<MovieMetadata>()
-                .eq("status", "ACTIVE")
+                .eq("status", "ACTIVE").isNull("deleted_at")
                 .and(query -> {
                     boolean first = true;
                     for (String lookupKeyword : lookupKeywords) {
@@ -2419,6 +2451,10 @@ public class QqBotServiceImpl implements IQqBotService {
                                 .or().like("series_name", lookupKeyword)
                                 .or().like("aliases", lookupKeyword);
                         first = false;
+                    }
+                    // Transliterated names often contain a middle dot that users omit.
+                    if (compact.length() >= 2 && compact.codePoints().anyMatch(Character::isIdeographic)) {
+                        query.or().apply("REPLACE(REPLACE(title_cn, '·', ''), '•', '') LIKE {0}", "%" + compact + "%");
                     }
                 })
                 .orderByDesc("popularity")
@@ -2487,6 +2523,21 @@ public class QqBotServiceImpl implements IQqBotService {
         return compact.toString();
     }
 
+    // A franchise may have both a film and a series with the same localized title.
+    // Keep the distinct editions visible even if another record matches the short title exactly.
+    private Set<String> adaptationTitles(List<MovieMetadata> movies, String keyword) {
+        String prefix = compactTitle(keyword);
+        Set<String> films = new LinkedHashSet<>();
+        Set<String> shows = new LinkedHashSet<>();
+        for (MovieMetadata movie : movies) {
+            String title = compactTitle(movie.getTitleCn());
+            if (title.length() <= prefix.length() || !title.startsWith(prefix) || blockedMovie(movie)) continue;
+            ("tv".equals(resolveCandidateMediaType(movie)) ? shows : films).add(title);
+        }
+        films.retainAll(shows);
+        return films;
+    }
+
     private List<MovieSearchCandidate> findSearchCandidates(
             String keyword,
             List<MovieMetadata> localCandidates) {
@@ -2542,12 +2593,21 @@ public class QqBotServiceImpl implements IQqBotService {
         }
         List<MovieSearchCandidate> fallback = MovieSearchCandidateUtils.merge(
                 local, tmdb, MAX_CANDIDATE_SUGGESTIONS * 2);
-        return MovieSearchCandidateUtils.mergeBalanced(
+        List<MovieSearchCandidate> balanced = MovieSearchCandidateUtils.mergeBalanced(
                 gying,
                 fallback,
                 MAX_CANDIDATE_SUGGESTIONS,
                 MAX_GYING_CANDIDATE_SUGGESTIONS).stream()
                 .filter(candidate -> !blocked(candidate.getTitle()) && !blocked(candidate.getOriginalTitle())).toList();
+        if (!isUnqualifiedFranchiseKeyword(keyword)) return balanced;
+        Set<String> adaptations = adaptationTitles(localCandidates, keyword);
+        if (adaptations.isEmpty()) return balanced;
+        Map<String, MovieSearchCandidate> editions = new LinkedHashMap<>();
+        local.stream().filter(c -> adaptations.contains(compactTitle(c.getTitle())))
+                .sorted(Comparator.comparing(MovieSearchCandidate::getYear, Comparator.nullsLast(Comparator.reverseOrder())))
+                .forEach(c -> addPrioritizedCandidate(editions, c));
+        balanced.forEach(c -> addPrioritizedCandidate(editions, c));
+        return editions.values().stream().limit(MAX_CANDIDATE_SUGGESTIONS).toList();
     }
 
     private String resolveCandidateMediaType(MovieMetadata movie) {

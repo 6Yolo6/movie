@@ -65,7 +65,7 @@ class MaterialTransferService {
         return Result.pending(Status.WAITING);
     }
 
-    /** Reconcile an already-created request before a retry starts a new PanSou search. */
+    /** Reconcile the selected source before retrying any external write. */
     Result resume(String request, MaterialFiles policy) {
         try {
             if (!settings.enabled() || !bot.isAutoTransfer() || !hub.isEnabled()) return Result.pending(Status.DISABLED);

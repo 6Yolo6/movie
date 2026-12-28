@@ -8,7 +8,7 @@ import java.util.regex.Pattern;
 public final class QqSearchIntent {
     public static final String HELP = "@机器人 片名（也可搜/找 片名），例如：星际穿越。\n"
             + "查资料请发：考公 行测、考研 数学、电子书 红楼梦、资料 Python。\n"
-            + "资料自动转存后返回临时分享，请在到期前保存。影视候选保留 5 分钟，可回复序号或按夸克、百度、迅雷筛选。";
+            + "资料候选保留 5 分钟，回复序号后仅转存选中项。影视候选可回复序号或按夸克、百度、迅雷筛选。";
     private static final Pattern CHAT = Pattern.compile(
             "(?i)(?:你好啊?|您好|哈[喽啰]|嗨|在吗|谢谢.*|多谢.*|收到|早上好|晚上好|早安|晚安|帮助|菜单|怎么用|如何使用|.*指令|"
             + "你是谁|你能做什么|你在干嘛|聊聊天|测试|普通聊天|hi|hello|help|ok|thanks)[\\s!！。?？~～]*");

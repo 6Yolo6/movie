@@ -10,6 +10,16 @@ vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.Mo
     { exports: exportsObject, URL });
 const { parseSearchReply, safeSearchLinks, readSearchHistory } = exportsObject;
 
+test('material choices submit the displayed number with a drive badge', () => {
+    const reply = '请选择资源（资料候选，回复序号后转存）：\n1. 考研政治讲义.pdf [夸克]\n2. 考研政治真题.pdf [百度]\n\n候选自首次展示起保留 5 分钟，仅转存选中的资料。';
+    const result = parseSearchReply(reply);
+    assert.equal(result.hasChoices, true);
+    assert.deepEqual(Array.from(result.parts).filter(p => p.type === 'choice').map(p => [p.command, p.title, p.badge]),
+        [['1', '考研政治讲义.pdf', '夸克'], ['2', '考研政治真题.pdf', '百度']]);
+    const filtered = parseSearchReply(reply.replace('1. 考研政治讲义.pdf [夸克]\n', ''));
+    assert.equal(filtered.parts.find(p => p.type === 'choice').command, '2');
+});
+
 test('movie suggestions become exact numbered commands', () => {
     const result = parseSearchReply('请选择要搜索的影片：\n1. 电影 测试 (2024) [GYING]\n2. 剧集 测试 (2025)\n\n直接回复序号即可，例如：1');
     const choices = result.parts.filter(x => x.type === 'choice');

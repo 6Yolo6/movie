@@ -1580,6 +1580,52 @@ class QqBotServiceImplTest {
         return java.util.Objects.toString(logs.getValue().getFailureReason(), "");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"qq:reader", "web:reader"})
+    void materialsUseNumberedChoicesAndSwitchCleanlyToMovies(String user) {
+        var transfer = mock(MaterialTransferService.class);
+        var materials = new MaterialSearchService(panSouClient, transfer);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "materials", materials);
+        var hit = cloud("QUARK", "猎魔人全集.epub", "https://pan.quark.cn/s/fixture");
+        hit.setSource("PANSOU");
+        when(panSouClient.searchWithStatus(eq("猎魔人"), anySet(), anyInt()))
+                .thenReturn(new PanSouClient.SearchResult(List.of(hit), false));
+        when(transfer.select(anyString(), any(), any()))
+                .thenReturn(MaterialTransferService.Result.pending(MaterialTransferService.Status.WAITING));
+        String reply = service.search("搜 电子书 猎魔人", user).text();
+        assertTrue(reply.contains("请选择资源（") && reply.contains("1. 猎魔人全集.epub [夸克]"), reply);
+        assertTrue(service.hasContinuation("1", user));
+        assertFalse(service.hasContinuation("1", "someone-else"));
+        assertTrue(service.hasContinuation("夸克", user));
+        assertTrue(service.buildSearchReply("夸克", user).contains("1. 猎魔人全集.epub [夸克]"));
+        assertTrue(service.buildSearchReply("2", user).contains("序号无效"));
+        org.mockito.Mockito.verifyNoInteractions(transfer);
+        assertTrue(service.buildSearchReply("1", user).contains("同一序号"));
+        verify(transfer).select(anyString(), any(), any());
+        service.buildSearchReply("搜 另一个片名", user);
+        assertFalse(materials.hasChoices(user));
+    }
+
+    @Test
+    void franchiseWithUndottedQueryKeepsBothLocalizedEditionsDespiteFullUpstreamList() {
+        MovieMetadata exact = movie("short", "哈利·波特", 2026);
+        exact.setTmdbType("tv");
+        MovieMetadata series = movie("show", "哈利·波特与魔法石", 2026);
+        series.setTmdbType("tv");
+        MovieMetadata film = movie("film", "哈利·波特与魔法石", 2001);
+        film.setTmdbType("movie");
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(exact, film, series));
+        var busy = java.util.stream.IntStream.range(0, 10).mapToObj(i -> new MovieSearchCandidate(
+                null, "movie", "哈利·波特番外" + i, null, 2010+i, 200, "GYING", "mv", "g"+i, null)).toList();
+        when(gyingSourceWorkflowService.suggestCandidates(anyString(), eq(10))).thenReturn(busy);
+        String reply = service.buildSearchReply("搜 哈利波特", "franchise-reader");
+        assertTrue(reply.contains("剧集 哈利·波特与魔法石 (2026)"), reply);
+        assertTrue(reply.contains("电影 哈利·波特与魔法石 (2001)"), reply);
+        assertEquals(10, reply.lines().filter(line -> line.matches("[0-9]+[.].*")).count());
+        assertTrue(service.hasContinuation("1", "franchise-reader"));
+        verify(resourceLinkService, never()).list(any(QueryWrapper.class));
+    }
+
     private MovieMetadata movie(String id, String title, int year) {
         MovieMetadata movie = new MovieMetadata();
         movie.setId(id);
