@@ -4,15 +4,17 @@
 
 ## 1. 服务边界
 
-独立服务 `social-publisher` 负责 QQ 频道、微博和灰度贴吧。三平台使用各自的账号卷，共用发布目标与日志。backend QQBot/OpenClaw 负责群搜索和每日推荐。原频道仍由宿主 tencent-channel-cli/bridge 处理。NapCat 保持停用。
+独立服务 `social-publisher` 负责 QQ 频道、微博和灰度贴吧。三平台使用各自的账号卷，共用发布目标与日志。backend QQBot/OpenClaw 负责群搜索和每日推荐。原频道的宿主 tencent-channel-cli/bridge 独立维护。NapCat 保持停用。
 
 ### QQ 频道切换
 
-新频道以 `social-publisher` 为发布入口。切换前应先核实新账号、目标和发帖权限，再经授权暂停旧调度并核实旧队列。仅当 `qq.channel.auto_post.enabled` 显式为 false，且旧日志没有 PENDING、PREPARING、PUBLISHING 或 UNKNOWN 时，才允许启用新 QQ 自动计划、批量处理或执行自动批次。管理员单目标手动发布仍可出站。此检查不操作 Windows 任务，也不保证跨两套日志去重。切换后按自然首轮的目标、帖子链接和两边日志核对一次。
+新频道以 `social-publisher` 为发布入口。切换前应先核实新账号、目标和发帖权限，再经授权暂停旧调度并核实旧队列。仅当 `qq.channel.auto_post.enabled` 显式为 false，且旧日志没有 PENDING、PREPARING、PUBLISHING 或 UNKNOWN 时，才允许启用新 QQ 自动计划、批量处理或执行自动批次。管理员单目标手动发布仍可出站。该判断仅读取数据库开关与队列，不检查或停用 Windows 任务，不保证跨两套日志去重。任务与开关应分别核验。恢复旧调度前应核实新旧任务和队列，按授权恢复数据库开关与 Windows 任务 `GYing QQ Channel Auto Post`。参见[当前运行状态](current-project-status.md)。
 
 ## 2. 状态机与重试边界
 
-仅同一social_post_log.id保护，非同片跨版本全局exactly-once。
+在管理页的“多平台发布”中点击“发下一条”，系统先查该目标可安全处理的待发或准备失败记录。无此类记录时，才从 `RESOURCE_HUB` 中按影片选择有效资源，排除该目标已有受保护记录的影片。`GYING_PUBLISHED` 等其他来源不参与选片。没有候选时返回 `SKIPPED`，不会新建待发记录。发布目标区保留本页上一次请求的结果。批量汇总将准备失败、处理中和待核对分别计数，遇到未知结果先到平台核对。
+
+同一 `social_post_log.id` 有外发保护，同片跨版本仍可能出现重复。
 
 | 状态 | 含义 / 管理普通retry |
 | --- | --- |
@@ -40,7 +42,7 @@ QQ、微博与贴吧共用海报准备逻辑。下载不跟随重定向，输入
 
 ### 贴吧单目标灰度
 
-- `TIEBA_ENABLED` 默认 false。仅在获准配置时，将 `TIEBA_FORUM` 指定为一个吧名，用独立 Chromium 目录 `/data/tieba-accounts/default` 在官方页面人工登录。根目录由 `TIEBA_ACCOUNTS_ROOT` 指定，账号固定为 `default`。保存凭据前须核实卷权限、加密备份与恢复范围。健康检查不创建登录目录，不发帖。
+- `TIEBA_ENABLED` 默认 false。独立 Chromium 目录预期为 `/data/tieba-accounts/default`，根目录由 `TIEBA_ACCOUNTS_ROOT` 指定，账号固定为 `default`。目前 `/admin/automation` 仅显示健康状态，尚未接入可访问该容器配置目录的交互登录流程。当前 Edge 的百度会话不会传给发布器；仅设置吧名不能完成登录。请保持关闭，不要在其他入口粘贴密码、Cookie 或重用个人浏览器资料夹。健康检查不创建登录目录、不发帖。接入官方交互登录前须核实独立卷权限、加密备份与恢复范围。登录与发帖开关应分开控制。
 - 仅允许逐次确认目标吧名后发送一条。账号登录、目标吧及编辑权限均须通过，标题不超过 30 个字符，正文不超过 2000 个字符。图片和草稿在提交前准备。已发一条后至少间隔一小时，有在途或 UNKNOWN 时阻断。验证码、风控或网络超时需人工核实，不自动补发。
 - 贴吧禁止普通 publish-next、批量、自动和日志重试。确认入口会优先处理原有安全待发记录。仅在明确授权真实发帖后使用。
 

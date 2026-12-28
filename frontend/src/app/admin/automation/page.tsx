@@ -125,6 +125,22 @@ interface ChannelPostLog {
 }
 
 
+interface SocialPublishingActionResult {
+    status: string;
+    logId?: number;
+    message?: string;
+}
+
+interface SocialPublishingBatchResult {
+    posted: number;
+    pending: number;
+    processing: number;
+    failed: number;
+    unknown: number;
+    skipped: number;
+    items: SocialPublishingActionResult[];
+}
+
 interface SocialPublishingOverview {
     targets: SocialPublishTarget[];
     posted: number;
@@ -231,6 +247,7 @@ export default function QqAutomationAdminPage() {
     const [postKeyword, setPostKeyword] = useState('');
     const [socialOverview, setSocialOverview] = useState<SocialPublishingOverview | null>(null);
     const [socialLoading, setSocialLoading] = useState(false);
+    const [lastPublishResult, setLastPublishResult] = useState<{ type: 'info' | 'warning' | 'success' | 'error'; text: string }>();
     const [socialBusyId, setSocialBusyId] = useState<number | 'all'>();
     const [socialLogs, setSocialLogs] = useState<SocialPostLog[]>([]);
     const [socialLogsLoading, setSocialLogsLoading] = useState(false);
@@ -722,11 +739,38 @@ export default function QqAutomationAdminPage() {
             const path = confirmedForum ? '/api/admin/social-publishing/targets/' + targetId + '/confirm-tieba' : targetId
                 ? `/api/admin/social-publishing/targets/${targetId}/publish-next?runNow=true`
                 : '/api/admin/social-publishing/publish-next?runNow=true';
-            await requestJson(path, {
+            setLastPublishResult(undefined);
+            const result = await requestJson<SocialPublishingActionResult | SocialPublishingBatchResult>(path, {
                 method: 'POST',
                 body: confirmedForum ? JSON.stringify({ confirmedForum }) : targetId ? undefined : JSON.stringify([]),
             });
-            message.info(t('socialPublishingResultRecorded'));
+            const report = (type: 'info' | 'warning' | 'success' | 'error', text: string) => {
+                setLastPublishResult({ type, text });
+                message[type](text);
+            };
+            if ('items' in result && result.items.length !== 1) {
+                if (!result.items.length) return report('info', t('socialPublishingNoEnabledTargets'));
+                const { posted, pending, processing, failed, unknown, skipped } = result;
+                return report(failed || unknown ? 'warning' : 'info', t('socialPublishingBatchSummary', {
+                    posted, pending, processing, failed, unknown, skipped,
+                }));
+            }
+            const outcome = 'items' in result ? result.items[0] : result;
+            const { status, logId } = outcome;
+            if (status === 'SKIPPED') {
+                return report('info', outcome.message === 'No unposted resource candidate'
+                    ? t('socialPublishingNoCandidate') : t('socialPublishingSkipped'));
+            }
+            // A batch transport error can return UNKNOWN without a log ID.
+            if (logId == null) return report('warning', t('socialPublishingUnconfirmed'));
+            switch (status) {
+                case 'POSTED': return report('success', t('socialPublishingPostConfirmed', { logId }));
+                case 'PENDING': return report('warning', t('socialPublishingPendingExplain', { logId }));
+                case 'PREPARING':
+                case 'PUBLISHING': return report('info', t('socialPublishingProcessingExplain', { logId }));
+                case 'PREPARE_FAILED': return report('error', t('socialPublishingPrepareFailedExplain', { logId }));
+                default: return report('warning', t('socialPublishingUnknownExplain', { logId }));
+            }
         } catch (error) {
             message.error(error instanceof Error ? error.message : t('operationFailed'));
         } finally {
@@ -1377,7 +1421,10 @@ export default function QqAutomationAdminPage() {
                                     )}
                                     <Alert type={tieba?.ready ? 'success' : 'info'} showIcon
                                         title={[t('automation.TIEBA'), t('automation.' + (tieba?.status || 'NOT_CHECKED')), tieba?.forum].filter(Boolean).join(' · ')}
-                                        description={t('socialPublishingTiebaHelp')} />
+                                        description={<Space direction="vertical" size={2}>
+                                            <Text>{t('socialPublishingTiebaHelp')}</Text>
+                                            {!tieba?.ready && <Text type="secondary">{t('socialPublishingTiebaLoginUnavailable')}</Text>}
+                                        </Space>} />
                                     <Card
                                         title={t('socialPublishingWeiboLoginTitle')}
                                         extra={<Button type="primary" icon={<ReloadOutlined />} loading={weiboLoginBusy} onClick={startWeiboLogin}>{t('socialPublishingWeiboRefreshCookie')}</Button>}
@@ -1407,6 +1454,10 @@ export default function QqAutomationAdminPage() {
                                         extra={socialMobile ? undefined : socialTargetActions}
                                     >
                                         {socialMobile && <div className="mb-4">{socialTargetActions}</div>}
+                                        {lastPublishResult && (
+                                            <Alert className="mb-4" showIcon type={lastPublishResult.type} data-testid="social-publish-result"
+                                                title={t('socialPublishingLastResult')} description={lastPublishResult.text} />
+                                        )}
                                         {socialMobile ? (
                                             <SocialTargetMobileCards targets={socialOverview?.targets || []} busyId={socialBusyId}
                                                 loading={socialLoading} onChange={updateSocialTargetValue} onSave={saveSocialTarget}

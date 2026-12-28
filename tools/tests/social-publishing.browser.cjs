@@ -15,7 +15,7 @@ const json = (route, body, status = 200) => route.fulfill({ status, contentType:
 const pageData = records => ({ records, total: records.length, current: 1, size: 20 });
 const states = ['PENDING', 'PREPARE_FAILED', 'PREPARING', 'PUBLISHING', 'POSTED', 'UNKNOWN', 'FAILED', 'FUTURE_STATE'];
 
-async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false, paged = false, tieba = false } = {}) {
+async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false, paged = false, tieba = false, publishOutcome = 'UNKNOWN', batchResult, legacyQqPaused = true } = {}) {
     const context = await browser.newContext({ viewport: { width, height: 1000 },
         locale: lang === 'zh' ? 'zh-CN' : 'en-US', serviceWorkers: 'block' });
     const t = translations[lang];
@@ -57,11 +57,21 @@ async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false
                 Object.assign(targets[0], saved.at(-1)); return json(route, targets[0]);
             }
             if (request.method() === 'POST' && (url.pathname === '/api/admin/social-publishing/logs/1/retry' ||
-                url.pathname === '/api/admin/social-publishing/publish-next')) {
+                url.pathname === '/api/admin/social-publishing/publish-next' ||
+                url.pathname === '/api/admin/social-publishing/targets/1/publish-next')) {
                 mutations.push(url.pathname);
-                logs[0].status = 'UNKNOWN';
+                if (url.pathname.endsWith('/retry')) logs[0].status = 'UNKNOWN';
                 if (httpFailure) return json(route, { message: 'Fixture transport failed after submission' }, 502);
-                return json(route, { code: 'OK', data: { ok: false, status: 'UNKNOWN', retryable: false, blocked: true } });
+                if (url.pathname.endsWith('/retry')) {
+                    return json(route, { code: 'OK', data: { ok: false, status: 'UNKNOWN', retryable: false, blocked: true } });
+                }
+                const batch = url.pathname === '/api/admin/social-publishing/publish-next';
+                if (batch && batchResult) return json(route, { code: 'OK', data: batchResult });
+                if (publishOutcome !== 'SKIPPED') logs[0].status = publishOutcome;
+                const data = publishOutcome === 'SKIPPED'
+                    ? { targetId: 1, status: 'SKIPPED', message: 'No unposted resource candidate' }
+                    : { targetId: 1, logId: 1, status: publishOutcome, retryable: publishOutcome === 'PENDING' };
+                return json(route, { code: 'OK', data: batch ? { items: [data] } : data });
             }
             unexpected.push(request.method() + ' ' + url.pathname);
             return route.abort();
@@ -73,7 +83,7 @@ async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false
         if (url.pathname === '/api/admin/social-publishing/overview') {
             reads.overview++;
             return json(route, { targets, posted: 1, failed: 2, pending: 3, postedLast24Hours: 1,
-                processing: 2, unknown: logs.filter(row => row.status === 'UNKNOWN').length,
+                processing: 2, unknown: logs.filter(row => row.status === 'UNKNOWN').length, legacyQqPaused,
                 publisher: { ok: true, tieba: { status: tieba ? 'READY' : 'DISABLED', ready: tieba, forum: tieba ? '电影' : '' }, qq: { ready: false, accounts: [] }, weibo: { ready: false } } });
         }
         if (url.pathname === '/api/admin/social-publishing/logs') {
@@ -124,11 +134,27 @@ async function main() {
             const f = await fixture(browser, { width, lang: 'zh', tieba: true });
             try {
                 await f.open();
-                await f.page.getByText(f.t.socialPublishingLegacyGuard).waitFor();
+                await f.page.getByText(f.t.socialPublishingTiebaHelp, { exact: true }).waitFor();
+                assert.equal(await f.page.getByText(f.t.socialPublishingLegacyGuard, { exact: true }).count(), 0, 'paused legacy QQ hides the migration warning');
                 assert.equal(await f.page.getByTestId('social-retry-1').isEnabled(), false);
                 await f.page.getByText(f.t.socialPublishingPublish, { exact: true }).first().click();
                 await f.page.locator('.ant-modal-confirm-title').filter({ hasText: f.t.socialPublishingTiebaConfirm.replace('{{forum}}', '电影') }).waitFor();
                 await f.page.keyboard.press('Escape');
+                assert.deepEqual(f.mutations, []);
+            } finally { await f.close(); }
+        });
+        await run('unpaused legacy QQ still blocks new QQ publishing', async () => {
+            const f = await fixture(browser, { lang: 'zh', width: 430, legacyQqPaused: false });
+            try {
+                await f.open();
+                await f.page.getByText(f.t.socialPublishingLegacyGuard, { exact: true }).waitFor();
+            } finally { await f.close(); }
+        });
+        await run('Tieba login gap is explicit while disabled', async () => {
+            const f = await fixture(browser, { lang: 'zh', width: 430 });
+            try {
+                await f.open();
+                await f.page.getByText(f.t.socialPublishingTiebaLoginUnavailable, { exact: true }).waitFor();
                 assert.deepEqual(f.mutations, []);
             } finally { await f.close(); }
         });
@@ -197,8 +223,60 @@ async function main() {
             try {
                 await f.open();
                 await f.page.getByRole('button').filter({ hasText: f.t.socialPublishingPublishAll }).click();
-                await f.page.locator('.ant-message-info').filter({ hasText: f.t.socialPublishingResultRecorded }).waitFor();
+                await f.page.locator('.ant-message-warning').filter({ hasText: f.t.socialPublishingUnknownExplain.replace('{{logId}}', '1') }).waitFor();
                 await f.page.waitForFunction(() => document.querySelector('[data-testid="social-retry-1"]')?.disabled);
+                assert.equal(await f.page.locator('.ant-message-success').count(), 0);
+                assert.deepEqual(f.mutations, ['/api/admin/social-publishing/publish-next']);
+            } finally { await f.close(); }
+        });
+        await run('manual publish shows why an empty Weibo queue was skipped', async () => {
+            const f = await fixture(browser, { lang: 'zh', width: 430, publishOutcome: 'SKIPPED' });
+            try {
+                await f.open();
+                await f.page.getByTestId('social-target-mobile-1').getByRole('button', { name: f.t.socialPublishingPublish }).click();
+                await f.page.locator('.ant-message-info').filter({ hasText: f.t.socialPublishingNoCandidate }).waitFor();
+                assert.deepEqual(f.mutations, ['/api/admin/social-publishing/targets/1/publish-next']);
+                await f.page.getByTestId('social-publish-result').filter({ hasText: f.t.socialPublishingNoCandidate }).waitFor();
+                assert.equal(f.logs[0].status, 'PENDING', 'a skipped request does not change existing logs');
+                assert.ok(f.reads.logs > 1, 'refreshes publishing history after the response');
+            } finally { await f.close(); }
+        });
+        await run('manual pending result warns against repeated clicks', async () => {
+            const f = await fixture(browser, { width: 430, publishOutcome: 'PENDING' });
+            try {
+                await f.open();
+                await f.page.getByTestId('social-target-mobile-1').getByRole('button', { name: f.t.socialPublishingPublish }).click();
+                await f.page.locator('.ant-message-warning').filter({ hasText: f.t.socialPublishingPendingExplain.replace('{{logId}}', '1') }).waitFor();
+            } finally { await f.close(); }
+        });
+        for (const [status, kind, key] of [
+            ['PREPARE_FAILED', 'error', 'socialPublishingPrepareFailedExplain'],
+            ['PUBLISHING', 'info', 'socialPublishingProcessingExplain'],
+            ['POSTED', 'success', 'socialPublishingPostConfirmed'],
+            ['FUTURE_STATE', 'warning', 'socialPublishingUnknownExplain'],
+        ]) await run('manual publish preserves the last result for ' + status, async () => {
+            const f = await fixture(browser, { width: 390, lang: 'zh', publishOutcome: status });
+            try {
+                await f.open();
+                await f.page.getByTestId('social-target-mobile-1').getByRole('button', { name: f.t.socialPublishingPublish }).click();
+                const text = f.t[key].replace('{{logId}}', '1');
+                await f.page.locator('.ant-message-' + kind).filter({ hasText: text }).waitFor();
+                await f.page.getByTestId('social-publish-result').filter({ hasText: text }).waitFor();
+                assert.deepEqual(f.mutations, ['/api/admin/social-publishing/targets/1/publish-next']);
+            } finally { await f.close(); }
+        });
+        for (const [name, batchResult, key] of [
+            ['nothing enabled', { items: [] }, 'socialPublishingNoEnabledTargets'],
+            ['missing log ID', { items: [{ targetId: 1, status: 'UNKNOWN' }] }, 'socialPublishingUnconfirmed'],
+            ['failure and processing counts', { posted: 0, pending: 0, processing: 1, failed: 1, unknown: 1, skipped: 0,
+                items: [{ status: 'PREPARE_FAILED' }, { status: 'PREPARING' }, { status: 'FAILED' }] }, 'socialPublishingBatchSummary'],
+        ]) await run('batch shows ' + name, async () => {
+            const f = await fixture(browser, { batchResult });
+            try {
+                await f.open();
+                await f.page.getByRole('button').filter({ hasText: f.t.socialPublishingPublishAll }).click();
+                const text = f.t[key].replace(/{{(\w+)}}/g, (_, field) => batchResult[field]);
+                await f.page.getByTestId('social-publish-result').filter({ hasText: text }).waitFor();
                 assert.equal(await f.page.locator('.ant-message-success').count(), 0);
                 assert.deepEqual(f.mutations, ['/api/admin/social-publishing/publish-next']);
             } finally { await f.close(); }
