@@ -4,7 +4,11 @@
 
 ## 1. 服务边界
 
-backend→独立social-publisher为多QQ/微博（social目标/日志、QQ与微博两卷）；backend QQBot/OpenClaw为群搜索/每日推荐；宿主tencent-channel-cli/bridge为原频道任务。账号/权限/日志/调度不能混用，NapCat停用不恢复，迁移默认关闭不代表线上关闭。
+独立服务 `social-publisher` 负责 QQ 频道、微博和灰度贴吧。三平台使用各自的账号卷，共用发布目标与日志。backend QQBot/OpenClaw 负责群搜索和每日推荐。原频道仍由宿主 tencent-channel-cli/bridge 处理。NapCat 保持停用。
+
+### QQ 频道切换
+
+新频道以 `social-publisher` 为发布入口。切换前应先核实新账号、目标和发帖权限，再经授权暂停旧调度并核实旧队列。仅当 `qq.channel.auto_post.enabled` 显式为 false，且旧日志没有 PENDING、PREPARING、PUBLISHING 或 UNKNOWN 时，才允许启用新 QQ 自动计划、批量处理或执行自动批次。管理员单目标手动发布仍可出站。此检查不操作 Windows 任务，也不保证跨两套日志去重。切换后按自然首轮的目标、帖子链接和两边日志核对一次。
 
 ## 2. 状态机与重试边界
 
@@ -30,9 +34,19 @@ backend→独立social-publisher为多QQ/微博（social目标/日志、QQ与微
 
 内部认证`GET /accounts/weibo/session-status`提供脱敏会话更新时间；实际发帖前还要执行只读预检，健康配置不能当远端账号权限证明。当前候选/实机与尚未部署范围见[11月1日修复](evaluation/publishing-recovery-20261101/README.md)。
 
+### 微博配图
+
+QQ、微博与贴吧共用海报准备逻辑。下载不跟随重定向，输入最多 15 MiB、3200 万像素，等比缩至 1200×1600 以内并转为 JPEG。微博在登录及权限预检通过后上传图片，取得有效 `pic.pid` 后才进入 PUBLISHING 并带 `pic_id` 提交正文。无海报可走文本流程。有图时准备或上传失败会停止，发出后缺少可验证的帖子回执则保留 UNKNOWN。临时图片用后清理。
+
+### 贴吧单目标灰度
+
+- `TIEBA_ENABLED` 默认 false。仅在获准配置时，将 `TIEBA_FORUM` 指定为一个吧名，用独立 Chromium 目录 `/data/tieba-accounts/default` 在官方页面人工登录。根目录由 `TIEBA_ACCOUNTS_ROOT` 指定，账号固定为 `default`。保存凭据前须核实卷权限、加密备份与恢复范围。健康检查不创建登录目录，不发帖。
+- 仅允许逐次确认目标吧名后发送一条。账号登录、目标吧及编辑权限均须通过，标题不超过 30 个字符，正文不超过 2000 个字符。图片和草稿在提交前准备。已发一条后至少间隔一小时，有在途或 UNKNOWN 时阻断。验证码、风控或网络超时需人工核实，不自动补发。
+- 贴吧禁止普通 publish-next、批量、自动和日志重试。确认入口会优先处理原有安全待发记录。仅在明确授权真实发帖后使用。
+
 ### publish-next 也有副作用
 
-runNow=true真实出站；false仍可建队列、非dry-run；空目标数组=全部启用。候选过滤/唯一键不提供同片所有版本全局去重。
+runNow=true真实出站；false仍可建队列、非dry-run；空目标数组会遍历全部启用目标，跳过贴吧及受旧频道保护的 QQ 目标。候选过滤/唯一键不提供同片所有版本全局去重。
 
 ## 3. 遇到不确定结果时
 
@@ -44,15 +58,21 @@ SOCIAL_PUBLISHER_BASE_URL/TOKEN内部8093不入Tunnel。QQ_CHANNEL_ACCOUNTS_ROOT
 
 ### 账号巡检与告警
 
-`/admin/automation` 汇总资源任务、资源发现、资源链接、QQ 搜索、频道发帖和社交发布。打开和刷新只读取数据库与内存快照。详情仅展示错误分类，外链保留 HTTPS 主机和路径。社交日志只有处于 PENDING 或 PREPARE_FAILED、目标启用且无外发或清理疑点时才提示可重试。其余流程回原入口人工核实。
+`/admin/automation` 汇总资源任务、资源发现、资源链接、QQ 搜索、频道发帖和社交发布。打开和刷新只读取数据库与内存快照。外链保留 HTTPS 主机和路径。除贴吧外，社交日志只有处于 PENDING 或 PREPARE_FAILED、目标启用且无外发或清理疑点时才提示可重试。其余流程回原入口人工核实。
 
-- `QQ_BOT_ACCOUNT_ALERT_ENABLED` 默认 false。启用后启动两分钟首次巡检，间隔 `QQ_BOT_ACCOUNT_ALERT_INTERVAL_MS` 默认 300000。百度仅核对已保存身份，夸克逐账号验证，迅雷仅使用已存会话。QQ 频道与微博采用发布服务健康状态，不能据此认定真实发帖权限。贴吧未接入。
+- `QQ_BOT_ACCOUNT_ALERT_ENABLED` 默认 false。启用后启动两分钟首次巡检，间隔 `QQ_BOT_ACCOUNT_ALERT_INTERVAL_MS` 默认 300000。百度仅核对已保存身份，夸克逐账号验证，迅雷仅使用已存会话。QQ 频道与微博采用发布服务健康状态，不能据此认定真实发帖权限。贴吧关闭时标记为未配置，正在使用账号目录时标记为等待，明确掉线时提示重新登录。
 - 仅明确 EXPIRED / UNAUTHORIZED 或连续两次 ERROR 告警。QQ 官方 C2C 接收人由 `QQ_BOT_ALERT_USER_OPENID` 指定，站内通知使用独立的 `QQ_BOT_ALERT_SITE_USER_ID`。生产不启用 NapCat，保留空的兼容配置。没有接收人不会发消息。按账号和渠道分别冷却，`QQ_BOT_ACCOUNT_ALERT_COOLDOWN_MS` 默认 21600000，重启后重新计数。
 - GYING 配置可读不等于登录有效。有配置时每 30 分钟复用已发布链接检查，最多 200 条，`updateLocal=false`，仅返回统计和实际检查时间。失败按实际检查次数累计。修复仍需在 GYING 来源页手动确认。
 
+### 夸克目录复核
+
+在统一总览选择「资源发现」和「失败」，打开详情查看「目录识别复核」。部分夸克电影和剧集识别失败会保留扫描数量、深度和数量上限、完整性、最多 8 个脱敏目录名及 AI 选择状态。优先核实扫描是否完整，再核对片名、年份、季数和资源范围。「复核资源发现记录」按影片跳转资源中心的失败列表，不会触发转存、修复或重新匹配。
+
+快照仅在当前后端进程中可查，最多 256 条，查询期限为 24 小时。重启、过期、记录变化或历史记录缺少快照时只展示可识别的原始失败分类，不推断目录和 AI 结论。匹配策略保持不变。
+
 ## 5. 部署、凭据更新与回滚
 
-固定新旧镜像/配置；记录目标/状态/在途，backend-publisher-UI策略协调；备份MySQL/两发布卷/外部配置并认证，不只QQ卷。无在途证据不足/UNKNOWN未核/状态持续变即停切换。凭据改变逐服务recreate验加载；旧版本不懂新状态不直接回退，新审计/远端帖子保留，旧dump不覆盖、状态不回PENDING。恢复先关闭自动化；仅明确账号/目标/保留内容获批才真实试发。[部署流程](deployment.md)。
+固定新旧镜像/配置；记录目标/状态/在途，backend-publisher-UI策略协调；凭据变更前核实 MySQL、各启用平台的账号卷和外部配置的备份与恢复。无在途证据不足/UNKNOWN未核/状态持续变即停切换。凭据改变逐服务recreate验加载；旧版本不懂新状态不直接回退，新审计/远端帖子保留，旧dump不覆盖、状态不回PENDING。恢复先关闭自动化；仅明确账号/目标/保留内容获批才真实试发。[部署流程](deployment.md)。
 
 ## 6. 手机界面与验收
 

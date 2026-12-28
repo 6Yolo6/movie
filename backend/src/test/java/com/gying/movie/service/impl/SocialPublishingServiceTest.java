@@ -351,4 +351,42 @@ class SocialPublishingServiceTest {
         SocialPublishTarget target = new SocialPublishTarget(); target.setId(id);
         target.setEnabled(true); target.setPlatform("WEIBO"); return target;
     }
+    @Test
+    void tiebaRequiresExplicitConfirmationBeforeQueueingAndSkipsAutomaticPaths() {
+        target.setPlatform("TIEBA");
+        target.setAccountKey("default");
+        target.setTargetRef("电影");
+        target.setPostsPerRun(1);
+        target.setAutoPostEnabled(false);
+        when(targets.list(any(Wrapper.class))).thenReturn(List.of(target));
+        assertThrows(ResponseStatusException.class, () -> service.publishNext(7L, true));
+        assertThrows(ResponseStatusException.class, () -> service.publishNext(7L, false));
+        assertThrows(ResponseStatusException.class, () -> service.confirmTieba(7L, "其他"));
+        when(publisher.health()).thenReturn(Map.of("tieba", Map.of("enabled", false)));
+        assertThrows(ResponseStatusException.class, () -> service.confirmTieba(7L, "电影"));
+        assertEquals(1, service.publishNext(List.<Long>of(), true).get("skipped"));
+        service.runDueTargets();
+        verify(targets, never()).updateById(any(SocialPublishTarget.class));
+        verifyNoInteractions(logs);
+        when(publisher.health()).thenReturn(Map.of("tieba", Map.of("enabled", true, "ready", true, "forum", "电影")));
+        when(logs.count(any(Wrapper.class))).thenReturn(1L, 0L);
+        assertThrows(ResponseStatusException.class, () -> service.confirmTieba(7L, "电影"));
+        SocialPostLog pending = log("PENDING");
+        pending.setPlatform("TIEBA");
+        when(logs.list(any(Wrapper.class))).thenReturn(List.of(pending));
+        when(publisher.publishTieba(pending.getId(), "电影")).thenReturn(Map.of("status", "POSTED"));
+        assertEquals("POSTED", service.confirmTieba(7L, "电影").get("status"));
+        verify(publisher, never()).publish(anyLong());
+    }
+
+    @Test void activeLegacyChannelBlocksAutomaticAndBatchSelectionButNotOtherPlatforms() {
+        target.setPlatform("QQ_CHANNEL");
+        when(targets.list(any(Wrapper.class))).thenReturn(List.of(target));
+        when(jdbc.queryForObject(contains("qq.channel.auto_post.enabled"), eq(Integer.class))).thenReturn(0, 0, 1);
+        service.runDueTargets();
+        assertEquals(1, service.publishNext(List.<Long>of(), true).get("skipped"));
+        verify(targets, never()).updateById(any(SocialPublishTarget.class));
+        verifyNoInteractions(logs, publisher);
+        assertTrue(service.legacyQqPaused());
+    }
 }

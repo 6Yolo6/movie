@@ -133,7 +133,9 @@ interface SocialPublishingOverview {
     postedLast24Hours: number;
     processing?: number;
     unknown?: number;
+    legacyQqPaused?: boolean;
     publisher?: {
+        tieba?: { enabled?: boolean; ready?: boolean; forum?: string; status?: string };
         ok?: boolean;
         qq?: {
             configured?: boolean;
@@ -181,7 +183,7 @@ interface QqAccountFormValues {
 
 
 interface SocialTargetFormValues {
-    platform: 'QQ_CHANNEL' | 'WEIBO';
+    platform: 'QQ_CHANNEL' | 'WEIBO' | 'TIEBA';
     accountKey: string;
     name: string;
     targetRef?: string;
@@ -701,15 +703,28 @@ export default function QqAutomationAdminPage() {
         }
     };
 
-    const publishSocialTarget = async (targetId?: number) => {
+    const tieba = socialOverview?.publisher?.tieba;
+    const tiebaReady = (target: SocialPublishTarget) => !!tieba?.ready && tieba.forum === target.targetRef;
+    const publishSocialTarget = async (targetId?: number, confirmedForum?: string): Promise<void> => {
+        const target = socialOverview?.targets.find(item => item.id === targetId);
+        if (target?.platform === 'TIEBA' && !confirmedForum) {
+            if (!tiebaReady(target)) return;
+            modal.confirm({
+                title: t('socialPublishingTiebaConfirm', { forum: target.targetRef }),
+                content: t('socialPublishingTiebaHelp'),
+                okText: t('socialPublishingPublish'), cancelText: t('cancel'),
+                onOk: () => publishSocialTarget(target.id, target.targetRef),
+            });
+            return;
+        }
         setSocialBusyId(targetId || 'all');
         try {
-            const path = targetId
+            const path = confirmedForum ? '/api/admin/social-publishing/targets/' + targetId + '/confirm-tieba' : targetId
                 ? `/api/admin/social-publishing/targets/${targetId}/publish-next?runNow=true`
                 : '/api/admin/social-publishing/publish-next?runNow=true';
             await requestJson(path, {
                 method: 'POST',
-                body: targetId ? undefined : JSON.stringify([]),
+                body: confirmedForum ? JSON.stringify({ confirmedForum }) : targetId ? undefined : JSON.stringify([]),
             });
             message.info(t('socialPublishingResultRecorded'));
         } catch (error) {
@@ -787,7 +802,7 @@ export default function QqAutomationAdminPage() {
             title: t('socialPublishingPlatform'),
             dataIndex: 'platform',
             width: 120,
-            render: (value: string) => <Tag color={value === 'WEIBO' ? 'red' : 'blue'}>{value === 'WEIBO' ? t('socialPublishingWeibo') : 'QQ'}</Tag>,
+            render: (value: string) => <Tag color={value === 'WEIBO' ? 'red' : 'blue'}>{value === 'WEIBO' ? t('socialPublishingWeibo') : value === 'TIEBA' ? t('automation.TIEBA') : 'QQ'}</Tag>,
         },
         {
             title: t('socialPublishingAccountKey'),
@@ -804,10 +819,10 @@ export default function QqAutomationAdminPage() {
             ),
         },
         {
-            title: t('socialPublishingChannelNumber'),
+            title: t('socialPublishingDestination'),
             dataIndex: 'targetRef',
             width: 150,
-            render: (value: string | undefined, target) => target.platform === 'QQ_CHANNEL'
+            render: (value: string | undefined, target) => target.platform !== 'WEIBO'
                 ? <Input value={value} onChange={event => updateSocialTargetValue(target.id, 'targetRef', event.target.value)} />
                 : '-',
         },
@@ -832,7 +847,7 @@ export default function QqAutomationAdminPage() {
             dataIndex: 'autoPostEnabled',
             width: 100,
             render: (value: boolean, target) => (
-                <Switch checked={value} onChange={checked => updateSocialTargetValue(target.id, 'autoPostEnabled', checked)} />
+                <Switch disabled={target.platform === 'TIEBA'} checked={value} onChange={checked => updateSocialTargetValue(target.id, 'autoPostEnabled', checked)} />
             ),
         },
         {
@@ -848,7 +863,7 @@ export default function QqAutomationAdminPage() {
             dataIndex: 'postsPerRun',
             width: 100,
             render: (value: number, target) => (
-                <InputNumber min={1} max={20} value={value} onChange={next => updateSocialTargetValue(target.id, 'postsPerRun', next || 1)} />
+                <InputNumber disabled={target.platform === 'TIEBA'} min={1} max={20} value={value} onChange={next => updateSocialTargetValue(target.id, 'postsPerRun', next || 1)} />
             ),
         },
         {
@@ -857,7 +872,7 @@ export default function QqAutomationAdminPage() {
             width: 120,
             render: (value: number, target) => (
                 <InputNumber
-                    min={0}
+                    disabled={target.platform === 'TIEBA'} min={0}
                     max={86400}
                     value={value}
                     onChange={next => updateSocialTargetValue(target.id, 'postIntervalSeconds', next || 0)}
@@ -894,7 +909,7 @@ export default function QqAutomationAdminPage() {
                         type="primary"
                         icon={<SendOutlined />}
                         loading={socialBusyId === target.id}
-                        disabled={!target.enabled}
+                        disabled={!target.enabled || (target.platform === 'TIEBA' && !tiebaReady(target))}
                         onClick={() => publishSocialTarget(target.id)}
                     >
                         {t('socialPublishingPublish')}
@@ -923,7 +938,7 @@ export default function QqAutomationAdminPage() {
             width: 110,
             render: (value: string) => (
                 <Tag color={value === 'WEIBO' ? 'red' : 'blue'}>
-                    {value === 'WEIBO' ? t('socialPublishingWeibo') : 'QQ'}
+                    {value === 'WEIBO' ? t('socialPublishingWeibo') : value === 'TIEBA' ? t('automation.TIEBA') : 'QQ'}
                 </Tag>
             ),
         },
@@ -1357,6 +1372,12 @@ export default function QqAutomationAdminPage() {
                                                 }),
                                         })}
                                     />
+                                    {socialOverview && !socialOverview.legacyQqPaused && (
+                                        <Alert type="warning" showIcon title={t('socialPublishingLegacyGuard')} />
+                                    )}
+                                    <Alert type={tieba?.ready ? 'success' : 'info'} showIcon
+                                        title={[t('automation.TIEBA'), t('automation.' + (tieba?.status || 'NOT_CHECKED')), tieba?.forum].filter(Boolean).join(' · ')}
+                                        description={t('socialPublishingTiebaHelp')} />
                                     <Card
                                         title={t('socialPublishingWeiboLoginTitle')}
                                         extra={<Button type="primary" icon={<ReloadOutlined />} loading={weiboLoginBusy} onClick={startWeiboLogin}>{t('socialPublishingWeiboRefreshCookie')}</Button>}
@@ -1389,7 +1410,7 @@ export default function QqAutomationAdminPage() {
                                         {socialMobile ? (
                                             <SocialTargetMobileCards targets={socialOverview?.targets || []} busyId={socialBusyId}
                                                 loading={socialLoading} onChange={updateSocialTargetValue} onSave={saveSocialTarget}
-                                                onPublish={publishSocialTarget} onRemove={removeSocialTarget} />
+                                                onPublish={publishSocialTarget} tiebaReady={tiebaReady} onRemove={removeSocialTarget} />
                                         ) : (
                                             <Table
                                                 rowKey="id"
@@ -1410,6 +1431,7 @@ export default function QqAutomationAdminPage() {
                                                 options={[
                                                     { value: 'QQ_CHANNEL', label: 'QQ' },
                                                     { value: 'WEIBO', label: t('socialPublishingWeibo') },
+                                                    { value: 'TIEBA', label: t('automation.TIEBA') },
                                                 ]}
                                                 value={socialLogPlatform}
                                                 style={{ width: socialMobile ? '100%' : 150 }}
@@ -1564,11 +1586,14 @@ export default function QqAutomationAdminPage() {
                                         options={[
                                             { value: 'QQ_CHANNEL', label: 'QQ' },
                                             { value: 'WEIBO', label: t('socialPublishingWeibo') },
+                                            { value: 'TIEBA', label: t('automation.TIEBA') },
                                         ]}
-                                        onChange={(platform: 'QQ_CHANNEL' | 'WEIBO') => {
+                                        onChange={(platform: 'QQ_CHANNEL' | 'WEIBO' | 'TIEBA') => {
                                             socialTargetForm.setFieldsValue({
                                                 accountKey: platform === 'QQ_CHANNEL' ? qqAccountOptions[0]?.value : 'default',
-                                                targetRef: platform === 'QQ_CHANNEL' ? undefined : 'default',
+                                                targetRef: platform === 'WEIBO' ? 'default' : platform === 'TIEBA' ? tieba?.forum : undefined,
+                                                enabled: platform !== 'TIEBA', autoPostEnabled: false, postsPerRun: 1,
+                                                postIntervalSeconds: platform === 'TIEBA' ? 3600 : 60,
                                                 channelRef: undefined,
                                                 template: platform === 'QQ_CHANNEL'
                                                     ? t('socialPublishingDefaultQqTemplate')
@@ -1585,7 +1610,7 @@ export default function QqAutomationAdminPage() {
                                     rules={[{ required: true }]}
                                 >
                                     <Select
-                                        options={socialTargetPlatform === 'WEIBO'
+                                        options={socialTargetPlatform !== 'QQ_CHANNEL'
                                             ? [{ value: 'default', label: 'default' }]
                                             : qqAccountOptions}
                                         notFoundContent={t('socialPublishingNoAuthorizedQqAccounts')}
@@ -1600,7 +1625,14 @@ export default function QqAutomationAdminPage() {
                         >
                             <Input />
                         </Form.Item>
-                        {socialTargetPlatform !== 'WEIBO' && (
+                        {socialTargetPlatform === 'TIEBA' && (
+                            <Form.Item name="targetRef" label={t('socialPublishingTiebaForum')}
+                                extra={t('socialPublishingTiebaHelp')}
+                                rules={[{ required: true, pattern: /^[\p{L}\p{N}_-]{1,30}$/u }]}>
+                                <Input maxLength={30} />
+                            </Form.Item>
+                        )}
+                        {socialTargetPlatform === 'QQ_CHANNEL' && (
                             <Row gutter={12}>
                                 <Col span={12}>
                                     <Form.Item
@@ -1621,7 +1653,7 @@ export default function QqAutomationAdminPage() {
                         <Row gutter={12}>
                             <Col span={8}>
                                 <Form.Item name="enabled" label={t('enabled')} valuePropName="checked">
-                                    <Switch />
+                                    <Switch disabled={socialTargetPlatform === 'TIEBA' && !tieba?.ready} />
                                 </Form.Item>
                             </Col>
                             <Col span={8}>
@@ -1630,7 +1662,7 @@ export default function QqAutomationAdminPage() {
                                     label={t('socialPublishingAutoPost')}
                                     valuePropName="checked"
                                 >
-                                    <Switch />
+                                    <Switch disabled={socialTargetPlatform === 'TIEBA'} />
                                 </Form.Item>
                             </Col>
                             <Col span={8}>
@@ -1650,7 +1682,7 @@ export default function QqAutomationAdminPage() {
                                     label={t('socialPublishingPosts')}
                                     rules={[{ required: true }]}
                                 >
-                                    <InputNumber min={1} max={20} className="w-full" />
+                                    <InputNumber disabled={socialTargetPlatform === 'TIEBA'} min={1} max={20} className="w-full" />
                                 </Form.Item>
                             </Col>
                             <Col span={12}>
@@ -1659,7 +1691,7 @@ export default function QqAutomationAdminPage() {
                                     label={t('socialPublishingInterval')}
                                     rules={[{ required: true }]}
                                 >
-                                    <InputNumber min={0} max={86400} className="w-full" />
+                                    <InputNumber disabled={socialTargetPlatform === 'TIEBA'} min={0} max={86400} className="w-full" />
                                 </Form.Item>
                             </Col>
                         </Row>

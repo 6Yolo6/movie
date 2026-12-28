@@ -77,6 +77,40 @@ public class SocialPublishingService {
 
     public Map<String, Object> publishNext(Long targetId, boolean runNow) {
         SocialPublishTarget target = requireTarget(targetId);
+        rejectUnconfirmed(target);
+        return publishNext(target, runNow, null);
+    }
+
+    private static void rejectUnconfirmed(SocialPublishTarget target) {
+        if ("TIEBA".equals(target.getPlatform())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Confirm the individual Tieba forum before publishing");
+        }
+    }
+
+    public void requireTiebaReady(SocialPublishTarget target, String forum) {
+        if (!"TIEBA".equals(target.getPlatform()) || !"default".equals(target.getAccountKey())
+                || forum == null || forum.isBlank() || !forum.equals(target.getTargetRef())
+                || Boolean.TRUE.equals(target.getAutoPostEnabled()) || !Integer.valueOf(1).equals(target.getPostsPerRun())
+                || !(publisherClient.health().get("tieba") instanceof Map<?, ?> state)
+                || !Boolean.TRUE.equals(state.get("enabled")) || !Boolean.TRUE.equals(state.get("ready"))
+                || !forum.equals(state.get("forum"))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Tieba disabled, unconfirmed or unavailable");
+        }
+    }
+
+    public synchronized Map<String, Object> confirmTieba(Long targetId, String forum) {
+        SocialPublishTarget target = requireTarget(targetId);
+        requireTiebaReady(target, forum);
+        if (logService.count(new QueryWrapper<SocialPostLog>().eq("platform", "TIEBA").and(q -> q
+                .in("status", "PREPARING", "PUBLISHING", "UNKNOWN").or()
+                .notIn("status", RETRYABLE_STATES).ge("updated_at", LocalDateTime.now().minusHours(1)))) > 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Tieba cooldown or unresolved post");
+        }
+        return publishNext(target, true, forum);
+    }
+
+    private Map<String, Object> publishNext(SocialPublishTarget target, boolean runNow, String forum) {
+        Long targetId = target.getId();
         // Resume the existing queue first, including logs whose resource version changed.
         List<SocialPostLog> pending = logService.list(new QueryWrapper<SocialPostLog>()
                 .eq("target_id", targetId).in("status", RETRYABLE_STATES)
@@ -98,7 +132,8 @@ public class SocialPublishingService {
         result.put("title", log.getTitle());
         result.put("status", log.getStatus());
         if (runNow && isRetryable(log.getStatus())) {
-            Map<String, Object> published = publisherClient.publish(log.getId());
+            Map<String, Object> published = forum == null ? publisherClient.publish(log.getId())
+                    : publisherClient.publishTieba(log.getId(), forum);
             result.put("publisher", published);
             if (published.get("status") instanceof String status && !status.isBlank()) {
                 result.put("status", status);
@@ -125,6 +160,11 @@ public class SocialPublishingService {
         int processing = 0;
         int unknown = 0;
         for (SocialPublishTarget target : targets) {
+            if ("TIEBA".equals(target.getPlatform()) || legacyBlocks(target)) {
+                skipped++;
+                items.add(Map.of("targetId", target.getId(), "status", "SKIPPED", "message", "Manual confirmation required"));
+                continue;
+            }
             try {
                 Map<String, Object> item = publishNext(target.getId(), runNow);
                 items.add(item);
@@ -166,11 +206,24 @@ public class SocialPublishingService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Publication cannot be retried automatically; verify in-flight, unknown or historical outcomes first");
         }
-        requireTarget(log.getTargetId());
+        rejectUnconfirmed(requireTarget(log.getTargetId()));
         // The publisher owns the atomic state transition. Never reset a possibly active attempt here.
         Map<String, Object> result = new LinkedHashMap<>(publisherClient.publish(logId));
         result.put("logId", logId);
         return result;
+    }
+
+    // The Windows publisher also drains legacy PENDING rows while automatic selection is paused.
+    public boolean legacyQqPaused() {
+        return Integer.valueOf(1).equals(jdbcTemplate.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM sys_config WHERE config_key='qq.channel.auto_post.enabled'
+                              AND LOWER(TRIM(config_value))='false')
+                   AND NOT EXISTS(SELECT 1 FROM qq_channel_post_log WHERE status IN ('PENDING','PREPARING','PUBLISHING','UNKNOWN'))
+                """, Integer.class));
+    }
+
+    private boolean legacyBlocks(SocialPublishTarget target) {
+        return "QQ_CHANNEL".equals(target.getPlatform()) && !legacyQqPaused();
     }
 
     public void runDueTargets() {
@@ -183,6 +236,7 @@ public class SocialPublishingService {
                 .orderByAsc("id"));
         recoverWeiboAuthenticationFailures(targets);
         for (SocialPublishTarget target : targets) {
+            if ("TIEBA".equals(target.getPlatform()) || legacyBlocks(target)) continue;
             LocalTime due = parseTime(target.getScheduleTime());
             if (activeTargets.contains(target.getId()) || now.toLocalTime().isBefore(due)
                     || (target.getLastAutoRunAt() != null
@@ -253,6 +307,7 @@ public class SocialPublishingService {
         int delay = Math.min(Math.max(value(target.getPostIntervalSeconds(), 60), 0), 86400);
         for (int i = 0; i < count; i++) {
             try {
+                if (legacyBlocks(target)) return;
                 Map<String, Object> result = publishNext(target.getId(), true);
                 if (result.get("publisher") instanceof Map<?, ?> published
                         && (Boolean.FALSE.equals(published.get("ok")) || authenticationRequired(published))) return;

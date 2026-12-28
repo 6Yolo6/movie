@@ -15,7 +15,7 @@ const json = (route, body, status = 200) => route.fulfill({ status, contentType:
 const pageData = records => ({ records, total: records.length, current: 1, size: 20 });
 const states = ['PENDING', 'PREPARE_FAILED', 'PREPARING', 'PUBLISHING', 'POSTED', 'UNKNOWN', 'FAILED', 'FUTURE_STATE'];
 
-async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false, paged = false } = {}) {
+async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false, paged = false, tieba = false } = {}) {
     const context = await browser.newContext({ viewport: { width, height: 1000 },
         locale: lang === 'zh' ? 'zh-CN' : 'en-US', serviceWorkers: 'block' });
     const t = translations[lang];
@@ -32,11 +32,13 @@ async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false
     const targets = [true, false].map((enabled, i) => ({ id: i + 1, platform: 'WEIBO', accountKey: 'fixture',
         name: enabled ? 'Enabled fixture target' : 'Disabled fixture target', enabled, autoPostEnabled: false,
         scheduleTime: '10:00', postsPerRun: 1, postIntervalSeconds: 60, template: '{{title}}' }));
+    if (tieba) Object.assign(targets[0], { platform: 'TIEBA', accountKey: 'default', targetRef: '电影', postIntervalSeconds: 3600 });
     const logs = states.map((status, i) => ({ id: i + 1, platform: 'WEIBO', targetId: 1,
         resourceLinkId: 100 + i, movieId: 'fixture-movie-' + i, title: 'Fixture ' + status, status }));
     logs.push(...[{ id: 9, targetId: 2, status: 'PENDING' }, { id: 10, targetId: 99, status: 'PENDING' },
         { id: 11, targetId: 1, status: '' }].map(row => ({ platform: 'WEIBO', resourceLinkId: row.id + 100,
             movieId: 'fixture-movie-' + row.id, title: 'Fixture protected ' + row.id, ...row })));
+    if (tieba) logs[0].platform = 'TIEBA';
     logs[5].title = '长标题与LongUnbrokenFixtureTitle'.repeat(5);
     logs[5].errorMessage = 'UnconfirmedExternalAcknowledgementFixture'.repeat(7);
     if (paged) for (let id = 12; id <= 23; id++) logs.push({ ...logs[5], id, title: 'Page fixture ' + id });
@@ -64,11 +66,15 @@ async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false
             unexpected.push(request.method() + ' ' + url.pathname);
             return route.abort();
         }
+        if (url.pathname === '/api/admin/automation/overview') return json(route, {
+            events: [], domains: { RESOURCE_HUB_TASK: 0, RESOURCE_DISCOVERY: 0, RESOURCE_LINK: 0,
+                QQ_BOT_SEARCH: 0, QQ_CHANNEL_POST: 0, SOCIAL_POST: 0 }, statuses: {}, health: { enabled: false },
+        });
         if (url.pathname === '/api/admin/social-publishing/overview') {
             reads.overview++;
             return json(route, { targets, posted: 1, failed: 2, pending: 3, postedLast24Hours: 1,
                 processing: 2, unknown: logs.filter(row => row.status === 'UNKNOWN').length,
-                publisher: { ok: true, qq: { ready: false, accounts: [] }, weibo: { ready: false } } });
+                publisher: { ok: true, tieba: { status: tieba ? 'READY' : 'DISABLED', ready: tieba, forum: tieba ? '电影' : '' }, qq: { ready: false, accounts: [] }, weibo: { ready: false } } });
         }
         if (url.pathname === '/api/admin/social-publishing/logs') {
             reads.logs++;
@@ -95,9 +101,8 @@ async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false
         return json(route, {});
     });
     async function open() {
-        const loaded = page.waitForResponse(response => response.url().includes('/api/admin/social-publishing/logs?'));
         await page.goto(baseURL + '/admin/automation', { waitUntil: 'domcontentloaded' });
-        await loaded; // Wait for hydration effects before clicking server-rendered tabs.
+        await page.getByText(t.automation.disabled, { exact: true }).waitFor();
         await page.getByRole('tab', { name: t.socialPublishingTab, exact: true }).click();
         await page.getByTestId('social-retry-1').waitFor();
     }
@@ -115,6 +120,18 @@ async function main() {
         await scenario(); results.push({ name, status: 'passed' }); console.log('PASS ' + name);
     }
     try {
+        for (const width of [390, 1440]) await run('Tieba explicit confirmation at ' + width, async () => {
+            const f = await fixture(browser, { width, lang: 'zh', tieba: true });
+            try {
+                await f.open();
+                await f.page.getByText(f.t.socialPublishingLegacyGuard).waitFor();
+                assert.equal(await f.page.getByTestId('social-retry-1').isEnabled(), false);
+                await f.page.getByText(f.t.socialPublishingPublish, { exact: true }).first().click();
+                await f.page.locator('.ant-modal-confirm-title').filter({ hasText: f.t.socialPublishingTiebaConfirm.replace('{{forum}}', '电影') }).waitFor();
+                await f.page.keyboard.press('Escape');
+                assert.deepEqual(f.mutations, []);
+            } finally { await f.close(); }
+        });
         for (const settings of [{ lang: 'zh', width: 1440 }, { lang: 'en', width: 1440 }, { lang: 'zh', width: 360 }, { lang: 'en', width: 360 }, { lang: 'zh', width: 390 }, { lang: 'zh', width: 430 }]) {
             await run('status protection ' + settings.lang + '-' + settings.width, async () => {
                 const f = await fixture(browser, settings);
@@ -225,7 +242,7 @@ async function main() {
             const f = await fixture(browser, { width: 430, paged: true });
             try {
                 await f.open();
-                await f.page.locator('.ant-pagination-next').click();
+                await f.page.getByRole('tabpanel', { name: f.t.socialPublishingTab }).locator('.ant-pagination-next').click();
                 await f.page.getByTestId('social-retry-21').waitFor();
                 assert.equal(await f.page.getByTestId('social-retry-1').count(), 0);
                 assert.deepEqual(f.logQueries.at(-1), { page: '2', status: null });

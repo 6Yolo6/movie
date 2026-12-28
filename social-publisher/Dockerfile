@@ -12,12 +12,13 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 COPY index.mjs security.mjs publish-task.mjs publish-qq.mjs ./
 COPY weibo-web.mjs ./
+COPY poster.mjs tieba.mjs ./
 COPY weibo-sso-login.mjs ./
 COPY service-activity.mjs ./
 
 ENV NODE_OPTIONS="--max-old-space-size=256" MALLOC_ARENA_MAX=2
 
-RUN mkdir -p /data/qq-accounts /data/weibo && chown -R node:node /app /data
+RUN mkdir -p /data/tieba-accounts /data/qq-accounts /data/weibo && chown -R node:node /app /data && chmod 700 /data/tieba-accounts
 USER node
 EXPOSE 8093
 CMD ["node", "index.mjs"]

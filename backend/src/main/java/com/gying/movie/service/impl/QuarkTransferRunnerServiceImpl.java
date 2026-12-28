@@ -318,6 +318,7 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
             task.setUpdatedAt(LocalDateTime.now());
             quarkTransferTaskService.updateById(task);
             markDiscoveryFailed(task, task.getLastError(), task.getUpdatedAt());
+            DirectoryReview.capture(task.getDiscoveryResultId(), task.getUpdatedAt(), e);
             enqueuePansouFallback(task);
             result.setFailed(result.getFailed() + 1);
             addError(result, "task " + task.getId() + ": " + e.getMessage());

@@ -1,11 +1,11 @@
 # API 安全清单
 
-2026-12-08 按 `codex/new` 当前工作树重新提取；Git基线为 `ac2f03306d9828a91d3ca05b4abe842d3f10bf07`，实际源码以JSON中逐Controller的SHA-256为准。本清单覆盖M0新增home/poll映射，不代表所有历史接口已重新做动态鉴权或渗透验收。完整方法名、HTTP方法、路径、控制器、行号、源码hash与直接guard调用保存在 [JSON清单](api-inventory.json)。
+2026-12-28 从 `codex/new` 工作树提取，Git 基线为 `0b6800bb689e7e622d3645639e4acddccdad35f6`。实际源码以 [JSON 清单](api-inventory.json) 中各 Controller 的 SHA-256 为准。清单记录方法名、HTTP 方法、路径、行号与直接鉴权调用，动态鉴权需单独验证。
 
 | 项目 | 数量 |
 | --- | ---: |
-| Controller | 32 |
-| 方法级映射注解 / 展开路由 | 205 / 205 |
+| Controller | 35 |
+| 方法级映射注解 / 展开路由 | 213 / 214 |
 
 ## 使用边界
 
@@ -16,6 +16,7 @@
 - 新增内部百度 `POST /api/internal/resource-hub/baidu/login-state` 和 `POST /api/internal/resource-hub/baidu/session`。它们在服务层检查管理员发起的一次性 ticket/nonce，不持有通用 JWT；Controller 中没有直接 `requireAdmin` 调用并不表示接口公开。公网 nginx 拒绝内部路由，仍须独立验证过滤器、路由和服务的实际边界。
 - 百度补片状态/设置 GET/PUT `/api/admin/resource-hub/baidu/backfill`、运行 POST `baidu/backfill/run`、保留不确定子任务 POST `baidu/backfill/defer-unknown` 均直接调用 `requireAdmin`。恢复入口核对父任务、子任务、revision 和租约，仅登记本地审计、推进父游标；保留原 UNKNOWN 子任务，不执行网盘操作。
 - 人工去重接口 POST `/api/admin/resource-hub/duplicates/preview`、POST `duplicates/merge`、GET `duplicates/history` 均直接调用 `requireAdmin`。合并要求同一管理员、10 分钟内的审阅、明确确认与 UUID 幂等键，并在事务中复核引用与结构门禁；成功重放可超过审阅期限。旧 `cleanup/duplicate-tmdb?dryRun=false` 仍返回 409。表结构与写入保护触发器验收见 [合并契约](../duplicate-movie-merge.md)。
+- 贴吧单次确认 `POST /api/admin/social-publishing/targets/{id}/confirm-tieba` 直接调用 `requireAdmin`。确认发送有外部副作用，验收仅以无效目标和空请求体核对匿名 401。授权与发送边界见[发布规则](../social-publishing.md#贴吧单目标灰度)。
 - 当前内部 AI 心跳、租约与 CatalogResearchController 映射一并纳入；非 Spring 的 source、publisher 与宿主 CLI 不在此范围，契约见 [API](../api.md)。
 - 只读 GET 也须按代码核对副作用；写路径及 runNow=false 不能用探活自动执行。前端 mock 八场景只验证页面行为，不能代替真实服务鉴权验收。
 - 更新接口时同步 JSON 和本页，验证全部方法级映射计数、唯一路由、方法名、行号与源码 hash；历史版本在 [旧清单](../history/README.md#git-history)。

@@ -36,6 +36,14 @@ public class SocialPublisherClient {
     }
 
     @SuppressWarnings("unchecked")
+    public Map<String, Object> publishTieba(Long logId, String forum) {
+        Map<String, Object> result = restClient.post().uri("/posts/{id}", logId)
+                .header("X-Internal-Token", requiredToken()).contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .body(Map.of("confirmedForum", forum)).retrieve().body(Map.class);
+        return result == null ? Map.of() : result;
+    }
+
+    @SuppressWarnings("unchecked")
     public Map<String, Object> health() {
         Map<String, Object> response = healthClient.get().uri("/health")
                 .header("X-Internal-Token", requiredToken()).retrieve().body(Map.class);

@@ -217,3 +217,108 @@ test('identity verification failure stays PREPARE_FAILED without requesting anot
   assert.match(db.row.error_message, /身份验证/);
   assert.ok(!db.history.some(entry => entry.query === sql.start));
 });
+
+import { preparePoster } from './poster.mjs';
+import { publishWeiboWeb } from './weibo-web.mjs';
+import { rm } from 'node:fs/promises';
+
+test('rejects declared and streamed oversize posters before decoding', async () => {
+  for (const response of [new Response('x', { headers: { 'content-length': '16000000' } }),
+    new Response(Buffer.alloc(16_000_000)), new Response('')]) {
+    await assert.rejects(preparePoster('a', async () => response), /invalid size/);
+  }
+});
+
+test('poster dimensions, upload acknowledgement and send boundary', async t => {
+  const { default: sharp } = await import('sharp');
+  const png = await sharp({ create: { width: 1800, height: 2700, channels: 3, background: 'red' } }).png().toBuffer();
+  const posterPath = await preparePoster('a', async () => new Response(png));
+  t.after(() => rm(posterPath));
+  const meta = await sharp(posterPath).metadata();
+  assert.deepEqual([meta.format, meta.width, meta.height], ['jpeg', 1067, 1600]);
+  const huge = Buffer.from('<svg width="8000" height="6000" xmlns="http://www.w3.org/2000/svg"></svg>');
+  await assert.rejects(preparePoster('a', async () => new Response(huge)), /pixel limit/i);
+  for (const scenario of ['ok', 'rejected', 'invalid', 'missing', 'lost']) {
+    const db = database(), calls = [];
+    const fetchImpl = async (url, request) => {
+      if (url === 'https://weibo.com/') return new Response('try{window.$CONFIG = {"user":{"id":123,"watermark":{"nick":"tester"}}};}catch(e){}');
+      if (request.method === 'GET') return Response.json({ ok: 1, data: [] });
+      if (url.startsWith('https://picupload.weibo.com/')) {
+        calls.push('upload');
+        assert.equal(db.row.status, 'PREPARING');
+        assert.equal(request.redirect, 'manual');
+        assert.equal(new URL(url).searchParams.get('nick'), 'tester');
+        assert.equal(Number(new URL(url).searchParams.get('file_size')), request.body.length);
+        if (scenario === 'rejected') return Response.json({ ok: 0, pic: { pid: 'x' } });
+        return Response.json({ pic: { pid: scenario === 'invalid' ? '' : 'abc123' } });
+      }
+      calls.push('post');
+      assert.equal(db.row.status, 'PUBLISHING');
+      assert.deepEqual(JSON.parse(request.body.get('pic_id')), [{ type: 'image/jpeg', pid: 'abc123' }]);
+      if (scenario === 'lost') throw new Error('timeout');
+      return Response.json(scenario === 'missing' ? { ok: 1 } : { ok: 1, data: { uid: '123', mid: '456' } });
+    };
+    const run = createPublishTaskRunner({ db, work: (_, beforeSend) => publishWeiboWeb('body', {
+      posterPath, beforeSend, fetchImpl, config: { cookie: 'fixture', fingerprint: 'fixture', endpoint: 'https://www.weibo.com/ajax/statuses/update' },
+    }) });
+    const failed = ['rejected', 'invalid'].includes(scenario);
+    assert.equal((await run(1)).status, failed ? 'PREPARE_FAILED' : scenario === 'ok' ? 'POSTED' : 'UNKNOWN');
+    if (!failed) await run(1);
+    assert.deepEqual(calls, failed ? ['upload'] : ['upload', 'post']);
+  }
+});
+
+import { publishTieba, tiebaHealth, TiebaUncertain } from './tieba.mjs';
+
+test('Tieba defaults off, read-only probe and manual single-forum controls', async () => {
+  const row = { title: '测试', account_key: 'default', enabled: 1, target_ref: '测试', target_platform: 'TIEBA' };
+  const env = { TIEBA_ENABLED: 'true', TIEBA_FORUM: '测试' };
+  const calls = [];
+  const open = async (config, action) => {
+    calls.push('probe');
+    return action({ loggedIn: true, allowed: true,
+      prepare: async (_, body, file) => calls.push([body, file]), submit: async () => { calls.push('send'); return '321'; } });
+  };
+  const opts = { env, confirmedForum: '测试', checkInterval: async () => {}, prepareMedia: async () => 'poster.jpg',
+    beforeSend: async () => calls.push('boundary'), open };
+  assert.equal((await tiebaHealth({ env: {}, open })).status, 'DISABLED');
+  for (const overrides of [{ env: {} }, { confirmedForum: '' }, { confirmedForum: '其他' },
+    { checkInterval: async () => { throw new Error('cooldown'); } }]) {
+    await assert.rejects(publishTieba(row, 'body', { ...opts, ...overrides }));
+  }
+  await assert.rejects(publishTieba({ ...row, auto_post_enabled: 1 }, 'body', opts));
+  await assert.rejects(publishTieba({ ...row, title: '影'.repeat(31) }, 'body', opts));
+  await assert.rejects(publishTieba(row, '影'.repeat(2001), opts));
+  assert.deepEqual(calls, []);
+  for (const loggedIn of [true, false]) {
+    const denied = async (_, fn) => fn({ loggedIn, allowed: false });
+    assert.equal((await tiebaHealth({ env, open: denied })).status, loggedIn ? 'DENIED' : 'EXPIRED');
+    await assert.rejects(publishTieba(row, 'body', { ...opts, open: denied }));
+  }
+  assert.equal((await tiebaHealth(opts)).ready, true);
+  assert.deepEqual(calls, ['probe']);
+  assert.equal((await publishTieba(row, 'body', opts)).externalUrl, 'https://tieba.baidu.com/p/321');
+  assert.deepEqual(calls, ['probe', 'probe', ['body', 'poster.jpg'], 'boundary', 'send']);
+});
+
+test('Tieba challenge, timeout and lost receipts block further attempts', async () => {
+  for (const mode of ['challenge', 'timeout', 'lost', 'invalid']) {
+    const db = database(); db.row.platform = 'TIEBA';
+    let attempts = 0;
+    const run = createPublishTaskRunner({ db, work: (_, beforeSend, confirmedForum) => publishTieba({
+      title: 'subject', target_ref: 'test', account_key: 'default', enabled: 1, target_platform: 'TIEBA',
+    }, 'body', { env: { TIEBA_ENABLED: 'true', TIEBA_FORUM: 'test' }, confirmedForum, beforeSend,
+      prepareMedia: async () => null, checkInterval: async () => {}, open: async (_, fn) => {
+        attempts++;
+        if (mode === 'challenge') throw new TiebaUncertain();
+        if (mode === 'timeout') throw new Error('timeout');
+        return fn({ loggedIn: true, allowed: true, prepare: async () => {}, submit: async () => {
+          if (mode === 'lost') throw new Error('lost');
+          return null;
+        } });
+      } }) });
+    assert.equal((await run(1, 'test')).status, 'UNKNOWN');
+    assert.equal((await run(1, 'test')).blocked, true);
+    assert.equal(attempts, 1);
+  }
+});

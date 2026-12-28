@@ -426,6 +426,13 @@ class QuarkAutoSaveClientTest {
         IllegalStateException error = assertThrows(IllegalStateException.class, () -> client.resolveMovieShareUrl(
                 "https://pan.quark.cn/s/unknown", "疯狂动物城", "Zootopia", null, 2016));
         assertTrue(error.getMessage().contains("target movie directory"));
+        var review = ((QuarkAutoSaveClient.DirectoryFailure) error).review();
+        assertEquals(2, review.get("visited"));
+        assertEquals(6, review.get("depthLimit"));
+        assertEquals(64, review.get("directoryLimit"));
+        assertEquals(java.util.List.of("电影合集"), review.get("candidates"));
+        assertFalse(review.toString().contains("movie.mkv"));
+        assertFalse(review.toString().contains("https"));
     }
 
     @Test

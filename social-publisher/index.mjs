@@ -1,3 +1,5 @@
+import { publishTieba, tiebaHealth } from './tieba.mjs';
+import { preparePoster } from './poster.mjs';
 import http from 'node:http';
 import { createPublishTaskRunner } from './publish-task.mjs';
 import { publishQqPost } from './publish-qq.mjs';
@@ -10,22 +12,6 @@ import mysql from 'mysql2/promise';
 import { compact, publishWeiboWeb, weiboWebHealth } from './weibo-web.mjs';
 import { restoreWeiboSession, startWeiboLogin, weiboLoginStatus } from './weibo-sso-login.mjs';
 import { activity, requestRoute } from './service-activity.mjs';
-
-let sharpLoaderPromise = null;
-
-async function loadSharp() {
-  if (!sharpLoaderPromise) {
-    sharpLoaderPromise = import('sharp').then(({ default: sharpModule }) => {
-      sharpModule.cache(false);
-      sharpModule.concurrency(1);
-      return sharpModule;
-    }).catch((err) => {
-      sharpLoaderPromise = null;
-      throw err;
-    });
-  }
-  return sharpLoaderPromise;
-}
 
 const port = Number(process.env.SOCIAL_PUBLISHER_PORT || 8093);
 validateConfiguration(process.env);
@@ -42,7 +28,6 @@ const QQ_LOGIN_ATTEMPT_RETENTION_MS = 5 * 60 * 1000;
 const TERMINAL_QQ_ATTEMPT_STATUSES = new Set(['AUTHORIZED', 'FAILED', 'EXPIRED']);
 const MAX_CLI_OUTPUT_BYTES = 2 * 1024 * 1024;
 const SIGKILL_GRACE_MS = 2_000;
-const MAX_POSTER_BYTES = 15 * 1024 * 1024;
 const pool = mysql.createPool({
   host: process.env.DB_HOST || 'host.docker.internal',
   port: Number(process.env.DB_PORT || 3306),
@@ -428,7 +413,7 @@ function render(template, row) {
 async function loadPost(logId) {
   const [rows] = await pool.query(
     `SELECT l.id, l.target_id, l.platform, l.resource_link_id, l.movie_id,
-            t.account_key, t.name AS target_name, t.target_ref, t.channel_ref, t.template,
+            t.platform AS target_platform, t.enabled, t.auto_post_enabled, t.account_key, t.name AS target_name, t.target_ref, t.channel_ref, t.template,
             rl.url AS resource_url,
             COALESCE(NULLIF(m.title_cn, ''), NULLIF(m.title_en, ''), m.id) AS title,
             COALESCE(m.year, '') AS release_year,
@@ -445,79 +430,6 @@ async function loadPost(logId) {
   );
   if (!rows.length) throw new Error('Social post log not found');
   return rows[0];
-}
-
-function posterSourceUrl(posterUrl) {
-  const value = String(posterUrl || '').trim();
-  if (!value) return null;
-  if (/^https?:\/\//i.test(value)) {
-    return value
-      .replace('://127.0.0.1:', '://host.docker.internal:')
-      .replace('://localhost:', '://host.docker.internal:');
-  }
-  const configured = String(process.env.SOCIAL_POSTER_BASE_URL || process.env.MINIO_URL_PREFIX || '').trim();
-  const base = /^https?:\/\//i.test(configured)
-    ? configured
-        .replace('://127.0.0.1:', '://host.docker.internal:')
-        .replace('://localhost:', '://host.docker.internal:')
-    : 'http://host.docker.internal:9000/gying/';
-  return `${base.replace(/\/$/, '')}/${value.replace(/^\//, '').replace(/^media\//, '')}`;
-}
-
-async function readBoundedResponse(response, maxBytes) {
-  const contentLengthHeader = response.headers.get('content-length');
-  if (contentLengthHeader !== null) {
-    const declaredLength = Number(contentLengthHeader);
-    if (Number.isFinite(declaredLength) && (declaredLength <= 0 || declaredLength > maxBytes)) {
-      await response.body?.cancel?.().catch(() => {});
-      throw new Error(`Poster download returned invalid size: ${declaredLength}`);
-    }
-  }
-  if (!response.body) {
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (!bytes.length || bytes.length > maxBytes) {
-      throw new Error(`Poster download returned invalid size: ${bytes.length}`);
-    }
-    return bytes;
-  }
-  const reader = response.body.getReader();
-  const chunks = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
-        throw new Error(`Poster download returned invalid size: ${total}`);
-      }
-      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  if (!total) {
-    throw new Error('Poster download returned invalid size: 0');
-  }
-  return Buffer.concat(chunks, total);
-}
-
-async function preparePoster(posterUrl) {
-  const url = posterSourceUrl(posterUrl);
-  if (!url) return null;
-  const response = await fetch(url, { signal: AbortSignal.timeout(30000) });
-  if (!response.ok) throw new Error(`Poster download failed: HTTP ${response.status}`);
-  const bytes = await readBoundedResponse(response, MAX_POSTER_BYTES);
-  const file = path.join(os.tmpdir(), `gying-social-${Date.now()}-${Math.random().toString(16).slice(2)}.jpg`);
-  const sharp = await loadSharp();
-  await sharp(bytes, { failOn: 'error' })
-    .rotate()
-    .resize({ width: 1200, height: 1600, fit: 'inside', withoutEnlargement: true })
-    .flatten({ background: '#ffffff' })
-    .jpeg({ quality: 88, mozjpeg: true })
-    .toFile(file);
-  return file;
 }
 
 function qqDestinationCacheKey(row) {
@@ -572,15 +484,20 @@ const publish = createPublishTaskRunner({
   onPersistenceError(error) {
     console.error('security_event=publish_state_write_failed', error?.constructor?.name || 'Error');
   },
-  async work(logId, beforeSend) {
+  async work(logId, beforeSend, confirmedForum) {
     const row = await loadPost(logId);
     const content = render(row.template, row);
     let posterPath = null;
     try {
       let published;
-      if (row.platform === 'QQ_CHANNEL') {
+      if (row.target_platform !== row.platform) throw new Error('Publishing platform mismatch');
+      const prepareMedia = async () => {
         posterPath = await preparePoster(row.poster_url);
-        if (row.poster_url && !posterPath) throw new Error('QQ channel poster preparation failed');
+        if (row.poster_url && !posterPath) throw new Error('Poster preparation failed');
+        return posterPath;
+      };
+      if (['QQ_CHANNEL', 'WEIBO'].includes(row.platform)) await prepareMedia();
+      if (row.platform === 'QQ_CHANNEL') {
         try {
           published = await publishQqPost(row, content, posterPath, {
             beforeSend, resolveDestination: resolveQqDestination, run,
@@ -591,7 +508,16 @@ const publish = createPublishTaskRunner({
           throw error;
         }
       } else if (row.platform === 'WEIBO') {
-        published = await publishWeiboWeb(content, { beforeSend });
+        published = await publishWeiboWeb(content, { posterPath, beforeSend });
+      } else if (row.platform === 'TIEBA') {
+        published = await publishTieba(row, content, { confirmedForum, beforeSend, prepareMedia,
+          async checkInterval() {
+            const [recent] = await pool.query(
+              "SELECT id FROM social_post_log WHERE platform='TIEBA' AND id<>? AND (status IN ('PREPARING','PUBLISHING','UNKNOWN') OR (status NOT IN ('PENDING','PREPARE_FAILED') AND updated_at >= NOW() - INTERVAL 1 HOUR)) LIMIT 1",
+              [logId]);
+            if (recent.length) throw new Error('Tieba cooldown or unresolved post');
+          },
+        });
       } else {
         throw new Error(`Unsupported social platform ${row.platform}`);
       }
@@ -617,6 +543,7 @@ async function health() {
     result.qq.error = compact(error.message, 1000);
   }
   result.weibo = weiboWebHealth();
+  result.tieba = await tiebaHealth();
   return result;
 }
 
@@ -668,7 +595,8 @@ const server = http.createServer(async (req, res) => {
     }
     const postMatch = url.pathname.match(/^\/posts\/(\d+)$/);
     if (req.method === 'POST' && postMatch) {
-      writeJson(res, 200, await publish(Number(postMatch[1])));
+      const body = await readJsonBody(req);
+      writeJson(res, 200, await publish(Number(postMatch[1]), body?.confirmedForum));
       return;
     }
     writeJson(res, 404, { error: 'Not found' });

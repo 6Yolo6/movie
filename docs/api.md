@@ -139,6 +139,7 @@ source 内部搜索 `/search`、目录 `/catalog`、BT `/bt/{btId}` 与认证 `/
 - QQ 群的新搜索需要 @机器人。被 @ 后可直接发片名，或使用“搜/找 片名”。未 @ 的普通闲聊和新搜索静默返回；已有有效候选上下文可不 @ 回复序号、网盘筛选或翻页。资料检索使用显式“考公/考研/电子书/资料 关键词”命令。资料先列出夸克或百度候选，5 分钟内可直接回复序号，选中后才转存并核验[自有临时分享](#资料检索与临时分享)。光鸭暂停新候选和新转存，既有任务保留恢复与清理。
 - 管理员只读中台 `GET /api/admin/automation/overview` 返回六类状态计数、最近事件和巡检快照。`GET /api/admin/automation/events` 与总览都支持 `domain`、`status`、`limit`（1–100，默认 50），筛选只影响事件。资源链接按 `link_status` 统计，排除软删除，空状态归入 `UNKNOWN`。
 - `GET /api/admin/automation/events/{domain}/{id}` 返回所选事件和按时间排列的关联记录，优先按任务或资源 ID 关联，无共享强关联字段时按影片 ID 查找。超过 100 条保留所选事件与最近 99 条，`truncated=true`。重试资格仅提示，操作仍由原入口重新校验。[账号巡检](social-publishing.md#账号巡检与告警)
+- 失败的夸克资源发现事件可带 `directoryReview`。仅有 `reason` 表示缺少当次快照。完整快照另含 `visited`、`directoryLimit`、`depthLimit`、`complete`、`candidates` 和 `ai`，详见[目录复核](social-publishing.md#夸克目录复核)。
 - `/api/admin/qq-automation` 管理 overview/config/bot-searches/channel-posts；每日推荐属于 backend，模板/目标/官方权限先核对。`POST /api/admin/qq-automation/daily-recommendation/run` 会真实发送，必须核对目标、官方主动消息权限及当前授权。
 - 模板变量 `title/year/genres/rating/summary/resources/detailUrl`；默认不含 localhost 详情地址。原频道 CLI 与独立发布器分开。[发布规则](social-publishing.md)。
 
@@ -146,7 +147,9 @@ source 内部搜索 `/search`、目录 `/catalog`、BT `/bt/{btId}` 与认证 `/
 
 基础 `/api/admin/social-publishing`：overview、QQ 账号扫码/状态/删除、微博 login/status、targets CRUD、publish-next、logs/retry，全部完整路径见清单。
 
-普通 retry 仅 PENDING/PREPARE_FAILED 且目标存在/启用；其余含 POSTED 返回 409，不改状态。内部 publisher `POST /posts/{logId}` 受 `X-Internal-Token` 保护，POSTED 返已有结果；HTTP 200 仍可能 ok=false/status=UNKNOWN。runNow=false 仍可写队列，批量空目标表示全部启用；账号删除会删凭据并停目标、保留日志。[状态/回滚](social-publishing.md)。
+- `overview` 的 `legacyQqPaused` 表示旧频道开关和队列同时满足切换条件。批量和自动发布跳过未满足条件的 QQ 目标，单目标手动发布仍可出站。[切换限制](social-publishing.md#qq-频道切换)
+- 管理员 `POST targets/{id}/confirm-tieba` 传入 `{"confirmedForum":"目标吧名"}`，确认后会实际发帖。只允许已启用且健康、账号为 default 的单吧手动目标。贴吧禁用普通发布、批量、自动及日志重试。[灰度限制](social-publishing.md#贴吧单目标灰度)
+- 其他平台普通 retry 仅限 PENDING/PREPARE_FAILED 且目标存在并启用。POSTED、UNKNOWN 等均返回 409 并保留原状态。内部 publisher `POST /posts/{logId}` 受 `X-Internal-Token` 保护，POSTED 返回已有结果。HTTP 200 仍可能是 ok=false/status=UNKNOWN。runNow=false 仍可写队列，空目标数组遍历全部符合条件的启用目标。账号删除会删凭据并停目标、保留日志。[状态与回滚](social-publishing.md)
 
 ## 认证与账号
 

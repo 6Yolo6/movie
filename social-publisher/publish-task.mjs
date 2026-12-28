@@ -1,3 +1,4 @@
+import { TiebaUncertain } from './tieba.mjs';
 // Durable, per-log-ID publication ownership. Never hold a DB transaction across a provider call.
 import { WeiboAuthenticationError, WEIBO_AUTH_REQUIRED } from './weibo-web.mjs';
 export const publicationSql = Object.freeze({
@@ -35,7 +36,7 @@ export function createPublishTaskRunner({ db, work, onPersistenceError = () => {
     return rows[0];
   }
 
-  return async function publish(logId) {
+  return async function publish(logId, confirmedForum) {
     if (!Number.isSafeInteger(logId) || logId <= 0) throw new Error('Invalid social post log ID');
     // A failed/uncertain claim must never be compensated by resetting someone else's row.
     const [claim] = await db.query(publicationSql.claim, [logId]);
@@ -53,7 +54,7 @@ export function createPublishTaskRunner({ db, work, onPersistenceError = () => {
 
     try {
       // Providers must await beforeSend immediately before the irreversible request.
-      published = await work(logId, beforeSend);
+      published = await work(logId, beforeSend, confirmedForum);
       if (!boundaryEntered) throw new Error('Provider did not enter the publication boundary');
       const [saved] = await db.query(publicationSql.posted, [published.externalUrl || null, logId]);
       if (saved.affectedRows !== 1) throw new Error('Publication result was not persisted');
@@ -64,7 +65,7 @@ export function createPublishTaskRunner({ db, work, onPersistenceError = () => {
         if (boundaryEntered && error instanceof WeiboAuthenticationError && error.rejectedBeforeAcceptance && !published) {
           await db.query(publicationSql.authenticationRejected,
             [`${WEIBO_AUTH_REQUIRED} Weibo explicitly rejected the request before acceptance; log in again`, logId]);
-        } else if (boundaryEntered) {
+        } else if (boundaryEntered || error instanceof TiebaUncertain) {
           await db.query(publicationSql.unknown, [unknownMessage, published?.externalUrl || null, logId]);
         } else {
           // Only failures proven to precede the provider boundary are eligible for a retry.

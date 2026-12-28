@@ -73,7 +73,6 @@ public class AccountHealthMonitorService {
         checkQuark(accounts);
         accounts.add(checkXunlei());
         checkPublisher(accounts);
-        accounts.add(row("TIEBA", "DISABLED", "ADAPTER_NOT_CONFIGURED"));
         var gying = checkGying();
         var result = new LinkedHashMap<String, Object>();
         result.put("checkedAt", LocalDateTime.now());
@@ -173,6 +172,12 @@ public class AccountHealthMonitorService {
             accounts.add(publisherState("QQ_CHANNEL", health.get("qq")));
         }
         accounts.add(publisherState("WEIBO", health.get("weibo")));
+        if (health.get("tieba") instanceof Map<?, ?> tieba) {
+            accounts.add("BUSY".equals(tieba.get("status")) ? row("TIEBA", "WAITING", "IN_FLIGHT")
+                    : publisherState("TIEBA", tieba));
+        } else {
+            accounts.add(row("TIEBA", "DISABLED", "ADAPTER_NOT_CONFIGURED"));
+        }
     }
 
     private Map<String, Object> publisherState(String platform, Object value) {

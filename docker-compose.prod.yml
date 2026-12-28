@@ -149,6 +149,9 @@ services:
       WEIBO_WEB_CLIENT_VERSION: ${WEIBO_WEB_CLIENT_VERSION:-v1.1.237}
       WEIBO_WEB_USER_AGENT: ${WEIBO_WEB_USER_AGENT:-}
       WEIBO_PROFILE_ROOT: /data/weibo
+      TIEBA_ENABLED: ${TIEBA_ENABLED:-false}
+      TIEBA_FORUM: ${TIEBA_FORUM:-}
+      TIEBA_ACCOUNTS_ROOT: /data/tieba-accounts
       NODE_OPTIONS: --max-old-space-size=192 --max-semi-space-size=4 --v8-pool-size=1
       UV_THREADPOOL_SIZE: "2"
       MALLOC_ARENA_MAX: "2"
@@ -159,6 +162,7 @@ services:
     volumes:
       - social-publisher-qq-accounts:/data/qq-accounts
       - social-publisher-weibo:/data/weibo
+      - social-publisher-tieba-accounts:/data/tieba-accounts
     extra_hosts: ["host.docker.internal:host-gateway"]
     restart: unless-stopped
     mem_limit: 1g
@@ -240,6 +244,7 @@ volumes:
   napcat-data:
   social-publisher-qq-accounts:
   social-publisher-weibo:
+  social-publisher-tieba-accounts:
 
 networks:
   gying-net:

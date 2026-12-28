@@ -27,6 +27,10 @@ interface EventRow {
     provider?: string;
     platform?: string;
     failureCode?: string;
+    directoryReview?: {
+        reason: string; visited?: number; directoryLimit?: number; depthLimit?: number;
+        candidates?: string[]; complete?: boolean; ai?: string;
+    };
     eventAt?: string;
     scheduledAt?: string;
     postedAt?: string;
@@ -235,6 +239,27 @@ export default function AutomationOverviewPanel({ request, revision, openTab }: 
                         <Alert showIcon type={record.failureCode ? 'warning' : 'info'}
                             title={record.failureCode ? label(record.failureCode) : label('retry')}
                             description={record.retryEligible ? label('eligible') : label(record.retryBlockedReason || 'blocked')} />
+                        {record.directoryReview && <Card size="small" title={label('reviewTitle')}>
+                            <Space orientation="vertical" className={styles.full}>
+                                <Typography.Text strong>{label('scope' + record.directoryReview.reason)}</Typography.Text>
+                                {record.directoryReview.visited === undefined ? <Typography.Text type="secondary">
+                                    {label('noSnapshot')}
+                                </Typography.Text> : <>
+                                    <div>{t('automation.scanLimits', { visited: record.directoryReview.visited,
+                                        limit: record.directoryReview.directoryLimit, depth: record.directoryReview.depthLimit })}
+                                        {' · '}{label(record.directoryReview.complete ? 'scanComplete' : 'scanPartial')}</div>
+                                    <div>{label('candidates')}
+                                        {record.directoryReview.candidates?.length ? record.directoryReview.candidates.map((name, index) => (
+                                            <div key={index} style={{ overflowWrap: 'anywhere' }}>{index + 1}. {name}</div>
+                                        )) : ' —'}</div>
+                                    <div>{label('ai' + record.directoryReview.ai)}</div>
+                                </>}
+                                <Typography.Text>{label(record.directoryReview.reason === 'INCOMPLETE' ? 'checkBoundary' : 'checkScope')}</Typography.Text>
+                                <Button href={'/admin/resource-hub?review=discoveries&movieId=' + encodeURIComponent(record.movieId || '')}>
+                                    {label('reviewAction')} <ArrowRightOutlined />
+                                </Button>
+                            </Space>
+                        </Card>}
                         {tabs[record.domain] ? (
                             <Button onClick={() => { setSelected(''); openTab(tabs[record.domain]); }}>{label('viewLog')} <ArrowRightOutlined /></Button>
                         ) : <Button href="/admin/resource-hub">{label('hub')} <ArrowRightOutlined /></Button>}

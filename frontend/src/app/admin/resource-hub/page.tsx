@@ -411,6 +411,14 @@ export default function ResourceHubAdminPage() {
     const [missingResources, setMissingResources] = useState<MissingResourceMovie[]>([]);
     const [activeTab, setActiveTab] = useState('dashboard');
     const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>({ dashboard: true });
+    useEffect(() => {
+        const review = new URLSearchParams(window.location.search);
+        if (review.get('review') !== 'discoveries') return;
+        setDiscoveryMovieId((review.get('movieId') || '').trim().slice(0, 128));
+        setDiscoveryStatus('FAILED');
+        setActiveTab('discoveries');
+        setVisitedTabs(previous => ({ ...previous, discoveries: true }));
+    }, []);
     const discoveriesVisited = Boolean(visitedTabs.discoveries);
     const missingVisited = Boolean(visitedTabs['missing-resources']);
     const [missingLoading, setMissingLoading] = useState(false);
@@ -1944,6 +1952,7 @@ export default function ResourceHubAdminPage() {
                                         />
                                         <Input.Search
                                             placeholder={t('movieId')}
+                                            defaultValue={discoveryMovieId}
                                             allowClear
                                             style={{ width: 240 }}
                                             onSearch={(value) => {

@@ -35,7 +35,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/admin/social-publishing")
 public class SocialPublishingAdminController {
-    private static final Set<String> SUPPORTED_PLATFORMS = Set.of("QQ_CHANNEL", "WEIBO");
+    private static final Set<String> SUPPORTED_PLATFORMS = Set.of("QQ_CHANNEL", "WEIBO", "TIEBA");
 
     private final AuthHelper authHelper;
     private final ISocialPublishTargetService targetService;
@@ -61,6 +61,7 @@ public class SocialPublishingAdminController {
             @RequestHeader(value = "Authorization", required = false) String token) {
         authHelper.requireAdmin(token);
         Map<String, Object> result = new LinkedHashMap<>();
+        result.put("legacyQqPaused", publishingService.legacyQqPaused());
         result.put("targets", targetService.list(new QueryWrapper<SocialPublishTarget>().orderByAsc("id")));
         Map<String, Long> statusCounts = new LinkedHashMap<>();
         for (Map<String, Object> row : logService.listMaps(new QueryWrapper<SocialPostLog>()
@@ -250,6 +251,14 @@ public class SocialPublishingAdminController {
         return ApiResponse.ok(publishingService.publishNext(id, runNow));
     }
 
+    @PostMapping("/targets/{id}/confirm-tieba")
+    public ApiResponse<Map<String, Object>> confirmTieba(@PathVariable Long id,
+            @RequestBody Map<String, Object> request,
+            @RequestHeader(value = "Authorization", required = false) String token) {
+        authHelper.requireAdmin(token);
+        return ApiResponse.ok(publishingService.confirmTieba(id, requiredText(request.get("confirmedForum"), "Forum")));
+    }
+
     @PostMapping("/publish-next")
     public ApiResponse<Map<String, Object>> publishNextBatch(
             @RequestBody(required = false) List<Long> targetIds,
@@ -324,6 +333,20 @@ public class SocialPublishingAdminController {
         if ("QQ_CHANNEL".equals(target.getPlatform())) {
             target.setAccountKey(accountKey(target.getAccountKey()));
             target.setTargetRef(requiredText(target.getTargetRef(), "QQ channel number"));
+            if (Boolean.TRUE.equals(target.getEnabled()) && Boolean.TRUE.equals(target.getAutoPostEnabled())
+                    && !publishingService.legacyQqPaused()) {
+                throw new IllegalArgumentException("Pause legacy QQ automation and verify its queue first");
+            }
+        } else if ("TIEBA".equals(target.getPlatform())) {
+            String forum = requiredText(target.getTargetRef(), "Tieba forum");
+            if (!"default".equals(target.getAccountKey()) || !forum.matches("[\\p{L}\\p{N}_-]{1,30}")
+                    || Boolean.TRUE.equals(target.getAutoPostEnabled()) || target.getPostsPerRun() != 1) {
+                throw new IllegalArgumentException("Tieba requires one manual post to a named forum using default");
+            }
+            target.setTargetRef(forum);
+            target.setChannelRef(null);
+            target.setPostIntervalSeconds(3600);
+            if (Boolean.TRUE.equals(target.getEnabled())) publishingService.requireTiebaReady(target, forum);
         } else {
             if (!"default".equals(target.getAccountKey())) {
                 throw new IllegalArgumentException("Weibo publisher currently supports account key: default");

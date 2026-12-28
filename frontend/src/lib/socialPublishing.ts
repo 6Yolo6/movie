@@ -20,7 +20,7 @@ export function socialPostStatusColor(status?: string): string {
 
 export interface SocialPublishTarget {
     id: number;
-    platform: 'QQ_CHANNEL' | 'WEIBO';
+    platform: 'QQ_CHANNEL' | 'WEIBO' | 'TIEBA';
     accountKey: string;
     name: string;
     targetRef?: string;
@@ -37,7 +37,7 @@ export interface SocialPublishTarget {
 export interface SocialPostLog {
     id: number;
     targetId: number;
-    platform: 'QQ_CHANNEL' | 'WEIBO';
+    platform: 'QQ_CHANNEL' | 'WEIBO' | 'TIEBA';
     resourceLinkId: number;
     movieId: string;
     title?: string;

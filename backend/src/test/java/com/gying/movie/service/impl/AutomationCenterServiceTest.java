@@ -164,4 +164,21 @@ class AutomationCenterServiceTest {
         log.setTargetId(5L);
         return log;
     }
+    @Test void reviewNeverInventsHistoricalCandidatesOrLeaksPrivateErrors() {
+        var row = new ResourceDiscoveryResult();
+        row.setId(401L); row.setProvider("QUARK"); row.setUpdatedAt(LocalDateTime.now()); row.setStatus("FAILED");
+        row.setFailureReason("private text; scope=INCOMPLETE");
+        when(discoveries.getOne(any(QueryWrapper.class))).thenReturn(row);
+        var historical = center.detail("RESOURCE_DISCOVERY", 401L);
+        assertThat(historical.toString()).contains("directoryReview", "INCOMPLETE").doesNotContain("private", "candidates");
+        var failure = mock(com.gying.movie.client.QuarkAutoSaveClient.DirectoryFailure.class);
+        when(failure.getMessage()).thenReturn(row.getFailureReason());
+        when(failure.review()).thenReturn(Map.of("visited", 3, "candidates", List.of("S01")));
+        DirectoryReview.capture(row.getId(), row.getUpdatedAt(), failure);
+        assertThat(center.detail("RESOURCE_DISCOVERY", 401L).toString()).contains("S01", "visited");
+        row.setUpdatedAt(row.getUpdatedAt().plusMinutes(1));
+        assertThat(center.detail("RESOURCE_DISCOVERY", 401L).toString()).doesNotContain("S01");
+        row.setStatus("SAVED");
+        assertThat(center.detail("RESOURCE_DISCOVERY", 401L).toString()).doesNotContain("directoryReview");
+    }
 }

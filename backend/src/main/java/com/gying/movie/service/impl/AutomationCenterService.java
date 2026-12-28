@@ -182,6 +182,8 @@ public class AutomationCenterService {
         item.put("externalUrl", externalUrl(row.getShareUrl()));
         item.put("createdAt", row.getCreatedAt());
         classify(item, row.getFailureReason(), "MANUAL_DISCOVERY_FLOW");
+        var review = DirectoryReview.forRecord(row);
+        if (review != null) item.put("directoryReview", review);
         return item;
     }
 
@@ -227,7 +229,7 @@ public class AutomationCenterService {
         item.put("externalUrl", externalUrl(row.getExternalUrl()));
         item.put("postedAt", row.getPostedAt());
         item.put("createdAt", row.getCreatedAt());
-        boolean allowed = SocialPublishingService.isRetryable(row.getStatus()) && row.getPostedAt() == null
+        boolean allowed = !"TIEBA".equals(row.getPlatform()) && SocialPublishingService.isRetryable(row.getStatus()) && row.getPostedAt() == null
                 && normalized(row.getExternalUrl()) == null;
         classify(item, row.getErrorMessage(), allowed ? null : "STATE_DOES_NOT_ALLOW_AUTOMATIC_RETRY");
         return item;

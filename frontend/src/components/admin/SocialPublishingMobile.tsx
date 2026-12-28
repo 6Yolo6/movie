@@ -22,8 +22,8 @@ interface RetryProps {
 
 export function SocialPostRetryButton({ log, targetReady, loading, onRetry, mobile }: RetryProps) {
     const { t } = useTranslation();
-    const stateAllowed = canRetrySocialPost(log.status);
-    const reason = !stateAllowed ? t('socialPublishingRetryBlocked')
+    const stateAllowed = log.platform !== 'TIEBA' && canRetrySocialPost(log.status);
+    const reason = log.platform === 'TIEBA' ? t('socialPublishingTiebaHelp') : !stateAllowed ? t('socialPublishingRetryBlocked')
         : !targetReady ? t('socialPublishingTargetUnavailable') : undefined;
     return <Button icon={<RedoOutlined />} loading={loading} disabled={!stateAllowed || !targetReady}
         data-testid={`social-retry-${log.id}`} title={reason} onClick={() => onRetry(log.id)}
@@ -38,11 +38,12 @@ interface TargetProps {
     loading: boolean;
     onChange: <K extends keyof SocialPublishTarget>(id: number, field: K, value: SocialPublishTarget[K]) => void;
     onSave: (target: SocialPublishTarget) => void;
+    tiebaReady: (target: SocialPublishTarget) => boolean;
     onPublish: (id: number) => void;
     onRemove: (target: SocialPublishTarget) => void;
 }
 
-export function SocialTargetMobileCards({ targets, busyId, loading, onChange, onSave, onPublish, onRemove }: TargetProps) {
+export function SocialTargetMobileCards({ targets, busyId, loading, onChange, onSave, onPublish, onRemove, tiebaReady }: TargetProps) {
     const { t } = useTranslation();
     return <Spin spinning={loading}>
         <div className="grid min-w-0 gap-3" data-testid="social-target-mobile-list">
@@ -51,7 +52,7 @@ export function SocialTargetMobileCards({ targets, busyId, loading, onChange, on
                 <div className="min-w-0 space-y-3 [overflow-wrap:anywhere]">
                     <div className="flex flex-wrap items-start justify-between gap-2">
                         <Typography.Text strong className="min-w-0 flex-1">{target.name}</Typography.Text>
-                        <Tag color={target.platform === 'WEIBO' ? 'red' : 'blue'}>{target.platform === 'WEIBO' ? t('socialPublishingWeibo') : 'QQ'}</Tag>
+                        <Tag color={target.platform === 'WEIBO' ? 'red' : 'blue'}>{target.platform === 'WEIBO' ? t('socialPublishingWeibo') : target.platform === 'TIEBA' ? t('automation.TIEBA') : 'QQ'}</Tag>
                     </div>
                     <div className="text-sm">{t('socialPublishingAccountKey')}: {target.accountKey}</div>
                     <details>
@@ -62,6 +63,11 @@ export function SocialTargetMobileCards({ targets, busyId, loading, onChange, on
                                 <Input aria-label={t('socialPublishingTarget')} value={target.name} size="large"
                                     onChange={event => onChange(target.id, 'name', event.target.value)} />
                             </label>
+                            {target.platform === 'TIEBA' && <label className="col-span-2 min-w-0">
+                                {t('socialPublishingTiebaForum')}
+                                <Input value={target.targetRef} maxLength={30} size="large"
+                                    onChange={event => onChange(target.id, 'targetRef', event.target.value)} />
+                            </label>}
                             {target.platform === 'QQ_CHANNEL' && <>
                                 <label className="col-span-2 min-w-0">
                                     <span className="mb-1 block">{t('socialPublishingChannelNumber')}</span>
@@ -80,7 +86,7 @@ export function SocialTargetMobileCards({ targets, busyId, loading, onChange, on
                                     onChange={value => onChange(target.id, 'enabled', value)} />
                             </div>
                             <div className="col-span-2 flex min-h-11 flex-wrap items-center justify-between gap-2">
-                                <span>{t('socialPublishingAutoPost')}</span><Switch aria-label={t('socialPublishingAutoPost')} checked={target.autoPostEnabled}
+                                <span>{t('socialPublishingAutoPost')}</span><Switch aria-label={t('socialPublishingAutoPost')} disabled={target.platform === 'TIEBA'} checked={target.autoPostEnabled}
                                     onChange={value => onChange(target.id, 'autoPostEnabled', value)} />
                             </div>
                             <label className="min-w-0">
@@ -90,12 +96,12 @@ export function SocialTargetMobileCards({ targets, busyId, loading, onChange, on
                             </label>
                             <label className="min-w-0">
                                 <span className="mb-1 block">{t('socialPublishingPosts')}</span>
-                                <InputNumber aria-label={t('socialPublishingPosts')} min={1} max={20} value={target.postsPerRun} size="large" style={{ width: '100%' }}
+                                <InputNumber disabled={target.platform === 'TIEBA'} aria-label={t('socialPublishingPosts')} min={1} max={20} value={target.postsPerRun} size="large" style={{ width: '100%' }}
                                     onChange={value => onChange(target.id, 'postsPerRun', value || 1)} />
                             </label>
                             <label className="col-span-2 min-w-0">
                                 <span className="mb-1 block">{t('socialPublishingInterval')}</span>
-                                <InputNumber aria-label={t('socialPublishingInterval')} min={0} max={86400} value={target.postIntervalSeconds} size="large" style={{ width: '100%' }}
+                                <InputNumber disabled={target.platform === 'TIEBA'} aria-label={t('socialPublishingInterval')} min={0} max={86400} value={target.postIntervalSeconds} size="large" style={{ width: '100%' }}
                                     onChange={value => onChange(target.id, 'postIntervalSeconds', value || 0)} />
                             </label>
                             <label className="col-span-2 min-w-0">
@@ -107,7 +113,7 @@ export function SocialTargetMobileCards({ targets, busyId, loading, onChange, on
                     </details>
                     <div className="grid grid-cols-2 gap-2">
                         <Button data-testid={`social-target-save-${target.id}`} icon={<SaveOutlined />} loading={busyId === target.id} onClick={() => onSave(target)} style={{ minHeight: 44 }}>{t('save')}</Button>
-                        <Button type="primary" icon={<SendOutlined />} loading={busyId === target.id} disabled={!target.enabled}
+                        <Button type="primary" icon={<SendOutlined />} loading={busyId === target.id} disabled={!target.enabled || (target.platform === 'TIEBA' && !tiebaReady(target))}
                             onClick={() => onPublish(target.id)} style={{ minHeight: 44 }}>{t('socialPublishingPublish')}</Button>
                         <Button danger icon={<DeleteOutlined />} loading={busyId === target.id} onClick={() => onRemove(target)}
                             className="col-span-2" style={{ minHeight: 44 }}>{t('delete')}</Button>
@@ -144,7 +150,7 @@ export function SocialLogMobileCards({ logs, targets, loading, retryId, page, to
                             <Typography.Text strong className="min-w-0 flex-1">{log.title || log.movieId}</Typography.Text>
                             <SocialPostStatusTag status={log.status} />
                         </div>
-                        <div className="text-sm text-gray-500">#{log.id} · {log.platform === 'WEIBO' ? t('socialPublishingWeibo') : 'QQ'} · {target?.name || t('socialPublishingDeletedTarget', { id: log.targetId })}</div>
+                        <div className="text-sm text-gray-500">#{log.id} · {log.platform === 'WEIBO' ? t('socialPublishingWeibo') : log.platform === 'TIEBA' ? t('automation.TIEBA') : 'QQ'} · {target?.name || t('socialPublishingDeletedTarget', { id: log.targetId })}</div>
                         <div className="text-sm">{t('movieId')}: {log.movieId}<br />{t('resourceId')}: {log.resourceLinkId}</div>
                         <div className="text-sm">{t(log.postedAt ? 'socialPublishingPostedAt' : 'createdAt')}: {formatDate(log.postedAt || log.createdAt)}</div>
                         {log.errorMessage && <div className="whitespace-pre-wrap text-sm"><strong>{t('socialPublishingError')}: </strong>{log.errorMessage}</div>}

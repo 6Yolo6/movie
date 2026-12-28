@@ -174,4 +174,17 @@ class SocialPublishingAdminControllerTest {
         assertEquals(1L, data.get("unknown"));
         assertEquals(0L, data.get("pending"));
     }
+    @Test
+    void tiebaDraftRequiresAForumAndManualMode() {
+        var form = new java.util.HashMap<String, Object>(Map.of("platform", "TIEBA", "accountKey", "default",
+                "name", "草稿", "enabled", false, "targetRef", "电影"));
+        SocialPublishTarget draft = controller.createTarget(form, "admin").getData();
+        assertEquals(3600, draft.getPostIntervalSeconds());
+        assertEquals(false, draft.getEnabled());
+        form.put("autoPostEnabled", true);
+        assertThrows(IllegalArgumentException.class, () -> controller.createTarget(form, "admin"));
+        form.put("autoPostEnabled", false);
+        form.put("targetRef", "../other");
+        assertThrows(IllegalArgumentException.class, () -> controller.createTarget(form, "admin"));
+    }
 }

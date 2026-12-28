@@ -1,3 +1,7 @@
+import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { crc32 } from 'node:zlib';
+
 const DEFAULT_ENDPOINT = 'https://www.weibo.com/ajax/statuses/update';
 const DEFAULT_CLIENT_VERSION = 'v1.1.237';
 const DEFAULT_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36';
@@ -148,6 +152,47 @@ export async function verifyWeiboWebSession(config, fetchImpl = fetch) {
   if (!access.ok || permissions?.ok !== 1) throw new Error('Unable to verify Weibo publication access before publication');
 }
 
+async function uploadPoster(file, config, fetchImpl) {
+  const bytes = await readFile(file);
+  if (!bytes.length || bytes.length > 15 * 1024 * 1024 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+    throw new Error('Invalid Weibo JPEG');
+  }
+  const identity = await fetchImpl('https://weibo.com/', {
+    method: 'GET', headers: { accept: 'text/html', cookie: config.cookie, 'user-agent': config.userAgent },
+    redirect: 'manual', signal: AbortSignal.timeout(15000),
+  });
+  if (loginRejected(identity)) throw new WeiboAuthenticationError('Weibo login required for images');
+  // Parse only the JSON assignment in the signed-in page. Never execute returned scripts.
+  const html = await identity.text();
+  const encoded = /window\.\$CONFIG\s*=\s*(\{[\s\S]*?\})\s*;\s*\}\s*catch\s*\(/.exec(html)?.[1];
+  let user;
+  try { user = encoded && JSON.parse(encoded)?.user; } catch { /* Unrecognized page. */ }
+  const uid = user?.idstr || user?.id;
+  const nick = user?.watermark?.nick || user?.screen_name;
+  if (!identity.ok || !/^[1-9]\d{0,19}$/.test(String(uid)) || !nick || typeof nick !== 'string') {
+    throw new Error('Unable to verify Weibo image account');
+  }
+  const params = new URLSearchParams({
+    file_source: '1', ent: 'miniblog', appid: '339644097', uid: String(uid), nick,
+    ori: '1', mpos: '1', pri: '0', request_id: String(Date.now()), file_size: String(bytes.length),
+    cs: String(crc32(bytes)), raw_md5: createHash('md5').update(bytes).digest('hex'),
+  });
+  const response = await fetchImpl('https://picupload.weibo.com/interface/upload.php?' + params, {
+    method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(30000), body: bytes,
+    headers: { accept: 'application/json', 'content-type': 'application/octet-stream',
+      origin: 'https://weibo.com', referer: 'https://weibo.com/', 'user-agent': config.userAgent,
+      cookie: config.cookie },
+  });
+  const payload = await response.json().catch(() => null);
+  if (loginRejected(response, payload)) throw new WeiboAuthenticationError('Weibo login required for images');
+  const pid = payload?.pic?.pid;
+  if (!response.ok || payload?.ok === 0 || payload?.success === false || (payload?.code != null
+      && !['0', '100000'].includes(String(payload.code))) || typeof pid !== 'string' || !/^[\w-]{1,128}$/.test(pid)) {
+    throw new Error('Weibo image upload rejected or unconfirmed (HTTP ' + response.status + ')');
+  }
+  return pid;
+}
+
 export async function publishWeiboWeb(content, options = {}) {
   const config = options.config || weiboWebConfig(options.env);
   const fetchImpl = options.fetchImpl || fetch;
@@ -166,6 +211,10 @@ export async function publishWeiboWeb(content, options = {}) {
     media: '',
     fp: config.fingerprint,
   });
+  if (options.posterPath) {
+    const pid = await uploadPoster(options.posterPath, config, fetchImpl);
+    body.set('pic_id', JSON.stringify([{ type: 'image/jpeg', pid }]));
+  }
   await options.beforeSend?.();
   const response = await fetchImpl(config.endpoint, {
     method: 'POST',
@@ -215,6 +264,7 @@ export async function publishWeiboWeb(content, options = {}) {
     throw new Error(`Weibo post failed: ${message}`);
   }
 
+  if (options.posterPath && !postUrl(payload)) throw new Error('Weibo image post receipt missing');
   return {
     externalUrl: postUrl(payload),
     result: payload,

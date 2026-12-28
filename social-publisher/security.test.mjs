@@ -22,7 +22,7 @@ test('production integration credentials are required and root is forbidden', ()
 
 test('the production image includes publication state and provider boundary modules', () => {
   const dockerfile = readFileSync(new URL('./Dockerfile', import.meta.url), 'utf8');
-  for (const name of ['publish-task.mjs', 'publish-qq.mjs']) {
+  for (const name of ['publish-task.mjs', 'publish-qq.mjs', 'poster.mjs', 'tieba.mjs', 'weibo-web.mjs']) {
     assert.ok(dockerfile.split('\n').some(line => line.startsWith('COPY ') && line.includes(name)));
   }
 });
