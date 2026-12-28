@@ -1,0 +1,24 @@
+.panel { display: grid; gap: 16px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.full { width: 100%; overflow-wrap: anywhere; }
+.domains, .accounts { display: grid; gap: 12px; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.accounts { grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); }
+.domain, .event { cursor: pointer; text-align: left; overflow-wrap: anywhere; color: inherit; }
+.domain { display: grid; gap: 6px; padding: 14px; border-radius: 12px; background: #fff; border: 1px solid #858fa530; align-content: space-between; }
+:global(.dark) .domain { background: #141414; }
+.domain strong { font-size: 23px; font-weight: 600; line-height: 1.2; }
+.domain[aria-pressed=true], .domain:hover { border-color: #1677ff; box-shadow: inset 0 -3px #1677ff; }
+.event { display: grid; width: 100%; grid-template-columns: 1.1fr 2.3fr 1.35fr auto; gap: 12px; align-items: center; padding: 4px; }
+.event:hover { background-color: #1677ff0a; }
+.action { color: #1677ff; }
+.line { display: grid; gap: 4px; overflow-wrap: anywhere; }
+@media (max-width: 1024px) {
+    .domains { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .event { grid-template-columns: 1fr 2fr; }
+}
+@media (max-width: 600px) {
+    .domains { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .domain { padding: 10px; }
+    .event { grid-template-columns: 1fr; gap: 4px; }
+    .event > div:first-child { display: flex; justify-content: space-between; gap: 4px; }
+    .action { justify-self: end; }
+}

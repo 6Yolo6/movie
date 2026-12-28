@@ -38,6 +38,7 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { useTranslation } from 'react-i18next';
+import AutomationOverviewPanel from '@/components/admin/AutomationOverviewPanel';
 import { apiJson } from '@/lib/api';
 import { formatDateTime } from '@/lib/formatters';
 import { useAuthStore } from '@/store/authStore';
@@ -211,7 +212,7 @@ export default function QqAutomationAdminPage() {
     const [qqAccountForm] = Form.useForm<QqAccountFormValues>();
     const socialTargetPlatform = Form.useWatch('platform', socialTargetForm);
     const [overview, setOverview] = useState<AutomationOverview | null>(null);
-    const [loading, setLoading] = useState(true);
+    const [loading, setLoading] = useState(false);
     const [saving, setSaving] = useState(false);
     const [botLogs, setBotLogs] = useState<BotSearchLog[]>([]);
     const [botLoading, setBotLoading] = useState(false);
@@ -231,8 +232,10 @@ export default function QqAutomationAdminPage() {
     const [socialBusyId, setSocialBusyId] = useState<number | 'all'>();
     const [socialLogs, setSocialLogs] = useState<SocialPostLog[]>([]);
     const [socialLogsLoading, setSocialLogsLoading] = useState(false);
-    const [activeTab, setActiveTab] = useState('settings');
-    const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>({ settings: true });
+    const [activeTab, setActiveTab] = useState('center');
+    const [revision, setRevision] = useState(0);
+    const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>({ center: true });
+    const legacyVisited = Object.keys(visitedTabs).some(key => key !== 'center');
     const [socialLogPage, setSocialLogPage] = useState(1);
     const [socialLogTotal, setSocialLogTotal] = useState(0);
     const [socialLogStatus, setSocialLogStatus] = useState<string | undefined>();
@@ -294,6 +297,10 @@ export default function QqAutomationAdminPage() {
             },
         }, i18n.t('operationFailed'));
     }, [authHeaders, i18n]);
+
+    // Language initialization must not cancel a pending read or start a second overview query.
+    const readCenter = useCallback(<T,>(path: string, options: RequestInit = {}) =>
+        apiJson<T>(path, { ...options, headers: authHeaders }), [authHeaders]);
 
     const statusTag = (value?: string) => {
         const status = value || 'UNKNOWN';
@@ -408,8 +415,8 @@ export default function QqAutomationAdminPage() {
     ]);
 
     useEffect(() => {
-        fetchOverview();
-    }, [fetchOverview]);
+        if (legacyVisited) fetchOverview();
+    }, [fetchOverview, legacyVisited]);
 
     useEffect(() => {
         if (!visitedTabs.bot) return;
@@ -431,7 +438,16 @@ export default function QqAutomationAdminPage() {
         fetchSocialLogs();
     }, [fetchSocialLogs, visitedTabs.social]);
 
+    const openTab = (key: string) => {
+        setActiveTab(key);
+        setVisitedTabs(prev => prev[key] ? prev : { ...prev, [key]: true });
+    };
+
     const refreshAll = async () => {
+        if (activeTab === 'center') {
+            setRevision(value => value + 1);
+            return;
+        }
         const tasks: Promise<void>[] = [fetchOverview()];
         if (visitedTabs.bot) tasks.push(fetchBotLogs());
         if (visitedTabs.channel) tasks.push(fetchPostLogs());
@@ -983,12 +999,12 @@ export default function QqAutomationAdminPage() {
                             <Text type="secondary">{t('qqAutomationHint')}</Text>
                         </div>
                     </div>
-                    <Button icon={<ReloadOutlined />} onClick={refreshAll} loading={loading}>
+                    <Button icon={<ReloadOutlined />} onClick={refreshAll} loading={activeTab !== 'center' && loading}>
                         {t('refresh')}
                     </Button>
                 </div>
 
-                <Row gutter={[16, 16]} className="mb-6">
+                {activeTab !== 'center' && <Row gutter={[16, 16]} className="mb-6">
                     <Col xs={12} md={8} xl={4}>
                         <Card loading={loading}>
                             <Statistic title={t('qqAutomationSearchTotal')} value={botSummary?.total || 0} prefix={<MessageOutlined />} />
@@ -1019,18 +1035,20 @@ export default function QqAutomationAdminPage() {
                             <Statistic title={t('qqAutomationSearchFailed')} value={(botSummary?.failed || 0) + (botSummary?.ambiguous || 0)} />
                         </Card>
                     </Col>
-                </Row>
+                </Row>}
 
                 <Tabs
                     activeKey={activeTab}
-                    onChange={(key) => {
-                        setActiveTab(key);
-                        setVisitedTabs((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
-                    }}
+                    onChange={openTab}
                     items={[
                         {
+                            key: 'center',
+                            label: t('automation.overview'),
+                            children: <AutomationOverviewPanel request={readCenter} revision={revision} openTab={openTab} />,
+                        },
+                        {
                             key: 'settings',
-                            label: t('settings'),
+                            label: t('qqAutomationSettings'),
                             children: (
                                 <Card title={t('qqAutomationSettings')}>
                                     <Form form={form} layout="vertical" onFinish={saveConfig}>

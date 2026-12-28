@@ -189,6 +189,7 @@ export default function GyingSourcePage() {
     const { message } = App.useApp();
     const { t, i18n } = useTranslation();
     const [accountForm] = Form.useForm<AccountFormValues>();
+    const [tab, setTab] = useState(() => typeof window !== 'undefined' && window.location.hash === '#health' ? 'health' : 'recent');
     const [recent, setRecent] = useState<Candidate[]>([]);
     const [catalog, setCatalog] = useState<Candidate[]>([]);
     const [catalogType, setCatalogType] = useState('mv');
@@ -894,6 +895,8 @@ export default function GyingSourcePage() {
                 <Card>
                     <Title level={2} className="!mb-6">{t('gyingSourceTitle')}</Title>
                     <Tabs
+                        activeKey={tab}
+                        onChange={setTab}
                         items={[
                             { key: 'recent', label: t('gyingSourceRecentTab'), children: recentTab },
                             { key: 'catalog', label: t('gyingSourceCatalogTab'), children: catalogTab },

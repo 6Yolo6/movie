@@ -19,6 +19,7 @@ import org.springframework.web.client.RestTemplate;
 public class QqOfficialBotClient {
 
     private final RestTemplate restTemplate;
+    private final RestTemplate alerts;
     private final ObjectMapper objectMapper;
     private final QqBotProperties properties;
 
@@ -28,6 +29,8 @@ public class QqOfficialBotClient {
     public QqOfficialBotClient(RestTemplateBuilder restTemplateBuilder, ObjectMapper objectMapper,
             QqBotProperties properties) {
         this.restTemplate = restTemplateBuilder.build();
+        this.alerts = restTemplateBuilder.connectTimeout(java.time.Duration.ofSeconds(5))
+                .readTimeout(java.time.Duration.ofSeconds(10)).build();
         this.objectMapper = objectMapper;
         this.properties = properties;
     }
@@ -45,7 +48,7 @@ public class QqOfficialBotClient {
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.set("Authorization", "QQBot " + getAccessToken());
+        headers.set("Authorization", "QQBot " + getAccessToken(restTemplate));
 
         String url = trimTrailingSlash(properties.getQqbot().getApiBaseUrl())
                 + "/v2/groups/" + groupOpenid + "/messages";
@@ -66,7 +69,36 @@ public class QqOfficialBotClient {
         }
     }
 
-    private synchronized String getAccessToken() {
+    /** Send an unsolicited one-to-one message to a QQBot user openid. */
+    public void sendC2CMessage(String userOpenid, String message) {
+        requireConfigured();
+        if (!hasText(userOpenid) || !userOpenid.matches("[A-Za-z0-9_-]{8,128}")) {
+            throw new IllegalArgumentException("QQBot user openid is invalid");
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("content", message);
+        payload.put("msg_type", 0);
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.set("Authorization", "QQBot " + getAccessToken(alerts));
+        String url = trimTrailingSlash(properties.getQqbot().getApiBaseUrl())
+                + "/v2/users/" + userOpenid + "/messages";
+        try {
+            ResponseEntity<String> response = alerts.postForEntity(url, new HttpEntity<>(payload, headers),
+                    String.class);
+            if (!response.getStatusCode().is2xxSuccessful()) {
+                throw new IllegalStateException("QQBot send private message failed: " + response.getStatusCode());
+            }
+            JsonNode body = objectMapper.readTree(response.getBody());
+            if (body == null || !hasText(body.path("id").asText("")) || body.path("code").asInt() != 0
+                    || body.path("err_code").asInt() != 0) throw new IllegalStateException();
+        } catch (Exception ignored) {
+            throw new IllegalStateException("QQBot private message delivery not confirmed");
+        }
+    }
+
+    private synchronized String getAccessToken(RestTemplate transport) {
         long now = Instant.now().toEpochMilli();
         if (hasText(accessToken) && now < accessTokenExpiresAt - 300_000L) {
             return accessToken;
@@ -79,7 +111,7 @@ public class QqOfficialBotClient {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         try {
-            ResponseEntity<String> response = restTemplate.postForEntity(properties.getQqbot().getTokenUrl(),
+            ResponseEntity<String> response = transport.postForEntity(properties.getQqbot().getTokenUrl(),
                     new HttpEntity<>(payload, headers), String.class);
             JsonNode body = objectMapper.readTree(response.getBody());
             String token = body.path("access_token").asText("");

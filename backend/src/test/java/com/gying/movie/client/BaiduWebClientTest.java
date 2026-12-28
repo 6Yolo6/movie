@@ -33,6 +33,15 @@ class BaiduWebClientTest {
         transport.owned.put("/", "["+file("20", "target", "/target", 0, true, null)+"]");
         transport.owned.put("/target", "[]");
     }
+    @Test void accountProbeVerifiesSavedIdentityOnceWithoutMutatingRemoteData() {
+        client.verifyAccount();
+        assertEquals(1, transport.count("GET", "/api/gettemplatevariable"));
+        assertEquals(1, transport.count("GET", "/api/user/getinfo"));
+        transport.overrides.put("/api/user/getinfo", ok("{\"errno\":0,\"records\":[{\"uk\":101}]}"));
+        assertEquals("ACCOUNT_CHANGED", assertThrows(BaiduActionException.class, client::verifyAccount).code());
+        assertTrue(transport.requests.stream().allMatch(request -> request.method().equals("GET")));
+    }
+
     @Test void theOfficialTokenLoginErrorStopsBeforeAccountAndSourceRequests() {
         transport.overrides.put("/api/gettemplatevariable", ok("{\"errno\":-6}"));
         transport.overrides.put("/api/user/getinfo", new BaiduWebClient.WebResponse(

@@ -126,6 +126,12 @@ public class BaiduWebClient {
         try { return vault.metadata().configured(); }
         catch (IllegalStateException ignored) { return false; }
     }
+    /** Read-only remote account check using the saved session. */
+    public void verifyAccount() {
+        // currentAuth verifies both the remote login and the saved UID.
+        currentAuth();
+    }
+
     public AccountInfo validateSession(List<BaiduSessionVault.Cookie> cookies) {
         List<BaiduSessionVault.Cookie> accepted = BaiduSessionVault.validateCookies(cookies);
         Auth auth = authenticate(accepted);

@@ -1,0 +1,126 @@
+package com.gying.movie.service.impl;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.*;
+
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
+import com.baomidou.mybatisplus.core.incrementer.DefaultIdentifierGenerator;
+import com.baomidou.mybatisplus.core.toolkit.GlobalConfigUtils;
+import com.gying.movie.mapper.*;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import org.apache.ibatis.mapping.Environment;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.mybatis.spring.SqlSessionTemplate;
+import org.mybatis.spring.transaction.SpringManagedTransactionFactory;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.util.ReflectionTestUtils;
+
+/** Runs only in the network-isolated, disposable MySQL fixture. */
+@EnabledIfEnvironmentVariable(named = "QUERY_BOUNDARY_MYSQL_FIXTURE", matches = "network-none-tmpfs")
+class AutomationCenterMySqlTest {
+    private static AutomationCenterService center;
+
+    @BeforeAll static void isolatedSchema() throws Exception {
+        String id = System.getenv("QUERY_BOUNDARY_FIXTURE_ID");
+        assertNotNull(id);
+        assertTrue(id.matches("[0-9a-f]{12}"));
+        String base = "jdbc:mysql://127.0.0.1:3306/";
+        String url = base + "query_boundary_fixture_" + id;
+        assertEquals(url, System.getenv("QUERY_BOUNDARY_MYSQL_URL"));
+        var control = new JdbcTemplate(new DriverManagerDataSource(url, "root", ""));
+        assertEquals("gying-query-fixture", control.queryForObject("SELECT @@hostname", String.class));
+        assertEquals(id, control.queryForObject("SELECT run_id FROM fixture_marker", String.class));
+        String db = "automation_fixture_" + id;
+        control.execute("CREATE DATABASE " + db);
+        var data = new DriverManagerDataSource(base + db, "root", "");
+        var jdbc = new JdbcTemplate(data);
+        assertEquals(db, jdbc.queryForObject("SELECT DATABASE()", String.class));
+        // Only extract table definitions. Do not run seeds or other migration statements.
+        createTables(jdbc, "schema.sql", "resource_hub_task", "resource_discovery_result",
+                "resource_link", "social_publish_target", "social_post_log");
+        createTables(jdbc, "migration_qq_automation.sql", "qq_bot_search_log", "qq_channel_post_log");
+        jdbc.execute("ALTER TABLE resource_link ADD updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, ADD deleted_at DATETIME");
+        seed(jdbc);
+        var config = new MybatisConfiguration();
+        GlobalConfigUtils.getGlobalConfig(config).setIdentifierGenerator(new DefaultIdentifierGenerator(0L, 0L));
+        config.setMapUnderscoreToCamelCase(true);
+        config.setEnvironment(new Environment("fixture", new SpringManagedTransactionFactory(), data));
+        for (Class<?> mapper : List.of(ResourceHubTaskMapper.class, ResourceDiscoveryResultMapper.class,
+                ResourceLinkMapper.class, QqBotSearchLogMapper.class, QqChannelPostLogMapper.class,
+                SocialPostLogMapper.class, SocialPublishTargetMapper.class)) config.addMapper(mapper);
+        var sql = new SqlSessionTemplate(new MybatisSqlSessionFactoryBuilder().build(config));
+        center = new AutomationCenterService(
+                bind(new ResourceHubTaskServiceImpl(), sql.getMapper(ResourceHubTaskMapper.class)),
+                bind(new ResourceDiscoveryResultServiceImpl(), sql.getMapper(ResourceDiscoveryResultMapper.class)),
+                bind(new ResourceLinkServiceImpl(), sql.getMapper(ResourceLinkMapper.class)),
+                bind(new QqBotSearchLogServiceImpl(), sql.getMapper(QqBotSearchLogMapper.class)),
+                bind(new QqChannelPostLogServiceImpl(), sql.getMapper(QqChannelPostLogMapper.class)),
+                bind(new SocialPostLogServiceImpl(), sql.getMapper(SocialPostLogMapper.class)),
+                bind(new SocialPublishTargetServiceImpl(), sql.getMapper(SocialPublishTargetMapper.class)));
+    }
+
+    private static void createTables(JdbcTemplate jdbc, String file, String... names) throws Exception {
+        String ddl = new ClassPathResource("db/" + file).getContentAsString(StandardCharsets.UTF_8);
+        for (String table : names) {
+            var pattern = java.util.regex.Pattern.compile("CREATE TABLE (?:IF NOT EXISTS )?`" + table + "` \\([^;]+;");
+            var definition = pattern.matcher(ddl);
+            assertTrue(definition.find(), table);
+            jdbc.execute(definition.group());
+        }
+    }
+
+    private static <T> T bind(T service, Object mapper) {
+        ReflectionTestUtils.setField(service, "baseMapper", mapper);
+        return service;
+    }
+
+    private static void seed(JdbcTemplate jdbc) {
+        jdbc.update("INSERT INTO resource_hub_task(id,task_type,movie_id,status,updated_at) VALUES "
+                + "(1,'DISCOVERY','m',NULL,'2020-01-01'), (2,'DISCOVERY','m','FAILED',NOW())");
+        jdbc.update("INSERT INTO resource_discovery_result(id,movie_id,task_id,resource_link_id,source,code,share_url) "
+                + "VALUES (3,'m',1,4,'SOURCE','private','https://example.org/item?pwd=private')");
+        jdbc.update("INSERT INTO resource_link(id,movie_id,url,link_status,deleted_at) VALUES "
+                + "(4,'m','https://example.org/item','INVALID',NULL), (5,'m','https://example.org/hidden','NORMAL',NOW())");
+        jdbc.update("INSERT INTO qq_bot_search_log(movie_id,status,reply_preview) VALUES ('m','SUCCEEDED','private')");
+        jdbc.update("INSERT INTO qq_channel_post_log(movie_id,resource_link_id,status) VALUES ('m',4,'POSTED')");
+        jdbc.update("INSERT INTO social_publish_target(id,platform,account_key,name) VALUES (6,'WEIBO','private','test')");
+        jdbc.update("INSERT INTO social_post_log(id,movie_id,target_id,resource_link_id,platform,status) VALUES "
+                + "(7,'m',6,4,'WEIBO','PREPARE_FAILED'), (8,'m',6,5,'WEIBO','UNKNOWN')");
+        jdbc.update("INSERT INTO qq_bot_search_log(movie_id,status) WITH RECURSIVE n(i) AS "
+                + "(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<105) SELECT 'other','SUCCEEDED' FROM n");
+    }
+
+    @Test void countsAndFiltersUseTheSameVisibleRows() {
+        var overview = center.overview(100, null, null);
+        assertThat(overview.get("domains")).isEqualTo(Map.of("RESOURCE_HUB_TASK", 2L, "RESOURCE_DISCOVERY", 1L,
+                "RESOURCE_LINK", 1L, "QQ_BOT_SEARCH", 106L, "QQ_CHANNEL_POST", 1L, "SOCIAL_POST", 2L));
+        assertThat(((Map<?, ?>) overview.get("statuses")).get("RESOURCE_LINK")).isEqualTo(Map.of("INVALID", 1L));
+        assertThat((List<?>) overview.get("events")).hasSize(100);
+        assertThat(center.events(1, "RESOURCE_HUB_TASK", "unknown").get(0)).containsEntry("taskId", 1L);
+        assertThrows(IllegalArgumentException.class, () -> center.detail("RESOURCE_LINK", 5L));
+    }
+
+    @Test void discoveryMatchesOnlyItsTaskAndLinkAndAppliesTargetPolicy() {
+        var detail = center.detail("RESOURCE_DISCOVERY", 3L);
+        assertThat((List<?>) detail.get("timeline")).hasSize(6);
+        assertThat(detail.toString()).contains("https://example.org/item", "retryEligible=true", "QQ_BOT_SEARCH")
+                .doesNotContain("private", "taskId=2", "resourceLinkId=5");
+        assertThat(center.detail("SOCIAL_POST", 8L)).containsEntry("retryEligible", false);
+    }
+
+    @Test void oldAnchorSurvivesTruncation() {
+        var detail = center.detail("QQ_BOT_SEARCH", 2L);
+        assertThat(detail).containsEntry("truncated", true);
+        var timeline = (List<?>) detail.get("timeline");
+        assertThat(timeline).hasSize(100);
+        assertEquals(detail.get("record"), timeline.get(0));
+        assertEquals(106L, ((Map<?,?>) timeline.get(99)).get("recordId"));
+    }
+}

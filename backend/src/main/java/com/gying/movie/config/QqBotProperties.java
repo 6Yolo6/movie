@@ -17,6 +17,12 @@ public class QqBotProperties {
     private boolean autoTransfer = true;
     private String defaultReply = com.gying.movie.utils.QqSearchIntent.HELP;
     private String replyProvider = "napcat";
+    private boolean accountAlertEnabled = false;
+    private long accountAlertIntervalMs = 300_000L;
+    private String alertUserOpenid;
+    private Long alertUserId;
+    private Long alertSiteUserId;
+    private long accountAlertCooldownMs = 21_600_000L;
     private Napcat napcat = new Napcat();
     private Qqbot qqbot = new Qqbot();
 

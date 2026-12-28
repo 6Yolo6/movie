@@ -42,6 +42,14 @@ runNow=true真实出站；false仍可建队列、非dry-run；空目标数组=�
 
 SOCIAL_PUBLISHER_BASE_URL/TOKEN内部8093不入Tunnel。QQ_CHANNEL_ACCOUNTS_ROOT=/data/qq-accounts，账号2–32字母数字下划线连字符，独立扫码目录；微博WEB_COOKIE/XSRF_TOKEN/FINGERPRINT/CLIENT_VERSION/USER_AGENT仅外部注入。移除账号删凭据/停目标但保日志，先范围/备份。health匿名仅存活，认证详细ready不等真实帖子；验证码/频控/失效停止盲重试，不能用试发探活。
 
+### 账号巡检与告警
+
+`/admin/automation` 汇总资源任务、资源发现、资源链接、QQ 搜索、频道发帖和社交发布。打开和刷新只读取数据库与内存快照。详情仅展示错误分类，外链保留 HTTPS 主机和路径。社交日志只有处于 PENDING 或 PREPARE_FAILED、目标启用且无外发或清理疑点时才提示可重试。其余流程回原入口人工核实。
+
+- `QQ_BOT_ACCOUNT_ALERT_ENABLED` 默认 false。启用后启动两分钟首次巡检，间隔 `QQ_BOT_ACCOUNT_ALERT_INTERVAL_MS` 默认 300000。百度仅核对已保存身份，夸克逐账号验证，迅雷仅使用已存会话。QQ 频道与微博采用发布服务健康状态，不能据此认定真实发帖权限。贴吧未接入。
+- 仅明确 EXPIRED / UNAUTHORIZED 或连续两次 ERROR 告警。QQ 官方 C2C 接收人由 `QQ_BOT_ALERT_USER_OPENID` 指定，站内通知使用独立的 `QQ_BOT_ALERT_SITE_USER_ID`。生产不启用 NapCat，保留空的兼容配置。没有接收人不会发消息。按账号和渠道分别冷却，`QQ_BOT_ACCOUNT_ALERT_COOLDOWN_MS` 默认 21600000，重启后重新计数。
+- GYING 配置可读不等于登录有效。有配置时每 30 分钟复用已发布链接检查，最多 200 条，`updateLocal=false`，仅返回统计和实际检查时间。失败按实际检查次数累计。修复仍需在 GYING 来源页手动确认。
+
 ## 5. 部署、凭据更新与回滚
 
 固定新旧镜像/配置；记录目标/状态/在途，backend-publisher-UI策略协调；备份MySQL/两发布卷/外部配置并认证，不只QQ卷。无在途证据不足/UNKNOWN未核/状态持续变即停切换。凭据改变逐服务recreate验加载；旧版本不懂新状态不直接回退，新审计/远端帖子保留，旧dump不覆盖、状态不回PENDING。恢复先关闭自动化；仅明确账号/目标/保留内容获批才真实试发。[部署流程](deployment.md)。

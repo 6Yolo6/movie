@@ -365,7 +365,7 @@ public class SocialPublishingService {
         return log;
     }
 
-    private boolean isRetryable(String status) {
+    static boolean isRetryable(String status) {
         return status != null && RETRYABLE_STATES.contains(status);
     }
 

@@ -8,12 +8,17 @@ import org.springframework.web.client.RestClient;
 @Component
 public class SocialPublisherClient {
     private final RestClient restClient;
+    private final RestClient healthClient;
     private final String token;
 
     public SocialPublisherClient(
             @Value("${social-publisher.base-url:${SOCIAL_PUBLISHER_BASE_URL:http://social-publisher:8093}}") String baseUrl,
             @Value("${social-publisher.token:${SOCIAL_PUBLISHER_TOKEN:${APP_INTERNAL_TOKEN:}}}") String token) {
         this.restClient = RestClient.builder().baseUrl(baseUrl).build();
+        this.healthClient = RestClient.builder().baseUrl(baseUrl)
+                .requestFactory(com.gying.movie.config.SharedHttpClients.requestFactory(
+                        java.time.Duration.ofSeconds(5), java.time.Duration.ofSeconds(30),
+                        java.net.http.HttpClient.Redirect.NEVER, false)).build();
         this.token = token == null ? "" : token.trim();
     }
 
@@ -32,7 +37,7 @@ public class SocialPublisherClient {
 
     @SuppressWarnings("unchecked")
     public Map<String, Object> health() {
-        Map<String, Object> response = restClient.get().uri("/health")
+        Map<String, Object> response = healthClient.get().uri("/health")
                 .header("X-Internal-Token", requiredToken()).retrieve().body(Map.class);
         return response == null ? Map.of() : response;
     }

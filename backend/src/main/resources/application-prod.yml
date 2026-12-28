@@ -190,6 +190,12 @@ qq-bot:
   auto-transfer: ${QQ_BOT_AUTO_TRANSFER:true}
   default-reply: ${QQ_BOT_DEFAULT_REPLY:@机器人 片名（也可搜/找 片名）；资料：考公 行测、考研 数学、电子书 红楼梦、资料 Python；资料转存成功后返回自有临时分享，请及时保存}
   reply-provider: ${QQ_BOT_REPLY_PROVIDER:napcat}
+  account-alert-enabled: ${QQ_BOT_ACCOUNT_ALERT_ENABLED:false}
+  account-alert-interval-ms: ${QQ_BOT_ACCOUNT_ALERT_INTERVAL_MS:300000}
+  alert-user-openid: ${QQ_BOT_ALERT_USER_OPENID:}
+  alert-user-id: ${QQ_BOT_ALERT_USER_ID:}
+  alert-site-user-id: ${QQ_BOT_ALERT_SITE_USER_ID:}
+  account-alert-cooldown-ms: ${QQ_BOT_ACCOUNT_ALERT_COOLDOWN_MS:21600000}
   daily-recommendation-check-ms: ${QQ_BOT_DAILY_RECOMMENDATION_CHECK_MS:60000}
   napcat:
     base-url: ${QQ_BOT_NAPCAT_BASE_URL:http://napcat:3000}

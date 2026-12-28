@@ -105,6 +105,28 @@ public class XunleiClient {
         }
     }
 
+    /** Use the saved session only. Never sign in, refresh tokens or persist state during a probe. */
+    public void verifyAccount() {
+        AuthState state;
+        synchronized (authLock) {
+            loadAuthState();
+            state = authState != null && hasText(authState.accessToken()) ? authState : configuredAuthState();
+        }
+        if (state == null || !hasText(state.accessToken())) throw new IllegalStateException("NO_SESSION");
+        AuthIdentity identity = state.identity();
+        HttpHeaders headers = new HttpHeaders();
+        headers.set(HttpHeaders.AUTHORIZATION, firstText(state.tokenType(), "Bearer") + " " + state.accessToken());
+        headers.set("X-Device-Id", identity.deviceId());
+        headers.set("X-Client-Id", identity.clientId());
+        headers.set("X-Client-Version", identity.clientVersion());
+        if (hasText(identity.userAgent())) headers.set(HttpHeaders.USER_AGENT, identity.userAgent());
+        String captcha = firstText(state.captchaToken(), properties.getXunlei().getCaptchaToken());
+        if (hasText(captcha)) headers.set("X-Captcha-Token", captcha);
+        URI uri = requestUri(properties.getXunlei().getBaseUrl(), "/files?parent_id=0&usage=DISPLAY&limit=1");
+        JsonNode response = restTemplate.exchange(uri, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class).getBody();
+        if (response == null || !response.path("files").isArray()) throw new IllegalStateException("CHECK_FAILED");
+    }
+
     /** Returns token state metadata for the admin UI without exposing the token value. */
     public AuthorizationStatus authorizationStatus() {
         synchronized (authLock) {
