@@ -1,9 +1,10 @@
 import argparse
 import datetime as dt
+import io
+import subprocess
 import json
 from pathlib import Path
 import re
-import subprocess
 
 
 ROUTES = {'health', 'recent', 'weekly-popular', 'catalog', 'resources', 'torrent-file', 'bt', 'search',
@@ -42,38 +43,48 @@ def validate(row):
     return row
 
 
-def extract(raw):
-    rows = []
-    for line in raw.decode('utf-8', errors='replace').splitlines():
-        if not line.startswith('{"event":"service_activity"'):
+def snapshots(lines):
+    for line in lines:
+        if not line.startswith(b'{"event":"service_activity"'):
             continue
-        if len(line.encode('utf-8')) > 64 * 1024:
+        if len(line.rstrip(b'\r\n')) > 64 * 1024:
             raise ValueError('Activity summary exceeds the byte budget')
-        rows.append(validate(json.loads(line)))
-    return rows
+        try:
+            row = json.loads(line)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise ValueError('Invalid activity JSON') from None
+        yield validate(row)
+
+
+def extract(raw):
+    # List compatibility for existing offline fixtures. Live collection streams instead.
+    return list(snapshots(io.BytesIO(raw)))
 
 
 def summarize(rows):
-    if not rows:
-        raise ValueError('No valid source activity summaries are available')
+    # Only endpoints and the largest adjacent gap are needed per generation.
     generations = {}
     for row in rows:
-        generations.setdefault(row['generation'], []).append(row)
+        generation = row['generation']
+        if generation not in generations:
+            generations[generation] = (row, row, 1, 0)
+            continue
+        first, previous, count, max_gap = generations[generation]
+        if any(row[name] < previous[name] for name in ('uptimeNs', 'busyNs', 'connectionBusyNs', 'emitFailures')):
+            raise ValueError('Activity cumulative counters moved backwards')
+        for key, values in previous['requests'].items():
+            if key not in row['requests'] or any(row['requests'][key][name] < values[name]
+                                                 for name in COUNTERS - {'active'}):
+                raise ValueError('Request cumulative counters moved backwards')
+        gap = row['uptimeNs'] - previous['uptimeNs']
+        generations[generation] = (first, row, count + 1, max(max_gap, gap))
+    if not generations:
+        raise ValueError('No valid source activity summaries are available')
     windows = []
-    for generation, snapshots in generations.items():
-        first, last = snapshots[0], snapshots[-1]
-        max_gap = 0
-        for before, after in zip(snapshots, snapshots[1:]):
-            if any(after[name] < before[name] for name in ('uptimeNs', 'busyNs', 'connectionBusyNs', 'emitFailures')):
-                raise ValueError('Activity cumulative counters moved backwards')
-            max_gap = max(max_gap, after['uptimeNs'] - before['uptimeNs'])
-            for key, values in before['requests'].items():
-                if key not in after['requests'] or any(after['requests'][key][name] < values[name]
-                        for name in COUNTERS - {'active'}):
-                    raise ValueError('Request cumulative counters moved backwards')
+    for generation, (first, last, count, max_gap) in generations.items():
         elapsed = last['uptimeNs'] - first['uptimeNs']
         busy = last['busyNs'] - first['busyNs']
-        windows.append({'generation': generation, 'snapshots': len(snapshots), 'startEpochMs': first['epochMs'],
+        windows.append({'generation': generation, 'snapshots': count, 'startEpochMs': first['epochMs'],
                         'endEpochMs': last['epochMs'], 'observedSeconds': elapsed / 1e9,
                         'businessBusySeconds': busy / 1e9, 'businessBusyFraction': busy / elapsed if elapsed else None,
                         'connectionBusySeconds': (last['connectionBusyNs'] - first['connectionBusyNs']) / 1e9,
@@ -93,26 +104,22 @@ def summarize(rows):
 
 
 def collect():
-    facts = json.loads(subprocess.check_output(['docker', 'inspect', 'gying-movie-gying-source-1']))[0]
-    identifier = facts['Id']
-    if not facts['State']['Running'] or not re.fullmatch('[0-9a-f]{64}', identifier):
-        raise ValueError('Source service is not running')
-    result = subprocess.run(['docker', 'logs', '--tail', '12000', identifier], capture_output=True, timeout=20)
-    if result.returncode or len(result.stdout) + len(result.stderr) > 64 * 1024 * 1024:
-        raise RuntimeError('Bounded source activity log read failed')
-    rows = extract(result.stdout)
-    current = json.loads(subprocess.check_output(['docker', 'inspect', 'gying-movie-gying-source-1']))[0]
-    if any(facts[name] != current[name] for name in ('Id', 'Image')) or facts['State']['StartedAt'] != current['State']['StartedAt']:
-        raise RuntimeError('Source identity changed during the observation')
-    return {'container': identifier, 'image': facts['Image'], 'startedAt': facts['State']['StartedAt'],
-            'collectedAt': dt.datetime.now(dt.timezone.utc).isoformat(), **summarize(rows)}
+    if __package__:
+        from .bounded_service_logs import read_report
+    else:
+        from bounded_service_logs import read_report
+    report = read_report('gying-movie-gying-source-1', lambda lines: summarize(snapshots(lines)))
+    return {**report, 'collectedAt': dt.datetime.now(dt.timezone.utc).isoformat()}
 
 
 def main():
     parser = argparse.ArgumentParser(description='Read only allowlisted aggregate source activity; never export raw business logs')
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args()
-    result = collect()
+    try:
+        result = collect()
+    except subprocess.TimeoutExpired:
+        parser.error('Docker inspection timed out')
     with args.output.open('x', encoding='utf-8') as handle:
         handle.write(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
     print(json.dumps({'output': str(args.output), 'windows': len(result['windows']),
