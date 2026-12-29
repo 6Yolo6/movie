@@ -39,6 +39,13 @@ public class AutomationCenterAdminController {
         return ApiResponse.ok(result);
     }
 
+    @GetMapping("/flow")
+    public ApiResponse<Map<String, Object>> flow(@RequestParam String movieId,
+            @RequestHeader(value = "Authorization", required = false) String token) {
+        authHelper.requireAdmin(token);
+        return ApiResponse.ok(center.flow(movieId));
+    }
+
     @GetMapping("/events")
     public ApiResponse<List<Map<String, Object>>> events(
             @RequestParam(defaultValue = "50") int limit,

@@ -22,7 +22,20 @@ class AutomationCenterServiceTest {
     final IQqChannelPostLogService channels = mock(IQqChannelPostLogService.class);
     final ISocialPostLogService social = mock(ISocialPostLogService.class);
     final ISocialPublishTargetService targets = mock(ISocialPublishTargetService.class);
-    final AutomationCenterService center = new AutomationCenterService(tasks, discoveries, links, searches, channels, social, targets);
+    final AutomationCenterService center = new AutomationCenterService(tasks, discoveries, links, searches, channels, social, targets, mock(IMovieMetadataService.class));
+
+    @Test void destinationFailureExposesOnlyTheKnownCode() {
+        var failed = new ResourceDiscoveryResult();
+        failed.setId(17L);
+        failed.setStatus("FAILED");
+        failed.setFailureReason("quark-auto-save run failed: GYING_QQ_TRANSFER_ERROR code=QUARK_FILE_PLAN_DESTINATION private");
+        when(discoveries.list(any(QueryWrapper.class))).thenReturn(List.of(failed));
+        var rows = center.events(1, "RESOURCE_DISCOVERY", null);
+        assertThat(rows.get(0)).containsEntry("failureCode", "QUARK_FILE_PLAN_DESTINATION");
+        assertThat(rows.toString()).doesNotContain("private", "GYING_QQ_TRANSFER_ERROR");
+        failed.setStatus("SAVED");
+        assertThat(center.events(1, "RESOURCE_DISCOVERY", null).get(0).get("failureCode")).isNull();
+    }
 
     @Test void groupsMissingAndBlankStatusesAndKeepsLinkStatusSeparate() {
         when(links.listMaps(any(QueryWrapper.class))).thenReturn(List.of(Map.of("cnt", 2L), Map.of("status", " ", "cnt", 3),

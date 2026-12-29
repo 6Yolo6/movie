@@ -6,11 +6,11 @@ import Link from 'next/link';
 import { SITE_NAME } from '../lib/site';
 import { App, Avatar, Badge, Button, Dropdown, Input, MenuProps, Space, Switch, Tooltip } from 'antd';
 import {
-    BellOutlined, CloudDownloadOutlined, CloudSyncOutlined, CloudUploadOutlined, CommentOutlined, DatabaseOutlined, ExclamationCircleOutlined, FireOutlined, HeartOutlined,
+    BellOutlined, CloudUploadOutlined, ControlOutlined, FireOutlined, HeartOutlined,
     LoginOutlined, LogoutOutlined, MenuOutlined, MoonOutlined, SunOutlined, TranslationOutlined,
-    NotificationOutlined, SwapOutlined, UserOutlined,
+    SwapOutlined, UserOutlined,
 } from '@ant-design/icons';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { useTheme } from './ThemeProvider';
 import { useAuthStore } from '../store/authStore';
@@ -85,6 +85,7 @@ export default function Navbar() {
     const { t, i18n } = useTranslation();
     const { message } = App.useApp();
     const router = useRouter();
+    const inAdmin = usePathname().startsWith('/admin/');
     const [drawerOpen, setDrawerOpen] = useState(false);
     const [unreadCount, setUnreadCount] = useState(0);
     const [mounted, setMounted] = useState(false);
@@ -224,63 +225,6 @@ export default function Navbar() {
             icon: <SwapOutlined />,
             onClick: openSwitchModal,
         }] : []),
-        ...(user?.role === 'ADMIN' ? [
-            {
-                key: 'settings',
-                label: <Link href="/admin/settings" onClick={closeDrawer}>{t('systemSettings')}</Link>,
-                icon: <UserOutlined />,
-            },
-            {
-                key: 'users',
-                label: <Link href="/admin/users" onClick={closeDrawer}>{t('userManagement')}</Link>,
-                icon: <UserOutlined />,
-            },
-            {
-                key: 'resources',
-                label: <Link href="/admin/audit" onClick={closeDrawer}>{t('resourceManagement')}</Link>,
-                icon: <CloudUploadOutlined />,
-            },
-            {
-                key: 'movies',
-                label: <Link href="/admin/movies" onClick={closeDrawer}>{t('movieMetadataManagement')}</Link>,
-                icon: <DatabaseOutlined />,
-            },
-            {
-                key: 'reports',
-                label: <Link href="/admin/reports" onClick={closeDrawer}>{t('resourceReports')}</Link>,
-                icon: <ExclamationCircleOutlined />,
-            },
-            {
-                key: 'resourceHub',
-                label: <Link href="/admin/resource-hub" onClick={closeDrawer}>{t('resourceHubTitle')}</Link>,
-                icon: <CloudSyncOutlined />,
-            },
-            {
-                key: 'aiModels',
-                label: <Link href="/admin/ai-models" onClick={closeDrawer}>AI 模型配置</Link>,
-                icon: <DatabaseOutlined />,
-            },
-            {
-                key: 'gyingSource',
-                label: <Link href="/admin/gying-source" onClick={closeDrawer}>{t('gyingSourceTitle')}</Link>,
-                icon: <CloudDownloadOutlined />,
-            },
-            {
-                key: 'automation',
-                label: <Link href="/admin/automation" onClick={closeDrawer}>{t('qqAutomationMenu')}</Link>,
-                icon: <NotificationOutlined />,
-            },
-            {
-                key: 'monitoring',
-                label: <Link href="/admin/monitoring" onClick={closeDrawer}>后台监控</Link>,
-                icon: <DatabaseOutlined />,
-            },
-            {
-                key: 'comments',
-                label: <Link href="/admin/comments" onClick={closeDrawer}>{t('commentManagement')}</Link>,
-                icon: <CommentOutlined />,
-            },
-        ] : []),
         {
             key: 'logout',
             label: t('logout'),
@@ -326,8 +270,8 @@ export default function Navbar() {
 
     return (
         <>
-            <nav className="flex items-center justify-between px-4 sm:px-6 py-3 bg-white/90 text-gray-900 border-b border-gray-200 dark:bg-[#141414]/90 dark:text-white dark:border-[#1f1f1f] sticky top-0 z-50 backdrop-blur-md">
-                <div className="flex items-center gap-4 sm:gap-8">
+            <nav className="flex h-16 items-center justify-between px-3 sm:px-6 bg-white/90 text-gray-900 border-b border-gray-200 dark:bg-[#141414]/90 dark:text-white dark:border-[#1f1f1f] sticky top-0 z-50 backdrop-blur-md">
+                <div className="flex items-center gap-2 sm:gap-5">
                     {/* Hamburger for mobile */}
                     <Tooltip title={t('menu')}>
                         <Button
@@ -342,8 +286,16 @@ export default function Navbar() {
                     <Link href="/" className="flex shrink-0 items-baseline gap-1.5 whitespace-nowrap">
                         <span className="text-xl sm:text-2xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-blue-500 to-teal-400">{t('siteName')}</span>
                     </Link>
+                    {user?.role === 'ADMIN' && (
+                        <Link href="/admin/automation" prefetch={false} aria-label={t('adminNav.title')}
+                            title={t('adminNav.title')} data-testid="admin-console"
+                            className="inline-flex items-center gap-2 text-sm font-semibold text-blue-700 bg-blue-50 px-2 py-2 rounded-lg dark:bg-blue-400/15 dark:text-blue-300 whitespace-nowrap">
+                            <ControlOutlined aria-hidden />
+                            <span className="hidden lg:inline">{t('adminNav.title')}</span>
+                        </Link>
+                    )}
                     {/* Desktop nav links */}
-                    <div className="hidden xl:flex gap-5 2xl:gap-6 text-gray-600 dark:text-gray-400 font-medium whitespace-nowrap">
+                    {!inAdmin && <div className="hidden xl:flex gap-5 2xl:gap-6 text-gray-600 dark:text-gray-400 font-medium whitespace-nowrap">
                         <Link href="/" className="hover:text-blue-600 dark:hover:text-white transition-colors">{t('home')}</Link>
                         <Link href="/?category=mv" className="hover:text-blue-600 dark:hover:text-white transition-colors">{t('movies')}</Link>
                         <Link href="/?category=tv" className="hover:text-blue-600 dark:hover:text-white transition-colors">{t('tvShows')}</Link>
@@ -351,10 +303,10 @@ export default function Navbar() {
                         <Link href="/hot" className="hover:text-orange-500 dark:hover:text-orange-400 transition-colors inline-flex items-center gap-1">
                             <FireOutlined /> {t('hot')}
                         </Link>
-                    </div>
+                    </div>}
                 </div>
 
-                <div className="flex items-center gap-3 sm:gap-6">
+                <div className="flex items-center gap-1 sm:gap-4">
                     {/* Desktop search with recent hot searches */}
                     <Suspense fallback={null}>
                         <NavbarDesktopSearch
@@ -415,7 +367,9 @@ export default function Navbar() {
                             <Dropdown menu={{ items: userMenuItems }} placement="bottomRight" arrow>
                                 <Space className="cursor-pointer hover:bg-gray-100 dark:hover:bg-white/10 p-1.5 sm:p-2 rounded-lg transition-colors">
                                     <Avatar size={28} icon={<UserOutlined />} className="bg-gradient-to-r from-blue-600 to-teal-500" />
-                                    <span className="text-gray-700 dark:text-gray-300 font-medium hidden sm:block">{user.nickname || user.username}</span>
+                                    <span className={`text-gray-700 dark:text-gray-300 font-medium hidden lg:block max-w-28 truncate ${!inAdmin && user.role === 'ADMIN' ? 'xl:hidden 2xl:block' : ''}`}>
+                                        {user.nickname || user.username}
+                                    </span>
                                 </Space>
                             </Dropdown>
                         </Space>

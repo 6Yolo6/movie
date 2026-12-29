@@ -7,6 +7,7 @@ import {
     BellOutlined,
     CloudDownloadOutlined,
     CloudUploadOutlined,
+    ControlOutlined,
     DesktopOutlined,
     FireOutlined,
     HeartOutlined,
@@ -82,6 +83,7 @@ export default function NavbarMobileDrawer({
     const { t } = useTranslation();
 
     const navLinks = [
+        ...(user?.role === 'ADMIN' ? [{ href: '/admin/automation', label: t('adminNav.title'), icon: <ControlOutlined /> }] : []),
         { href: '/', label: t('home'), icon: <HomeOutlined /> },
         { href: '/?category=mv', label: t('movies'), icon: <PlaySquareOutlined /> },
         { href: '/?category=tv', label: t('tvShows'), icon: <DesktopOutlined /> },

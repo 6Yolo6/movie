@@ -1,0 +1,82 @@
+.shell {
+    display: grid;
+    grid-template-columns: 214px minmax(0, 1fr);
+    align-items: start;
+    background: #f5f7fa;
+    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.rail {
+    position: sticky;
+    top: 64px;
+    height: calc(100dvh - 64px);
+    padding: 6px 12px 18px;
+    overflow-y: auto;
+    background: white;
+    border-inline-end: 1px solid #dfe5ee;
+}
+
+.menu {
+    display: grid;
+    gap: 4px;
+}
+
+.menu h2 {
+    font-size: 13px;
+    margin: 18px 14px 8px;
+    color: #596c82;
+    font-weight: 600;
+}
+
+.link {
+    display: flex;
+    align-items: center;
+    text-align: start;
+    gap: 10px;
+    padding: 10px 12px;
+    color: #31475e;
+    line-height: 1.4;
+    font-size: 15px;
+    font-weight: 500;
+    border-radius: 9px;
+    cursor: pointer;
+    min-height: 42px;
+}
+
+.link > span { font-size: 17px; }
+.link:hover { color: #1d63d6; background: #f5f7fa; }
+.link:focus-visible { outline: 2px solid #1d63d6; outline-offset: -2px; }
+.link[aria-current] { background: #e8f0ff; color: #164fb0; font-weight: 650; }
+.shortcuts { display: none; }
+.workspace { min-width: 0; }
+.workspace :global(.container) { scroll-margin-top: 70px; }
+
+:global(.dark) .shell { background: #080b11; }
+:global(.dark) .rail, :global(.dark) .shortcuts { background: #15191e; border-color: #303841; }
+:global(.dark) .menu h2 { color: #9eafc2; }
+:global(.dark) .link { color: #d1ddea; }
+:global(.dark) .link:hover { background: #232d37; }
+:global(.dark) .link[aria-current] { background: #22395a; color: #a2c9ff; }
+
+@media (width < 1120px) {
+    .shell { grid-template-columns: minmax(0, 1fr); }
+    .rail { display: none; }
+    .shortcuts {
+        position: sticky;
+        top: 64px;
+        z-index: 40;
+        display: flex;
+        gap: 4px;
+        padding: 5px 10px;
+        border-bottom: 1px solid #dfe5ee;
+        background: white;
+        overflow-x: auto;
+        scrollbar-width: thin;
+    }
+    .shortcuts .link { min-height: 38px; white-space: nowrap; padding: 7px 10px; gap: 6px; font-size: 14px; }
+}
+@media (width < 480px) {
+    .shortcuts { justify-content: space-between; padding: 4px 6px; }
+    .shortcuts .link { padding: 7px 8px; font-size: 13px; }
+    .shortcuts a > span { display: none; }
+}

@@ -278,6 +278,8 @@ public class ResourceHubAdminController {
 
     @GetMapping("/tasks")
     public ApiResponse<Page<ResourceHubTask>> tasks(
+            @RequestParam(required = false) Long taskId,
+            @RequestParam(required = false) String movieId,
             @RequestParam(required = false) String taskType,
             @RequestParam(required = false) String status,
             @RequestParam(defaultValue = "1") int page,
@@ -285,6 +287,8 @@ public class ResourceHubAdminController {
             @RequestHeader(value = "Authorization", required = false) String token) {
         authHelper.requireAdmin(token);
         QueryWrapper<ResourceHubTask> query = new QueryWrapper<>();
+        if (taskId != null) query.eq("id", taskId);
+        if (hasText(movieId)) query.eq("movie_id", movieId.trim());
         if (hasText(taskType)) {
             query.eq("task_type", taskType.trim().toUpperCase());
         }
@@ -364,8 +368,22 @@ public class ResourceHubAdminController {
         return ApiResponse.ok(resourceDiscoveryService.runTask(taskId));
     }
 
+    @GetMapping("/links/{id}/review")
+    public ApiResponse<ResourceLink> reviewLink(@PathVariable Long id,
+            @RequestParam(required = false) String movieId,
+            @RequestHeader(value = "Authorization", required = false) String token) {
+        authHelper.requireAdmin(token);
+        var query = new QueryWrapper<ResourceLink>()
+                .select("id", "movie_id", "name", "link_status", "last_check_error")
+                .eq("id", id).isNull("deleted_at");
+        if (hasText(movieId)) query.eq("movie_id", movieId.trim());
+        return ApiResponse.ok(resourceLinkService.getOne(query));
+    }
+
     @GetMapping("/discoveries")
     public ApiResponse<Page<ResourceDiscoveryResult>> discoveries(
+            @RequestParam(required = false) Long discoveryId,
+            @RequestParam(required = false) Long resourceLinkId,
             @RequestParam(required = false) String movieId,
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String source,
@@ -377,9 +395,9 @@ public class ResourceHubAdminController {
         authHelper.requireAdmin(token);
         QueryWrapper<ResourceDiscoveryResult> query = new QueryWrapper<ResourceDiscoveryResult>()
                 .and(q -> q.isNull("source_ref").or().notLikeRight("source_ref", BaiduTemporaryScope.DISCOVERY_PREFIX));
-        if (hasText(movieId)) {
-            query.eq("movie_id", movieId.trim());
-        }
+        if (discoveryId != null) query.eq("id", discoveryId);
+        if (resourceLinkId != null) query.eq("resource_link_id", resourceLinkId);
+        if (hasText(movieId)) query.eq("movie_id", movieId.trim());
         if (hasText(status)) {
             query.eq("status", status.trim().toUpperCase());
         }

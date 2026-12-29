@@ -1,10 +1,12 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Descriptions, Drawer, Empty, Flex, Grid, List, Select, Skeleton, Space, Tag, Timeline, Typography } from 'antd';
 import { ArrowRightOutlined, LinkOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { formatDateTime } from '@/lib/formatters';
+import AutomationFlow from './AutomationFlow';
+import CopyableError from './CopyableError';
 import styles from './AutomationOverviewPanel.module.css';
 
 const domains = ['RESOURCE_HUB_TASK', 'RESOURCE_DISCOVERY', 'RESOURCE_LINK', 'QQ_BOT_SEARCH', 'QQ_CHANNEL_POST', 'SOCIAL_POST'];
@@ -12,7 +14,7 @@ const tabs: Record<string, string> = { QQ_BOT_SEARCH: 'bot', QQ_CHANNEL_POST: 'c
 const base = '/api/admin/automation';
 type Read = <T>(path: string, options?: RequestInit) => Promise<T>;
 
-interface EventRow {
+export interface EventRow {
     domain: string;
     recordId: number;
     status: string;
@@ -62,6 +64,13 @@ interface Overview {
     };
 }
 
+interface Flow {
+    movieId: string;
+    title?: string;
+    events: EventRow[];
+    truncated: boolean;
+}
+
 interface Detail {
     record: EventRow;
     timeline: EventRow[];
@@ -99,6 +108,27 @@ function identity(row: EventRow) {
     return row.domain + '/' + row.recordId;
 }
 
+function resourceHubUrl(row: EventRow) {
+    const query = new URLSearchParams();
+    if (row.domain === 'RESOURCE_HUB_TASK') {
+        query.set('review', 'tasks');
+        query.set('taskId', String(row.recordId));
+    } else if (row.domain === 'RESOURCE_DISCOVERY') {
+        query.set('review', 'discoveries');
+        query.set('discoveryId', String(row.recordId));
+    } else if (row.domain === 'RESOURCE_LINK' || row.resourceLinkId) {
+        query.set('review', 'discoveries');
+        query.set('resourceLinkId', String(row.domain === 'RESOURCE_LINK' ? row.recordId : row.resourceLinkId));
+    } else if (row.taskId) {
+        query.set('review', 'tasks');
+        query.set('taskId', String(row.taskId));
+    } else if (row.movieId) {
+        query.set('review', 'discoveries');
+    } else return undefined;
+    if (row.movieId) query.set('movieId', row.movieId);
+    return '/admin/resource-hub?' + query;
+}
+
 export default function AutomationOverviewPanel({ request, revision, openTab }: {
     request: Read; revision: number; openTab: (tab: string) => void;
 }) {
@@ -110,6 +140,7 @@ export default function AutomationOverviewPanel({ request, revision, openTab }: 
     const [domain, setDomain] = useState<string>();
     const [status, setStatus] = useState<string>();
     const [selected, setSelected] = useState('');
+    const detailStart = useRef<HTMLDivElement>(null);
     const [page, setPage] = useState(1);
     const overview = useRead<Overview>(request, base + '/overview?limit=100', revision);
     const filter = new URLSearchParams({ limit: '100' });
@@ -118,6 +149,14 @@ export default function AutomationOverviewPanel({ request, revision, openTab }: 
     const filtered = useRead<EventRow[]>(request, domain || status ? base + '/events?' + filter : '', revision);
     const detail = useRead<Detail>(request, selected ? base + '/events/' + selected : '', revision);
     const data = overview?.data;
+    const [movie, setMovie] = useState<string>();
+    const flowRef = useRef<HTMLDivElement>(null);
+    const recent = new Map<string, string>();
+    for (const event of data?.events || []) {
+        if (event.movieId && !recent.get(event.movieId)) recent.set(event.movieId, event.title || '');
+    }
+    const movieId = movie || recent.keys().next().value;
+    const flow = useRead<Flow>(request, data && movieId ? base + '/flow?movieId=' + encodeURIComponent(movieId) : '', revision);
     if (overview?.failed) return <Alert type="error" showIcon title={label('loadError')} />;
     if (!data) return <Card><Skeleton active paragraph={{ rows: 8 }} /></Card>;
 
@@ -129,6 +168,7 @@ export default function AutomationOverviewPanel({ request, revision, openTab }: 
         for (const [key, count] of Object.entries(data.statuses[group] || {})) counts[key] = (counts[key] || 0) + count;
     }
     const record = detail?.data?.record;
+    const hubUrl = record && resourceHubUrl(record);
     const selectDomain = (key?: string) => {
         setDomain(key);
         setStatus(undefined);
@@ -143,14 +183,10 @@ export default function AutomationOverviewPanel({ request, revision, openTab }: 
     const provenance = (row: EventRow) => [row.source, row.provider, row.platform].filter(Boolean).join(' / ');
     return (
         <div className={styles.panel}>
-            <div className={styles.domains}>
-                {domains.map(key => (
-                    <button key={key} className={styles.domain} aria-pressed={domain === key}
-                        onClick={() => selectDomain(domain === key ? undefined : key)}>
-                        <Typography.Text type="secondary">{label(key)}</Typography.Text>
-                        <strong>{data.domains[key].toLocaleString()}</strong>
-                    </button>
-                ))}
+            <div ref={flowRef} className={styles.flowAnchor}>
+                <AutomationFlow key={movieId} movieId={movieId} recent={recent}
+                    data={flow?.data} failed={flow?.failed} choose={setMovie}
+                    onOpen={row => setSelected(identity(row))} badge={badge} />
             </div>
             <Card size="small">
                 <Flex gap={6} wrap justify="space-between" align="center" style={{ marginBottom: 10 }}>
@@ -185,6 +221,15 @@ export default function AutomationOverviewPanel({ request, revision, openTab }: 
                     )}
             </Card>
             <Card size="small">
+                <div className={styles.domains}>
+                    {domains.map(key => (
+                        <button key={key} className={styles.domain} aria-pressed={domain === key}
+                            onClick={() => selectDomain(domain === key ? undefined : key)}>
+                            <Typography.Text type="secondary">{label(key)}</Typography.Text>
+                            <strong>{data.domains[key].toLocaleString()}</strong>
+                        </button>
+                    ))}
+                </div>
                 <Flex align="center" justify="space-between" gap={12} wrap>
                     <div>
                         <Typography.Title level={5} style={{ margin: 0 }}>{label('events')}</Typography.Title>
@@ -203,7 +248,7 @@ export default function AutomationOverviewPanel({ request, revision, openTab }: 
                         pagination={{ current: Math.min(page, Math.max(1, Math.ceil((rows?.length || 0) / 10))), pageSize: 10, onChange: setPage, showSizeChanger: false, responsive: true }}
                         renderItem={row => (
                             <List.Item>
-                                <button className={styles.event} onClick={() => setSelected(identity(row))}>
+                                <button className={styles.event} data-event={identity(row)} onClick={() => setSelected(identity(row))}>
                                     <div>
                                         <Typography.Text type="secondary">{label(row.domain)} #{row.recordId}</Typography.Text>
                                         <div>{badge(row.status)}</div>
@@ -223,6 +268,7 @@ export default function AutomationOverviewPanel({ request, revision, openTab }: 
                         )} />}
             </Card>
             <Drawer title={label('details')} size={screens.sm ? 560 : undefined} open={!!selected} onClose={() => setSelected('')}>
+                <div ref={detailStart} tabIndex={-1} aria-label={label('details')} />
                 {detail?.failed ? <Alert type="error" showIcon title={label('loadError')} /> : !record ? <Skeleton active /> : (
                     <Space orientation="vertical" size="large" className={styles.full}>
                         <Descriptions column={1} size="small" bordered>
@@ -237,8 +283,15 @@ export default function AutomationOverviewPanel({ request, revision, openTab }: 
                             </Descriptions.Item>}
                         </Descriptions>
                         <Alert showIcon type={record.failureCode ? 'warning' : 'info'}
-                            title={record.failureCode ? label(record.failureCode) : label('retry')}
-                            description={record.retryEligible ? label('eligible') : label(record.retryBlockedReason || 'blocked')} />
+                            title={record.failureCode ? label('errorSummary') : label('retry')}
+                            description={<div className={styles.line}>
+                                {record.failureCode && <CopyableError expanded text={[
+                                    label(record.failureCode), record.failureCode,
+                                    label(record.domain) + ' #' + record.recordId + ' · ' + record.status,
+                                    ids(record), provenance(record),
+                                ].filter(Boolean).join('\n')} />}
+                                <span>{record.retryEligible ? label('eligible') : label(record.retryBlockedReason || 'blocked')}</span>
+                            </div>} />
                         {record.directoryReview && <Card size="small" title={label('reviewTitle')}>
                             <Space orientation="vertical" className={styles.full}>
                                 <Typography.Text strong>{label('scope' + record.directoryReview.reason)}</Typography.Text>
@@ -255,14 +308,21 @@ export default function AutomationOverviewPanel({ request, revision, openTab }: 
                                     <div>{label('ai' + record.directoryReview.ai)}</div>
                                 </>}
                                 <Typography.Text>{label(record.directoryReview.reason === 'INCOMPLETE' ? 'checkBoundary' : 'checkScope')}</Typography.Text>
-                                <Button href={'/admin/resource-hub?review=discoveries&movieId=' + encodeURIComponent(record.movieId || '')}>
-                                    {label('reviewAction')} <ArrowRightOutlined />
-                                </Button>
                             </Space>
                         </Card>}
-                        {tabs[record.domain] ? (
-                            <Button onClick={() => { setSelected(''); openTab(tabs[record.domain]); }}>{label('viewLog')} <ArrowRightOutlined /></Button>
-                        ) : <Button href="/admin/resource-hub">{label('hub')} <ArrowRightOutlined /></Button>}
+                        <Flex wrap gap={8}>
+                            {hubUrl && <Button type="primary" href={hubUrl}>
+                                {label(record.directoryReview ? 'reviewAction' : 'hub')} <ArrowRightOutlined />
+                            </Button>}
+                            {tabs[record.domain] && <Button onClick={() => { setSelected(''); openTab(tabs[record.domain]); }}>
+                                {label('viewLog')} <ArrowRightOutlined />
+                            </Button>}
+                            {record.movieId && <Button onClick={() => {
+                                setMovie(record.movieId);
+                                setSelected('');
+                                flowRef.current?.scrollIntoView({ block: 'start' });
+                            }}>{label('openFlow')}</Button>}
+                        </Flex>
                         <Typography.Title level={5}>{label('timeline')}</Typography.Title>
                         {detail.data?.truncated && <Typography.Text type="secondary">{label('truncated')}</Typography.Text>}
                         <Timeline items={detail.data?.timeline.map(row => ({
@@ -270,7 +330,13 @@ export default function AutomationOverviewPanel({ request, revision, openTab }: 
                             content: <div className={styles.line}>
                                 <Typography.Text type="secondary">{formatDateTime(row.eventAt)}</Typography.Text>
                                 <div>{badge(row.status)} {label(row.domain)} #{row.recordId}</div>
-                                <b>{summary(row)}</b>
+                                <button className={styles.related} disabled={identity(row) === selected}
+                                    onClick={() => {
+                                        // The selected timeline button unmounts while the new detail loads.
+                                        detailStart.current?.focus();
+                                        detailStart.current?.scrollIntoView({ block: 'nearest' });
+                                        setSelected(identity(row));
+                                    }}>{summary(row)}</button>
                                 {row.failureCode && <div>{label(row.failureCode)}</div>}
                             </div>,
                         }))} />

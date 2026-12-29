@@ -1,11 +1,11 @@
 # API 安全清单
 
-2026-12-28 从 `codex/new` 工作树提取，Git 基线为 `0b6800bb689e7e622d3645639e4acddccdad35f6`。实际源码以 [JSON 清单](api-inventory.json) 中各 Controller 的 SHA-256 为准。清单记录方法名、HTTP 方法、路径、行号与直接鉴权调用，动态鉴权需单独验证。
+2026-12-29 从 `codex/new` 工作树提取，Git 基线为 `bb562c97cf885c9668276aad6896e34cce5b637f`。实际源码以 [JSON 清单](api-inventory.json) 中各 Controller 的 SHA-256 为准。清单记录方法名、HTTP 方法、路径、行号与直接鉴权调用，动态鉴权需单独验证。
 
 | 项目 | 数量 |
 | --- | ---: |
 | Controller | 35 |
-| 方法级映射注解 / 展开路由 | 213 / 214 |
+| 方法级映射注解 / 展开路由 | 219 / 220 |
 
 ## 使用边界
 
@@ -17,6 +17,7 @@
 - 百度补片状态/设置 GET/PUT `/api/admin/resource-hub/baidu/backfill`、运行 POST `baidu/backfill/run`、保留不确定子任务 POST `baidu/backfill/defer-unknown` 均直接调用 `requireAdmin`。恢复入口核对父任务、子任务、revision 和租约，仅登记本地审计、推进父游标；保留原 UNKNOWN 子任务，不执行网盘操作。
 - 人工去重接口 POST `/api/admin/resource-hub/duplicates/preview`、POST `duplicates/merge`、GET `duplicates/history` 均直接调用 `requireAdmin`。合并要求同一管理员、10 分钟内的审阅、明确确认与 UUID 幂等键，并在事务中复核引用与结构门禁；成功重放可超过审阅期限。旧 `cleanup/duplicate-tmdb?dryRun=false` 仍返回 409。表结构与写入保护触发器验收见 [合并契约](../duplicate-movie-merge.md)。
 - 贴吧单次确认 `POST /api/admin/social-publishing/targets/{id}/confirm-tieba` 直接调用 `requireAdmin`。确认发送有外部副作用，验收仅以无效目标和空请求体核对匿名 401。授权与发送边界见[发布规则](../social-publishing.md#贴吧单目标灰度)。
+- 影片发布流 `GET /api/admin/automation/flow` 与链接复核 `GET /api/admin/resource-hub/links/{id}/review` 均直接调用 `requireAdmin`。前者沿用事件投影，后者只查询编号、影片、名称、链接状态及检查错误。
 - 当前内部 AI 心跳、租约与 CatalogResearchController 映射一并纳入；非 Spring 的 source、publisher 与宿主 CLI 不在此范围，契约见 [API](../api.md)。
 - 只读 GET 也须按代码核对副作用；写路径及 runNow=false 不能用探活自动执行。前端 mock 八场景只验证页面行为，不能代替真实服务鉴权验收。
 - 更新接口时同步 JSON 和本页，验证全部方法级映射计数、唯一路由、方法名、行号与源码 hash；历史版本在 [旧清单](../history/README.md#git-history)。
@@ -32,6 +33,7 @@
 | AiModelSettingsController | 3 | [源文件](../../backend/src/main/java/com/gying/movie/controller/AiModelSettingsController.java) |
 | AiModelTestController | 1 | [源文件](../../backend/src/main/java/com/gying/movie/controller/AiModelTestController.java) |
 | AuthController | 12 | [源文件](../../backend/src/main/java/com/gying/movie/controller/AuthController.java) |
+| AutomationCenterAdminController | 4 | [源文件](../../backend/src/main/java/com/gying/movie/controller/AutomationCenterAdminController.java) |
 | BaiduBackfillController | 4 | [源文件](../../backend/src/main/java/com/gying/movie/controller/BaiduBackfillController.java) |
 | BaiduLoginController | 4 | [源文件](../../backend/src/main/java/com/gying/movie/controller/BaiduLoginController.java) |
 | CaptchaController | 1 | [源文件](../../backend/src/main/java/com/gying/movie/controller/CaptchaController.java) |
@@ -40,20 +42,22 @@
 | CommentController | 4 | [源文件](../../backend/src/main/java/com/gying/movie/controller/CommentController.java) |
 | DriveBackupAccountController | 4 | [源文件](../../backend/src/main/java/com/gying/movie/controller/DriveBackupAccountController.java) |
 | FavoriteController | 6 | [源文件](../../backend/src/main/java/com/gying/movie/controller/FavoriteController.java) |
-| GyingSourceAdminController | 22 | [源文件](../../backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java) |
+| FilePosterController | 1 | [源文件](../../backend/src/main/java/com/gying/movie/controller/FilePosterController.java) |
+| GyingSourceAdminController | 23 | [源文件](../../backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java) |
 | GyingVideoScheduleInternalController | 2 | [源文件](../../backend/src/main/java/com/gying/movie/controller/GyingVideoScheduleInternalController.java) |
 | InvitationController | 3 | [源文件](../../backend/src/main/java/com/gying/movie/controller/InvitationController.java) |
-| MonitoringController | 5 | [源文件](../../backend/src/main/java/com/gying/movie/controller/MonitoringController.java) |
+| MonitoringController | 6 | [源文件](../../backend/src/main/java/com/gying/movie/controller/MonitoringController.java) |
 | MovieController | 6 | [源文件](../../backend/src/main/java/com/gying/movie/controller/MovieController.java) |
 | MovieRecommendationController | 1 | [源文件](../../backend/src/main/java/com/gying/movie/controller/MovieRecommendationController.java) |
 | NotificationController | 4 | [源文件](../../backend/src/main/java/com/gying/movie/controller/NotificationController.java) |
 | QqAutomationAdminController | 6 | [源文件](../../backend/src/main/java/com/gying/movie/controller/QqAutomationAdminController.java) |
 | QqBotController | 3 | [源文件](../../backend/src/main/java/com/gying/movie/controller/QqBotController.java) |
-| ResourceHubAdminController | 35 | [源文件](../../backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java) |
+| ResourceHubAdminController | 36 | [源文件](../../backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java) |
 | ResourceHubInternalController | 6 | [源文件](../../backend/src/main/java/com/gying/movie/controller/ResourceHubInternalController.java) |
 | ResourceLinkController | 20 | [源文件](../../backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java) |
-| SocialPublishingAdminController | 14 | [源文件](../../backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java) |
+| SocialPublishingAdminController | 19 | [源文件](../../backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java) |
 | SysConfigController | 3 | [源文件](../../backend/src/main/java/com/gying/movie/controller/SysConfigController.java) |
+| TransferFailureReviewController | 1 | [源文件](../../backend/src/main/java/com/gying/movie/controller/TransferFailureReviewController.java) |
 | TvmazeMetadataAdminController | 2 | [源文件](../../backend/src/main/java/com/gying/movie/controller/TvmazeMetadataAdminController.java) |
 | UserManagementController | 7 | [源文件](../../backend/src/main/java/com/gying/movie/controller/UserManagementController.java) |
 | WebResourceSearchController | 2 | [源文件](../../backend/src/main/java/com/gying/movie/controller/WebResourceSearchController.java) |

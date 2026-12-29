@@ -10,6 +10,7 @@ import {
     Descriptions,
     Empty,
     Form,
+    Grid,
     Input,
     InputNumber,
     Row,
@@ -38,6 +39,7 @@ import type { ColumnsType } from 'antd/es/table';
 import { useTranslation } from 'react-i18next';
 import { api, readApiError } from '@/lib/api';
 import { useAuthStore } from '@/store/authStore';
+import CopyableError from '@/components/admin/CopyableError';
 import MetadataCrawlRanges from '@/components/admin/MetadataCrawlRanges';
 import DriveWorkflowSettings from '@/components/admin/DriveWorkflowSettings';
 import DriveBackupAccounts from '@/components/admin/DriveBackupAccounts';
@@ -374,7 +376,24 @@ function providerUpdatesOnly(config: ResourceHubConfig | undefined, provider: st
         : provider === 'GYING' && Boolean(config?.gyingAutoSyncUpdatesOnly);
 }
 
+type Review = { tab: 'tasks' | 'discoveries'; key: 'taskId' | 'discoveryId' | 'resourceLinkId'; id: string; movieId: string; invalid: boolean };
+
+function readReview(): Review | null {
+    const params = new URLSearchParams(window.location.search);
+    const tab = params.get('review');
+    if (tab !== 'tasks' && tab !== 'discoveries') return null;
+    const key = tab === 'tasks' ? 'taskId' : params.has('resourceLinkId') ? 'resourceLinkId' : 'discoveryId';
+    const movieId = (params.get('movieId') || '').trim();
+    const id = params.get(key) || '';
+    const identifiers = ['taskId', 'discoveryId', 'resourceLinkId'].flatMap(k => params.getAll(k));
+    const validId = /^[1-9]\d{0,18}$/.test(id) && (id.length < 19 || id <= '9223372036854775807');
+    const invalid = params.getAll('review').length !== 1 || movieId.length > 128 || params.getAll('movieId').length > 1 ||
+        (identifiers.length > 0 ? identifiers.length !== 1 || !validId : tab !== 'discoveries' || !movieId);
+    return { tab, key, id, movieId, invalid };
+}
+
 export default function ResourceHubAdminPage() {
+    const screens = Grid.useBreakpoint();
     const hydrated = useSyncExternalStore(subscribeToHydration, () => true, () => false);
     const { user, token } = useAuthStore();
     const { message } = App.useApp();
@@ -411,14 +430,45 @@ export default function ResourceHubAdminPage() {
     const [missingResources, setMissingResources] = useState<MissingResourceMovie[]>([]);
     const [activeTab, setActiveTab] = useState('dashboard');
     const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>({ dashboard: true });
+    const [review, setReview] = useState<Review | null>(null);
+    const [reviewLink, setReviewLink] = useState<(InvalidResourceCheck & { name?: string }) | null>();
+    const [reviewFailed, setReviewFailed] = useState(false);
+    const taskRequest = useRef(0);
+    const discoveryRequest = useRef(0);
     useEffect(() => {
-        const review = new URLSearchParams(window.location.search);
-        if (review.get('review') !== 'discoveries') return;
-        setDiscoveryMovieId((review.get('movieId') || '').trim().slice(0, 128));
-        setDiscoveryStatus('FAILED');
-        setActiveTab('discoveries');
-        setVisitedTabs(previous => ({ ...previous, discoveries: true }));
+        const target = readReview();
+        setReview(target);
+        if (!target) return;
+        if (target.tab === 'discoveries' && !target.invalid) {
+            setDiscoveryMovieId(target.movieId);
+            // Preserve existing movie-only review bookmarks. Exact links must also find recovered records.
+            if (!target.id) setDiscoveryStatus('FAILED');
+        }
+        setActiveTab(target.tab);
+        setVisitedTabs(previous => ({ ...previous, [target.tab]: true }));
     }, []);
+    const clearReview = (keepMovie = false) => {
+        if (!review) return;
+        const movieId = keepMovie && !review.invalid ? review.movieId : '';
+        const url = new URL(window.location.href);
+        for (const key of ['review', 'taskId', 'discoveryId', 'resourceLinkId', 'movieId']) url.searchParams.delete(key);
+        window.history.replaceState(window.history.state, '', url);
+        setReview(null);
+        setReviewLink(undefined);
+        if (review.tab === 'tasks') {
+            setTaskStatus(undefined);
+            setTaskType(undefined);
+            setTaskPage(1);
+        } else {
+            setDiscoveryStatus(undefined);
+            setDiscoveryKeyword('');
+            setDiscoveryMovieId(movieId);
+            setDiscoveryPage(1);
+            setSelectedDiscoveryIds([]);
+        }
+    };
+    const taskReview = review?.tab === 'tasks' ? review : null;
+    const discoveryReview = review?.tab === 'discoveries' ? review : null;
     const discoveriesVisited = Boolean(visitedTabs.discoveries);
     const missingVisited = Boolean(visitedTabs['missing-resources']);
     const [missingLoading, setMissingLoading] = useState(false);
@@ -512,41 +562,62 @@ export default function ResourceHubAdminPage() {
         }
     }, [configForm, message, requestJson, token]);
 
+    const tasksVisited = Boolean(visitedTabs.tasks);
     const fetchTasks = useCallback(async () => {
-        if (!token) return;
+        if (!token || !tasksVisited || taskReview?.invalid) return;
+        if (taskReview) setReviewFailed(false);
+        const request = ++taskRequest.current;
         setTasksLoading(true);
         try {
             const query = new URLSearchParams({ page: String(taskPage), size: '20' });
+            if (taskReview?.movieId) query.set('movieId', taskReview.movieId);
+            if (taskReview?.id) query.set('taskId', taskReview.id);
             if (taskType) query.set('taskType', taskType);
             if (taskStatus) query.set('status', taskStatus);
             const data = await requestJson<PageResult<ResourceHubTask>>(`/api/admin/resource-hub/tasks?${query.toString()}`);
+            if (request !== taskRequest.current) return;
             setTasks(data.records || []);
             setTaskTotal(data.total || 0);
         } catch (error) {
+            if (request !== taskRequest.current) return;
+            if (taskReview) setReviewFailed(true);
             message.error(error instanceof Error ? error.message : tRef.current('resourceHubTasksLoadFailed'));
         } finally {
-            setTasksLoading(false);
+            if (request === taskRequest.current) setTasksLoading(false);
         }
-    }, [message, requestJson, taskPage, taskStatus, taskType, token]);
+    }, [message, requestJson, taskPage, taskStatus, taskType, token, taskReview, tasksVisited]);
 
     const fetchDiscoveries = useCallback(async () => {
-        if (!token) return;
+        if (!token || discoveryReview?.invalid) return;
+        if (discoveryReview) setReviewFailed(false);
+        const request = ++discoveryRequest.current;
         setDiscoveriesLoading(true);
         try {
             const query = new URLSearchParams({ page: String(discoveryPage), size: '20' });
+            if (discoveryReview?.id) query.set(discoveryReview.key, discoveryReview.id);
             if (discoveryMovieId.trim()) query.set('movieId', discoveryMovieId.trim());
             if (discoveryKeyword.trim()) query.set('keyword', discoveryKeyword.trim());
             if (discoveryStatus) query.set('status', discoveryStatus);
             query.set('sortOrder', discoverySortOrder);
-            const data = await requestJson<PageResult<DiscoveryResult>>(`/api/admin/resource-hub/discoveries?${query.toString()}`);
+            const [data, link] = await Promise.all([
+                requestJson<PageResult<DiscoveryResult>>(`/api/admin/resource-hub/discoveries?${query}`),
+                discoveryReview?.key === 'resourceLinkId'
+                    ? requestJson<InvalidResourceCheck & { name?: string }>(
+                        `/api/admin/resource-hub/links/${discoveryReview.id}/review?movieId=${encodeURIComponent(discoveryMovieId)}`)
+                    : undefined,
+            ]);
+            if (request !== discoveryRequest.current) return;
+            setReviewLink(link);
             setDiscoveries(data.records || []);
             setDiscoveryTotal(data.total || 0);
         } catch (error) {
+            if (request !== discoveryRequest.current) return;
+            if (discoveryReview) setReviewFailed(true);
             message.error(error instanceof Error ? error.message : tRef.current('resourceHubDiscoveriesLoadFailed'));
         } finally {
-            setDiscoveriesLoading(false);
+            if (request === discoveryRequest.current) setDiscoveriesLoading(false);
         }
-    }, [discoveryKeyword, discoveryMovieId, discoveryPage, discoverySortOrder, discoveryStatus, message, requestJson, token]);
+    }, [discoveryReview, discoveryKeyword, discoveryMovieId, discoveryPage, discoverySortOrder, discoveryStatus, message, requestJson, token]);
 
     const fetchMissingResources = useCallback(async () => {
         if (!token) return;
@@ -1137,11 +1208,11 @@ export default function ResourceHubAdminPage() {
         { title: t('resourceHubAttempts'), dataIndex: 'attempts', width: 90, render: (value?: number) => value ?? 0 },
         { title: t('resourceHubScheduledAt'), dataIndex: 'scheduledAt', width: 180, render: formatDate },
         { title: t('createdAt'), dataIndex: 'createdAt', width: 180, render: formatDate },
-        { title: t('resourceHubError'), dataIndex: 'lastError', width: 300, ellipsis: true, render: (value?: string) => value || '-' },
+        { title: t('resourceHubError'), dataIndex: 'lastError', width: 300, render: (value?: string) => value ? <CopyableError text={value} /> : '-' },
         {
             title: t('actions'),
             key: 'actions',
-            fixed: 'right',
+            fixed: screens.md ? 'right' : false,
             width: 120,
             render: (_: unknown, record) => record.status === 'PENDING' && record.taskType === 'METADATA_SYNC' ? (
                 <Button
@@ -1181,11 +1252,11 @@ export default function ResourceHubAdminPage() {
         },
         { title: t('resourceHubPublishedResource'), dataIndex: 'resourceLinkId', width: 130, render: (value?: number) => value || '-' },
         { title: t('createdAt'), dataIndex: 'createdAt', width: 180, render: formatDate },
-        { title: t('resourceHubFailureReason'), dataIndex: 'failureReason', width: 320, ellipsis: true, render: (value?: string) => value || '-' },
+        { title: t('resourceHubFailureReason'), dataIndex: 'failureReason', width: 320, render: (value?: string) => value ? <CopyableError text={value} /> : '-' },
         {
             title: t('actions'),
             key: 'actions',
-            fixed: 'right',
+            fixed: screens.md ? 'right' : false,
             width: 260,
             render: (_: unknown, record) => {
                 const canPublish = record.status === 'DISCOVERED'
@@ -1235,7 +1306,7 @@ export default function ResourceHubAdminPage() {
         {
             title: t('actions'),
             key: 'actions',
-            fixed: 'right',
+            fixed: screens.md ? 'right' : false,
             width: 290,
             render: (_: unknown, record) => (
                 <Space size={6}>
@@ -1273,8 +1344,42 @@ export default function ResourceHubAdminPage() {
         { title: t('resourceHubFolderState'), dataIndex: 'folderState', width: 140, render: (value?: string) => <Tag color={value === 'HAS_CONTENT' ? 'green' : value === 'EMPTY' ? 'red' : 'orange'}>{value || '-'}</Tag> },
         { title: t('resourceHubFolderItems'), dataIndex: 'folderItemCount', width: 100, render: (value?: number) => value ?? '-' },
         { title: t('resourceHubNextAction'), dataIndex: 'nextAction', width: 180, render: (value?: string) => value || '-' },
-        { title: t('resourceHubError'), dataIndex: 'lastCheckError', ellipsis: true, render: (value?: string) => value || '-' },
+        { title: t('resourceHubError'), dataIndex: 'lastCheckError', render: (value?: string) => value ? <CopyableError text={value} /> : '-' },
     ];
+
+    const reviewPanel = (target: Review | null) => {
+        if (!target || (!target.invalid && !target.id)) return null;
+        const isTask = target.tab === 'tasks';
+        const isLink = target.key === 'resourceLinkId';
+        const busy = isTask ? tasksLoading : discoveriesLoading;
+        const task = tasks.find(row => String(row.id) === target.id);
+        const discovery = discoveries.find(row => String(row.id) === target.id);
+        const row = isTask ? task : isLink
+            ? (String(reviewLink?.id) === target.id ? reviewLink : undefined)
+            : discovery;
+        const error = isTask ? task?.lastError : isLink ? reviewLink?.lastCheckError : discovery?.failureReason;
+        const name = isTask ? task?.taskType : isLink ? reviewLink?.name : discovery?.title;
+        const failure = reviewFailed
+            ? t(isTask ? 'resourceHubTasksLoadFailed' : 'resourceHubDiscoveriesLoadFailed')
+            : t('resourceHubReviewMissing');
+        const type = t(isTask ? 'resourceHubTasks' : isLink ? 'resourceHubReviewLink' : 'resourceHubDiscoveries');
+        return <div data-hub-review="" className="mb-4" style={{ overflowWrap: 'anywhere' }}>
+            <Alert type={error || target.invalid || (!busy && (reviewFailed || !row)) ? 'warning' : 'info'} showIcon
+                title={target.invalid ? t('resourceHubReviewInvalid') : t('resourceHubReviewRecord', { type, id: target.id })}
+                description={<Space orientation="vertical" size={8} style={{ width: '100%', minWidth: 0 }}>
+                    {busy && <span role="status">{t('loading')}</span>}
+                    {!target.invalid && !busy && (row && !reviewFailed ? <>
+                        <div>{[name, row.movieId, isLink ? reviewLink?.linkStatus : row.status].filter(Boolean).join(' · ')}</div>
+                        {error && <CopyableError text={error} expanded />}
+                    </> : <span>{failure}</span>)}
+                    <Space wrap>
+                        {!isTask && !target.invalid && target.movieId &&
+                            <Button size="small" onClick={() => clearReview(true)}>{t('resourceHubReviewMovie')}</Button>}
+                        <Button size="small" onClick={() => clearReview()}>{t('resourceHubReviewClear')}</Button>
+                    </Space>
+                </Space>} />
+        </div>;
+    };
 
     const counts = overview?.taskStatusCounts || {};
     const collectionStats = overview?.collectionStats;
@@ -1892,6 +1997,7 @@ export default function ResourceHubAdminPage() {
                             label: t('resourceHubTasks'),
                             children: (
                                 <Card>
+                                    {reviewPanel(taskReview)}
                                     <Space className="mb-4" wrap>
                                         <Select
                                             allowClear
@@ -1900,6 +2006,7 @@ export default function ResourceHubAdminPage() {
                                             value={taskType}
                                             style={{ width: 180 }}
                                             onChange={(value) => {
+                                                if (taskReview) clearReview();
                                                 setTaskType(value);
                                                 setTaskPage(1);
                                             }}
@@ -1911,6 +2018,7 @@ export default function ResourceHubAdminPage() {
                                             value={taskStatus}
                                             style={{ width: 160 }}
                                             onChange={(value) => {
+                                                if (taskReview) clearReview();
                                                 setTaskStatus(value);
                                                 setTaskPage(1);
                                             }}
@@ -1940,22 +2048,28 @@ export default function ResourceHubAdminPage() {
                             label: t('resourceHubDiscoveries'),
                             children: (
                                 <Card>
+                                    {reviewPanel(discoveryReview)}
                                     <Space className="mb-4" wrap>
                                         <Input.Search
                                             placeholder={t('resourceHubTitleSearch')}
+                                            key={discoveryKeyword}
+                                            defaultValue={discoveryKeyword}
                                             allowClear
-                                            style={{ width: 300 }}
+                                            style={{ width: 300, maxWidth: 'calc(100vw - 92px)' }}
                                             onSearch={(value) => {
+                                                if (discoveryReview?.id || discoveryReview?.invalid) clearReview(true);
                                                 setDiscoveryKeyword(value);
                                                 setDiscoveryPage(1);
                                             }}
                                         />
                                         <Input.Search
                                             placeholder={t('movieId')}
+                                            key={discoveryMovieId}
                                             defaultValue={discoveryMovieId}
                                             allowClear
                                             style={{ width: 240 }}
                                             onSearch={(value) => {
+                                                if (discoveryReview) clearReview();
                                                 setDiscoveryMovieId(value);
                                                 setDiscoveryPage(1);
                                             }}
@@ -1967,6 +2081,7 @@ export default function ResourceHubAdminPage() {
                                             value={discoveryStatus}
                                             style={{ width: 160 }}
                                             onChange={(value) => {
+                                                if (discoveryReview?.id || discoveryReview?.invalid) clearReview(true);
                                                 setDiscoveryStatus(value);
                                                 setDiscoveryPage(1);
                                             }}

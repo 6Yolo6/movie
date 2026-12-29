@@ -20,6 +20,9 @@ async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false
         locale: lang === 'zh' ? 'zh-CN' : 'en-US', serviceWorkers: 'block' });
     const t = translations[lang];
     await context.addInitScript(lang => {
+        Object.defineProperty(navigator, 'clipboard', { value: {
+            writeText: async value => { window.fixtureCopy = value; },
+        } });
         localStorage.setItem('i18nextLng', lang);
         localStorage.setItem('auth-storage', JSON.stringify({ state: {
             token: 'test-only-placeholder', user: { id: 1, username: 'fixture', role: 'ADMIN' },
@@ -240,6 +243,10 @@ async function main() {
                         assert.equal(await button.isEnabled(), id <= 2, 'Retry policy for log ' + id);
                         if (id > 2) await button.evaluate(element => element.click());
                     }
+                    const unknown = settings.width < 768 ? f.page.getByTestId('social-log-mobile-6')
+                        : f.page.getByTestId('social-retry-6').locator('xpath=ancestor::tr');
+                    await unknown.locator('[data-copy-error]').click();
+                    assert.equal(await f.page.evaluate(() => window.fixtureCopy), 'UnconfirmedExternalAcknowledgementFixture'.repeat(7));
                     assert.deepEqual(f.mutations, [], 'Protected rows cannot submit retries');
                     if (settings.width < 768) {
                         assert.equal(await f.page.getByTestId('social-target-mobile-list').isVisible(), true);

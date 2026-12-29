@@ -53,6 +53,8 @@
 
 ## Resource Hub
 
+管理员复核使用 `GET /api/admin/resource-hub/tasks`（taskId、movieId）或 `GET /api/admin/resource-hub/discoveries`（discoveryId、resourceLinkId、movieId）。参数可选，同时给出时在分页前取交集，保留临时记录隔离。`GET /api/admin/resource-hub/links/{id}/review` 可带 movieId，只读未删除链接的编号、影片、名称、链接状态及检查错误，未命中时 data 为空。
+
 基础 `/api/admin/resource-hub`，完整方法见[路由清单](security/api-inventory.md)。
 
 失败复盘接口：`GET /api/admin/monitoring/transfer-failures`（ADMIN、no-store）。支持 `provider/category/kind/movieId/q/from/to/page/size` 筛选，返回历史失败事件、当前状态、原因分类、网盘/来源/记录类型/日期聚合、采集状态与分页信息。该接口只读，不触发网盘、AI、重试、清理或发布。
@@ -138,6 +140,7 @@ source 内部搜索 `/search`、目录 `/catalog`、BT `/bt/{btId}` 与认证 `/
 - `/movie`、`/search`、搜/找（含无空格）先回进度，再给影片候选；选影片只导元数据并给最多 10 个资源，夸克优先；仅选单资源序号才按 provider 转存并返回最终自有分享。不支持“夸克10”批量；失效/无视频/平台拦截保留候选供另选。
 - QQ 群的新搜索需要 @机器人。被 @ 后可直接发片名，或使用“搜/找 片名”。未 @ 的普通闲聊和新搜索静默返回；已有有效候选上下文可不 @ 回复序号、网盘筛选或翻页。资料检索使用显式“考公/考研/电子书/资料 关键词”命令。资料先列出夸克或百度候选，5 分钟内可直接回复序号，选中后才转存并核验[自有临时分享](#资料检索与临时分享)。光鸭暂停新候选和新转存，既有任务保留恢复与清理。
 - 管理员只读中台 `GET /api/admin/automation/overview` 返回六类状态计数、最近事件和巡检快照。`GET /api/admin/automation/events` 与总览都支持 `domain`、`status`、`limit`（1–100，默认 50），筛选只影响事件。资源链接按 `link_status` 统计，排除软删除，空状态归入 `UNKNOWN`。
+- 管理员按影片读取发布流使用 `GET /api/admin/automation/flow?movieId=…`，返回影片 ID、可用片名与按时间倒序的事件。每类最多 30 条，任一类超限时 `truncated=true`。无事件不能证明从未发布。
 - `GET /api/admin/automation/events/{domain}/{id}` 返回所选事件和按时间排列的关联记录，优先按任务或资源 ID 关联，无共享强关联字段时按影片 ID 查找。超过 100 条保留所选事件与最近 99 条，`truncated=true`。重试资格仅提示，操作仍由原入口重新校验。[账号巡检](social-publishing.md#账号巡检与告警)
 - 失败的夸克资源发现事件可带 `directoryReview`。仅有 `reason` 表示缺少当次快照。完整快照另含 `visited`、`directoryLimit`、`depthLimit`、`complete`、`candidates` 和 `ai`，详见[目录复核](social-publishing.md#夸克目录复核)。
 - `/api/admin/qq-automation` 管理 overview/config/bot-searches/channel-posts；每日推荐属于 backend，模板/目标/官方权限先核对。`POST /api/admin/qq-automation/daily-recommendation/run` 会真实发送，必须核对目标、官方主动消息权限及当前授权。

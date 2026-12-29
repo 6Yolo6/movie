@@ -23,10 +23,12 @@ public class AutomationCenterService {
 
     private final List<Source<?>> sources;
     private final ISocialPublishTargetService targets;
+    private final IMovieMetadataService movies;
 
     public AutomationCenterService(IResourceHubTaskService tasks, IResourceDiscoveryResultService discoveries,
             IResourceLinkService links, IQqBotSearchLogService searches, IQqChannelPostLogService channels,
-            ISocialPostLogService social, ISocialPublishTargetService targets) {
+            ISocialPostLogService social, ISocialPublishTargetService targets, IMovieMetadataService movies) {
+        this.movies = movies;
         this.targets = targets;
         sources = List.of(
                 new Source<>("RESOURCE_HUB_TASK", tasks, this::task, "updated_at", "status", "id", null,
@@ -66,6 +68,35 @@ public class AutomationCenterService {
                 .sorted(NEWEST).limit(size).toList();
         checkTargets(events);
         return events;
+    }
+
+    /** Keep a busy stage from crowding other publishing branches out of the movie view. */
+    public Map<String, Object> flow(String movieId) {
+        if (movieId == null || movieId.isBlank() || movieId.trim().length() > 128) {
+            throw new IllegalArgumentException("Invalid movie id");
+        }
+        String id = movieId.trim();
+        var movie = movies.getOne(new QueryWrapper<MovieMetadata>()
+                .select("id", "title_cn", "title_en").eq("id", id).isNull("deleted_at"));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("movieId", id);
+        if (movie != null) {
+            String title = movie.getTitleCn();
+            result.put("title", title == null || title.isBlank() ? movie.getTitleEn() : title);
+        }
+        int perSource = 30;
+        boolean truncated = false;
+        List<Map<String, Object>> events = new ArrayList<>();
+        for (Source<?> source : sources) {
+            var rows = source.read(perSource + 1, null, Map.of("movieId", id));
+            truncated |= rows.size() > perSource;
+            events.addAll(rows.subList(0, Math.min(rows.size(), perSource)));
+        }
+        events.sort(NEWEST);
+        checkTargets(events);
+        result.put("events", events);
+        result.put("truncated", truncated);
+        return result;
     }
 
     public Map<String, Object> detail(String domain, long id) {
@@ -266,6 +297,7 @@ public class AutomationCenterService {
             if (message.contains("AUTH_REQUIRED") || message.contains("LOGIN_REQUIRED")) code = "LOGIN_REQUIRED";
             else if (message.contains("TIMEOUT") || message.contains("TIMED OUT")) code = "TIMEOUT";
             else if (message.contains("RATE_LIMIT") || message.contains("429")) code = "RATE_LIMITED";
+            else if (message.contains("QUARK_FILE_PLAN_DESTINATION")) code = "QUARK_FILE_PLAN_DESTINATION";
             else code = "REVIEW_SOURCE_LOG";
         }
         item.put("failureCode", code);

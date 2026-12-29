@@ -25,7 +25,7 @@ KIND = 'query-boundaries-mysql'
 MYSQL_HOSTNAME = 'gying-query-fixture'
 IMAGES = {'mysql': 'mysql:8.0', 'maven': 'maven:3.9-eclipse-temurin-17'}
 REQUIRED_TESTS = {'QueryBoundaryMySqlTest': 7, 'MonitoringServiceMySqlTest': 7, 'BaiduTransferTaskMySqlTest': 11, 'BaiduBackfillTaskStoreMySqlTest': 19, 'BaiduTemporaryCleanupMySqlTest': 9, 'BaiduTemporaryTransferMySqlTest': 6}
-SUPPORTED_TESTS = {**REQUIRED_TESTS, 'AutomationCenterMySqlTest': 3, 'CatalogAiMySqlTest': 17, 'CatalogRevisionMySqlTest': 20,
+SUPPORTED_TESTS = {**REQUIRED_TESTS, 'AutomationCenterMySqlTest': 4, 'CatalogAiMySqlTest': 17, 'CatalogRevisionMySqlTest': 20,
                    'CatalogRevisionSnapshotMySqlTest': 16, 'CatalogSnapshotServiceTest': 11}
 INSPECT = ('{"id":{{json .Id}},"labels":{{json .Config.Labels}},'
            '"network":{{json .HostConfig.NetworkMode}},"ports":{{json .HostConfig.PortBindings}},'

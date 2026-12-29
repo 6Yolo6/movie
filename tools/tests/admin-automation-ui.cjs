@@ -15,10 +15,18 @@ const anchor = {
     scheduledAt: '2026-11-21T10:15:00', eventAt: '2026-11-21T10:50:52', status: 'SUCCEEDED', retryEligible: false,
 };
 const discovery = { domain: 'RESOURCE_DISCOVERY', recordId: 71, status: 'FAILED', provider: 'QUARK', movieId: 'tmdb_7',
-    title: 'Directory review fixture', eventAt: record.eventAt, retryEligible: false, directoryReview: {
+    failureCode: 'QUARK_FILE_PLAN_DESTINATION', title: 'Directory review fixture', eventAt: record.eventAt, retryEligible: false, directoryReview: {
         reason: 'IDENTITY', candidates: ['Movie 2026', 'S02'], visited: 3, depthLimit: 6, directoryLimit: 64,
         complete: true, ai: 'NO_SELECTION',
     } };
+const owned = { domain: 'RESOURCE_LINK', recordId: 82, movieId: record.movieId, resourceLinkId: 82,
+    status: 'INVALID', source: 'GYING_PUBLISHED', eventAt: record.eventAt, retryEligible: false };
+const missing = { ...owned, source: 'GYING', status: 'NORMAL', movieId: discovery.movieId };
+const flow = {
+    movieId: record.movieId, title: 'Example film', truncated: true,
+    events: [record, owned, { ...record, recordId: 30, status: 'POSTED', failureCode: null }, anchor,
+        { ...record, recordId: 29, domain: 'QQ_CHANNEL_POST', platform: 'legacy', status: 'PENDING', failureCode: null }],
+};
 const overview = {
     generatedAt: record.eventAt, events: [record, discovery, anchor, { ...anchor, domain: 'QQ_BOT_SEARCH', status: 'RESOURCE_SELECTION', taskType: undefined, keyword: 'sample' }],
     domains: Object.fromEntries(kinds.map(domain => [domain, 1])),
@@ -38,6 +46,15 @@ async function run(browser, lang, width) {
             const reply = data => json(route, { code: 'OK', data });
             if (url.pathname === '/api/admin/automation/overview') {
                 await reply(disabled ? { ...overview, health: { enabled: false } } : overview);
+            } else if (url.pathname === '/api/admin/automation/flow') {
+                const movieId = url.searchParams.get('movieId');
+                if (movieId === record.movieId) await reply(flow);
+                else if (movieId === discovery.movieId) await reply({ movieId, events: [discovery, missing] });
+                else await reply({ movieId, events: [{ ...record, movieId, platform: 'TIEBA', status: 'POSTED', failureCode: null }] });
+            } else if (url.pathname === '/api/admin/automation/events/RESOURCE_LINK/82') {
+                await reply({ record: owned, timeline: [owned, record] });
+            } else if (url.pathname === '/api/admin/automation/events/RESOURCE_HUB_TASK/3') {
+                await reply({ record: anchor, timeline: [anchor] });
             } else if (url.pathname === '/api/admin/automation/events/RESOURCE_DISCOVERY/71') {
                 await reply({ record: discovery, timeline: [discovery] });
             } else if (url.pathname === '/api/admin/automation/events') {
@@ -51,35 +68,94 @@ async function run(browser, lang, width) {
     const { page, t, overflow } = f;
     const a = t.automation;
     page.setDefaultTimeout(18000);
+    await f.context.addInitScript(() => {
+        Object.defineProperty(navigator, 'clipboard', { value: {
+            writeText: async value => { window.fixtureClipboard = value; },
+        } });
+    });
     await page.goto(base + '/admin/automation', { waitUntil: 'domcontentloaded' });
+    const nav = page.getByRole('navigation', { name: t.adminNav.title, exact: true });
+    const dialog = page.getByRole('dialog');
+    await page.getByTestId('admin-console').waitFor();
+    if (width < 1120) {
+        const shortcuts = page.getByRole('navigation', { name: t.adminNav.shortcuts });
+        await shortcuts.getByRole('link', { name: t.qqAutomationMenu }).waitFor();
+        await shortcuts.getByRole('button', { name: t.adminNav.all }).click();
+    }
+    await nav.waitFor();
+    assert.equal(await nav.getByRole('link').count(), 11);
+    assert.equal(await nav.locator('[aria-current=page]').getAttribute('href'), '/admin/automation');
+    if (width < 1120) {
+        await page.keyboard.press('Escape');
+        await dialog.waitFor({ state: 'hidden' });
+    }
+    const branch = key => page.locator('[data-platform="' + key + '"]');
+    await branch('WEIBO').getByText(a.UNKNOWN, { exact: true }).waitFor();
+    await branch('WEIBO').getByText(a.needsReview + ' 1').waitFor();
+    await branch('TIEBA').getByText(a.noEvidence, { exact: true }).waitFor();
+    assert.ok(await branch('TIEBA').isDisabled());
+    await branch('GYING').getByText(a.INVALID, { exact: true }).waitFor();
+    assert.ok((await branch('GYING').innerText()).includes(t.qqAutomationStatus.POSTED));
+    await branch('QQ_CHANNEL').getByText(a.PENDING, { exact: true }).waitFor();
+    await page.getByText(a.flowLimit, { exact: true }).waitFor();
+    assert.equal(f.requests.filter(r => r.path.endsWith('/automation/flow')).length, 1);
+    await overflow();
+    if (process.env.SCREENSHOT_DIR) {
+        const file = require('node:path').join(process.env.SCREENSHOT_DIR, 'automation-' + lang + '-' + width + '.png');
+        await page.screenshot({ path: file, animations: 'disabled' });
+    }
+    await branch('GYING').click();
+    await page.locator('[data-flow-record="RESOURCE_LINK/82"]').click();
+    assert.equal(await dialog.getByRole('link', { name: a.hub }).getAttribute('href'),
+        '/admin/resource-hub?review=discoveries&resourceLinkId=82&movieId=tmdb_test_1');
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    await branch('WEIBO').click();
+    assert.equal(await page.locator('[data-flow-record]').count(), 2);
+    await branch('WEIBO').click();
+    const film = page.getByRole('combobox', { name: a.flowSelect, exact: true });
+    await film.fill('tmdb_new+7');
+    await page.locator('.ant-select-item-option-content').filter({ hasText: 'tmdb_new+7' }).click();
+    await branch('TIEBA').getByText(t.qqAutomationStatus.POSTED, { exact: true }).waitFor();
+    assert.ok(f.requests.some(r => r.path.endsWith('/automation/flow') && r.params.movieId === 'tmdb_new+7'));
+    assert.ok(await branch('WEIBO').isDisabled());
+    await overflow();
     await page.getByText(a.QUARK + ' #2', { exact: true }).waitFor();
     await page.getByText(a.invalid + ' 1', { exact: true }).waitFor();
     await page.getByRole('tab', { name: t.qqAutomationSettings, exact: true }).waitFor();
     await page.getByText(t.monitoring.statuses.RESOURCE_SELECTION, { exact: true }).waitFor();
     assert.equal(f.requests.filter(r => r.path.endsWith('/automation/overview')).length, 1);
     await overflow();
-    await page.getByText(discovery.title, { exact: true }).click();
+    await page.locator('[data-event="RESOURCE_DISCOVERY/71"]').click();
     const review = page.getByRole('dialog');
     await review.getByText(a.aiNO_SELECTION).waitFor();
     await review.getByText('2. S02').waitFor();
     assert.equal(await review.getByRole('link', { name: a.reviewAction }).getAttribute('href'),
-        '/admin/resource-hub?review=discoveries&movieId=tmdb_7');
+        '/admin/resource-hub?review=discoveries&discoveryId=71&movieId=tmdb_7');
+    await review.locator('[data-copy-error]').click();
+    const copied = await page.evaluate(() => window.fixtureClipboard);
+    assert.ok(copied.includes(discovery.failureCode) && copied.includes('tmdb_7') && copied.includes('#71'));
+    assert.ok(!copied.includes('example.org'));
     await overflow();
-    await page.keyboard.press('Escape');
+    await review.getByRole('button', { name: a.openFlow }).click();
     await review.waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => document.querySelectorAll('[data-platform]:disabled').length === 4);
+    assert.ok(await branch('GYING').isDisabled(), 'A sourced GYING link cannot prove publication');
     assert.equal(await page.locator('button[aria-pressed]').count(), 6);
     await page.locator('button[aria-pressed]').filter({ hasText: a.SOCIAL_POST }).click();
     await page.getByText('METADATA_SYNC', { exact: true }).waitFor({ state: 'hidden' });
     await page.getByRole('combobox', { name: a.status, exact: true }).click();
     await page.locator('.ant-select-item-option-content').filter({ hasText: a.UNKNOWN }).click();
-    await page.getByText(record.title, { exact: true }).click();
-    const dialog = page.getByRole('dialog');
+    await page.locator('[data-event="SOCIAL_POST/31"]').click();
     await dialog.getByText(a.UNKNOWN_REQUIRES_REVIEW).waitFor();
     await dialog.getByText('METADATA_SYNC', { exact: true }).waitFor();
     assert.equal(await dialog.locator('a[target="_blank"]').getAttribute('href'), record.externalUrl);
     assert.equal(await dialog.locator('.ant-timeline-item').count(), 2);
     assert.ok(f.requests.some(r => r.params.domain === 'SOCIAL_POST' && r.params.status === 'UNKNOWN'));
     await overflow();
+    await dialog.getByText('METADATA_SYNC', { exact: true }).click();
+    assert.equal(await dialog.getByRole('link', { name: a.hub }).getAttribute('href'),
+        '/admin/resource-hub?review=tasks&taskId=3&movieId=tmdb_test_1');
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
     disabled = true;

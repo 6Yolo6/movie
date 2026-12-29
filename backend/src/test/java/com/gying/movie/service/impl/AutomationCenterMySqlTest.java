@@ -43,16 +43,18 @@ class AutomationCenterMySqlTest {
         var jdbc = new JdbcTemplate(data);
         assertEquals(db, jdbc.queryForObject("SELECT DATABASE()", String.class));
         // Only extract table definitions. Do not run seeds or other migration statements.
-        createTables(jdbc, "schema.sql", "resource_hub_task", "resource_discovery_result",
+        createTables(jdbc, "schema.sql", "movie_metadata", "resource_hub_task", "resource_discovery_result",
                 "resource_link", "social_publish_target", "social_post_log");
         createTables(jdbc, "migration_qq_automation.sql", "qq_bot_search_log", "qq_channel_post_log");
         jdbc.execute("ALTER TABLE resource_link ADD updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, ADD deleted_at DATETIME");
+        jdbc.execute("ALTER TABLE movie_metadata ADD deleted_at DATETIME");
+        jdbc.update("INSERT INTO movie_metadata(id,title_cn) VALUES ('m','测试片')");
         seed(jdbc);
         var config = new MybatisConfiguration();
         GlobalConfigUtils.getGlobalConfig(config).setIdentifierGenerator(new DefaultIdentifierGenerator(0L, 0L));
         config.setMapUnderscoreToCamelCase(true);
         config.setEnvironment(new Environment("fixture", new SpringManagedTransactionFactory(), data));
-        for (Class<?> mapper : List.of(ResourceHubTaskMapper.class, ResourceDiscoveryResultMapper.class,
+        for (Class<?> mapper : List.of(MovieMetadataMapper.class, ResourceHubTaskMapper.class, ResourceDiscoveryResultMapper.class,
                 ResourceLinkMapper.class, QqBotSearchLogMapper.class, QqChannelPostLogMapper.class,
                 SocialPostLogMapper.class, SocialPublishTargetMapper.class)) config.addMapper(mapper);
         var sql = new SqlSessionTemplate(new MybatisSqlSessionFactoryBuilder().build(config));
@@ -63,7 +65,8 @@ class AutomationCenterMySqlTest {
                 bind(new QqBotSearchLogServiceImpl(), sql.getMapper(QqBotSearchLogMapper.class)),
                 bind(new QqChannelPostLogServiceImpl(), sql.getMapper(QqChannelPostLogMapper.class)),
                 bind(new SocialPostLogServiceImpl(), sql.getMapper(SocialPostLogMapper.class)),
-                bind(new SocialPublishTargetServiceImpl(), sql.getMapper(SocialPublishTargetMapper.class)));
+                bind(new SocialPublishTargetServiceImpl(), sql.getMapper(SocialPublishTargetMapper.class)),
+                bind(new MovieMetadataServiceImpl(), sql.getMapper(MovieMetadataMapper.class)));
     }
 
     private static void createTables(JdbcTemplate jdbc, String file, String... names) throws Exception {
@@ -95,6 +98,17 @@ class AutomationCenterMySqlTest {
                 + "(7,'m',6,4,'WEIBO','PREPARE_FAILED'), (8,'m',6,5,'WEIBO','UNKNOWN')");
         jdbc.update("INSERT INTO qq_bot_search_log(movie_id,status) WITH RECURSIVE n(i) AS "
                 + "(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<105) SELECT 'other','SUCCEEDED' FROM n");
+    }
+
+    @Test void movieFlowIsBoundedPerSourceAndExcludesOtherMoviesAndDeletedLinks() {
+        var flow = center.flow(" m ");
+        assertThat(flow).containsEntry("movieId", "m").containsEntry("title", "测试片").containsEntry("truncated", false);
+        assertThat((List<?>) flow.get("events")).hasSize(8);
+        assertThat(flow.toString()).contains("RESOURCE_DISCOVERY", "SOCIAL_POST", "QQ_CHANNEL_POST")
+                .doesNotContain("private", "hidden", "movieId=other");
+        assertThat(center.flow("other")).containsEntry("truncated", true);
+        assertThat((List<?>) center.flow("other").get("events")).hasSize(30);
+        assertThrows(IllegalArgumentException.class, () -> center.flow(" "));
     }
 
     @Test void countsAndFiltersUseTheSameVisibleRows() {

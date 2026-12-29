@@ -38,6 +38,7 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { useTranslation } from 'react-i18next';
+import CopyableError from '@/components/admin/CopyableError';
 import AutomationOverviewPanel from '@/components/admin/AutomationOverviewPanel';
 import { apiJson } from '@/lib/api';
 import { formatDateTime } from '@/lib/formatters';
@@ -533,7 +534,7 @@ export default function QqAutomationAdminPage() {
         { title: t('movieId'), dataIndex: 'movieId', width: 150, ellipsis: true, render: (value?: string) => value || '-' },
         { title: t('qqAutomationResourceCount'), dataIndex: 'resourceCount', width: 110, render: (value?: number) => value ?? 0 },
         { title: t('createdAt'), dataIndex: 'createdAt', width: 180, render: formatDate },
-        { title: t('qqAutomationReason'), dataIndex: 'failureReason', width: 220, ellipsis: true, render: (value?: string) => value || '-' },
+        { title: t('qqAutomationReason'), dataIndex: 'failureReason', width: 220, render: (value?: string) => value ? <CopyableError text={value} /> : '-' },
         { title: t('qqAutomationReplyPreview'), dataIndex: 'replyPreview', ellipsis: true, render: (value?: string) => value || '-' },
     ];
 
@@ -546,7 +547,7 @@ export default function QqAutomationAdminPage() {
         { title: t('qqAutomationChannelId'), dataIndex: 'channelId', width: 140, ellipsis: true, render: (value?: string) => value || '-' },
         { title: t('qqAutomationPostedAt'), dataIndex: 'postedAt', width: 180, render: formatDate },
         { title: t('createdAt'), dataIndex: 'createdAt', width: 180, render: formatDate },
-        { title: t('qqAutomationPostError'), dataIndex: 'errorMessage', width: 220, ellipsis: true, render: (value?: string) => value || '-' },
+        { title: t('qqAutomationPostError'), dataIndex: 'errorMessage', width: 220, render: (value?: string) => value ? <CopyableError text={value} /> : '-' },
         { title: t('resourceLink'), dataIndex: 'linkUrl', ellipsis: true, render: (value?: string) => value || '-' },
     ];
 
@@ -1152,8 +1153,7 @@ export default function QqAutomationAdminPage() {
             title: t('socialPublishingError'),
             dataIndex: 'errorMessage',
             width: 260,
-            ellipsis: true,
-            render: (value?: string) => value ? <Tooltip title={value}>{value}</Tooltip> : '-',
+            render: (value?: string) => value ? <CopyableError text={value} /> : '-',
         },
         {
             title: t('actions'),
@@ -1188,15 +1188,9 @@ export default function QqAutomationAdminPage() {
 
     return (
         <div className="min-h-screen bg-[#f5f7fa] dark:bg-black">
-            <div className="container mx-auto px-4 lg:px-8 py-8">
-                <div className="mb-6 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-                    <div className="flex items-center gap-3">
-                        <MessageOutlined className="text-3xl text-blue-500" />
-                        <div>
-                            <Title level={2} className="!mb-1">{t('qqAutomationTitle')}</Title>
-                            <Text type="secondary">{t('qqAutomationHint')}</Text>
-                        </div>
-                    </div>
+            <div className="mx-auto max-w-[1600px] px-3 sm:px-5 xl:px-7 py-5">
+                <div className="mb-2 flex items-center justify-between gap-3">
+                    <Title level={2} className="!m-0 !text-xl sm:!text-2xl">{t('qqAutomationTitle')}</Title>
                     <Button icon={<ReloadOutlined />} onClick={refreshAll} loading={activeTab !== 'center' && loading}>
                         {t('refresh')}
                     </Button>
@@ -1236,6 +1230,7 @@ export default function QqAutomationAdminPage() {
                 </Row>}
 
                 <Tabs
+                    tabBarGutter={24}
                     activeKey={activeTab}
                     onChange={openTab}
                     items={[

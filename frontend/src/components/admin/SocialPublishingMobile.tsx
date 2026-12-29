@@ -3,6 +3,7 @@
 import { Button, Card, Empty, Input, InputNumber, Pagination, Spin, Switch, Tag, Typography } from 'antd';
 import { DeleteOutlined, LinkOutlined, RedoOutlined, SaveOutlined, SendOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
+import CopyableError from './CopyableError';
 import { canRetrySocialPost, socialPostStatusColor, type SocialPostLog, type SocialPublishTarget } from '@/lib/socialPublishing';
 
 export function SocialPostStatusTag({ status }: { status?: string }) {
@@ -158,7 +159,10 @@ export function SocialLogMobileCards({ logs, targets, loading, retryId, page, to
                         <div className="text-sm text-gray-500">#{log.id} · {log.platform === 'WEIBO' ? t('socialPublishingWeibo') : log.platform === 'TIEBA' ? t('automation.TIEBA') : 'QQ'} · {target?.name || t('socialPublishingDeletedTarget', { id: log.targetId })}</div>
                         <div className="text-sm">{t('movieId')}: {log.movieId}<br />{t('resourceId')}: {log.resourceLinkId}</div>
                         <div className="text-sm">{t(log.postedAt ? 'socialPublishingPostedAt' : 'createdAt')}: {formatDate(log.postedAt || log.createdAt)}</div>
-                        {log.errorMessage && <div className="whitespace-pre-wrap text-sm"><strong>{t('socialPublishingError')}: </strong>{log.errorMessage}</div>}
+                        {log.errorMessage && <div className="text-sm">
+                            <strong>{t('socialPublishingError')}</strong>
+                            <CopyableError text={log.errorMessage} expanded />
+                        </div>}
                         {log.externalUrl && <Typography.Link href={log.externalUrl} target="_blank" rel="noreferrer">
                             <LinkOutlined /> {t('socialPublishingViewPost')}
                         </Typography.Link>}
