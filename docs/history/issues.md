@@ -11,7 +11,7 @@
 - **日期与现象**：2026-12-28 至 12-29。Docker Desktop 异常退出，dockerDesktopLinuxEngine 不存在，生产容器全部不可用。
 - **已证实的启动阻塞**：backend 日志两次报 sailor-ingest.sock 重命名到 .stale 时文件无法访问，随后又报 docker-secrets-engine/engine.sock 相同错误。检查到的是 0 字节运行时 reparse-point 套接字。保留目录后重新生成，Docker 引擎恢复。
 - **首次退出边界**：12-29 04:10 附近有 Codex 更新的应用终止事件，尚未证明它是 Docker 首次退出的根因。不能把套接字阻塞已修复写成异常退出根因已闭环。
-- **安全恢复**：确认 Docker/WSL 已停，只把运行时目录改名保留，未删除卷、镜像、VHDX 或 reset。原 10 个容器恢复，6 个回退容器保持停止。
+- **安全恢复**：确认 Docker/WSL 已停，只把运行时目录改名保留，未删除卷、镜像、VHDX 或 reset。保留目录为 %LOCALAPPDATA%/Docker/run.pre-restart-20261229-123720 和 %LOCALAPPDATA%/docker-secrets-engine.pre-restart-20261229-123944。原 10 个容器恢复，6 个回退容器保持停止。
 - **防复发**：故障前后先采集 backend、Desktop、VM、Windows 事件和 WSL 状态。将首次退出与后续启动失败分开记录。重启后必须验证真实本机/公网入口、隧道 ready、数据库和容器日志。
 - **面试提炼**：运行时套接字是可重建状态，业务卷和虚拟磁盘是持久状态。恢复动作要按风险分层、保留原目录、限制改动面，并用真实入口验收。
 
