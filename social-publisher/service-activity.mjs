@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 
 const requestRoutes = new Set(['health', 'health-detail', 'qq-accounts', 'qq-login', 'qq-login-status',
-  'qq-remove', 'weibo-login', 'weibo-login-status', 'weibo-session-status', 'publish', 'other']);
-const workKinds = new Set(['cli', 'qq-login', 'weibo-login', 'browser', 'session-restore']);
+  'qq-remove', 'weibo-login', 'weibo-login-status', 'weibo-session-status', 'tieba-login', 'tieba-login-status', 'publish', 'other']);
+const workKinds = new Set(['cli', 'qq-login', 'weibo-login', 'tieba-login', 'browser', 'session-restore']);
 const noop = () => {};
 
 export function requestRoute(method, rawUrl, detailedHealth = false) {
@@ -16,6 +16,8 @@ export function requestRoute(method, rawUrl, detailedHealth = false) {
   if (method === 'POST' && pathname === '/accounts/weibo/login') return 'weibo-login';
   if (method === 'GET' && pathname === '/accounts/weibo/login-status') return 'weibo-login-status';
   if (method === 'GET' && pathname === '/accounts/weibo/session-status') return 'weibo-session-status';
+  if (method === 'POST' && pathname === '/accounts/tieba/login') return 'tieba-login';
+  if (method === 'GET' && pathname === '/accounts/tieba/login-status') return 'tieba-login-status';
   if (method === 'POST' && /^\/posts\/\d+$/.test(pathname)) return 'publish';
   return 'other';
 }

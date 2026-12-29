@@ -1,18 +1,20 @@
 import { TiebaUncertain } from './tieba.mjs';
 // Durable, per-log-ID publication ownership. Never hold a DB transaction across a provider call.
 import { WeiboAuthenticationError, WEIBO_AUTH_REQUIRED } from './weibo-web.mjs';
+export const ownedWeiboMarker = '[MANUAL_WEIBO_OWNED] ';
+const markerSql = "CASE WHEN LEFT(error_message, 21) = '[MANUAL_WEIBO_OWNED] ' THEN '[MANUAL_WEIBO_OWNED] ' ELSE '' END";
 export const publicationSql = Object.freeze({
-  claim: `UPDATE social_post_log SET status = 'PREPARING', error_message = NULL, updated_at = NOW()
+  claim: `UPDATE social_post_log SET status = 'PREPARING', error_message = NULLIF(${markerSql}, ''), updated_at = NOW()
           WHERE id = ? AND status IN ('PENDING', 'PREPARE_FAILED')`,
   start: `UPDATE social_post_log SET status = 'PUBLISHING', updated_at = NOW()
           WHERE id = ? AND status = 'PREPARING'`,
   posted: `UPDATE social_post_log SET status = 'POSTED', external_url = ?, error_message = NULL,
            posted_at = NOW(), updated_at = NOW() WHERE id = ? AND status = 'PUBLISHING'`,
-  prepareFailed: `UPDATE social_post_log SET status = 'PREPARE_FAILED', error_message = ?, updated_at = NOW()
+  prepareFailed: `UPDATE social_post_log SET status = 'PREPARE_FAILED', error_message = CONCAT(${markerSql}, ?), updated_at = NOW()
                   WHERE id = ? AND status = 'PREPARING'`,
-  authenticationRejected: `UPDATE social_post_log SET status = 'PREPARE_FAILED', error_message = ?, updated_at = NOW()
+  authenticationRejected: `UPDATE social_post_log SET status = 'PREPARE_FAILED', error_message = CONCAT(${markerSql}, ?), updated_at = NOW()
                   WHERE id = ? AND platform = 'WEIBO' AND status = 'PUBLISHING' AND external_url IS NULL`,
-  unknown: `UPDATE social_post_log SET status = 'UNKNOWN', error_message = ?,
+  unknown: `UPDATE social_post_log SET status = 'UNKNOWN', error_message = CONCAT(${markerSql}, ?),
             external_url = COALESCE(?, external_url), updated_at = NOW()
             WHERE id = ? AND status IN ('PREPARING', 'PUBLISHING')`,
   state: `SELECT id, platform, status, external_url, error_message FROM social_post_log WHERE id = ?`,
@@ -26,7 +28,7 @@ function view(row, reused) {
   return { ok: row.status === 'POSTED', logId: Number(row.id), platform: row.platform,
     status: row.status, externalUrl: row.external_url || null, reused, retryable,
     blocked: !retryable && row.status !== 'POSTED',
-    authenticationRequired: row.status === 'PREPARE_FAILED' && String(row.error_message || '').startsWith(WEIBO_AUTH_REQUIRED) };
+    authenticationRequired: row.status === 'PREPARE_FAILED' && String(row.error_message || '').replace(ownedWeiboMarker, '').startsWith(WEIBO_AUTH_REQUIRED) };
 }
 
 export function createPublishTaskRunner({ db, work, onPersistenceError = () => {} }) {
@@ -36,7 +38,7 @@ export function createPublishTaskRunner({ db, work, onPersistenceError = () => {
     return rows[0];
   }
 
-  return async function publish(logId, confirmedForum) {
+  return async function publish(logId, confirmedForum, confirmedOwnedWeibo = false) {
     if (!Number.isSafeInteger(logId) || logId <= 0) throw new Error('Invalid social post log ID');
     // A failed/uncertain claim must never be compensated by resetting someone else's row.
     const [claim] = await db.query(publicationSql.claim, [logId]);
@@ -54,7 +56,7 @@ export function createPublishTaskRunner({ db, work, onPersistenceError = () => {
 
     try {
       // Providers must await beforeSend immediately before the irreversible request.
-      published = await work(logId, beforeSend, confirmedForum);
+      published = await work(logId, beforeSend, confirmedForum, confirmedOwnedWeibo);
       if (!boundaryEntered) throw new Error('Provider did not enter the publication boundary');
       const [saved] = await db.query(publicationSql.posted, [published.externalUrl || null, logId]);
       if (saved.affectedRows !== 1) throw new Error('Publication result was not persisted');

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createPublishTaskRunner, publicationSql as sql } from './publish-task.mjs';
+import { createPublishTaskRunner, ownedWeiboMarker, publicationSql as sql } from './publish-task.mjs';
 import { WeiboAuthenticationError, WeiboSecurityError } from './weibo-web.mjs';
 
 const result = { platform: 'WEIBO', externalUrl: 'https://example.test/posted/1' };
@@ -16,18 +16,22 @@ function database(status = 'PENDING') {
     const row = db.row;
     if (query === sql.state) return [row ? [{ ...row }] : []];
     if (query === sql.claim && row && ['PENDING', 'PREPARE_FAILED'].includes(row.status)) {
-      row.status = 'PREPARING'; row.error_message = null; changed = 1;
+      const marker = String(row.error_message || '').startsWith(ownedWeiboMarker) ? ownedWeiboMarker : null;
+      row.status = 'PREPARING'; row.error_message = marker; changed = 1;
     } else if (query === sql.start && row?.status === 'PREPARING') {
       row.status = 'PUBLISHING'; changed = 1;
     } else if (query === sql.posted && row?.status === 'PUBLISHING') {
       row.status = 'POSTED'; row.external_url = params[0]; row.error_message = null; changed = 1;
     } else if (query === sql.prepareFailed && row?.status === 'PREPARING') {
-      row.status = 'PREPARE_FAILED'; row.error_message = params[0]; changed = 1;
+      const marker = String(row.error_message || '').startsWith(ownedWeiboMarker) ? ownedWeiboMarker : '';
+      row.status = 'PREPARE_FAILED'; row.error_message = marker + params[0]; changed = 1;
     } else if (query === sql.authenticationRejected && row?.platform === 'WEIBO'
         && row.status === 'PUBLISHING' && row.external_url === null) {
-      row.status = 'PREPARE_FAILED'; row.error_message = params[0]; changed = 1;
+      const marker = String(row.error_message || '').startsWith(ownedWeiboMarker) ? ownedWeiboMarker : '';
+      row.status = 'PREPARE_FAILED'; row.error_message = marker + params[0]; changed = 1;
     } else if (query === sql.unknown && ['PREPARING', 'PUBLISHING'].includes(row?.status)) {
-      row.status = 'UNKNOWN'; row.error_message = params[0]; row.external_url = params[1] || row.external_url; changed = 1;
+      const marker = String(row.error_message || '').startsWith(ownedWeiboMarker) ? ownedWeiboMarker : '';
+      row.status = 'UNKNOWN'; row.error_message = marker + params[0]; row.external_url = params[1] || row.external_url; changed = 1;
     }
     db.after(query, params);
     return [{ affectedRows: changed }];
@@ -77,6 +81,37 @@ test('an accepted request followed by a timeout stays UNKNOWN and cannot be repl
   assert.equal(failed.status, 'UNKNOWN'); assert.equal(failed.retryable, false);
   assert.ok(!db.row.error_message.includes('fixture-cookie-value'));
   assert.equal((await publish(1)).blocked, true); assert.equal(submissions, 1);
+});
+
+test('owned Weibo marker survives retries and UNKNOWN while ordinary rows stay unmarked', async () => {
+  assert.match(sql.unknown, /error_message = CONCAT\(CASE WHEN LEFT\(error_message, 21\)/);
+
+  const owned = database();
+  owned.row.error_message = ownedWeiboMarker;
+  const unknown = await createPublishTaskRunner({ db: owned, work: async (_, beforeSend) => {
+    await beforeSend(); throw new Error('receipt was not confirmed');
+  } })(1);
+  assert.equal(unknown.status, 'UNKNOWN');
+  assert.equal(owned.row.error_message, ownedWeiboMarker + 'Publication outcome is unconfirmed. Verify the platform before any retry.');
+  assert.equal((await createPublishTaskRunner({ db: owned, work: () => assert.fail('must not replay') })(1)).status, 'UNKNOWN');
+
+  const ordinary = database();
+  const ordinaryUnknown = await createPublishTaskRunner({ db: ordinary, work: async (_, beforeSend) => {
+    await beforeSend(); throw new Error('ordinary receipt was not confirmed');
+  } })(1);
+  assert.equal(ordinaryUnknown.status, 'UNKNOWN');
+  assert.equal(ordinary.row.error_message.startsWith(ownedWeiboMarker), false);
+});
+
+test('owned Weibo marker survives PREPARE_FAILED and is consumed only by a confirmed POSTED result', async () => {
+  const db = database();
+  db.row.error_message = ownedWeiboMarker;
+  const failed = await createPublishTaskRunner({ db, work: async () => { throw new Error('poster missing'); } })(1);
+  assert.equal(failed.status, 'PREPARE_FAILED');
+  assert.equal(db.row.error_message.startsWith(ownedWeiboMarker), true);
+  const posted = await createPublishTaskRunner({ db, work: successfulWork })(1);
+  assert.equal(posted.status, 'POSTED');
+  assert.equal(db.row.error_message, null);
 });
 
 test('legacy failures, in-flight attempts, unknown states and restarts never auto-release ownership', async () => {

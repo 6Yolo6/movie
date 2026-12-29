@@ -29,6 +29,7 @@ class SocialPublishingAdminControllerTest {
     private ISocialPostLogService logService;
     private SocialPublisherClient publisherClient;
     private SocialPublishingAdminController controller;
+    private SocialPublishingService publishing;
 
     @BeforeEach
     void setUp() {
@@ -36,12 +37,36 @@ class SocialPublishingAdminControllerTest {
         targetService = mock(ISocialPublishTargetService.class);
         logService = mock(ISocialPostLogService.class);
         publisherClient = mock(SocialPublisherClient.class);
+        publishing = mock(SocialPublishingService.class);
         controller = new SocialPublishingAdminController(
                 authHelper,
                 targetService,
                 logService,
-                mock(SocialPublishingService.class),
+                publishing,
                 publisherClient);
+    }
+
+    @Test
+    void newPublishingEndpointsRequireAdminBeforeDelegating() {
+        org.mockito.Mockito.doThrow(new SecurityException()).when(authHelper).requireAdmin(null);
+        assertThrows(SecurityException.class, () -> controller.startTiebaLogin(null));
+        assertThrows(SecurityException.class, () -> controller.tiebaLoginStatus(null));
+        assertThrows(SecurityException.class, () -> controller.previewOwnedWeibo(7L, null));
+        assertThrows(SecurityException.class, () -> controller.publishOwnedWeibo(7L, 22L, null));
+        org.mockito.Mockito.verifyNoInteractions(publishing, publisherClient);
+    }
+
+    @Test
+    void loginResponsesAndOwnedPreviewCannotBeCached() {
+        when(publisherClient.startTiebaLogin()).thenReturn(Map.of("status", "STARTING"));
+        when(publisherClient.tiebaLoginStatus()).thenReturn(Map.of("status", "WAITING"));
+        when(publishing.previewOwnedWeibo(7L)).thenReturn(Map.of("available", 1));
+        when(publishing.publishOwnedWeibo(7L, 22L)).thenReturn(Map.of("status", "UNKNOWN"));
+        assertEquals("no-store", controller.startTiebaLogin("admin").getHeaders().getCacheControl());
+        assertEquals("no-store", controller.tiebaLoginStatus("admin").getHeaders().getCacheControl());
+        assertEquals("no-store", controller.previewOwnedWeibo(7L, "admin").getHeaders().getCacheControl());
+        assertEquals("UNKNOWN", controller.publishOwnedWeibo(7L, 22L, "admin").getData().get("status"));
+        verify(publishing).publishOwnedWeibo(7L, 22L);
     }
 
     @Test

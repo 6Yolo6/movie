@@ -20,6 +20,7 @@
 | 部署 | 显式 -p gying-movie -f docker-compose.prod.yml，加各服务现役覆盖；私有配置在仓库外 |
 
 - **QQ / 频道**：QQBot每日推荐沿用12月13日22:12只读回读的关闭状态。原腾讯频道 CLI 1.0.10（位于 `LOCALAPPDATA/GYing/tools/tencent-channel-cli`）于12月28日暂停。`qq.channel.auto_post.enabled=false`，Windows 任务 `GYing QQ Channel Auto Post` 为 Disabled，原计划每日 09:00 发 3 篇、间隔 300 秒。12月29日复核待发、处理中和未知均为 0。保留账号、配置和历史记录。新 `social-publisher` QQ 账号和目标仍为 0，尚未切换。NapCat 停用，旧 secondary/qq-v3 为 `enabled=0`。
+- **贴吧 / 微博后续阶段（待上线）**：贴吧官方扫码登录和微博 `GYING_PUBLISHED` 站内资源预览/逐条确认已在代码、本地 Java/Node 测试和浏览器模拟中完成。当前没有真实扫码、真实发帖或真实上传，生产仍保持贴吧发帖关闭。微博自有资源流程尚未部署。
 - **隧道与网络**：cloudflared 2026.11.1（`E:/gying-tools/cloudflared/config.yml`，产物 `E:/gying-tools/releases/tunnel-stability-20261123/`），规则模式独立组 `GYing-Tunnel → DIRECT`；保留 `argotunnel.com`、两段边缘 IPv4 分流及 fake-IP 过滤。12月17日21:43只重启原隧道任务后，HTTP/2连接4/4、本机/公网首页与筛选API均200；原美国V6666节点健康检查失败，有效备用线路仍待补。BrightData停用/手动启动沿用11月28日记录。
 - **网盘主账号**：普通QQ国内/国外/未知产地均可使用第一夸克账号或现有百度账号生成自有临时分享，光鸭独立QQ临时流程已上线，当前新任务保留1分钟；第二夸克账号不参与替补，Cookie数组保持。后台永久国内/未知产地夸克禁令及1,382条持久追更停用保持。各盘工作流、百度种子补全、迅雷原关和备用栏位保持。
 
@@ -105,10 +106,10 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 | --- | --- | --- |
 | backend | sha256:a46cf0330fb745297c21fbb124b2b432fe3b09794227a9658f4e1e99d202b42f | 2026-12-28 21:09 上线 `publishing-20261228-r1`。增加贴吧单次确认、QQ 新旧调度互斥检查和夸克目录复核。百度宿主镜像已同步，AI 密钥卷只读，账号巡检保持关闭。 |
 | quark-auto-save | sha256:c64f53ac32959e4b7c704f7666cd39b7328470134ec0978009b4a60dfb500867 | 2026-12-14 18:48:41 启动，23:48 只读核对运行身份 |
-| frontend | sha256:fa48f1ec346c07e3cc397162267522a09bfedb81f2001c48e41b1403bf0c34ee | 2026-12-29 01:00 上线 `publishing-20261228-r3`。发布目标区保留本页上次请求结果，区分无候选、排队、处理中、准备失败和待核对，批量显示分项统计。明确提示贴吧登录尚未接通。[验收](history/releases.md#近期交付) |
+| frontend | sha256:fa48f1ec346c07e3cc397162267522a09bfedb81f2001c48e41b1403bf0c34ee | 2026-12-29 01:00 上线 `publishing-20261228-r3`。发布目标区保留本页上次请求结果，区分无候选、排队、处理中、准备失败和待核对，批量显示分项统计。贴吧扫码登录和微博站内自有资源界面仅在本地待上线代码中，生产仍未接入。[验收](history/releases.md#近期交付) |
 | gying-source | sha256:5b1cf71b22a708e52583698b6ff1e2f55204820ef8d8b1dc79d4ac3a162a7e27 | 2026-12-21T14:03:48+08:00 上线：Phase 5 补齐 glibc `MALLOC_ARENA_MAX=2`/trim 阈值与 `HTTPAdapter` 连接池收紧（保留 `GYING_ACTIVITY_ENABLED=true` 与原有存储/常驻模式）；101 项爬虫测试通过，RSS 54.59→33.91 MiB、0 ERROR；回退标签 `gying-movie-gying-source:rollback-perf-phase5-20261221`（`sha256:f3d69655...`）。 |
 | 本机Agent | JAR 8a055bff84a1181e169aa2179d5b77be0fda0906d40583d4c5d7a4852684e022 | 2026-12-08 21:58:12；Keep-Alive/长轮询；正常排空后独立受管PID25608 |
-| social-publisher | sha256:b2f603643f626978e4199f4b7799917152af08d44afeab171041088d64b2c525 | 2026-12-28 22:21 上线 `publishing-20261228-r2`。微博配图已部署，原计划 09:00、每批 3 条、间隔 500 秒，4 条 UNKNOWN 保留。贴吧强制关闭，独立空卷权限 0700。12月29日复核新 QQ 账号和目标均为 0，旧频道宿主任务 Disabled，旧开关为 false，队列无待发、处理中或未知记录，未切换。 |
+| social-publisher | sha256:b2f603643f626978e4199f4b7799917152af08d44afeab171041088d64b2c525 | 2026-12-28 22:21 上线 `publishing-20261228-r2`。微博配图已部署，原计划 09:00、每批 3 条、间隔 500 秒，4 条 UNKNOWN 保留。贴吧强制关闭，独立空卷权限 0700。12月29日复核新 QQ 账号和目标均为 0，旧频道宿主任务 Disabled，旧开关为 false，队列无待发、处理中或未知记录，未切换。贴吧扫码和微博自有资源确认代码本轮未部署，生产未真实扫码、发帖或上传。 |
 | 模型/索引 | 12月12日13:50只读配置27/Agent27同步，向量为本地OLLAMA/bge-m3、无备用；目录/影视/聊天的21版观测见上文，未由本次刷新。BGE-M3索引11,272条/1024维保持，未重建 | 本次完整文件SHA仍为f74cb9c6afd7c5b029305a3c0a141a3d1348eb5116285fb7de43bcdbc9b43eb4；公开文本指纹逐项验证，模型digest兼容。配置非本轮修改；[S2证据范围](performance-execution.md#s2bge-m3-运行时实验) |
 
 | 回退对象 | 保留材料 |

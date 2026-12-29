@@ -40,10 +40,11 @@ interface TargetProps {
     onSave: (target: SocialPublishTarget) => void;
     tiebaReady: (target: SocialPublishTarget) => boolean;
     onPublish: (id: number) => void;
+    onOwnedPreview: (target: SocialPublishTarget) => void;
     onRemove: (target: SocialPublishTarget) => void;
 }
 
-export function SocialTargetMobileCards({ targets, busyId, loading, onChange, onSave, onPublish, onRemove, tiebaReady }: TargetProps) {
+export function SocialTargetMobileCards({ targets, busyId, loading, onChange, onSave, onPublish, onOwnedPreview, onRemove, tiebaReady }: TargetProps) {
     const { t } = useTranslation();
     return <Spin spinning={loading}>
         <div className="grid min-w-0 gap-3" data-testid="social-target-mobile-list">
@@ -115,6 +116,10 @@ export function SocialTargetMobileCards({ targets, busyId, loading, onChange, on
                         <Button data-testid={`social-target-save-${target.id}`} icon={<SaveOutlined />} loading={busyId === target.id} onClick={() => onSave(target)} style={{ minHeight: 44 }}>{t('save')}</Button>
                         <Button type="primary" icon={<SendOutlined />} loading={busyId === target.id} disabled={!target.enabled || (target.platform === 'TIEBA' && !tiebaReady(target))}
                             onClick={() => onPublish(target.id)} style={{ minHeight: 44 }}>{t('socialPublishingPublish')}</Button>
+                        {target.platform === 'WEIBO' && <Button data-testid={"weibo-owned-preview-" + target.id}
+                            className="col-span-2" disabled={!target.enabled} style={{ minHeight: 44 }} onClick={() => onOwnedPreview(target)}>
+                            {t('socialPublishingOwnedWeiboPreview')}
+                        </Button>}
                         <Button danger icon={<DeleteOutlined />} loading={busyId === target.id} onClick={() => onRemove(target)}
                             className="col-span-2" style={{ minHeight: 44 }}>{t('delete')}</Button>
                     </div>

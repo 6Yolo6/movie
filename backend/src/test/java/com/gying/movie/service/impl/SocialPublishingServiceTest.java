@@ -313,10 +313,10 @@ class SocialPublishingServiceTest {
         target.setScheduleTime("00:00"); target.setPostsPerRun(3);
         var spied = spy(service);
         doReturn(Map.of("status", "UNKNOWN", "publisher", Map.of("ok", false, "status", "UNKNOWN")))
-                .when(spied).publishNext(7L, true);
+                .when(spied).publishNext(target, true, null);
         spied.runDueTargets();
-        verify(spied, timeout(2000)).publishNext(7L, true);
-        verify(spied, after(100).times(1)).publishNext(7L, true);
+        verify(spied, timeout(2000)).publishNext(target, true, null);
+        verify(spied, after(100).times(1)).publishNext(target, true, null);
     }
 
     @Test
@@ -324,10 +324,102 @@ class SocialPublishingServiceTest {
         automaticTargetAlreadyRun(); target.setLastAutoRunAt(null);
         target.setScheduleTime("00:00"); target.setPostsPerRun(3);
         var spied = spy(service);
-        doThrow(new IllegalStateException("publisher response lost")).when(spied).publishNext(7L, true);
+        doThrow(new IllegalStateException("publisher response lost")).when(spied).publishNext(target, true, null);
         spied.runDueTargets();
-        verify(spied, timeout(2000)).publishNext(7L, true);
-        verify(spied, after(100).times(1)).publishNext(7L, true);
+        verify(spied, timeout(2000)).publishNext(target, true, null);
+        verify(spied, after(100).times(1)).publishNext(target, true, null);
+    }
+
+    @Test
+    void ownedPreviewIsReadOnlyAndDoesNotIncludeShareUrls() {
+        when(jdbc.queryForObject(anyString(), eq(Long.class), eq(7L))).thenReturn(2L);
+        when(jdbc.queryForList(contains("rl.source = 'GYING_PUBLISHED'"), eq(7L))).thenReturn(List.of());
+        when(logs.count(any(Wrapper.class))).thenReturn(0L, 4L);
+
+        var preview = service.previewOwnedWeibo(7L);
+
+        assertEquals(2L, preview.get("available"));
+        assertTrue(preview.containsKey("candidate"));
+        assertNull(preview.get("candidate"));
+        assertEquals(4L, preview.get("unknown"));
+        verify(jdbc).queryForList(andSql("REGEXP_LIKE", "existing.movie_id", "AS share_host"), eq(7L));
+        verify(logs, never()).save(any(SocialPostLog.class));
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void ownedConfirmationRechecksExactIdAndNeverFallsBackToAnotherCandidate() {
+        var candidate = Map.<String, Object>of("resource_link_id", 22L, "movie_id", "owned", "title", "Fixture owned");
+        when(jdbc.queryForList(contains("AND rl.id = ?"), eq(7L), eq(22L)))
+                .thenReturn(List.of(), List.of(candidate));
+        assertThrows(ResponseStatusException.class, () -> service.publishOwnedWeibo(7L, 22L));
+        verifyNoInteractions(publisher);
+        when(logs.save(any(SocialPostLog.class))).thenAnswer(call -> {
+            SocialPostLog created = call.getArgument(0);
+            assertEquals(22L, created.getResourceLinkId());
+            assertTrue(created.getErrorMessage().startsWith("[MANUAL_WEIBO_OWNED]"));
+            created.setId(12L);
+            return true;
+        });
+        when(publisher.publishOwnedWeibo(12L)).thenReturn(Map.of("status", "UNKNOWN"));
+        assertEquals("UNKNOWN", service.publishOwnedWeibo(7L, 22L).get("status"));
+        verify(publisher).publishOwnedWeibo(12L);
+        verifyNoMoreInteractions(publisher);
+    }
+
+    @Test
+    void anOccupiedQueuePreventsConfirmationBeforeCandidateLookup() {
+        when(logs.count(any(Wrapper.class))).thenReturn(1L);
+        assertThrows(ResponseStatusException.class, () -> service.publishOwnedWeibo(7L, 22L));
+        verifyNoInteractions(jdbc, publisher);
+    }
+
+    @Test
+    void publicationOfOneTargetDoesNotBlockOtherTargets() throws Exception {
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        when(targets.getById(8L)).thenReturn(target(8L));
+        when(logs.getOne(any(Wrapper.class), eq(false))).thenReturn(log("PENDING"));
+        when(publisher.publish(12L)).thenAnswer(call -> {
+            entered.countDown();
+            assertTrue(release.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            return Map.of("status", "UNKNOWN");
+        });
+        var running = java.util.concurrent.CompletableFuture.supplyAsync(() -> service.publishNext(7L, true));
+        try {
+            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertThrows(ResponseStatusException.class, () -> service.publishOwnedWeibo(7L, 22L));
+            assertEquals("SKIPPED", service.publishNext(8L, true).get("status"));
+        } finally { release.countDown(); }
+        assertEquals("UNKNOWN", running.get(5, java.util.concurrent.TimeUnit.SECONDS).get("status"));
+    }
+
+    @Test
+    void ownedRetryDoesNotCrossAnExistingSameFilmPublication() {
+        SocialPostLog owned = log("PREPARE_FAILED");
+        owned.setPlatform("WEIBO"); owned.setMovieId("owned");
+        owned.setErrorMessage("[MANUAL_WEIBO_OWNED] Failed before publication");
+        when(logs.getById(12L)).thenReturn(owned);
+        when(jdbc.queryForObject(contains("movie_id = ?"), eq(Long.class), eq(7L), eq("owned"), eq(12L))).thenReturn(1L);
+        assertThrows(ResponseStatusException.class, () -> service.retry(12L));
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void anOwnedFailureIsNeverSentByWeiboLoginRecovery() {
+        automaticTargetAlreadyRun();
+        SocialPostLog owned = authenticationFailure(LocalDateTime.now().minusHours(1));
+        owned.setErrorMessage("[MANUAL_WEIBO_OWNED] [WEIBO_AUTH_REQUIRED] login again");
+        when(logs.list(any(Wrapper.class))).thenReturn(List.of(owned));
+        when(logs.getById(12L)).thenReturn(owned);
+        when(publisher.weiboSessionStatus()).thenReturn(Map.of("ready", true, "sessionUpdatedAt", OffsetDateTime.now().toString()));
+        service.runDueTargets();
+        verify(publisher, after(200).never()).publish(anyLong());
+        verify(publisher, never()).publishOwnedWeibo(anyLong());
+    }
+
+    private String andSql(String... required) {
+        return argThat(sql -> Arrays.stream(required).allMatch(sql::contains));
     }
 
     private void automaticTargetAlreadyRun() {

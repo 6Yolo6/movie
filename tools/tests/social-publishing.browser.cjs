@@ -15,7 +15,7 @@ const json = (route, body, status = 200) => route.fulfill({ status, contentType:
 const pageData = records => ({ records, total: records.length, current: 1, size: 20 });
 const states = ['PENDING', 'PREPARE_FAILED', 'PREPARING', 'PUBLISHING', 'POSTED', 'UNKNOWN', 'FAILED', 'FUTURE_STATE'];
 
-async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false, paged = false, tieba = false, publishOutcome = 'UNKNOWN', batchResult, legacyQqPaused = true } = {}) {
+async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false, paged = false, tieba = false, publishOutcome = 'UNKNOWN', batchResult, legacyQqPaused = true, owned = 'candidate' } = {}) {
     const context = await browser.newContext({ viewport: { width, height: 1000 },
         locale: lang === 'zh' ? 'zh-CN' : 'en-US', serviceWorkers: 'block' });
     const t = translations[lang];
@@ -26,7 +26,7 @@ async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false
         }, version: 0 }));
     }, lang);
     const page = await context.newPage(), errors = [], unexpected = [], mutations = [], saved = [], logQueries = [];
-    const reads = { overview: 0, logs: 0 };
+    const reads = { overview: 0, logs: 0, tiebaLogin: 0, owned: 0 };
     page.setDefaultTimeout(15000);
     page.on('pageerror', error => errors.push(error.message));
     const targets = [true, false].map((enabled, i) => ({ id: i + 1, platform: 'WEIBO', accountKey: 'fixture',
@@ -51,6 +51,25 @@ async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false
             return route.abort();
         }
         if (url.pathname === '/api/monitoring/page-view' && request.method() === 'POST') return json(route, {});
+        if (url.pathname === '/api/admin/social-publishing/tieba/login' && request.method() === 'POST') {
+            mutations.push(url.pathname);
+            return json(route, { code: 'OK', data: { status: 'STARTING' } });
+        }
+        if (url.pathname === '/api/admin/social-publishing/tieba/login-status' && request.method() === 'GET') {
+            const status = ++reads.tiebaLogin === 1 ? 'WAITING' : 'VERIFICATION_REQUIRED';
+            return json(route, { code: 'OK', data: { status, verificationImage: status === 'WAITING'
+                ? 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9ioAAAAASUVORK5CYII=' : null } });
+        }
+        if (url.pathname === '/api/admin/social-publishing/targets/1/weibo-owned-preview' && request.method() === 'GET') {
+            reads.owned++;
+            const candidate = owned === 'empty' ? null : { resource_link_id: 22, title: 'Fixture owned resource',
+                release_year: 2026, provider: 'QUARK', source: 'GYING_PUBLISHED', share_host: 'pan.quark.cn' };
+            return json(route, { code: 'OK', data: { candidate, available: candidate ? 2 : 0, queued: owned === 'queued' ? 1 : 0, unknown: 4 } });
+        }
+        if (url.pathname === '/api/admin/social-publishing/targets/1/weibo-owned/22' && request.method() === 'POST') {
+            mutations.push(url.pathname);
+            return json(route, { code: 'OK', data: { status: publishOutcome, logId: 22 } });
+        }
         if (request.method() !== 'GET') {
             if (request.method() === 'PUT' && url.pathname === '/api/admin/social-publishing/targets/1') {
                 mutations.push(url.pathname); saved.push(request.postDataJSON());
@@ -141,6 +160,49 @@ async function main() {
                 await f.page.locator('.ant-modal-confirm-title').filter({ hasText: f.t.socialPublishingTiebaConfirm.replace('{{forum}}', '电影') }).waitFor();
                 await f.page.keyboard.press('Escape');
                 assert.deepEqual(f.mutations, []);
+            } finally { await f.close(); }
+        });
+        for (const width of [390, 1440]) await run('Weibo owned preview and exact confirmation at ' + width, async () => {
+            const f = await fixture(browser, { width, lang: width === 390 ? 'zh' : 'en' });
+            try {
+                await f.open();
+                const preview = f.page.getByTestId('weibo-owned-preview-1');
+                const dialog = f.page.getByRole('dialog', { name: f.t.socialPublishingOwnedWeiboPreviewTitle });
+                await preview.click();
+                await dialog.getByText('Fixture owned resource').waitFor();
+                assert.equal(await dialog.getByText('pan.quark.cn', { exact: false }).count(), 1);
+                await dialog.locator('.ant-modal-footer .ant-btn').first().click();
+                assert.deepEqual(f.mutations, []);
+                await preview.click();
+                await dialog.getByText('Fixture owned resource').waitFor();
+                await dialog.getByRole('button', { name: f.t.socialPublishingOwnedWeiboPublish, exact: true }).click();
+                await f.page.getByTestId('social-publish-result').filter({ hasText: f.t.socialPublishingUnknownExplain.replace('{{logId}}', '22') }).waitFor();
+                assert.deepEqual(f.mutations, ['/api/admin/social-publishing/targets/1/weibo-owned/22']);
+                assert.equal(f.reads.owned, 2);
+                assert.equal(await f.page.locator('.ant-message-success').count(), 0);
+            } finally { await f.close(); }
+        });
+        for (const owned of ['empty', 'queued']) await run('Weibo owned confirmation disabled for ' + owned, async () => {
+            const f = await fixture(browser, { owned });
+            try {
+                await f.open();
+                await f.page.getByTestId('weibo-owned-preview-1').click();
+                const dialog = f.page.getByRole('dialog', { name: f.t.socialPublishingOwnedWeiboPreviewTitle });
+                await dialog.getByText(owned === 'empty' ? f.t.socialPublishingNoCandidate : 'Fixture owned resource').waitFor();
+                assert.equal(await dialog.getByRole('button', { name: f.t.socialPublishingOwnedWeiboPublish }).isEnabled(), false);
+                assert.deepEqual(f.mutations, []);
+            } finally { await f.close(); }
+        });
+        await run('Tieba QR polls from startup through manual verification with publishing disabled', async () => {
+            const f = await fixture(browser, { width: 390, lang: 'zh', tieba: true });
+            try {
+                await f.open();
+                await f.page.getByText(f.t.socialPublishingTiebaLogin, { exact: true }).click();
+                const dialog = f.page.getByRole('dialog', { name: f.t.socialPublishingTiebaLoginTitle });
+                await dialog.getByAltText(f.t.socialPublishingTiebaQrAlt).waitFor();
+                await dialog.getByText(f.t.socialPublishingTiebaVerificationHelp).waitFor();
+                assert.equal(await dialog.getByAltText(f.t.socialPublishingTiebaQrAlt).count(), 0);
+                assert.deepEqual(f.mutations, ['/api/admin/social-publishing/tieba/login']);
             } finally { await f.close(); }
         });
         await run('unpaused legacy QQ still blocks new QQ publishing', async () => {

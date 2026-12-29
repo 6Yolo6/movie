@@ -4,12 +4,21 @@ import path from 'node:path';
 const forumPattern = /^[\p{L}\p{N}_-]{1,30}$/u;
 const origin = 'https://tieba.baidu.com';
 let busy = false;
+export function acquireTiebaProfile() {
+  if (busy) return null;
+  busy = true;
+  return () => { busy = false; };
+}
+
+export function tiebaProfile(env) {
+  return path.resolve(env.TIEBA_ACCOUNTS_ROOT || '/data/tieba-accounts', 'default');
+}
 export class TiebaUncertain extends Error {}
 
 function config(env) {
   const forum = String(env.TIEBA_FORUM || '').trim();
   return { enabled: env.TIEBA_ENABLED === 'true', forum: forumPattern.test(forum) ? forum : '',
-    profile: path.resolve(env.TIEBA_ACCOUNTS_ROOT || '/data/tieba-accounts', 'default') };
+    profile: tiebaProfile(env) };
 }
 
 // The operator signs in using the official UI in a dedicated, persistent profile.
@@ -77,14 +86,14 @@ export async function tiebaHealth({ env = process.env, open = openForum } = {}) 
   const base = { enabled: cfg.enabled, configured: !!(cfg.enabled && cfg.forum), ready: false,
     accountKey: 'default', forum: cfg.forum };
   if (!base.configured) return { ...base, status: cfg.enabled ? 'NOT_CONFIGURED' : 'DISABLED' };
-  if (busy) return { ...base, status: 'BUSY' };
-  busy = true;
+  const release = acquireTiebaProfile();
+  if (!release) return { ...base, status: 'BUSY' };
   try {
     return await open(cfg, async ({ loggedIn, allowed }) => ({ ...base, ready: loggedIn && allowed,
       authenticationRequired: !loggedIn, status: !loggedIn ? 'EXPIRED' : allowed ? 'READY' : 'DENIED' }));
   } catch (error) {
     return { ...base, status: error instanceof TiebaUncertain ? 'VERIFICATION_REQUIRED' : 'ERROR' };
-  } finally { busy = false; }
+  } finally { release(); }
 }
 
 export async function publishTieba(row, content, { confirmedForum, beforeSend, prepareMedia, checkInterval,
@@ -98,8 +107,8 @@ export async function publishTieba(row, content, { confirmedForum, beforeSend, p
   if (!subject || /[\r\n]/.test(subject) || [...subject].length > 30 || !content.trim() || [...content].length > 2000) {
     throw new Error('Tieba title or body length invalid');
   }
-  if (busy) throw new Error('Tieba profile busy');
-  busy = true;
+  const release = acquireTiebaProfile();
+  if (!release) throw new Error('Tieba profile busy');
   try {
     await checkInterval();
     return await open(cfg, async session => {
@@ -116,5 +125,5 @@ export async function publishTieba(row, content, { confirmedForum, beforeSend, p
       throw new TiebaUncertain('Verify Tieba manually');
     }
     throw new Error('Tieba preparation or submission failed. Check login, permission, media and cooldown.');
-  } finally { busy = false; }
+  } finally { release(); }
 }

@@ -36,6 +36,14 @@ public class SocialPublisherClient {
     }
 
     @SuppressWarnings("unchecked")
+    public Map<String, Object> publishOwnedWeibo(Long logId) {
+        Map<String, Object> result = restClient.post().uri("/posts/{id}", logId)
+                .header("X-Internal-Token", requiredToken()).contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .body(Map.of("confirmedOwnedWeibo", true)).retrieve().body(Map.class);
+        return result == null ? Map.of() : result;
+    }
+
+    @SuppressWarnings("unchecked")
     public Map<String, Object> publishTieba(Long logId, String forum) {
         Map<String, Object> result = restClient.post().uri("/posts/{id}", logId)
                 .header("X-Internal-Token", requiredToken()).contentType(org.springframework.http.MediaType.APPLICATION_JSON)
@@ -118,6 +126,21 @@ public class SocialPublisherClient {
                 .uri("/accounts/weibo/session-status")
                 .header("X-Internal-Token", requiredToken())
                 .retrieve().body(Map.class);
+        return response == null ? Map.of() : response;
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> startTiebaLogin() {
+        Map<String, Object> response = restClient.post().uri("/accounts/tieba/login")
+                .header("X-Internal-Token", requiredToken())
+                .body(Map.of()).retrieve().body(Map.class);
+        return response == null ? Map.of() : response;
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> tiebaLoginStatus() {
+        Map<String, Object> response = restClient.get().uri("/accounts/tieba/login-status")
+                .header("X-Internal-Token", requiredToken()).retrieve().body(Map.class);
         return response == null ? Map.of() : response;
     }
 

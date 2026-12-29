@@ -125,6 +125,23 @@ interface ChannelPostLog {
 }
 
 
+interface OwnedWeiboCandidate {
+    resource_link_id: number;
+    movie_id?: string;
+    title?: string;
+    release_year?: string | number;
+    provider?: string;
+    source?: string;
+    share_host?: string;
+}
+
+interface OwnedWeiboPreview {
+    available: number;
+    candidate: OwnedWeiboCandidate | null;
+    queued: number;
+    unknown: number;
+}
+
 interface SocialPublishingActionResult {
     status: string;
     logId?: number;
@@ -151,7 +168,7 @@ interface SocialPublishingOverview {
     unknown?: number;
     legacyQqPaused?: boolean;
     publisher?: {
-        tieba?: { enabled?: boolean; ready?: boolean; forum?: string; status?: string };
+        tieba?: { enabled?: boolean; ready?: boolean; forum?: string; status?: string; loginStatus?: string };
         ok?: boolean;
         qq?: {
             configured?: boolean;
@@ -183,6 +200,13 @@ interface QqLoginAttempt extends QqPublishingAccount {
     verificationUri?: string;
     expiresInSeconds?: number;
     expiresAt?: string;
+}
+
+interface TiebaLoginAttempt {
+    status: 'IDLE' | 'STARTING' | 'WAITING' | 'AUTHORIZED' | 'FAILED' | 'EXPIRED' | 'BUSY' | 'VERIFICATION_REQUIRED';
+    verificationImage?: string | null;
+    expiresAt?: string | null;
+    updatedAt?: string | null;
 }
 
 interface WeiboLoginAttempt {
@@ -269,6 +293,14 @@ export default function QqAutomationAdminPage() {
     const [weiboLoginOpen, setWeiboLoginOpen] = useState(false);
     const [weiboLoginBusy, setWeiboLoginBusy] = useState(false);
     const [weiboLoginAttempt, setWeiboLoginAttempt] = useState<WeiboLoginAttempt | null>(null);
+    const [tiebaLoginOpen, setTiebaLoginOpen] = useState(false);
+    const [tiebaLoginBusy, setTiebaLoginBusy] = useState(false);
+    const [tiebaLoginAttempt, setTiebaLoginAttempt] = useState<TiebaLoginAttempt | null>(null);
+    const [weiboPreviewOpen, setWeiboPreviewOpen] = useState(false);
+    const [weiboPreviewBusy, setWeiboPreviewBusy] = useState(false);
+    const [weiboPreviewTarget, setWeiboPreviewTarget] = useState<SocialPublishTarget | null>(null);
+    const [weiboPreview, setWeiboPreview] = useState<OwnedWeiboPreview | null>(null);
+    const [weiboPublishBusy, setWeiboPublishBusy] = useState(false);
 
     const authHeaders = useMemo(() => ({
         Authorization: `Bearer ${token}`,
@@ -552,6 +584,69 @@ export default function QqAutomationAdminPage() {
         }
     };
 
+    const reportSocialResult = (type: 'info' | 'warning' | 'success' | 'error', text: string) => {
+        setLastPublishResult({ type, text });
+        message[type](text);
+    };
+
+    const reportSocialOutcome = (outcome: SocialPublishingActionResult) => {
+        const { status, logId } = outcome;
+        if (status === 'SKIPPED') {
+            return reportSocialResult('info', outcome.message === 'No unposted resource candidate'
+                ? t('socialPublishingNoCandidate') : t('socialPublishingSkipped'));
+        }
+        // A batch transport error can return UNKNOWN without a log ID.
+        if (logId == null) return reportSocialResult('warning', t('socialPublishingUnconfirmed'));
+        switch (status) {
+            case 'POSTED': return reportSocialResult('success', t('socialPublishingPostConfirmed', { logId }));
+            case 'PENDING': return reportSocialResult('warning', t('socialPublishingPendingExplain', { logId }));
+            case 'PREPARING':
+            case 'PUBLISHING': return reportSocialResult('info', t('socialPublishingProcessingExplain', { logId }));
+            case 'PREPARE_FAILED': return reportSocialResult('error', t('socialPublishingPrepareFailedExplain', { logId }));
+            default: return reportSocialResult('warning', t('socialPublishingUnknownExplain', { logId }));
+        }
+    };
+
+    const previewOwnedWeibo = async (target: SocialPublishTarget) => {
+        if (weiboPreviewBusy || weiboPublishBusy) return;
+        setWeiboPreviewTarget(target);
+        setWeiboPreview(null);
+        setWeiboPreviewOpen(true);
+        setWeiboPreviewBusy(true);
+        try {
+            setWeiboPreview(await requestJson<OwnedWeiboPreview>(
+                '/api/admin/social-publishing/targets/' + target.id + '/weibo-owned-preview',
+            ));
+        } catch (error) {
+            setWeiboPreviewOpen(false);
+            message.error(error instanceof Error ? error.message : t('operationFailed'));
+        } finally {
+            setWeiboPreviewBusy(false);
+        }
+    };
+
+    const publishOwnedWeibo = async () => {
+        const target = weiboPreviewTarget;
+        const resourceId = weiboPreview?.candidate?.resource_link_id;
+        if (!target || !resourceId || weiboPreview?.queued || weiboPublishBusy) return;
+        setWeiboPublishBusy(true);
+        try {
+            const result = await requestJson<SocialPublishingActionResult>(
+                '/api/admin/social-publishing/targets/' + target.id + '/weibo-owned/' + resourceId,
+                { method: 'POST' },
+            );
+            reportSocialOutcome(result);
+            setWeiboPreviewOpen(false);
+        } catch (error) {
+            setWeiboPreviewOpen(false);
+            reportSocialResult('warning', t('socialPublishingOwnedWeiboRequestUnconfirmed'));
+            if (error instanceof Error) message.error(error.message);
+        } finally {
+            await Promise.all([fetchSocialOverview(), fetchSocialLogs()]);
+            setWeiboPublishBusy(false);
+        }
+    };
+
     const removeSocialTarget = (target: SocialPublishTarget) => {
         modal.confirm({
             title: t('socialPublishingRemoveTargetTitle'),
@@ -612,6 +707,47 @@ export default function QqAutomationAdminPage() {
     };
 
     const weiboPolling = weiboLoginOpen && weiboLoginAttempt?.status === 'WAITING';
+
+    const startTiebaLogin = async () => {
+        setTiebaLoginBusy(true);
+        try {
+            const attempt = await requestJson<TiebaLoginAttempt>('/api/admin/social-publishing/tieba/login', {
+                method: 'POST', body: JSON.stringify({}),
+            });
+            setTiebaLoginAttempt(attempt);
+            setTiebaLoginOpen(true);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : t('operationFailed'));
+        } finally {
+            setTiebaLoginBusy(false);
+        }
+    };
+
+    const tiebaPolling = tiebaLoginOpen && ['STARTING', 'WAITING'].includes(tiebaLoginAttempt?.status || '');
+
+    useEffect(() => {
+        if (!tiebaPolling) return;
+        let cancelled = false;
+        let inFlight = false;
+        const timer = window.setInterval(async () => {
+            if (inFlight) return;
+            inFlight = true;
+            try {
+                const status = await requestJson<TiebaLoginAttempt>('/api/admin/social-publishing/tieba/login-status');
+                if (cancelled) return;
+                setTiebaLoginAttempt(status);
+                if (status.status === 'AUTHORIZED') {
+                    message.success(i18n.t('socialPublishingTiebaAuthorized'));
+                    await fetchSocialOverview();
+                }
+            } catch {
+                // Retry on the next interval.
+            } finally {
+                inFlight = false;
+            }
+        }, 3000);
+        return () => { cancelled = true; window.clearInterval(timer); };
+    }, [fetchSocialOverview, i18n, message, requestJson, tiebaPolling]);
 
     useEffect(() => {
         if (!weiboPolling) return;
@@ -744,33 +880,15 @@ export default function QqAutomationAdminPage() {
                 method: 'POST',
                 body: confirmedForum ? JSON.stringify({ confirmedForum }) : targetId ? undefined : JSON.stringify([]),
             });
-            const report = (type: 'info' | 'warning' | 'success' | 'error', text: string) => {
-                setLastPublishResult({ type, text });
-                message[type](text);
-            };
             if ('items' in result && result.items.length !== 1) {
-                if (!result.items.length) return report('info', t('socialPublishingNoEnabledTargets'));
+                if (!result.items.length) return reportSocialResult('info', t('socialPublishingNoEnabledTargets'));
                 const { posted, pending, processing, failed, unknown, skipped } = result;
-                return report(failed || unknown ? 'warning' : 'info', t('socialPublishingBatchSummary', {
+                return reportSocialResult(failed || unknown ? 'warning' : 'info', t('socialPublishingBatchSummary', {
                     posted, pending, processing, failed, unknown, skipped,
                 }));
             }
             const outcome = 'items' in result ? result.items[0] : result;
-            const { status, logId } = outcome;
-            if (status === 'SKIPPED') {
-                return report('info', outcome.message === 'No unposted resource candidate'
-                    ? t('socialPublishingNoCandidate') : t('socialPublishingSkipped'));
-            }
-            // A batch transport error can return UNKNOWN without a log ID.
-            if (logId == null) return report('warning', t('socialPublishingUnconfirmed'));
-            switch (status) {
-                case 'POSTED': return report('success', t('socialPublishingPostConfirmed', { logId }));
-                case 'PENDING': return report('warning', t('socialPublishingPendingExplain', { logId }));
-                case 'PREPARING':
-                case 'PUBLISHING': return report('info', t('socialPublishingProcessingExplain', { logId }));
-                case 'PREPARE_FAILED': return report('error', t('socialPublishingPrepareFailedExplain', { logId }));
-                default: return report('warning', t('socialPublishingUnknownExplain', { logId }));
-            }
+            reportSocialOutcome(outcome);
         } catch (error) {
             message.error(error instanceof Error ? error.message : t('operationFailed'));
         } finally {
@@ -958,6 +1076,16 @@ export default function QqAutomationAdminPage() {
                     >
                         {t('socialPublishingPublish')}
                     </Button>
+                    {target.platform === 'WEIBO' && (
+                        <Button
+                            data-testid={"weibo-owned-preview-" + target.id}
+                            disabled={!target.enabled || weiboPublishBusy}
+                            loading={weiboPreviewBusy && weiboPreviewTarget?.id === target.id}
+                            onClick={() => previewOwnedWeibo(target)}
+                        >
+                            {t('socialPublishingOwnedWeiboPreview')}
+                        </Button>
+                    )}
                     <Tooltip title={t('delete')}>
                         <Button
                             danger
@@ -1424,6 +1552,9 @@ export default function QqAutomationAdminPage() {
                                         description={<Space direction="vertical" size={2}>
                                             <Text>{t('socialPublishingTiebaHelp')}</Text>
                                             {!tieba?.ready && <Text type="secondary">{t('socialPublishingTiebaLoginUnavailable')}</Text>}
+                                            <Button size="small" icon={<ReloadOutlined />} loading={tiebaLoginBusy} onClick={startTiebaLogin}>
+                                                {t('socialPublishingTiebaLogin')}
+                                            </Button>
                                         </Space>} />
                                     <Card
                                         title={t('socialPublishingWeiboLoginTitle')}
@@ -1461,7 +1592,7 @@ export default function QqAutomationAdminPage() {
                                         {socialMobile ? (
                                             <SocialTargetMobileCards targets={socialOverview?.targets || []} busyId={socialBusyId}
                                                 loading={socialLoading} onChange={updateSocialTargetValue} onSave={saveSocialTarget}
-                                                onPublish={publishSocialTarget} tiebaReady={tiebaReady} onRemove={removeSocialTarget} />
+                                                onPublish={publishSocialTarget} onOwnedPreview={previewOwnedWeibo} tiebaReady={tiebaReady} onRemove={removeSocialTarget} />
                                         ) : (
                                             <Table
                                                 rowKey="id"
@@ -1538,6 +1669,37 @@ export default function QqAutomationAdminPage() {
                     ]}
                 />
                 <Modal
+                    title={t('socialPublishingOwnedWeiboPreviewTitle')}
+                    open={weiboPreviewOpen}
+                    confirmLoading={weiboPublishBusy}
+                    okText={t('socialPublishingOwnedWeiboPublish')}
+                    cancelText={t('cancel')}
+                    okButtonProps={{ disabled: !weiboPreview?.candidate?.resource_link_id || !!weiboPreview?.queued || !weiboPreviewTarget?.enabled }}
+                    closable={!weiboPublishBusy}
+                    keyboard={!weiboPublishBusy}
+                    maskClosable={!weiboPublishBusy}
+                    cancelButtonProps={{ disabled: weiboPublishBusy }}
+                    onOk={publishOwnedWeibo}
+                    onCancel={() => setWeiboPreviewOpen(false)}
+                    destroyOnHidden
+                >
+                    {weiboPreviewBusy ? <Text>{t('loading')}</Text> : weiboPreview ? (
+                        <Space direction="vertical" size={8}>
+                            <Text strong>{weiboPreviewTarget?.name}</Text>
+                            <Text>{t('socialPublishingOwnedWeiboAvailable', { count: weiboPreview.available })}</Text>
+                            {!!weiboPreview.queued && <Alert type="warning" showIcon message={t('socialPublishingOwnedWeiboQueue', { count: weiboPreview.queued })} />}
+                            {!!weiboPreview.unknown && <Alert type="info" showIcon message={t('socialPublishingOwnedWeiboUnknown', { count: weiboPreview.unknown })} />}
+                            {weiboPreview.candidate ? (
+                                <>
+                                    <Text strong>{weiboPreview.candidate.title || '-'}</Text>
+                                    <Text type="secondary">{[weiboPreview.candidate.release_year, weiboPreview.candidate.provider, weiboPreview.candidate.source, weiboPreview.candidate.share_host, '#' + weiboPreview.candidate.resource_link_id].filter(Boolean).join(' · ')}</Text>
+                                    <Text type="secondary">{t('socialPublishingOwnedWeiboConfirmHelp')}</Text>
+                                </>
+                            ) : <Empty description={t('socialPublishingNoCandidate')} />}
+                        </Space>
+                    ) : null}
+                </Modal>
+                <Modal
                     title={t('socialPublishingWeiboLoginTitle')}
                     open={weiboLoginOpen}
                     footer={null}
@@ -1553,6 +1715,27 @@ export default function QqAutomationAdminPage() {
                         )}
                         {weiboLoginAttempt?.status === 'WAITING' && <Text type="secondary">{t('socialPublishingWeiboScanHelp')}</Text>}
                         {weiboLoginAttempt?.error && <Alert type="error" showIcon message={weiboLoginAttempt.error} />}
+                    </Space>
+                </Modal>
+                <Modal
+                    title={t('socialPublishingTiebaLoginTitle')}
+                    open={tiebaLoginOpen}
+                    footer={null}
+                    onCancel={() => setTiebaLoginOpen(false)}
+                    destroyOnHidden
+                >
+                    <Space direction="vertical" size={16} align="center" className="w-full">
+                        <Tag color={tiebaLoginAttempt?.status === 'AUTHORIZED' ? 'green' : tiebaLoginAttempt?.status === 'WAITING' ? 'blue' : 'red'}>
+                            {t('socialPublishingTiebaLoginState.' + (tiebaLoginAttempt?.status || 'IDLE'))}
+                        </Tag>
+                        {tiebaLoginAttempt?.verificationImage && tiebaLoginAttempt.status === 'WAITING' && (
+                            <img src={tiebaLoginAttempt.verificationImage} alt={t('socialPublishingTiebaQrAlt')} style={{ width: 420, maxWidth: '100%' }} />
+                        )}
+                        {tiebaLoginAttempt?.status === 'WAITING' && <Text type="secondary">{t('socialPublishingTiebaScanHelp')}</Text>}
+                        {tiebaLoginAttempt?.status === 'AUTHORIZED' && <Text type="secondary">{t('socialPublishingTiebaLoginKeepDisabled')}</Text>}
+                        {tiebaLoginAttempt?.status === 'VERIFICATION_REQUIRED' && <Alert type="warning" showIcon message={t('socialPublishingTiebaVerificationHelp')} />}
+                        {tiebaLoginAttempt && ['FAILED', 'EXPIRED', 'BUSY', 'VERIFICATION_REQUIRED'].includes(tiebaLoginAttempt.status) &&
+                            <Button loading={tiebaLoginBusy} onClick={startTiebaLogin}>{t('socialPublishingGenerateQr')}</Button>}
                     </Space>
                 </Modal>
                 <Modal

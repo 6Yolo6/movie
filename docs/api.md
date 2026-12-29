@@ -148,7 +148,9 @@ source 内部搜索 `/search`、目录 `/catalog`、BT `/bt/{btId}` 与认证 `/
 基础 `/api/admin/social-publishing`：overview、QQ 账号扫码/状态/删除、微博 login/status、targets CRUD、publish-next、logs/retry，全部完整路径见清单。
 
 - `overview` 的 `legacyQqPaused` 表示旧频道开关和队列同时满足切换条件。批量和自动发布跳过未满足条件的 QQ 目标，单目标手动发布仍可出站。[切换限制](social-publishing.md#qq-频道切换)
+- 管理员 `POST tieba/login` 启动百度 passport/Tieba 官方扫码，`GET tieba/login-status` 轮询状态。二维码响应 `Cache-Control: no-store`，扫码本身不等于授权，只有贴吧页面明确登录才返回 `AUTHORIZED`。登录不会自动启用发帖，发帖开关仍由目标配置控制。当前生产尚未真实扫码验证。
 - 管理员 `POST targets/{id}/confirm-tieba` 传入 `{"confirmedForum":"目标吧名"}`，确认后会实际发帖。只允许已启用且健康、账号为 default 的单吧手动目标。贴吧禁用普通发布、批量、自动及日志重试。[灰度限制](social-publishing.md#贴吧单目标灰度)
+- 微博自有资源入口为 `GET targets/{id}/weibo-owned-preview` 和 `POST targets/{id}/weibo-owned/{resourceId}`。前者只读并返回脱敏主机，后者重新核对指定资源 ID，只有明确 `POSTED` 才代表成功。`GYING_PUBLISHED` 不进入微博普通自动候选。该流程尚未部署生产。
 - 其他平台普通 retry 仅限 PENDING/PREPARE_FAILED 且目标存在并启用。POSTED、UNKNOWN 等均返回 409 并保留原状态。内部 publisher `POST /posts/{logId}` 受 `X-Internal-Token` 保护，POSTED 返回已有结果。HTTP 200 仍可能是 ok=false/status=UNKNOWN。runNow=false 仍可写队列，空目标数组遍历全部符合条件的启用目标。账号删除会删凭据并停目标、保留日志。[状态与回滚](social-publishing.md)
 
 ## 认证与账号

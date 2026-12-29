@@ -20,6 +20,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -147,6 +149,24 @@ public class SocialPublishingAdminController {
         return ApiResponse.ok(publisherClient.weiboLoginStatus());
     }
 
+    @PostMapping("/tieba/login")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> startTiebaLogin(
+            @RequestHeader(value = "Authorization", required = false) String token) {
+        authHelper.requireAdmin(token);
+        return noStore(publisherClient.startTiebaLogin());
+    }
+
+    @GetMapping("/tieba/login-status")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> tiebaLoginStatus(
+            @RequestHeader(value = "Authorization", required = false) String token) {
+        authHelper.requireAdmin(token);
+        return noStore(publisherClient.tiebaLoginStatus());
+    }
+
+    private ResponseEntity<ApiResponse<Map<String, Object>>> noStore(Map<String, Object> data) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.ok(data));
+    }
+
     @PostMapping("/targets")
     public ApiResponse<SocialPublishTarget> createTarget(
             @RequestBody Map<String, Object> request,
@@ -249,6 +269,20 @@ public class SocialPublishingAdminController {
             @RequestHeader(value = "Authorization", required = false) String token) {
         authHelper.requireAdmin(token);
         return ApiResponse.ok(publishingService.publishNext(id, runNow));
+    }
+
+    @GetMapping("/targets/{id}/weibo-owned-preview")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> previewOwnedWeibo(
+            @PathVariable Long id, @RequestHeader(value = "Authorization", required = false) String token) {
+        authHelper.requireAdmin(token);
+        return noStore(publishingService.previewOwnedWeibo(id));
+    }
+
+    @PostMapping("/targets/{id}/weibo-owned/{resourceId}")
+    public ApiResponse<Map<String, Object>> publishOwnedWeibo(@PathVariable Long id, @PathVariable Long resourceId,
+            @RequestHeader(value = "Authorization", required = false) String token) {
+        authHelper.requireAdmin(token);
+        return ApiResponse.ok(publishingService.publishOwnedWeibo(id, resourceId));
     }
 
     @PostMapping("/targets/{id}/confirm-tieba")

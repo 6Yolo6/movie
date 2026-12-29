@@ -38,6 +38,11 @@ public class SocialPublishingService {
               AND protected_log.id <> social_post_log.id
               AND protected_log.status NOT IN ('PENDING', 'PREPARE_FAILED')
             """;
+    private static final String OWNED_MARKER = "[MANUAL_WEIBO_OWNED] ";
+    private static final String WEIBO_MANUAL_QUEUE = """
+            SELECT 1 FROM resource_link r WHERE r.id = social_post_log.resource_link_id AND r.source = 'GYING_PUBLISHED'
+            """;
+    private static final List<String> ACTIVE_QUEUE = List.of("PENDING", "PREPARE_FAILED", "PREPARING", "PUBLISHING");
     private final Set<Long> activeTargets = ConcurrentHashMap.newKeySet();
     private final ISocialPublishTargetService targetService;
     private final ISocialPostLogService logService;
@@ -78,7 +83,14 @@ public class SocialPublishingService {
     public Map<String, Object> publishNext(Long targetId, boolean runNow) {
         SocialPublishTarget target = requireTarget(targetId);
         rejectUnconfirmed(target);
-        return publishNext(target, runNow, null);
+        return withTarget(targetId, () -> publishNext(target, runNow, null));
+    }
+
+    private <T> T withTarget(Long targetId, java.util.function.Supplier<T> work) {
+        if (!activeTargets.add(targetId)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This target is already publishing");
+        }
+        try { return work.get(); } finally { activeTargets.remove(targetId); }
     }
 
     private static void rejectUnconfirmed(SocialPublishTarget target) {
@@ -109,31 +121,42 @@ public class SocialPublishingService {
         return publishNext(target, true, forum);
     }
 
-    private Map<String, Object> publishNext(SocialPublishTarget target, boolean runNow, String forum) {
+    Map<String, Object> publishNext(SocialPublishTarget target, boolean runNow, String forum) {
         Long targetId = target.getId();
         // Resume the existing queue first, including logs whose resource version changed.
-        List<SocialPostLog> pending = logService.list(new QueryWrapper<SocialPostLog>()
-                .eq("target_id", targetId).in("status", RETRYABLE_STATES)
-                .notExists(PROTECTED_MOVIE_LOG)
-                .orderByAsc("created_at").orderByAsc("id").last("LIMIT 1"));
+        boolean weibo = "WEIBO".equals(target.getPlatform());
+        QueryWrapper<SocialPostLog> pendingQuery = new QueryWrapper<SocialPostLog>()
+                .eq("target_id", targetId).in("status", RETRYABLE_STATES).notExists(PROTECTED_MOVIE_LOG);
+        if (weibo) {
+            pendingQuery.notExists(WEIBO_MANUAL_QUEUE).notExists("""
+                    SELECT 1 FROM social_post_log owned
+                    WHERE owned.target_id = social_post_log.target_id AND owned.movie_id = social_post_log.movie_id
+                      AND LEFT(owned.error_message, 21) = '[MANUAL_WEIBO_OWNED] '
+                    """)
+                    .and(q -> q.isNull("error_message").or().apply("LEFT(error_message, {0}) <> {1}", OWNED_MARKER.length(), OWNED_MARKER));
+        }
+        List<SocialPostLog> pending = logService.list(pendingQuery.orderByAsc("created_at").orderByAsc("id").last("LIMIT 1"));
         SocialPostLog log;
         if (pending.isEmpty()) {
-            Map<String, Object> candidate = nextCandidate(targetId);
+            Map<String, Object> candidate = nextCandidate(targetId, weibo);
             if (candidate == null) {
                 return Map.of("targetId", targetId, "status", "SKIPPED", "message", "No unposted resource candidate");
             }
-            log = queue(target, candidate);
+            log = queue(target, candidate, false);
         } else {
             log = pending.get(0);
         }
+        return publishQueued(log, runNow, forum);
+    }
+
+    private Map<String, Object> publishQueued(SocialPostLog log, boolean runNow, String forum) {
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("targetId", targetId);
+        result.put("targetId", log.getTargetId());
         result.put("logId", log.getId());
         result.put("title", log.getTitle());
         result.put("status", log.getStatus());
         if (runNow && isRetryable(log.getStatus())) {
-            Map<String, Object> published = forum == null ? publisherClient.publish(log.getId())
-                    : publisherClient.publishTieba(log.getId(), forum);
+            Map<String, Object> published = send(log, forum);
             result.put("publisher", published);
             if (published.get("status") instanceof String status && !status.isBlank()) {
                 result.put("status", status);
@@ -198,18 +221,47 @@ public class SocialPublishingService {
     }
 
     public Map<String, Object> retry(Long logId) {
+        SocialPostLog log = requireLog(logId);
+        return withTarget(log.getTargetId(), () -> retryWithinTarget(requireLog(logId), false));
+    }
+
+    private SocialPostLog requireLog(Long logId) {
         SocialPostLog log = logService.getById(logId);
-        if (log == null) {
-            throw new IllegalArgumentException("Social post log not found");
-        }
+        if (log == null) throw new IllegalArgumentException("Social post log not found");
+        return log;
+    }
+
+    private Map<String, Object> send(SocialPostLog log, String forum) {
+        if (forum != null) return publisherClient.publishTieba(log.getId(), forum);
+        return isOwnedManual(log) ? publisherClient.publishOwnedWeibo(log.getId()) : publisherClient.publish(log.getId());
+    }
+
+    private boolean isOwnedManual(SocialPostLog log) {
+        return "WEIBO".equals(log.getPlatform()) && log.getErrorMessage() != null
+                && log.getErrorMessage().startsWith(OWNED_MARKER);
+    }
+
+    private Map<String, Object> retryWithinTarget(SocialPostLog log, boolean automatic) {
         if (!isRetryable(log.getStatus())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Publication cannot be retried automatically; verify in-flight, unknown or historical outcomes first");
         }
         rejectUnconfirmed(requireTarget(log.getTargetId()));
+        if (automatic && isOwnedManual(log)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This Weibo entry requires manual confirmation");
+        }
+        if (isOwnedManual(log)) {
+            Long blocked = jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*) FROM social_post_log
+                    WHERE target_id = ? AND movie_id = ? AND id <> ?
+                    """, Long.class, log.getTargetId(), log.getMovieId(), log.getId());
+            if (blocked != null && blocked > 0) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Another publication exists for this film");
+            }
+        }
         // The publisher owns the atomic state transition. Never reset a possibly active attempt here.
-        Map<String, Object> result = new LinkedHashMap<>(publisherClient.publish(logId));
-        result.put("logId", logId);
+        Map<String, Object> result = new LinkedHashMap<>(send(log, null));
+        result.put("logId", log.getId());
         return result;
     }
 
@@ -243,10 +295,12 @@ public class SocialPublishingService {
                     && target.getLastAutoRunAt().toLocalDate().equals(today))) {
                 continue;
             }
-            target.setLastAutoRunAt(now);
-            target.setUpdatedAt(now);
-            targetService.updateById(target);
-            submitTarget(target, () -> runTarget(target));
+            submitTarget(target, () -> {
+                target.setLastAutoRunAt(now);
+                target.setUpdatedAt(now);
+                targetService.updateById(target);
+                runTarget(target);
+            });
         }
     }
 
@@ -259,7 +313,7 @@ public class SocialPublishingService {
             List<SocialPostLog> failures = logService.list(new QueryWrapper<SocialPostLog>()
                     .eq("target_id", target.getId()).eq("platform", "WEIBO")
                     .eq("status", "PREPARE_FAILED").likeRight("error_message", WEIBO_AUTH_REQUIRED)
-                    .notExists(PROTECTED_MOVIE_LOG)
+                    .notExists(WEIBO_MANUAL_QUEUE).notExists(PROTECTED_MOVIE_LOG)
                     .isNull("external_url").orderByAsc("created_at").orderByAsc("id"));
             if (failures.isEmpty()) continue;
             if (!sessionChecked) {
@@ -285,15 +339,20 @@ public class SocialPublishingService {
 
     private void submitTarget(SocialPublishTarget target, Runnable work) {
         if (!activeTargets.add(target.getId())) return;
-        executor.submit(() -> {
-            try { work.run(); } finally { activeTargets.remove(target.getId()); }
-        });
+        try {
+            executor.submit(() -> {
+                try { work.run(); } finally { activeTargets.remove(target.getId()); }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException error) {
+            activeTargets.remove(target.getId());
+            if (!executor.isShutdown()) throw error;
+        }
     }
 
     private void runRecoveredLogs(SocialPublishTarget target, List<SocialPostLog> logs) {
         for (int i = 0; i < logs.size(); i++) {
             try {
-                Map<String, Object> published = retry(logs.get(i).getId());
+                Map<String, Object> published = retryWithinTarget(requireLog(logs.get(i).getId()), true);
                 if (Boolean.FALSE.equals(published.get("ok")) || authenticationRequired(published)) return;
             } catch (Exception ignored) {
                 return; // Recheck ownership and session at the next scheduler tick.
@@ -308,7 +367,9 @@ public class SocialPublishingService {
         for (int i = 0; i < count; i++) {
             try {
                 if (legacyBlocks(target)) return;
-                Map<String, Object> result = publishNext(target.getId(), true);
+                SocialPublishTarget refreshed = requireTarget(target.getId());
+                if (!Boolean.TRUE.equals(refreshed.getAutoPostEnabled())) return;
+                Map<String, Object> result = publishNext(refreshed, true, null);
                 if (result.get("publisher") instanceof Map<?, ?> published
                         && (Boolean.FALSE.equals(published.get("ok")) || authenticationRequired(published))) return;
             } catch (Exception ignored) {
@@ -353,7 +414,79 @@ public class SocialPublishingService {
         return target;
     }
 
-    private Map<String, Object> nextCandidate(Long targetId) {
+    private static final String OWNED_WEIBO_CANDIDATES = """
+            FROM resource_link rl
+            JOIN movie_metadata m ON m.id = rl.movie_id
+            WHERE rl.source = 'GYING_PUBLISHED'
+              AND rl.status = 'ACTIVE' AND rl.deleted_at IS NULL AND rl.link_status = 'NORMAL'
+              AND rl.audit_status = 1 AND rl.auto_collected = 1
+              AND rl.type = 'DISK' AND TRIM(COALESCE(rl.source_ref, '')) <> ''
+              AND rl.validated_at IS NOT NULL AND COALESCE(rl.last_check_error, '') = ''
+              AND COALESCE(rl.report_count, 0) = 0
+              AND REGEXP_LIKE(rl.url, CONCAT('^https://', CASE rl.provider
+                    WHEN 'QUARK' THEN 'pan[.]quark[.]cn'
+                    WHEN 'BAIDU' THEN 'pan[.]baidu[.]com'
+                    WHEN 'XUNLEI' THEN 'pan[.]xunlei[.]com'
+                  END, '/s/[a-zA-Z0-9_-]+([?][^[:space:]#]*)?$'), 'c')
+              AND m.deleted_at IS NULL AND COALESCE(m.status, 'ACTIVE') = 'ACTIVE'
+              AND NOT EXISTS (
+                SELECT 1 FROM social_post_log existing
+                WHERE existing.target_id = ? AND existing.movie_id = rl.movie_id
+              )
+            """;
+    private static final String OWNED_WEIBO_COLUMNS = """
+            SELECT rl.id AS resource_link_id, rl.movie_id,
+              COALESCE(NULLIF(m.title_cn, ''), NULLIF(m.title_en, ''), m.id) AS title,
+              COALESCE(m.year, '') AS release_year, rl.provider, rl.source,
+              SUBSTRING_INDEX(SUBSTRING(rl.url, 9), '/', 1) AS share_host
+            """;
+
+    public Map<String, Object> previewOwnedWeibo(Long targetId) {
+        requireWeiboTarget(targetId);
+        Long available = jdbcTemplate.queryForObject("SELECT COUNT(DISTINCT rl.movie_id) " + OWNED_WEIBO_CANDIDATES,
+                Long.class, targetId);
+        List<Map<String, Object>> candidates = jdbcTemplate.queryForList(OWNED_WEIBO_COLUMNS + OWNED_WEIBO_CANDIDATES
+                + " ORDER BY rl.created_at DESC, rl.id DESC LIMIT 1", targetId);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("available", available == null ? 0L : available);
+        result.put("candidate", candidates.isEmpty() ? null : candidates.get(0));
+        result.put("queued", ownedQueueSize(targetId));
+        result.put("unknown", logService.count(new QueryWrapper<SocialPostLog>().eq("target_id", targetId).eq("status", "UNKNOWN")));
+        return result;
+    }
+
+    private long ownedQueueSize(Long targetId) {
+        return logService.count(new QueryWrapper<SocialPostLog>().eq("target_id", targetId).in("status", ACTIVE_QUEUE));
+    }
+
+    public Map<String, Object> publishOwnedWeibo(Long targetId, Long resourceId) {
+        return withTarget(targetId, () -> {
+            SocialPublishTarget target = requireWeiboTarget(targetId);
+            if (ownedQueueSize(targetId) > 0) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Resolve the existing publishing queue first");
+            }
+            List<Map<String, Object>> candidates = jdbcTemplate.queryForList(OWNED_WEIBO_COLUMNS + OWNED_WEIBO_CANDIDATES
+                    + " AND rl.id = ? LIMIT 1", targetId, resourceId);
+            if (candidates.isEmpty()) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "The previewed resource is no longer available");
+            }
+            SocialPostLog log = queue(target, candidates.get(0), true);
+            if (!isOwnedManual(log)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "A publication already exists for the previewed resource");
+            }
+            return publishQueued(log, true, null);
+        });
+    }
+
+    private SocialPublishTarget requireWeiboTarget(Long targetId) {
+        SocialPublishTarget target = requireTarget(targetId);
+        if (!"WEIBO".equals(target.getPlatform())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This action requires an enabled Weibo target");
+        }
+        return target;
+    }
+
+    private Map<String, Object> nextCandidate(Long targetId, boolean weibo) {
         String sql = """
                 WITH ranked_resources AS (
                   SELECT rl.id AS resource_link_id, rl.movie_id, rl.url, rl.created_at,
@@ -377,7 +510,7 @@ public class SocialPublishingService {
                     AND NOT EXISTS (
                       SELECT 1 FROM social_post_log existing
                       WHERE existing.target_id = ? AND existing.movie_id = rl.movie_id
-                        AND existing.status NOT IN ('PENDING', 'PREPARE_FAILED')
+                        AND (existing.status NOT IN ('PENDING', 'PREPARE_FAILED') %s)
                     )
                 )
                 SELECT * FROM ranked_resources
@@ -385,11 +518,15 @@ public class SocialPublishingService {
                 ORDER BY site_popularity DESC, tmdb_popularity DESC, created_at DESC, resource_link_id DESC
                 LIMIT 1
                 """;
-        List<Map<String, Object>> rows = jdbcTemplate.queryForList(sql, targetId);
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList(sql.formatted(weibo ? """
+                OR LEFT(existing.error_message, 21) = '[MANUAL_WEIBO_OWNED] '
+                OR EXISTS (SELECT 1 FROM resource_link owned WHERE owned.id = existing.resource_link_id
+                           AND owned.source = 'GYING_PUBLISHED')
+                """ : ""), targetId);
         return rows.isEmpty() ? null : rows.get(0);
     }
 
-    private SocialPostLog queue(SocialPublishTarget target, Map<String, Object> candidate) {
+    private SocialPostLog queue(SocialPublishTarget target, Map<String, Object> candidate, boolean owned) {
         Long resourceId = ((Number) candidate.get("resource_link_id")).longValue();
         SocialPostLog log = logService.getOne(new QueryWrapper<SocialPostLog>()
                 .eq("target_id", target.getId())
@@ -406,6 +543,8 @@ public class SocialPublishingService {
         log.setTitle(String.valueOf(candidate.get("title")));
         log.setCreatedAt(LocalDateTime.now());
         log.setStatus("PENDING");
+        // Preserve explicit consent across pre-send failures without adding a database column.
+        if (owned) log.setErrorMessage(OWNED_MARKER);
         log.setUpdatedAt(LocalDateTime.now());
         try {
             if (!logService.save(log)) throw new IllegalStateException("Social post could not be queued");
