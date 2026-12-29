@@ -26,6 +26,14 @@ async function run(browser, lang, width) {
             if (key === 'overview') data = { config: {}, worker: {}, tmdbConfigured: true };
             else if (key === 'tasks') data = result([task]);
             else if (key === 'links/82/review') data = link;
+            else if (key === 'cleanup/duplicate-tmdb') {
+                const items = q.get('movieId') === 'Yded' ? [{ fromMovieId: 'tmdb_tv_224377', fromTitle: 'Series',
+                    toMovieId: 'Yded', toTitle: 'Series alias', fromResources: 0, toResources: 2, category: 'tv',
+                    year: 2026, season: 1, evidence: 'NAME_AND_PEOPLE', reviewRequired: true }] : [];
+                data = { scanMode: 'FULL_LIBRARY', dryRun: true, mergeEnabled: false, complete: true,
+                    scannedMovies: 300, candidates: items.length, conflicts: 0, excludedMovies: 0,
+                    page: 1, pageSize: 100, items, movieId: q.get('movieId') };
+            }
             else if (key === 'discoveries') {
                 let rows = q.has('resourceLinkId') ? [] : [failed, recovered];
                 if (q.has('discoveryId')) rows = rows.filter(row => String(row.id) === q.get('discoveryId'));
@@ -107,6 +115,22 @@ async function run(browser, lang, width) {
     await open('discoveries' + movie);
     await waitFor(() => queries('discoveries').length);
     assert.deepEqual(queries('discoveries')[0], { page: '1', size: '20', movieId, sortOrder: 'desc', status: 'FAILED' });
+    await page.goto(base + '/admin/resource-hub?tab=duplicates&movieId=Yded', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('tab', { name: t.resourceHubDuplicates.tab, selected: true, exact: true }).waitFor();
+    const filter = page.getByTestId('duplicate-movie-id');
+    assert.equal(await filter.inputValue(), 'Yded');
+    assert.equal(await page.getByTestId('duplicate-deduplicate').isDisabled(), true);
+    assert.deepEqual(queries('cleanup/duplicate-tmdb'), []);
+    await filter.press('Enter');
+    await page.locator('.ant-table-row[data-row-key="tmdb_tv_224377:Yded"]').waitFor();
+    assert.deepEqual(queries('cleanup/duplicate-tmdb'), [{ dryRun: 'true', limit: '100', page: '1', movieId: 'Yded' }]);
+    await f.overflow();
+    await filter.fill('no-match');
+    await page.getByTestId('duplicate-scan').click();
+    await page.getByTestId('duplicate-scan-summary').waitFor();
+    assert.equal(await page.locator('.ant-table-row[data-row-key="tmdb_tv_224377:Yded"]').count(), 0);
+    assert.equal(queries('cleanup/duplicate-tmdb')[1].movieId, 'no-match');
+    assert.ok(!requests.some(r => r.path.includes('/duplicates/')));
     await f.done();
     console.log('PASS resource review', lang, width);
 }

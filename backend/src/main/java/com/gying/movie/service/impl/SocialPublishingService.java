@@ -112,13 +112,67 @@ public class SocialPublishingService {
 
     public synchronized Map<String, Object> confirmTieba(Long targetId, String forum) {
         SocialPublishTarget target = requireTarget(targetId);
+        checkTiebaPost(target, forum);
+        return publishNext(target, true, forum);
+    }
+
+    private void checkTiebaPost(SocialPublishTarget target, String forum) {
         requireTiebaReady(target, forum);
         if (logService.count(new QueryWrapper<SocialPostLog>().eq("platform", "TIEBA").and(q -> q
                 .in("status", "PREPARING", "PUBLISHING", "UNKNOWN").or()
                 .notIn("status", RETRYABLE_STATES).ge("updated_at", LocalDateTime.now().minusHours(1)))) > 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Tieba cooldown or unresolved post");
         }
-        return publishNext(target, true, forum);
+    }
+
+    boolean hasActiveQueue(Long targetId) {
+        return ownedQueueSize(targetId) > 0;
+    }
+
+    // Share the scheduled target lock and the forum cooldown with the original entry points.
+    Map<String, Object> publishSelected(AutomationActionService.Confirmation input,
+            java.util.function.Supplier<com.gying.movie.entity.MovieMetadata> revalidate) {
+        var choice = input.choice();
+        return withTarget(choice.targetId(), () -> {
+            if ("TIEBA".equals(choice.platform())) {
+                synchronized (this) {
+                    var movie = revalidate.get();
+                    checkTiebaPost(requireTarget(choice.targetId()), input.confirmedForum());
+                    return dispatchSelected(input, movie);
+                }
+            }
+            return dispatchSelected(input, revalidate.get());
+        });
+    }
+
+    private Map<String, Object> dispatchSelected(AutomationActionService.Confirmation input,
+            com.gying.movie.entity.MovieMetadata movie) {
+        var choice = input.choice();
+        var target = requireTarget(choice.targetId());
+        if (!target.getPlatform().equals(choice.platform()) || legacyBlocks(target)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Publishing target changed");
+        }
+        if ("SEND_OWNED".equals(choice.kind())) {
+            return publishOwnedWithinTarget(choice.targetId(), choice.resourceId());
+        }
+        SocialPostLog log;
+        if ("RETRY".equals(choice.kind())) {
+            log = requireLog(choice.logId());
+        } else {
+            String title = movie.getTitleCn();
+            if (title == null || title.isBlank()) title = movie.getTitleEn();
+            log = queue(target, Map.of("resource_link_id", choice.resourceId(), "movie_id", movie.getId(),
+                    "title", title == null ? movie.getId() : title), false);
+        }
+        if (!choice.targetId().equals(log.getTargetId()) || !choice.platform().equals(log.getPlatform())
+                || !movie.getId().equals(log.getMovieId()) || !choice.resourceId().equals(log.getResourceLinkId())
+                || AutomationCenterService.uncertainAttempt(log.getErrorMessage())
+                || !isRetryable(log.getStatus()) || log.getPostedAt() != null
+                || log.getExternalUrl() != null && !log.getExternalUrl().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Selected publication is no longer retryable");
+        }
+        if (choice.logId() != null && !"TIEBA".equals(choice.platform())) return retryWithinTarget(log, false);
+        return publishQueued(log, true, input.confirmedForum());
     }
 
     Map<String, Object> publishNext(SocialPublishTarget target, boolean runNow, String forum) {
@@ -460,22 +514,24 @@ public class SocialPublishingService {
     }
 
     public Map<String, Object> publishOwnedWeibo(Long targetId, Long resourceId) {
-        return withTarget(targetId, () -> {
-            SocialPublishTarget target = requireWeiboTarget(targetId);
-            if (ownedQueueSize(targetId) > 0) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "Resolve the existing publishing queue first");
-            }
-            List<Map<String, Object>> candidates = jdbcTemplate.queryForList(OWNED_WEIBO_COLUMNS + OWNED_WEIBO_CANDIDATES
-                    + " AND rl.id = ? LIMIT 1", targetId, resourceId);
-            if (candidates.isEmpty()) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "The previewed resource is no longer available");
-            }
-            SocialPostLog log = queue(target, candidates.get(0), true);
-            if (!isOwnedManual(log)) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "A publication already exists for the previewed resource");
-            }
-            return publishQueued(log, true, null);
-        });
+        return withTarget(targetId, () -> publishOwnedWithinTarget(targetId, resourceId));
+    }
+
+    private Map<String, Object> publishOwnedWithinTarget(Long targetId, Long resourceId) {
+        SocialPublishTarget target = requireWeiboTarget(targetId);
+        if (ownedQueueSize(targetId) > 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Resolve the existing publishing queue first");
+        }
+        List<Map<String, Object>> candidates = jdbcTemplate.queryForList(OWNED_WEIBO_COLUMNS + OWNED_WEIBO_CANDIDATES
+                + " AND rl.id = ? LIMIT 1", targetId, resourceId);
+        if (candidates.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "The previewed resource is no longer available");
+        }
+        SocialPostLog log = queue(target, candidates.get(0), true);
+        if (!isOwnedManual(log)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "A publication already exists for the previewed resource");
+        }
+        return publishQueued(log, true, null);
     }
 
     private SocialPublishTarget requireWeiboTarget(Long targetId) {

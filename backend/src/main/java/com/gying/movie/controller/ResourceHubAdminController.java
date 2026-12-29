@@ -1458,6 +1458,7 @@ public class ResourceHubAdminController {
 
     @PostMapping("/cleanup/duplicate-tmdb")
     public ApiResponse<Map<String, Object>> cleanupDuplicateTmdbMovies(
+            @RequestParam(required = false) String movieId,
             @RequestParam(defaultValue = "true") boolean dryRun,
             @RequestParam(defaultValue = "100") int limit,
             @RequestParam(defaultValue = "1") int page,
@@ -1467,7 +1468,8 @@ public class ResourceHubAdminController {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Bulk duplicate merging is disabled; candidates require review and complete reference migration");
         }
-        return ApiResponse.ok(duplicateScannerService.scan(page, limit));
+        return ApiResponse.ok(movieId == null ? duplicateScannerService.scan(page, limit)
+                : duplicateScannerService.scan(page, limit, movieId));
     }
 
     @PostMapping("/duplicates/preview")

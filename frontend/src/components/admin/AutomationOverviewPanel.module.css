@@ -29,3 +29,12 @@
     .event > div:first-child { display: flex; justify-content: space-between; gap: 4px; }
     .action { justify-self: end; }
 }
+
+.healthNote, .healthLinks { display: flex; gap: 4px 14px; flex-wrap: wrap; font-size: 13px; margin-top: 8px; }
+.healthNote { opacity: .78; }
+.healthGroup { margin-top: 14px; }
+.healthGroup h4 { margin: 0; font-size: 14px; font-weight: 600; }
+.healthGroup .accounts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 178px), 1fr)); gap: 8px; margin-top: 6px; }
+.account { padding: 10px 12px; border: 1px solid #8899b23d; border-radius: 8px; overflow-wrap: anywhere; }
+.account :global(.ant-tag) { margin: 0; }
+.account :global(.ant-typography) { display: block; font-size: 12px; margin-top: 4px; }

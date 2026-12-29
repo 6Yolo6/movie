@@ -19,18 +19,21 @@ class AutomationCenterAdminControllerTest {
     final AuthHelper auth = mock(AuthHelper.class);
     final AutomationCenterService center = mock(AutomationCenterService.class);
     final AccountHealthMonitorService health = mock(AccountHealthMonitorService.class);
-    final MockMvc mvc = MockMvcBuilders.standaloneSetup(new AutomationCenterAdminController(auth, center, health)).build();
+    final com.gying.movie.service.impl.AutomationActionService actions = mock(com.gying.movie.service.impl.AutomationActionService.class);
+    final MockMvc mvc = MockMvcBuilders.standaloneSetup(new AutomationCenterAdminController(auth, center, health, actions)).build();
     final String root = "/api/admin/automation";
 
     @Test void allEndpointsRequireAdminBeforeReadingAndDoNotAcceptWrites() throws Exception {
         when(auth.requireAdmin(null)).thenThrow(new ResponseStatusException(HttpStatus.UNAUTHORIZED));
         when(auth.requireAdmin("member")).thenThrow(new ResponseStatusException(HttpStatus.FORBIDDEN));
-        for (String path : List.of("/overview", "/flow?movieId=m", "/events", "/events/SOCIAL_POST/5")) {
+        for (String path : List.of("/movies?q=m", "/overview", "/flow?movieId=m", "/events", "/events/SOCIAL_POST/5")) {
             mvc.perform(get(root + path)).andExpect(status().isUnauthorized());
             mvc.perform(get(root + path).header("Authorization", "member")).andExpect(status().isForbidden());
             mvc.perform(post(root + path)).andExpect(status().isMethodNotAllowed());
         }
-        verifyNoInteractions(center, health);
+        mvc.perform(post(root + "/action").contentType("application/json").content("{}")).andExpect(status().isUnauthorized());
+        mvc.perform(post(root + "/health/check")).andExpect(status().isUnauthorized());
+        verifyNoInteractions(center, health, actions);
     }
 
     @Test void serializesReadOnlySnapshotAndFilteredEventDetails() throws Exception {

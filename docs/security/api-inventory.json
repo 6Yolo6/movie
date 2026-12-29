@@ -1,6 +1,6 @@
 {
   "generatedDate": "2026-12-29",
-  "sourceCommit": "bb562c97cf885c9668276aad6896e34cce5b637f",
+  "sourceCommit": "6500391a168a23daccde2e69f30e049ef38cd5f1",
   "sourceBranch": "codex/new",
   "sourceState": "working-tree",
   "sourceWorkingTreeChanges": [
@@ -10,8 +10,8 @@
   "scope": "backend Spring controller literal mapping annotations from the current working tree; sourceCommit is the Git baseline, controller SHA-256 identifies the actual source; not dynamic authorization validation or deployment evidence",
   "generator": "tools/security/generate_api_inventory.py",
   "controllerCount": 35,
-  "mappingAnnotationCount": 219,
-  "routeCount": 220,
+  "mappingAnnotationCount": 222,
+  "routeCount": 223,
   "controllers": [
     {
       "name": "AdminCommentController",
@@ -58,8 +58,8 @@
     {
       "name": "AutomationCenterAdminController",
       "source": "backend/src/main/java/com/gying/movie/controller/AutomationCenterAdminController.java",
-      "sha256": "67977654f3fb00d0a4baf085b2042dea58cf511023cd2029e9919edfc6d818a9",
-      "mappingAnnotations": 4
+      "sha256": "1af816a94cd6d00195373c3e36e98132b918401003721a51b4b8250138023284",
+      "mappingAnnotations": 7
     },
     {
       "name": "BaiduBackfillController",
@@ -172,7 +172,7 @@
     {
       "name": "ResourceHubAdminController",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "sha256": "78b091dd246c554fef9d81f390c5a392048340436e5192d1e69f2a96b874c373",
+      "sha256": "b399b31de9cc6feb7a715e8cd46c2555c3844977dec0a24edbb96d92370569b5",
       "mappingAnnotations": 36
     },
     {
@@ -295,13 +295,13 @@
       "authorizationHint": "ADMIN (direct requireAdmin)"
     },
     {
-      "method": "GET",
-      "path": "/api/admin/automation/events",
+      "method": "POST",
+      "path": "/api/admin/automation/action",
       "controller": "AutomationCenterAdminController",
-      "methodName": "events",
+      "methodName": "action",
       "source": "backend/src/main/java/com/gying/movie/controller/AutomationCenterAdminController.java",
-      "line": 49,
-      "methodLine": 50,
+      "line": 64,
+      "methodLine": 65,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -309,7 +309,28 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 55
+          "line": 67
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/automation/events",
+      "controller": "AutomationCenterAdminController",
+      "methodName": "events",
+      "source": "backend/src/main/java/com/gying/movie/controller/AutomationCenterAdminController.java",
+      "line": 78,
+      "methodLine": 79,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 84
         }
       ],
       "authorizationReviewRequired": true,
@@ -321,8 +342,8 @@
       "controller": "AutomationCenterAdminController",
       "methodName": "detail",
       "source": "backend/src/main/java/com/gying/movie/controller/AutomationCenterAdminController.java",
-      "line": 59,
-      "methodLine": 60,
+      "line": 88,
+      "methodLine": 89,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -330,7 +351,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 64
+          "line": 93
         }
       ],
       "authorizationReviewRequired": true,
@@ -342,8 +363,8 @@
       "controller": "AutomationCenterAdminController",
       "methodName": "flow",
       "source": "backend/src/main/java/com/gying/movie/controller/AutomationCenterAdminController.java",
-      "line": 42,
-      "methodLine": 43,
+      "line": 48,
+      "methodLine": 49,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -351,7 +372,49 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 45
+          "line": 51
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/automation/health/check",
+      "controller": "AutomationCenterAdminController",
+      "methodName": "inspect",
+      "source": "backend/src/main/java/com/gying/movie/controller/AutomationCenterAdminController.java",
+      "line": 71,
+      "methodLine": 72,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 74
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/automation/movies",
+      "controller": "AutomationCenterAdminController",
+      "methodName": "movies",
+      "source": "backend/src/main/java/com/gying/movie/controller/AutomationCenterAdminController.java",
+      "line": 57,
+      "methodLine": 58,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 60
         }
       ],
       "authorizationReviewRequired": true,
@@ -363,8 +426,8 @@
       "controller": "AutomationCenterAdminController",
       "methodName": "overview",
       "source": "backend/src/main/java/com/gying/movie/controller/AutomationCenterAdminController.java",
-      "line": 30,
-      "methodLine": 31,
+      "line": 36,
+      "methodLine": 37,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -372,7 +435,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 36
+          "line": 42
         }
       ],
       "authorizationReviewRequired": true,
@@ -1590,7 +1653,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 1465
+          "line": 1466
         }
       ],
       "authorizationReviewRequired": true,
@@ -1602,8 +1665,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "cleanupMismatchedResources",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 1497,
-      "methodLine": 1498,
+      "line": 1499,
+      "methodLine": 1500,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1611,7 +1674,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 1502
+          "line": 1504
         }
       ],
       "authorizationReviewRequired": true,
@@ -1938,8 +2001,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "duplicateMergeHistory",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 1489,
-      "methodLine": 1490,
+      "line": 1491,
+      "methodLine": 1492,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1947,7 +2010,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 1493
+          "line": 1495
         }
       ],
       "authorizationReviewRequired": true,
@@ -1959,8 +2022,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "mergeReviewedDuplicateMovies",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 1481,
-      "methodLine": 1482,
+      "line": 1483,
+      "methodLine": 1484,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1968,7 +2031,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 1485
+          "line": 1487
         }
       ],
       "authorizationReviewRequired": true,
@@ -1980,8 +2043,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "previewDuplicateMovies",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 1473,
-      "methodLine": 1474,
+      "line": 1475,
+      "methodLine": 1476,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1989,7 +2052,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 1477
+          "line": 1479
         }
       ],
       "authorizationReviewRequired": true,

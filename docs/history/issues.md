@@ -15,6 +15,21 @@
 - **防复发**：故障前后先采集 backend、Desktop、VM、Windows 事件和 WSL 状态。将首次退出与后续启动失败分开记录。重启后必须验证真实本机/公网入口、隧道 ready、数据库和容器日志。
 - **面试提炼**：运行时套接字是可重建状态，业务卷和虚拟磁盘是持久状态。恢复动作要按风险分层、保留原目录、限制改动面，并用真实入口验收。
 
+### qq-metadata-download
+
+- **12月29日 · QQ 用户反馈与复现**　《我家有喜》选片提示无法建立可信元数据。生产只读复核 tv/0Ryk 的片名、2012 年有效，下载接口曾返回整数。旧采集逻辑对非对象调用 .get()，导致详情整体失败，QQ 选片返回 NO_METADATA。无法从这一现象推断有可用分享。
+- **修复与反例**　普通详情保留独立元数据，下载异常时不凭空生成分享。元数据本身缺失仍留空。同步前严格读取资源，异常时停止。上线首测网络超时，重试读到片名、年份及空资源数组，严格接口返回 502。未实发 QQ 或入库。见[采集回归](../../crawler/test_gying_crawler.py)和[同步回归](../../backend/src/test/java/com/gying/movie/service/impl/GyingSourceWorkflowServiceTest.java)。
+
+### automation-catalog
+
+- **12月29日 · 反馈与代码复现**　原中台将输入当影片 ID，空事件也显示发布流。未提供按目标操作，定时巡检关闭时看不出各账号状态。旧回归只覆盖已知影片和已有快照。
+- **修复与反例**　从有效片库选择，随意文本无匹配返回空，未知 ID 拒绝加载。独立手动检查按网盘和平台分组。确认后才执行指定目标，已发、结果未知、失效资源、错误吧名和版本变化均不发。见[查询测试](../../backend/src/test/java/com/gying/movie/service/impl/AutomationCenterMySqlTest.java)、[操作测试](../../backend/src/test/java/com/gying/movie/service/impl/AutomationActionServiceTest.java)及[页面回归](../../tools/tests/admin-automation-ui.cjs)。
+
+### duplicate-entry
+
+- **12月29日 · 反馈与生产只读核对**　去重入口藏在手动修复下方。tmdb_tv_224377 与 Yded 同为 2026 剧集第一季，实际元数据隔离回放命中英文别名和演职员。Yded 有 2 条正常正式资源，建议保留。另一条有 3 条百度临时清理 PURGE_UNKNOWN，Yded 有 PENDING 发现任务，按现行规则阻断。未改库，重复入库起因未确认。
+- **修复与反例**　原扫描覆盖全库，缺少按 ID 定位。新增独立标签和精确查询，筛选时禁用批量，换 ID 清除选择。异年、异季、部分 ID 不匹配。见[扫描回归](../../backend/src/test/java/com/gying/movie/service/impl/MovieDuplicateScannerServiceTest.java)和[审核回归](../../frontend/tests/duplicate-scanner.test.mjs)。待临时清理与发现任务各自核实后再预览，保留未知状态。
+
 ### hub-error-review
 
 - **12月29日 · 用户反馈与代码复现**　中台“查看错误”只跳到资源中心或按影片筛失败，同片两条记录仍要人工查找。表格省略长错误，只能悬浮查看。旧回归只检查链接，漏掉了目标页查询和复制。

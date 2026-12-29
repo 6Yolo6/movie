@@ -354,7 +354,7 @@ export default function QqAutomationAdminPage() {
 
     // Language initialization must not cancel a pending read or start a second overview query.
     const readCenter = useCallback(<T,>(path: string, options: RequestInit = {}) =>
-        apiJson<T>(path, { ...options, headers: authHeaders }), [authHeaders]);
+        apiJson<T>(path, { ...options, headers: { ...authHeaders, ...(options.headers as Record<string, string>) } }), [authHeaders]);
 
     const statusTag = (value?: string) => {
         const status = value || 'UNKNOWN';

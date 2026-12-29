@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Checkbox, Modal, Select, Space, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Checkbox, Input, Modal, Select, Space, Table, Tag, Typography } from 'antd';
 import { MergeCellsOutlined, SearchOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { useTranslation } from 'react-i18next';
@@ -15,6 +15,7 @@ interface Candidate {
     evidence: 'NAME_AND_PEOPLE' | 'NAME_ONLY'; reviewRequired: boolean;
 }
 interface Scan {
+    movieId?: string;
     scanMode: 'FULL_LIBRARY'; dryRun: true; mergeEnabled: false; complete: boolean;
     scannedMovies: number; candidates: number; conflicts: number; excludedMovies: number;
     page: number; pageSize: number; items: Candidate[];
@@ -75,7 +76,9 @@ function validMerge(value: unknown, review: Review, key: string): value is Merge
         && Array.isArray(merge.items) && samePairs(merge.items, review.items);
 }
 
-export default function DuplicateMovieScanner() {
+export default function DuplicateMovieScanner({ initialMovieId = '' }: { initialMovieId?: string }) {
+    const [query, setQuery] = useState(initialMovieId);
+    const filter = query.trim();
     const { t } = useTranslation();
     const { token } = useAuthStore();
     const [result, setResult] = useState<Scan | null>(null);
@@ -131,14 +134,19 @@ export default function DuplicateMovieScanner() {
     };
     const scan = async (page = 1, reset = false, afterMerge = false) => {
         if (busy.current || (uncertain && !afterMerge)) return;
-        if (reset) { setSelected({}); setRetained({}); invalidateReview(); }
+        if (reset || afterMerge) setResult(null);
+        if (reset) { setSuccess(null); setSelected({}); setRetained({}); invalidateReview(); }
         const { current, request } = begin();
         try {
-            const response = await api('/api/admin/resource-hub/cleanup/duplicate-tmdb?dryRun=true&limit=100&page=' + page,
+            const response = await api('/api/admin/resource-hub/cleanup/duplicate-tmdb?dryRun=true&limit=100&page=' + page
+                + (filter ? '&movieId=' + encodeURIComponent(filter) : ''),
                 { method: 'POST', signal: request.signal, headers });
             if (!response.ok) throw new Error('scan failed');
             const body = await response.json();
-            if (!validScan(body.data)) throw new Error('invalid scan');
+            if (!validScan(body.data) || (body.data.movieId ?? '') !== filter
+                || (filter && body.data.items.some((row: Candidate) => row.fromMovieId !== filter && row.toMovieId !== filter))) {
+                throw new Error('invalid scan');
+            }
             if (isCurrent(current, request)) setResult(body.data);
         } catch {
             if (isCurrent(current, request)) setError('failed');
@@ -206,7 +214,7 @@ export default function DuplicateMovieScanner() {
         if (bulkMerged > 0) { setSuccess(bulkMerged); void scan(1, false, true); }
     };
     const prepareBulk = async () => {
-        if (busy.current || uncertain) return;
+        if (filter || busy.current || uncertain) return;
         invalidateReview(); setBulkPlan(null); setBulkConfirmed(false); setBulkExpired(false);
         setBulkStopped(false); setBulkIndex(0); setBulkMerged(0); setSuccess(null); bulkPending.current = null;
         const { current, request } = begin();
@@ -216,7 +224,7 @@ export default function DuplicateMovieScanner() {
                     { method: 'POST', signal: request.signal, headers });
                 if (!response.ok) throw new Error('failed');
                 const body = await response.json();
-                if (!validScan(body.data)) throw new Error('failed');
+                if (!validScan(body.data) || body.data.movieId) throw new Error('failed');
                 if (!body.data.complete) throw new Error('bulkIncomplete');
                 if (body.data.page !== page) throw new Error('bulkChanged');
                 return body.data;
@@ -335,18 +343,29 @@ export default function DuplicateMovieScanner() {
                 ]} /> },
     ];
     return <Space orientation="vertical" className="w-full" size={12} data-testid="duplicate-scanner">
-        <Button type="primary" block icon={<MergeCellsOutlined />} loading={loading} disabled={loading || uncertain}
-            onClick={() => void prepareBulk()} data-testid="duplicate-deduplicate">{t('resourceHubDuplicates.oneClick')}</Button>
-        <Button block icon={<SearchOutlined />} loading={loading} disabled={uncertain} onClick={() => void scan(1, true)} data-testid="duplicate-scan">
-            {t('resourceHubCleanupDryRun')}
-        </Button>
-        <Typography.Text type="secondary">{t('resourceHubDuplicates.help')}</Typography.Text>
+        <div className="flex flex-wrap gap-2">
+            <Input allowClear maxLength={128} className="min-w-0 sm:max-w-xs" value={query} disabled={loading || uncertain}
+                data-testid="duplicate-movie-id" aria-label={t('movieId')} placeholder={t('resourceHubDuplicates.placeholder')}
+                onPressEnter={() => void scan(1, true)} onChange={event => {
+                    if (busy.current || uncertain) return;
+                    setQuery(event.target.value); setResult(null); setSelected({}); setRetained({});
+                    setError(null); setSuccess(null); invalidateReview();
+                }} />
+            <Button type="primary" icon={<SearchOutlined />} loading={loading} disabled={uncertain}
+                onClick={() => void scan(1, true)} data-testid="duplicate-scan">
+                {t(filter ? 'resourceHubDuplicates.find' : 'resourceHubCleanupDryRun')}
+            </Button>
+            <Button icon={<MergeCellsOutlined />} disabled={loading || uncertain || !!filter}
+                onClick={() => void prepareBulk()} data-testid="duplicate-deduplicate">{t('resourceHubDuplicates.oneClick')}</Button>
+        </div>
+        <Typography.Text type="secondary">{t(filter ? 'resourceHubDuplicates.filteredHelp' : 'resourceHubDuplicates.help')}</Typography.Text>
         {error && <Alert type="error" showIcon title={t('resourceHubDuplicates.' + error)} data-testid="duplicate-scan-error" />}
         {success !== null && <Alert type="success" showIcon title={t('resourceHubDuplicates.merged', { count: success })} data-testid="duplicate-merge-success" />}
         {result && <>
             <Alert type={result.complete ? 'info' : 'warning'} showIcon data-testid="duplicate-scan-summary"
-                title={t(result.complete ? 'resourceHubDuplicates.summary' : 'resourceHubDuplicates.partial',
-                    { scanned: result.scannedMovies, count: result.candidates })}
+                title={t(!result.complete ? 'resourceHubDuplicates.partial'
+                    : filter ? 'resourceHubDuplicates.filtered' : 'resourceHubDuplicates.summary',
+                    { scanned: result.scannedMovies, count: result.candidates, movieId: filter })}
                 description={t('resourceHubDuplicates.excluded', { conflicts: result.conflicts, excluded: result.excludedMovies })} />
             <Space wrap>
                 <Button type="primary" onClick={() => void preview()} disabled={loading || uncertain || !selectionValid || !result.complete} data-testid="duplicate-preview">

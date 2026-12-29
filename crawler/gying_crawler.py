@@ -1484,7 +1484,13 @@ def fetch_download_resources(type_code, mid, fallback_resources, target_user=Non
         print(f"      ⚠️ Downurl JSON decode failed: {e}")
         return normalize_content_list_resources(fallback_resources)
 
-    if strict and (not isinstance(data, dict) or str(data.get("code", 200)) != "200"
+    # The download API can return a scalar for a film with valid metadata.
+    if not isinstance(data, dict):
+        if strict:
+            raise RuntimeError("GYING resource payload rejected or missing resource sections")
+        return normalize_content_list_resources(fallback_resources)
+
+    if strict and (str(data.get("code", 200)) != "200"
                    or not any(key in data for key in ("panlist", "downlist", "magnetlist", "btlist",
                                                       "p2plist", "torrentlist", "magnet", "magnet_url",
                                                       "torrent", "torrent_url", "download_url"))):
@@ -1620,9 +1626,9 @@ def export_download_resources(resources):
     return result
 
 
-def fetch_movie_resource_snapshot(type_code, mid):
+def fetch_movie_resource_snapshot(type_code, mid, strict_resources=False):
     metadata = fetch_movie_metadata(type_code, mid) or {}
-    resources = export_download_resources(fetch_download_resources(type_code, mid, [], target_user=""))
+    resources = export_download_resources(fetch_download_resources(type_code, mid, [], target_user="", strict=strict_resources))
     # Ownership comes from this movie's detail resources. Do not scan the account's
     # content list here: it makes every detail/publish check proportional to account size.
     # The site also rejects duplicate submissions at the publish endpoint.
@@ -2477,7 +2483,8 @@ class GyingSourceApiHandler(BaseHTTPRequestHandler):
                 return
             match = _RE_ROUTE_MOVIE.fullmatch(path)
             if match:
-                self.send_json(200, fetch_movie_resource_snapshot(match.group(1), match.group(2)))
+                self.send_json(200, fetch_movie_resource_snapshot(
+                    match.group(1), match.group(2), strict_resources=query.get("strictResources") == ["1"]))
                 return
             self.send_json(404, {"error": "Not found"})
         except ValueError as error:

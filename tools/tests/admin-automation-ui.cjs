@@ -24,10 +24,17 @@ const owned = { domain: 'RESOURCE_LINK', recordId: 82, movieId: record.movieId, 
 const missing = { ...owned, source: 'GYING', status: 'NORMAL', movieId: discovery.movieId };
 const flow = {
     movieId: record.movieId, title: 'Example film', truncated: true,
+    actions: [
+        { platform: 'GYING', resourceId: 42, provider: 'QUARK', kind: 'SYNC', version: 'v1' },
+        { platform: 'WEIBO', targetId: 3, kind: 'BLOCKED', reason: 'CHECK_HISTORY' },
+        { platform: 'TIEBA', targetId: 7, targetName: 'Film forum', forum: 'test', resourceId: 42, kind: 'SEND' },
+        { platform: 'QQ_CHANNEL', targetId: 8, resourceId: 42, logId: 97, kind: 'RETRY' },
+    ],
     events: [record, owned, { ...record, recordId: 30, status: 'POSTED', failureCode: null }, anchor,
         { ...record, recordId: 29, domain: 'QQ_CHANNEL_POST', platform: 'legacy', status: 'PENDING', failureCode: null }],
 };
 const overview = {
+    movies: [{ movieId: record.movieId, title: 'Example film' }, { movieId: discovery.movieId, title: 'Second' }],
     generatedAt: record.eventAt, events: [record, discovery, anchor, { ...anchor, domain: 'QQ_BOT_SEARCH', status: 'RESOURCE_SELECTION', taskType: undefined, keyword: 'sample' }],
     domains: Object.fromEntries(kinds.map(domain => [domain, 1])),
     statuses: Object.fromEntries(kinds.map(domain => [domain, domain === 'SOCIAL_POST' ? { UNKNOWN: 1 } : { SUCCEEDED: 1 }])),
@@ -46,6 +53,17 @@ async function run(browser, lang, width) {
             const reply = data => json(route, { code: 'OK', data });
             if (url.pathname === '/api/admin/automation/overview') {
                 await reply(disabled ? { ...overview, health: { enabled: false } } : overview);
+            } else if (url.pathname === '/api/admin/automation/movies') {
+                const query = url.searchParams.get('q');
+                await reply(query === '我家有喜' ? [{ movieId: 'tmdb_new+7', title: '我家有喜', year: 2012 }] : []);
+            } else if (url.pathname === '/api/admin/automation/health/check') {
+                await reply({ ...overview.health, manual: true, enabled: false });
+            } else if (url.pathname === '/api/admin/automation/action') {
+                const command = route.request().postDataJSON();
+                assert.equal(command.movieId, record.movieId);
+                assert.equal(command.confirmed, true);
+                assert.deepEqual(command.choice, flow.actions[3]);
+                await reply({ status: 'POSTED' });
             } else if (url.pathname === '/api/admin/automation/flow') {
                 const movieId = url.searchParams.get('movieId');
                 if (movieId === record.movieId) await reply(flow);
@@ -114,7 +132,11 @@ async function run(browser, lang, width) {
     assert.equal(await page.locator('[data-flow-record]').count(), 2);
     await branch('WEIBO').click();
     const film = page.getByRole('combobox', { name: a.flowSelect, exact: true });
-    await film.fill('tmdb_new+7');
+    await film.fill('unmatched-fixture-input');
+    await page.getByText(a.noMatch).waitFor();
+    await film.press('Enter');
+    assert.equal(f.requests.filter(r => r.path.endsWith('/automation/flow')).length, 1);
+    await film.fill('我家有喜');
     await page.locator('.ant-select-item-option-content').filter({ hasText: 'tmdb_new+7' }).click();
     await branch('TIEBA').getByText(t.qqAutomationStatus.POSTED, { exact: true }).waitFor();
     assert.ok(f.requests.some(r => r.path.endsWith('/automation/flow') && r.params.movieId === 'tmdb_new+7'));
@@ -163,6 +185,36 @@ async function run(browser, lang, width) {
     await page.getByText(a.disabled, { exact: true }).waitFor();
     assert.equal(await page.getByRole('link', { name: a.gyingLink }).getAttribute('href'), '/admin/gying-source#health');
     assert.ok(f.requests.filter(r => r.path.startsWith('/api/admin/')).every(r => r.method === 'GET' && r.path.startsWith('/api/admin/automation/')));
+    assert.equal(await page.locator('[data-account]').count(), 9);
+    await page.getByTestId('account-check').click();
+    await page.getByText(a.QUARK + ' #2', { exact: true }).waitFor();
+    await page.getByText(a.lastManual, { exact: false }).waitFor();
+    if (process.env.SCREENSHOT_DIR) {
+        await page.getByTestId('account-check').locator('xpath=ancestor::div[contains(@class,"ant-card-body")][1]').screenshot({
+            path: require('node:path').join(process.env.SCREENSHOT_DIR, 'accounts-' + lang + '-' + width + '.png'),
+            animations: 'disabled',
+        });
+    }
+    await page.getByRole('combobox', { name: a.flowSelect, exact: true }).click();
+    await page.locator('.ant-select-item-option-content').filter({ hasText: record.movieId }).click();
+    await page.locator('[data-operation="SYNC"]').click();
+    await dialog.getByText(a.confirmSync).waitFor();
+    await dialog.getByRole('button', { name: lang === 'zh' ? /取\s*消/ : t.cancel }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    await page.locator('[data-operation="SEND"]').click();
+    assert.ok(await dialog.getByRole('button', { name: a.confirmAction }).isDisabled());
+    await dialog.getByRole('textbox').fill('wrong');
+    assert.ok(await dialog.getByRole('button', { name: a.confirmAction }).isDisabled());
+    await dialog.getByRole('textbox').fill('test');
+    assert.ok(await dialog.getByRole('button', { name: a.confirmAction }).isEnabled());
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.ok(!f.requests.some(r => r.path.endsWith('/automation/action')));
+    await page.locator('[data-operation="RETRY"]').click();
+    await dialog.getByRole('button', { name: a.confirmAction }).click();
+    await page.getByText(a.sent).waitFor();
+    assert.deepEqual(f.requests.filter(r => r.method !== 'GET' && r.path.startsWith('/api/admin/automation/')).map(r => r.path),
+        ['/api/admin/automation/health/check', '/api/admin/automation/action']);
     await f.done();
     console.log('PASS', lang, width);
 }

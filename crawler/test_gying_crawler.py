@@ -210,6 +210,23 @@ class GyingMovieSnapshotTest(unittest.TestCase):
         self.account_scan.assert_not_called()
         self.account_page.assert_not_called()
 
+    def test_invalid_download_section_preserves_tv_metadata_without_inventing_shares(self):
+        from crawler.gying_crawler import fetch_download_resources
+        self.metadata.return_value = {"title": "我家有喜", "year": 2012}
+        for payload in (0, 1, None, [], "error", True):
+            with self.subTest(payload=payload):
+                self.response.json.return_value = payload
+                snapshot = fetch_movie_resource_snapshot("tv", "fixture")
+                self.assertEqual(("我家有喜", 2012), (snapshot["title"], snapshot["year"]))
+                self.assertEqual([], snapshot["resources"])
+                self.assertEqual([], snapshot["ownResources"])
+                with self.assertRaisesRegex(RuntimeError, "resource payload rejected"):
+                    fetch_download_resources("tv", "fixture", [], strict=True)
+                with self.assertRaisesRegex(RuntimeError, "resource payload rejected"):
+                    fetch_movie_resource_snapshot("tv", "fixture", strict_resources=True)
+        self.metadata.return_value = None
+        self.assertIsNone(fetch_movie_resource_snapshot("tv", "fixture")["title"])
+
     def test_uses_detail_uploaders_to_identify_own_resources(self):
         self.response.json.return_value = {"panlist": [
             {"id": "owned-quark", "url": "https://pan.quark.cn/s/owned", "user": "owner"},

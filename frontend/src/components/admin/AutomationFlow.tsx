@@ -1,14 +1,14 @@
 'use client';
 
-import { type ReactNode, useState } from 'react';
-import { Alert, Empty, Select, Skeleton } from 'antd';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { Alert, App, Empty, Input, Modal, Select, Skeleton } from 'antd';
 import {
     CloudUploadOutlined, CommentOutlined, DownOutlined, PlaySquareOutlined, QqOutlined,
     RightOutlined, SearchOutlined, WeiboOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { formatDateTime } from '@/lib/formatters';
-import type { EventRow } from './AutomationOverviewPanel';
+import type { EventRow, Read } from './AutomationOverviewPanel';
 import styles from './AutomationFlow.module.css';
 
 const platforms = [
@@ -25,33 +25,96 @@ function destination(event: EventRow) {
     if (event.domain === 'RESOURCE_LINK' && event.source === 'GYING_PUBLISHED') return 'GYING';
 }
 
+export interface MovieOption {
+    movieId: string;
+    title: string;
+    year?: number;
+    season?: number;
+}
+
+export interface ChannelAction {
+    platform: string;
+    targetId?: number;
+    targetName?: string;
+    forum?: string;
+    kind: 'SEND' | 'SEND_OWNED' | 'SYNC' | 'RETRY' | 'BLOCKED';
+    resourceId?: number;
+    provider?: string;
+    logId?: number;
+    reason?: string;
+    version?: string;
+}
+
 interface FlowProps {
-    recent: Map<string, string>;
+    recent: MovieOption[];
+    request: Read;
+    openTab: (tab: string) => void;
+    refresh: () => void;
     movieId?: string;
-    data?: { movieId: string; title?: string; events: EventRow[]; truncated: boolean };
+    data?: { movieId: string; title?: string; events: EventRow[]; actions: ChannelAction[]; truncated: boolean };
     failed?: boolean;
     choose: (id: string) => void;
     onOpen: (event: EventRow) => void;
     badge: (status: string) => ReactNode;
 }
 
-export default function AutomationFlow({ recent, movieId, data, failed, choose, onOpen, badge }: FlowProps) {
+export default function AutomationFlow({ recent, movieId, data, failed, choose, onOpen, badge, request, refresh, openTab }: FlowProps) {
     const { t } = useTranslation();
     const [search, setSearch] = useState('');
     const [expanded, setExpanded] = useState('');
     const label = (key: string) => t('automation.' + key, { defaultValue: key });
     const query = search.trim();
-    const options = Array.from(recent, ([value, title]) => ({
-        value, label: title ? title + ' · ' + value : value,
-    })).filter(item => item.label.toLowerCase().includes(query.toLowerCase()));
-    if (query && query.length <= 128 && !recent.has(query)) {
-        options.push({ value: query, label: label('findId') + ' · ' + query });
-    }
+    const { message } = App.useApp();
+    const [matches, setMatches] = useState<{ term: string; rows: MovieOption[]; failed?: boolean }>();
+    const [pending, setPending] = useState<ChannelAction>();
+    const [busy, setBusy] = useState(false);
+    const [forum, setForum] = useState('');
+    const submitting = useRef(false);
+    useEffect(() => {
+        if (!query || query.length > 128) return;
+        const controller = new AbortController();
+        const timer = setTimeout(() => {
+            request<MovieOption[]>('/api/admin/automation/movies?q=' + encodeURIComponent(query),
+                { signal: controller.signal, cache: 'no-store' }).then(rows => {
+                if (!controller.signal.aborted) setMatches({ term: query, rows });
+            }).catch(() => {
+                if (!controller.signal.aborted) setMatches({ term: query, rows: [], failed: true });
+            });
+        }, 230);
+        return () => { clearTimeout(timer); controller.abort(); };
+    }, [query, request]);
+    const found = query && matches?.term === query ? matches : undefined;
+    const searching = !!query && query.length <= 128 && !found;
+    const choices = query ? found?.rows || [] : recent;
+    const options = choices.map(item => ({
+        value: item.movieId, label: [item.title, item.year, item.season && 'S' + item.season, item.movieId].filter(Boolean).join(' · '),
+    }));
+    const execute = async () => {
+        if (!pending || submitting.current || !movieId || (pending.forum && forum !== pending.forum)) return;
+        submitting.current = true;
+        setBusy(true);
+        try {
+            const result = await request<{ status: string }>('/api/admin/automation/action', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ movieId, choice: pending, confirmed: true, confirmedForum: pending.forum || null }),
+            });
+            if (result.status === 'POSTED' || result.status === 'SYNCED') message.success(label(result.status === 'POSTED' ? 'sent' : 'synced'));
+            else message.warning(label('verifyResult') + ' · ' + (result.status || 'UNKNOWN'), 7);
+        } catch {
+            message.warning(label('verifyResult'), 7);
+        } finally {
+            setBusy(false);
+            setPending(undefined);
+            submitting.current = false;
+            refresh();
+        }
+    };
     const rows = data?.events || [];
-    const title = data?.title || (movieId && recent.get(movieId));
+    const title = data?.title || recent.find(row => row.movieId === movieId)?.title;
     const open = (key: string) => setExpanded(expanded === key ? '' : key);
     const groups = platforms.map(platform => ({
         ...platform, events: rows.filter(row => destination(row) === platform.key),
+        actions: (data?.actions || []).filter(action => action.platform === platform.key),
     }));
     const records = expanded === 'all' ? rows : groups.find(group => group.key === expanded)?.events;
     const toggle = (key: string) => expanded === key ? <DownOutlined /> : <RightOutlined />;
@@ -64,9 +127,12 @@ export default function AutomationFlow({ recent, movieId, data, failed, choose, 
                     <p>{label('flowScope')}</p>
                 </div>
                 <Select className={styles.select} prefix={<SearchOutlined />} aria-label={label('flowSelect')}
-                    placeholder={label('flowSelect')} value={movieId} options={options}
+                    placeholder={label('flowSelect')} value={movieId} options={options} loading={searching} disabled={busy}
+                    labelRender={({ value }) => [title, value].filter(Boolean).join(' · ')}
+                    popupMatchSelectWidth
+                    notFoundContent={searching ? t('loading') : found?.failed ? label('loadError') : label('noMatch')}
                     showSearch={{ filterOption: false, onSearch: setSearch }} onOpenChange={active => { if (!active) setSearch(''); }}
-                    onChange={choose} />
+                    onChange={id => { if (choices.some(row => row.movieId === id)) choose(id); }} />
             </header>
             {failed || (data && data.movieId !== movieId) ? <Alert showIcon type="error" title={label('loadError')} />
                 : !movieId ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={label('noMovies')} />
@@ -83,7 +149,7 @@ export default function AutomationFlow({ recent, movieId, data, failed, choose, 
                             </button>
                         </div>
                         <div className={styles.destinations}>
-                            {groups.map(({ key, Icon, events }) => {
+                            {groups.map(({ key, Icon, events, actions }) => {
                                 const last = events[0];
                                 const review = events.filter(row => row.failureCode || /FAIL|INVALID|UNKNOWN/.test(row.status)).length;
                                 return (
@@ -102,6 +168,30 @@ export default function AutomationFlow({ recent, movieId, data, failed, choose, 
                                             </span>
                                             {last && <span className={styles.count}>{events.length} {toggle(key)}</span>}
                                         </button>
+                                        <div className={styles.operations}>
+                                            {actions.length === 0 && key !== 'GYING' && <button type="button" onClick={() => openTab('social')}>
+                                                {label('setupTarget')} <RightOutlined />
+                                            </button>}
+                                            {actions.map(action => {
+                                                const reason = action.reason;
+                                                const review = reason === 'CHECK_HISTORY' || reason === 'CHECK_LEGACY';
+                                                return <div className={styles.operation} key={action.targetId || key}>
+                                                    <span>{[action.targetName, action.provider, action.resourceId && '#' + action.resourceId,
+                                                        reason && label(reason)].filter(Boolean).join(' · ')}</span>
+                                                    {action.kind !== 'BLOCKED' ? <button type="button" className={styles.execute}
+                                                        data-operation={action.kind} disabled={busy}
+                                                        onClick={() => { setForum(''); setPending(action); }}>
+                                                        {label(action.kind)}
+                                                    </button> : reason === 'NO_SHARE' ?
+                                                        <a href={'/admin/resource-hub?review=discoveries&movieId=' + encodeURIComponent(movieId)}>
+                                                            {label('reviewShares')}</a> : key === 'GYING' ?
+                                                        <a href="/admin/gying-source">{label('gyingLink')}</a> : reason !== 'ALREADY_SENT' &&
+                                                        <button type="button" onClick={() => openTab(reason === 'CHECK_LEGACY' ? 'channel' : 'social')}>
+                                                            {label(review || reason === 'QUEUE_BUSY' ? 'viewLog' : 'configure')}
+                                                        </button>}
+                                                </div>;
+                                            })}
+                                        </div>
                                     </div>
                                 );
                             })}
@@ -123,6 +213,20 @@ export default function AutomationFlow({ recent, movieId, data, failed, choose, 
                         ))}
                     </div>}
                 </>}
+            <Modal open={!!pending} title={pending && label(pending.kind)} onOk={execute} confirmLoading={busy}
+                okText={label('confirmAction')} cancelText={t('cancel')} maskClosable={false} closable={!busy}
+                cancelButtonProps={{ disabled: busy }} onCancel={() => { if (!busy) setPending(undefined); }}
+                okButtonProps={{ disabled: !!pending?.forum && pending.forum !== forum }}>
+                {pending && <div style={{ display: 'grid', gap: 12, overflowWrap: 'anywhere' }}>
+                    <strong>{title} · {movieId}</strong>
+                    <div>{[label(pending.platform), pending.targetName, pending.provider, label('link') + ' #' + pending.resourceId,
+                        pending.logId && label('log') + ' #' + pending.logId].filter(Boolean).join(' · ')}</div>
+                    <Alert showIcon type="warning" title={label(pending.kind === 'SYNC' ? 'confirmSync' : 'confirmSend')} />
+                    {pending.forum && <label>{label('confirmForum')} · {pending.forum}
+                        <Input value={forum} onChange={event => setForum(event.target.value)} />
+                    </label>}
+                </div>}
+            </Modal>
         </section>
     );
 }

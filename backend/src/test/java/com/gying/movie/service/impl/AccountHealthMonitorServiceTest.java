@@ -35,6 +35,22 @@ class AccountHealthMonitorServiceTest {
         config.setAlertUserOpenid("test-recipient");
     }
 
+    @Test void manualProbeWorksWithAlertsOffAndDoesNotNotifyOrStartPublishedLinkCheck() {
+        when(quark.getConfiguredAccountIds()).thenReturn(List.of("secret-account"));
+        doThrow(new QuarkAutoSaveClient.AccountAuthenticationException("sensitive"))
+                .when(quark).verifyAccount("secret-account");
+        when(source.get("/account")).thenReturn(Map.of("cookieConfigured", true));
+        var state = monitor.inspectAccounts();
+        assertThat(state).containsEntry("enabled", false).containsEntry("manual", true);
+        assertThat(state.toString()).contains("EXPIRED", "GUANGYA", "BAIDU", "XUNLEI", "QQ_BOT",
+                "TIEBA", "QQ_CHANNEL", "WEIBO", "GYING", "CONFIGURED").doesNotContain("sensitive", "secret-account");
+        assertThat(monitor.inspectAccounts()).isSameAs(state);
+        monitor.scheduledPoll();
+        assertThat(monitor.snapshot()).isSameAs(state);
+        verify(quark).verifyAccount("secret-account");
+        verifyNoInteractions(workflow, legacy, qq, inbox);
+    }
+
     @Test void bootAndDisabledPollHaveNoSideEffects() {
         assertThat(monitor.snapshot()).containsEntry("enabled", false);
         monitor.scheduledPoll();

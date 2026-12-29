@@ -34,6 +34,15 @@ public class MovieDuplicateScannerService {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, timeout = 60)
     public Map<String, Object> scan(int requestedPage, int requestedLimit) {
+        return scan(requestedPage, requestedLimit, null);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, timeout = 60)
+    public Map<String, Object> scan(int requestedPage, int requestedLimit, String movieId) {
+        String filter = movieId == null ? "" : movieId.strip();
+        if (filter.length() > 128 || filter.chars().anyMatch(Character::isISOControl)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid movie ID");
+        }
         if (!scanning.compareAndSet(false, true)) throw new ResponseStatusException(HttpStatus.CONFLICT, "A duplicate scan is already running");
         try {
             int limit = Math.max(1, Math.min(200, requestedLimit));
@@ -56,14 +65,16 @@ public class MovieDuplicateScannerService {
                 if (batch.size() < READ_BATCH) break;
             }
             var matches = MovieDuplicateMatcher.find(catalog);
-            List<String> ids = new ArrayList<>(matches.pairs().stream().flatMap(pair -> java.util.stream.Stream.of(pair.left().getId(), pair.right().getId()))
+            var pairs = filter.isEmpty() ? matches.pairs() : matches.pairs().stream()
+                    .filter(pair -> filter.equals(pair.left().getId()) || filter.equals(pair.right().getId())).toList();
+            List<String> ids = new ArrayList<>(pairs.stream().flatMap(pair -> java.util.stream.Stream.of(pair.left().getId(), pair.right().getId()))
                     .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new)));
             Map<String, Long> counts = countResources(ids);
-            int total = matches.pairs().size();
+            int total = pairs.size();
             int totalPages = Math.max(1, (total + limit - 1) / limit);
             int page = Math.max(1, Math.min(totalPages, requestedPage));
             List<Map<String, Object>> items = new ArrayList<>();
-            for (var pair : matches.pairs().subList((page - 1) * limit, Math.min(page * limit, total))) {
+            for (var pair : pairs.subList((page - 1) * limit, Math.min(page * limit, total))) {
                 MovieMetadata left = pair.left(), right = pair.right();
                 // Prefer a record with resources, then the existing GYING record, solely as a review suggestion.
                 if (prefer(left, right, counts)) { var temporary = left; left = right; right = temporary; }
@@ -78,6 +89,7 @@ public class MovieDuplicateScannerService {
                 item.put("reviewRequired", true); items.add(item);
             }
             Map<String, Object> result = new LinkedHashMap<>();
+            if (!filter.isEmpty()) result.put("movieId", filter);
             result.put("dryRun", true); result.put("scanMode", "FULL_LIBRARY");
             result.put("scannedMovies", catalog.size()); result.put("candidates", total);
             result.put("merged", 0); result.put("movedResources", 0); result.put("mergeEnabled", false);

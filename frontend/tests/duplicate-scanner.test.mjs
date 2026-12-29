@@ -19,7 +19,7 @@ async function duplicateSuite({ React, createRoot, loadPage }) {
             calls.push({ url, options, resolve, reject }); return promise;
         };
         const Page = loadPage('scanner', {
-            antd: { ...Object.fromEntries(['Alert', 'Button', 'Space', 'Table', 'Tag', 'Modal', 'Select', 'Checkbox'].map(name => [name, capture(name)])),
+            antd: { ...Object.fromEntries(['Alert', 'Button', 'Input', 'Space', 'Table', 'Tag', 'Modal', 'Select', 'Checkbox'].map(name => [name, capture(name)])),
                 Typography: { Text: capture('Text') } },
             '@ant-design/icons': { SearchOutlined: () => null, MergeCellsOutlined: () => null },
             'react-i18next': { useTranslation: () => ({ t }) },
@@ -94,6 +94,28 @@ async function duplicateSuite({ React, createRoot, loadPage }) {
         catch (error) { results.push({ name, ok: false, error: error.stack || String(error) }); }
         finally { await f.dispose(); }
     };
+    await check('filtered scan preserves scope across pages and never starts a library merge', async f => {
+        const type = value => f.act(() => f.byId('duplicate-movie-id').onChange({ target: { value } }));
+        await type(' 1YKW ');
+        same(f.byId('duplicate-deduplicate').disabled, true, 'bulk unavailable');
+        await f.click('duplicate-deduplicate');
+        same(f.calls.length, 0, 'no bulk requests');
+        await f.click('duplicate-scan');
+        await f.reply(f.calls[0], f.result({ movieId: '1YKW' }));
+        await f.select();
+        await f.act(() => f.byId('duplicate-candidates').pagination.onChange(2));
+        same(f.calls[1].url.endsWith('page=2&movieId=1YKW'), true, 'same scope');
+        await f.reply(f.calls[1], f.result({ page: 2, movieId: '1YKW' }));
+        await type('other');
+        same(f.byId('duplicate-candidates'), undefined, 'no stale results');
+        await f.click('duplicate-scan');
+        await f.reply(f.calls[2], f.result({ movieId: 'other' }));
+        same(f.byId('duplicate-scan-error').type, 'error', 'wrong rows rejected');
+        await type('');
+        same(f.byId('duplicate-deduplicate').disabled, false, 'bulk available after clear');
+        await f.click('duplicate-scan'); await f.reply(f.calls[3], f.result());
+        same(f.byId('duplicate-preview').disabled, true, 'no previous selection');
+    });
     await check('scan is explicit, authenticated, full-library and deduplicated', async f => {
         same(f.calls.length, 0, 'no automatic scan');
         await f.act(() => { f.byId('duplicate-scan').onClick(); f.byId('duplicate-scan').onClick(); });
@@ -398,6 +420,6 @@ async function duplicateSuite({ React, createRoot, loadPage }) {
 
 test('Full-library duplicate review and batch merge: real React with mocked API', { timeout: 60000 }, async t => {
     const results = await runOfflineReact(duplicateSuite, { scanner: 'src/components/admin/DuplicateMovieScanner.tsx' });
-    assert.equal(results.length, 36);
+    assert.equal(results.length, 37);
     for (const result of results) await t.test(result.name, () => assert.ok(result.ok, result.error));
 });

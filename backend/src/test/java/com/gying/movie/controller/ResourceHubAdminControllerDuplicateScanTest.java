@@ -45,6 +45,12 @@ class ResourceHubAdminControllerDuplicateScanTest {
         mvc.perform(post("/api/admin/resource-hub/cleanup/duplicate-tmdb?dryRun=false"))
                 .andExpect(status().isConflict()); verifyNoInteractions(scanner);
     }
+    @Test void supportsExactMovieFilter() throws Exception {
+        when(scanner.scan(1, 100, "Yded")).thenReturn(Map.of("movieId", "Yded"));
+        mvc.perform(post("/api/admin/resource-hub/cleanup/duplicate-tmdb?movieId=Yded"))
+                .andExpect(status().isOk());
+        verify(scanner).scan(1, 100, "Yded");
+    }
     @Test void unauthorizedScanNeverReadsTheCatalog() throws Exception {
         when(auth.requireAdmin(null)).thenThrow(new ResponseStatusException(HttpStatus.FORBIDDEN));
         mvc.perform(post("/api/admin/resource-hub/cleanup/duplicate-tmdb"))

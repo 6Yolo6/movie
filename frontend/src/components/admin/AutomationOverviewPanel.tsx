@@ -5,14 +5,15 @@ import { Alert, Button, Card, Descriptions, Drawer, Empty, Flex, Grid, List, Sel
 import { ArrowRightOutlined, LinkOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { formatDateTime } from '@/lib/formatters';
-import AutomationFlow from './AutomationFlow';
+import AutomationFlow, { type MovieOption, type ChannelAction } from './AutomationFlow';
+import AccountHealth from './AccountHealth';
 import CopyableError from './CopyableError';
 import styles from './AutomationOverviewPanel.module.css';
 
 const domains = ['RESOURCE_HUB_TASK', 'RESOURCE_DISCOVERY', 'RESOURCE_LINK', 'QQ_BOT_SEARCH', 'QQ_CHANNEL_POST', 'SOCIAL_POST'];
 const tabs: Record<string, string> = { QQ_BOT_SEARCH: 'bot', QQ_CHANNEL_POST: 'channel', SOCIAL_POST: 'social' };
 const base = '/api/admin/automation';
-type Read = <T>(path: string, options?: RequestInit) => Promise<T>;
+export type Read = <T>(path: string, options?: RequestInit) => Promise<T>;
 
 export interface EventRow {
     domain: string;
@@ -41,7 +42,7 @@ export interface EventRow {
     retryBlockedReason?: string;
 }
 
-interface HealthRow {
+export interface HealthRow {
     key: string;
     accountIndex?: number;
     status: string;
@@ -49,12 +50,14 @@ interface HealthRow {
     consecutiveFailures?: number;
 }
 
-interface Overview {
+export interface Overview {
+    movies: MovieOption[];
     generatedAt: string;
     domains: Record<string, number>;
     statuses: Record<string, Record<string, number>>;
     events: EventRow[];
     health: {
+        manual?: boolean;
         enabled: boolean;
         checkedAt?: string;
         accounts: HealthRow[];
@@ -65,6 +68,7 @@ interface Overview {
 }
 
 interface Flow {
+    actions: ChannelAction[];
     movieId: string;
     title?: string;
     events: EventRow[];
@@ -129,11 +133,13 @@ function resourceHubUrl(row: EventRow) {
     return '/admin/resource-hub?' + query;
 }
 
-export default function AutomationOverviewPanel({ request, revision, openTab }: {
+export default function AutomationOverviewPanel({ request, revision: externalRevision, openTab }: {
     request: Read; revision: number; openTab: (tab: string) => void;
 }) {
     const { t } = useTranslation();
     const screens = Grid.useBreakpoint();
+    const [updates, setUpdates] = useState(0);
+    const revision = externalRevision + updates;
     const label = (key: string) => t('automation.' + key, { defaultValue: key });
     const state = (status: string) => t(['automation.' + status, 'qqAutomationStatus.' + status, 'monitoring.statuses.' + status], { defaultValue: status });
     const badge = (status: string) => <Tag color={color(status)}>{state(status)}</Tag>;
@@ -151,18 +157,13 @@ export default function AutomationOverviewPanel({ request, revision, openTab }: 
     const data = overview?.data;
     const [movie, setMovie] = useState<string>();
     const flowRef = useRef<HTMLDivElement>(null);
-    const recent = new Map<string, string>();
-    for (const event of data?.events || []) {
-        if (event.movieId && !recent.get(event.movieId)) recent.set(event.movieId, event.title || '');
-    }
-    const movieId = movie || recent.keys().next().value;
+    const recent = data?.movies || [];
+    const movieId = movie || recent[0]?.movieId;
     const flow = useRead<Flow>(request, data && movieId ? base + '/flow?movieId=' + encodeURIComponent(movieId) : '', revision);
     if (overview?.failed) return <Alert type="error" showIcon title={label('loadError')} />;
     if (!data) return <Card><Skeleton active paragraph={{ rows: 8 }} /></Card>;
 
     const rows = domain || status ? filtered?.data : data.events;
-    const health = data.health;
-    const scan = health.lastPublishedCheck;
     const counts: Record<string, number> = {};
     for (const group of domain ? [domain] : domains) {
         for (const [key, count] of Object.entries(data.statuses[group] || {})) counts[key] = (counts[key] || 0) + count;
@@ -185,41 +186,11 @@ export default function AutomationOverviewPanel({ request, revision, openTab }: 
         <div className={styles.panel}>
             <div ref={flowRef} className={styles.flowAnchor}>
                 <AutomationFlow key={movieId} movieId={movieId} recent={recent}
-                    data={flow?.data} failed={flow?.failed} choose={setMovie}
+                    data={flow?.data} failed={flow?.failed} choose={setMovie} request={request} openTab={openTab}
+                    refresh={() => { setMovie(movieId); setUpdates(value => value + 1); }}
                     onOpen={row => setSelected(identity(row))} badge={badge} />
             </div>
-            <Card size="small">
-                <Flex gap={6} wrap justify="space-between" align="center" style={{ marginBottom: 10 }}>
-                    <Typography.Title level={5} style={{ margin: 0 }}>{label('health')}</Typography.Title>
-                    <a href="/admin/gying-source#health">{label('gyingLink')} <ArrowRightOutlined /></a>
-                </Flex>
-                {!health.enabled ? <Typography.Text type="secondary">{label('disabled')}</Typography.Text>
-                    : !health.checkedAt ? label('waiting') : (
-                        <Space orientation="vertical" className={styles.full}>
-                            <Typography.Text type="secondary">{label('lastPoll')} {formatDateTime(health.checkedAt)}</Typography.Text>
-                            <div className={styles.accounts}>
-                                {[...health.accounts, health.gying].map(row => (
-                                    <div key={row.key + '-' + (row.accountIndex || 0)}>
-                                        <Flex wrap align="center" gap={6}>
-                                            <b>{label(row.key)}{row.accountIndex ? ' #' + row.accountIndex : ''}</b>
-                                            {badge(row.status)}
-                                        </Flex>
-                                        <Typography.Text type="secondary">{row.reason && label(row.reason)}
-                                            {row.consecutiveFailures ? ' × ' + row.consecutiveFailures : ''}
-                                        </Typography.Text>
-                                    </div>
-                                ))}
-                            </div>
-                            {health.lastPublishedCheckAt && scan && (
-                                <Flex gap={12} wrap>
-                                    <b>GYING · {formatDateTime(health.lastPublishedCheckAt)}</b>
-                                    {scan.status === 'CHECKED' ? (['checked', 'valid', 'invalid', 'unclear'] as const).map(key =>
-                                        <span key={key}>{label(key)} {scan[key]}</span>) : badge(scan.status)}
-                                </Flex>
-                            )}
-                        </Space>
-                    )}
-            </Card>
+            <AccountHealth health={data.health} request={request} badge={badge} openTab={openTab} />
             <Card size="small">
                 <div className={styles.domains}>
                     {domains.map(key => (

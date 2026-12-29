@@ -23,6 +23,9 @@ public class AccountHealthMonitorService {
     private final GyingSourceWorkflowService workflow;
     private final Map<String, Failure> failures = new HashMap<>();
     private volatile Map<String, Object> snapshot;
+    // Only the synchronized probe methods modify this flag or failure counters.
+    private boolean manual;
+    private LocalDateTime manualAt;
     private LocalDateTime publishedAt;
     private Map<String, Object> published = Map.of("status", "NOT_CHECKED");
 
@@ -45,7 +48,8 @@ public class AccountHealthMonitorService {
 
     private Map<String, Object> initial() {
         boolean enabled = properties.isAccountAlertEnabled();
-        return Map.of("enabled", enabled, "accounts", List.of(), "gying", Map.of("status", enabled ? "NOT_CHECKED" : "DISABLED"));
+        return Map.of("enabled", enabled, "accounts", List.of(),
+                "gying", Map.of("key", "GYING", "status", "NOT_CHECKED"));
     }
 
     public Map<String, Object> snapshot() { return snapshot; }
@@ -53,10 +57,23 @@ public class AccountHealthMonitorService {
     @Scheduled(fixedDelayString = "${qq-bot.account-alert-interval-ms:300000}", initialDelay = 120000)
     public void scheduledPoll() { pollNow(); }
 
+    /** Explicit checks never send notifications, change alert streaks or run link maintenance. */
+    public synchronized Map<String, Object> inspectAccounts() {
+        if (manualAt != null && manualAt.plusSeconds(30).isAfter(LocalDateTime.now())) return snapshot;
+        manual = true;
+        try {
+            var result = collect();
+            manualAt = LocalDateTime.now();
+            return result;
+        } finally {
+            manual = false;
+        }
+    }
+
     synchronized Map<String, Object> pollNow() {
         if (!properties.isAccountAlertEnabled()) {
             failures.clear();
-            snapshot = initial();
+            if (manualAt == null) snapshot = initial();
             return snapshot;
         }
         // Missing accounts interrupt a run of errors. Retain delivery times across brief recoveries.
@@ -68,15 +85,27 @@ public class AccountHealthMonitorService {
                 f.seen = false;
             }
         });
+        return collect();
+    }
+
+    private Map<String, Object> collect() {
         List<Map<String, Object>> accounts = new ArrayList<>();
         accounts.add(checkBaidu());
         checkQuark(accounts);
         accounts.add(checkXunlei());
+        accounts.add(row("GUANGYA", "DISABLED", "PROVIDER_PAUSED"));
         checkPublisher(accounts);
+        var bot = properties.getQqbot();
+        boolean configured = properties.isEnabled() && "qqbot".equalsIgnoreCase(properties.getReplyProvider())
+                && bot != null && bot.getAppId() != null && !bot.getAppId().isBlank()
+                && bot.getClientSecret() != null && !bot.getClientSecret().isBlank();
+        accounts.add(row("QQ_BOT", configured ? "CONFIGURED" : "DISABLED",
+                configured ? "CONFIG_ONLY" : "NOT_CONFIGURED"));
         var gying = checkGying();
         var result = new LinkedHashMap<String, Object>();
         result.put("checkedAt", LocalDateTime.now());
-        result.put("enabled", true);
+        result.put("enabled", properties.isAccountAlertEnabled());
+        result.put("manual", manual);
         result.put("accounts", List.copyOf(accounts));
         result.put("gying", gying);
         if (publishedAt != null) result.put("lastPublishedCheckAt", publishedAt);
@@ -148,6 +177,9 @@ public class AccountHealthMonitorService {
             if (!Boolean.TRUE.equals(health.get("ok"))) throw new IllegalStateException();
         } catch (RuntimeException error) {
             accounts.add(row("SOCIAL_PUBLISHER", "ERROR", "PUBLISHER_UNAVAILABLE"));
+            for (String key : List.of("QQ_CHANNEL", "WEIBO", "TIEBA")) {
+                accounts.add(row(key, "NOT_CHECKED", "PUBLISHER_UNAVAILABLE"));
+            }
             return;
         }
         recovered("SOCIAL_PUBLISHER");
@@ -182,6 +214,9 @@ public class AccountHealthMonitorService {
 
     private Map<String, Object> publisherState(String platform, Object value) {
         if (!(value instanceof Map<?,?> state)) return row(platform, "ERROR", "HEALTH_RESPONSE_INVALID");
+        if ("TIEBA".equals(platform) && Boolean.FALSE.equals(state.get("enabled"))) {
+            return row(platform, "DISABLED", "POSTING_DISABLED");
+        }
         if (Boolean.TRUE.equals(state.get("authenticationRequired"))) return row(platform, "EXPIRED", "LOGIN_REQUIRED");
         if (Boolean.TRUE.equals(state.get("ready"))) return row(platform, "READY", "PUBLISHER_READY");
         if (Boolean.FALSE.equals(state.get("configured")) && ("WEIBO".equals(platform) || state.get("error") == null)) {
@@ -195,13 +230,15 @@ public class AccountHealthMonitorService {
             if (!Boolean.TRUE.equals(source.get("/health").get("ok"))) return row("GYING", "ERROR", "SOURCE_UNAVAILABLE");
             Map<String, Object> config = source.get("/account");
             if (!Boolean.TRUE.equals(config.get("passwordConfigured")) && !Boolean.TRUE.equals(config.get("cookieConfigured"))) {
-                publishedAt = null;
-                published = Map.of("status", "NOT_CHECKED");
+                if (!manual) {
+                    publishedAt = null;
+                    published = Map.of("status", "NOT_CHECKED");
+                }
                 recovered("GYING_LINKS");
                 return row("GYING", "DISABLED", "NOT_CONFIGURED");
             }
             // /account only reports configuration. The existing /my-resources read is the remote operation.
-            if (publishedAt == null || !LocalDateTime.now().isBefore(publishedAt.plusMinutes(30))) {
+            if (!manual && (publishedAt == null || !LocalDateTime.now().isBefore(publishedAt.plusMinutes(30)))) {
                 checkPublished();
             }
             return row("GYING", "CONFIGURED", "SOURCE_CONNECTED");
@@ -241,6 +278,7 @@ public class AccountHealthMonitorService {
         row.put("status", status);
         row.put("reason", reason);
         row.put("checkedAt", LocalDateTime.now());
+        if (manual) return Map.copyOf(row);
         if (Set.of("ERROR", "EXPIRED", "UNAUTHORIZED").contains(status)) {
             Failure failure = failures.computeIfAbsent(key, ignored -> new Failure());
             failure.seen = true;
@@ -255,6 +293,7 @@ public class AccountHealthMonitorService {
     }
 
     private void recovered(String key) {
+        if (manual) return;
         Failure previous = failures.get(key);
         if (previous != null) {
             previous.count = 0;

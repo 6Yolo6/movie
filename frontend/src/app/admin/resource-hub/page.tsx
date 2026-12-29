@@ -428,6 +428,7 @@ export default function ResourceHubAdminPage() {
     const [selectedDiscoveryIds, setSelectedDiscoveryIds] = useState<React.Key[]>([]);
     const [retryDiscoveredItems, setRetryDiscoveredItems] = useState<Record<string, unknown>[]>([]);
     const [missingResources, setMissingResources] = useState<MissingResourceMovie[]>([]);
+    const [duplicateMovieId, setDuplicateMovieId] = useState('');
     const [activeTab, setActiveTab] = useState('dashboard');
     const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>({ dashboard: true });
     const [review, setReview] = useState<Review | null>(null);
@@ -437,6 +438,11 @@ export default function ResourceHubAdminPage() {
     const discoveryRequest = useRef(0);
     useEffect(() => {
         const target = readReview();
+        const params = new URLSearchParams(window.location.search);
+        if (!target && params.get('tab') === 'duplicates') {
+            setDuplicateMovieId((params.get('movieId') || '').trim());
+            setActiveTab('duplicates');
+        }
         setReview(target);
         if (!target) return;
         if (target.tab === 'discoveries' && !target.invalid) {
@@ -1562,6 +1568,11 @@ export default function ResourceHubAdminPage() {
                             ),
                         },
                         {
+                            key: 'duplicates',
+                            label: t('resourceHubDuplicates.tab'),
+                            children: <Card><DuplicateMovieScanner initialMovieId={duplicateMovieId} /></Card>,
+                        },
+                        {
                             key: 'automation',
                             label: t('resourceHubAutoSettings'),
                             children: (
@@ -1900,7 +1911,6 @@ export default function ResourceHubAdminPage() {
                                                         scroll={{ x: 1200 }}
                                                     />
                                                 )}
-                                                <DuplicateMovieScanner />
                                                 <Space.Compact block className="[&>button]:h-auto [&>button]:min-h-11 [&>button]:min-w-0 [&>button]:flex-1 [&>button]:whitespace-normal">
                                                     <Button
                                                         icon={<SearchOutlined />}

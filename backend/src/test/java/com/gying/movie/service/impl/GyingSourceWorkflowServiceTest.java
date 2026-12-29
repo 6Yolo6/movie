@@ -157,12 +157,18 @@ class GyingSourceWorkflowServiceTest {
         identity.setSourceType("mv");
         identity.setExternalId("SITE1");
         when(sourceIdentityService.getOne(any(Wrapper.class), eq(false))).thenReturn(identity);
-        when(gyingSourceClient.get("/movie/mv/SITE1")).thenReturn(Map.of(
+        when(gyingSourceClient.get("/movie/mv/SITE1?strictResources=1")).thenReturn(Map.of(
                 "ownResources", List.of(Map.of("source_id", "OWNED1", "url", resource.getUrl()))));
 
         assertTrue(service.publishResourceToGying(resource));
 
-        verify(gyingSourceClient).get("/movie/mv/SITE1");
+        verify(gyingSourceClient).get("/movie/mv/SITE1?strictResources=1");
+        resource.setSource("GYING_PUBLISHED");
+        when(gyingSourceClient.get("/movie/mv/SITE1?strictResources=1"))
+                .thenReturn(Map.of(), Map.of("ownResources", List.of()));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> service.publishResourceToGying(resource));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> service.publishResourceToGying(resource));
+        verify(gyingSourceClient, org.mockito.Mockito.times(3)).get("/movie/mv/SITE1?strictResources=1");
         verifyNoMoreInteractions(gyingSourceClient);
     }
 

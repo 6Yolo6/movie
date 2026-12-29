@@ -54,7 +54,7 @@ public class AutomationCenterService {
             statuses.put(source.domain, counts);
             domains.put(source.domain, counts.values().stream().mapToLong(Long::longValue).sum());
         }
-        return Map.of("generatedAt", LocalDateTime.now(), "limit", limit(requestedLimit), "domains", domains,
+        return Map.of("generatedAt", LocalDateTime.now(), "limit", limit(requestedLimit), "domains", domains, "movies", recentMovies(events),
                 "statuses", statuses, "events", events, "retryPolicy", Map.of(
                         "unknown", "MANUAL_REVIEW", "publishing", "IN_FLIGHT", "cleanup", "VERIFY_CLEANUP",
                         "retryableSocial", List.of("PENDING", "PREPARE_FAILED")));
@@ -70,20 +70,65 @@ public class AutomationCenterService {
         return events;
     }
 
+    private QueryWrapper<MovieMetadata> catalog() {
+        return new QueryWrapper<MovieMetadata>()
+                .select("id", "title_cn", "title_en", "category", "year", "season")
+                .isNull("deleted_at").eq("status", "ACTIVE");
+    }
+
+    public record MovieOption(String movieId, String title, Integer year, String category, Integer season) {}
+
+    private MovieOption option(MovieMetadata movie) {
+        String title = movie.getTitleCn();
+        if (title == null || title.isBlank()) title = movie.getTitleEn();
+        return new MovieOption(movie.getId(), title == null || title.isBlank() ? movie.getId() : title,
+                movie.getYear(), movie.getCategory(), movie.getSeason());
+    }
+
+    public List<MovieOption> searchMovies(String query) {
+        String term = query == null ? "" : query.strip();
+        if (term.isEmpty() || term.length() > 128) return List.of();
+        // An ID is an exact lookup. LOCATE treats %, _ and backslashes as literal title text.
+        Map<String, MovieOption> found = new LinkedHashMap<>();
+        var exact = catalog().and(q -> q.apply("BINARY id = BINARY {0}", term)
+                .or().eq("title_cn", term).or().eq("title_en", term));
+        var partial = catalog().and(q -> q.apply("LOCATE({0}, title_cn) > 0", term)
+                .or().apply("LOCATE({0}, title_en) > 0", term)
+                .or().apply("LOCATE({0}, series_name) > 0", term)
+                .or().apply("LOCATE({0}, aliases) > 0", term));
+        for (var filter : List.of(exact, partial)) {
+            movies.list(filter.orderByDesc("year", "id").last("LIMIT 15"))
+                    .forEach(row -> found.putIfAbsent(row.getId(), option(row)));
+            if (found.size() >= 15) break;
+        }
+        return found.values().stream().limit(15).toList();
+    }
+
+    private List<MovieOption> recentMovies(List<Map<String, Object>> events) {
+        var ids = events.stream().map(event -> (String) event.get("movieId"))
+                .filter(id -> id != null && !id.isBlank()).distinct().toList();
+        if (!ids.isEmpty()) {
+            var byId = new HashMap<String, MovieOption>();
+            movies.list(catalog().in("id", ids)).forEach(row -> byId.put(row.getId(), option(row)));
+            var options = ids.stream().map(byId::get).filter(Objects::nonNull).limit(15).toList();
+            if (!options.isEmpty()) return options;
+        }
+        return movies.list(catalog().orderByDesc("updated_at", "id").last("LIMIT 15"))
+                .stream().map(this::option).toList();
+    }
+
     /** Keep a busy stage from crowding other publishing branches out of the movie view. */
     public Map<String, Object> flow(String movieId) {
         if (movieId == null || movieId.isBlank() || movieId.trim().length() > 128) {
             throw new IllegalArgumentException("Invalid movie id");
         }
         String id = movieId.trim();
-        var movie = movies.getOne(new QueryWrapper<MovieMetadata>()
-                .select("id", "title_cn", "title_en").eq("id", id).isNull("deleted_at"));
+        var movie = movies.getOne(catalog().eq("id", id).apply("BINARY id = BINARY {0}", id));
+        if (movie == null) throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.NOT_FOUND, "Movie not found");
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("movieId", id);
-        if (movie != null) {
-            String title = movie.getTitleCn();
-            result.put("title", title == null || title.isBlank() ? movie.getTitleEn() : title);
-        }
+        result.put("title", option(movie).title());
         int perSource = 30;
         boolean truncated = false;
         List<Map<String, Object>> events = new ArrayList<>();
@@ -276,6 +321,13 @@ public class AutomationCenterService {
         return item;
     }
 
+    static boolean uncertainAttempt(String error) {
+        var message = Objects.toString(normalized(error), "");
+        return message.contains("CLEANUP") || message.contains("清理未确认")
+                || message.contains("UNKNOWN") || message.contains("UNCERTAIN")
+                || message.contains("UNCONFIRMED") || message.contains("结果不明");
+    }
+
     // Never pass upstream text, response bodies or reply previews through to the centre.
     private static void classify(Map<String, Object> item, String error, String reason) {
         String status = (String) item.get("status");
@@ -284,8 +336,7 @@ public class AutomationCenterService {
         if (status.contains("CLEANUP") || message.contains("CLEANUP") || message.contains("清理未确认")) {
             reason = "CLEANUP_REQUIRES_VERIFICATION";
             code = "CLEANUP_UNCONFIRMED";
-        } else if (status.equals("UNKNOWN") || message.contains("UNKNOWN") || message.contains("UNCERTAIN")
-                || message.contains("UNCONFIRMED") || message.contains("结果不明")) {
+        } else if (status.equals("UNKNOWN") || uncertainAttempt(message)) {
             reason = "UNKNOWN_REQUIRES_REVIEW";
             code = "OUTCOME_UNKNOWN";
         } else if (Set.of("PREPARING", "PUBLISHING", "RUNNING").contains(status)) {

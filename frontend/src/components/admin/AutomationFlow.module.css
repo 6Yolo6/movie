@@ -154,3 +154,12 @@
     .records { padding: 0 10px; }
     .records time { margin-inline-start: 0; }
 }
+
+.operations { padding: 5px 6px 1px 12px; font-size: 13px; color: var(--quiet); overflow-wrap: anywhere; }
+.operation { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+.operation + .operation { margin-top: 5px; }
+.operations button, .operations a { color: var(--accent); font-weight: 550; padding: 4px 0; }
+.operations button:hover, .operations a:hover { text-decoration: underline; }
+.operations .execute { border: 1px solid var(--trace); border-radius: 6px; padding: 4px 12px; background: var(--surface); }
+.operations .execute:hover { border-color: var(--accent); text-decoration: none; }
+.operations .execute:disabled { opacity: .55; }

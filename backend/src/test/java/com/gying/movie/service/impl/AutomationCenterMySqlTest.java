@@ -48,7 +48,9 @@ class AutomationCenterMySqlTest {
         createTables(jdbc, "migration_qq_automation.sql", "qq_bot_search_log", "qq_channel_post_log");
         jdbc.execute("ALTER TABLE resource_link ADD updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, ADD deleted_at DATETIME");
         jdbc.execute("ALTER TABLE movie_metadata ADD deleted_at DATETIME");
-        jdbc.update("INSERT INTO movie_metadata(id,title_cn) VALUES ('m','测试片')");
+        jdbc.update("INSERT INTO movie_metadata(id,title_cn) VALUES ('m','测试片'), ('other','另一部'), ('gone','测试片旧版')");
+        jdbc.update("UPDATE movie_metadata SET deleted_at=NOW() WHERE id='gone'");
+        jdbc.update("UPDATE movie_metadata SET aliases='我的别名', title_en='Test Film' WHERE id='m'");
         seed(jdbc);
         var config = new MybatisConfiguration();
         GlobalConfigUtils.getGlobalConfig(config).setIdentifierGenerator(new DefaultIdentifierGenerator(0L, 0L));
@@ -98,6 +100,18 @@ class AutomationCenterMySqlTest {
                 + "(7,'m',6,4,'WEIBO','PREPARE_FAILED'), (8,'m',6,5,'WEIBO','UNKNOWN')");
         jdbc.update("INSERT INTO qq_bot_search_log(movie_id,status) WITH RECURSIVE n(i) AS "
                 + "(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<105) SELECT 'other','SUCCEEDED' FROM n");
+    }
+
+    @Test void literalMovieLookupIncludesAliasesAndNeverInventsAnIdentity() {
+        for (String query : List.of("m", "测试", "测试片", "我的别名", "Test Film")) {
+            assertThat(center.searchMovies(query)).extracting(AutomationCenterService.MovieOption::movieId)
+                    .containsExactly("m");
+        }
+        for (String query : List.of("%", "_", "gone", "虚构片名", "   ")) {
+            assertThat(center.searchMovies(query)).isEmpty();
+        }
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> center.flow("gone"));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> center.flow("虚构片名"));
     }
 
     @Test void movieFlowIsBoundedPerSourceAndExcludesOtherMoviesAndDeletedLinks() {

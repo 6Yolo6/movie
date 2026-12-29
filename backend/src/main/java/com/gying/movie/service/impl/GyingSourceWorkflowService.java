@@ -1863,8 +1863,15 @@ public class GyingSourceWorkflowService {
             return false;
         }
         Map<String, Object> snapshot = gyingSourceClient.get(
-                "/movie/" + identity.getSourceType() + "/" + identity.getExternalId());
+                "/movie/" + identity.getSourceType() + "/" + identity.getExternalId()
+                        + "?strictResources=1");
+        if (!(snapshot.get("ownResources") instanceof List<?>)) {
+            throw new IllegalStateException("Missing GYING publication history");
+        }
         List<Map<String, Object>> publishedMatches = matchingOwnResources(snapshot, resource);
+        if ("GYING_PUBLISHED".equals(resource.getSource()) && publishedMatches.isEmpty()) {
+            throw new IllegalStateException("Existing GYING publication requires review");
+        }
         if (!publishedMatches.isEmpty()) {
             MovieMetadata movie = movieService.getById(resource.getMovieId());
             if (movie != null) synchronizePublishedName(identity, resource, resourceName(movie, resource), publishedMatches);

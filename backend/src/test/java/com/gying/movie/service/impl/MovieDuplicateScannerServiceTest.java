@@ -32,6 +32,29 @@ class MovieDuplicateScannerServiceTest {
         });
         when(resources.listMaps(any(QueryWrapper.class))).thenReturn(List.of());
     }
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"Yded", "tmdb_tv_224377", "Yde", "yded"})
+    void matchesEitherExactIdBeforePagingAndRecommendsTheRecordWithPermanentResources(String id) {
+        var gying = movie("Yded", "Harry Potter and the Philosopher's Stone");
+        var tmdb = movie("tmdb_tv_224377", "Harry Potter");
+        tmdb.setAliases("Other title / " + gying.getTitleEn());
+        tmdb.setActors(List.of("Cast A", "Cast B")); gying.setActors(List.of("Cast B", "Cast C"));
+        tmdb.setYear(2026); gying.setYear(2026);
+        var otherSeason = movie("season2", gying.getTitleEn()); otherSeason.setYear(2026); otherSeason.setSeason(2);
+        catalog(List.of(movie("A", "Another"), movie("B", "Another"), gying, tmdb,
+                otherSeason, movie("otherYear", gying.getTitleEn())));
+        when(resources.listMaps(any(QueryWrapper.class))).thenReturn(List.of(Map.of("movie_id", "Yded", "resource_count", 2L)));
+        var result = scanner.scan(1, 1, id);
+        assertEquals(id, result.get("movieId"));
+        if (id.equals("Yde") || id.equals("yded")) {
+            assertEquals(0, result.get("candidates")); verifyNoInteractions(resources); return;
+        }
+        assertEquals(1, result.get("candidates"));
+        var item = (Map<?, ?>)((List<?>)result.get("items")).get(0);
+        assertEquals("NAME_AND_PEOPLE", item.get("evidence"));
+        assertEquals("tmdb_tv_224377", item.get("fromMovieId")); assertEquals(0L, item.get("fromResources"));
+        assertEquals("Yded", item.get("toMovieId")); assertEquals(2L, item.get("toResources"));
+    }
     @Test void scansBeyondTheOldTwoHundredRowWindowAndCountsCandidateResourcesInOneBatch() {
         List<MovieMetadata> rows = new ArrayList<>();
         for (int i = 0; i < 8500; i++) rows.add(movie(String.format("id_%05d", i), "Unique " + i));
