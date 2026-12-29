@@ -65,3 +65,10 @@
 | 安全 | G01–G11、专用身份/IPv6/Cookie与key轮换/Access/origin JWT/共享网络等见[风险登记](../security/risk-register.md)，业务交付不关闭风险 |
 
 旧5xx脱敏聚合位置为 G:/gying-tools/restart-20261018 下 readonly-aggregates、refs-and-5xx、5xx-followup、runtime-evidence、comment-route-probes；完整过程按[Git来源](README.md#git-history)读取。
+
+### tieba-login-state
+
+- **日期与现象**：2026-12-29。用户完成贴吧扫码后，页面仍提示“百度或贴吧需要额外验证”。
+- **已证实根因**：官方首页切换到新版 UI，PageData.user.is_login 不再提供。独立 profile 的首页 HTTP 200，头像、同源“我的”入口，以及悬停后的“个人主页 / 账号设置 / 退出登录”同一菜单均可见。旧实现只认旧字段，因此把已登录状态误报为 VERIFICATION_REQUIRED。
+- **修复与边界**：仅在官方根路径、无验证码或挑战、HTTP 成功，并同时确认新版账户菜单和同源个人入口时返回 AUTHORIZED。已有 profile 先只读检查，避免重启后无故要求重扫。贴吧发帖开关仍关闭，不会因登录而发帖。
+- **回归与未验证**：发布器 60 项测试、浏览器模拟通过。生产部署后只读检查现有卷，不点击退出、不发帖。真实账号菜单改版、验证挑战和备份恢复仍需后续人工复核。

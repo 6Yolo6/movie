@@ -42,13 +42,13 @@ QQ、微博与贴吧共用海报准备逻辑。下载不跟随重定向，输入
 
 ### 贴吧单目标灰度
 
-- `TIEBA_ENABLED` 默认 false。独立 Chromium 目录预期为 `/data/tieba-accounts/default`，根目录由 `TIEBA_ACCOUNTS_ROOT` 指定，账号固定为 `default`。`/admin/automation` 已接入百度 passport/Tieba 官方来源的扫码登录弹窗，使用独立持久化 profile 和统一占用锁，不读取 Edge Cookie，也不要求粘贴密码、Cookie 或 Token。扫码本身不会授权，只有回到贴吧页面并确认明确登录状态才返回 `AUTHORIZED`。贴吧 403、安全验证、验证码、非官方来源、过期二维码和未确认状态均安全失败并清理二维码/上下文。登录成功仍不会自动开启发帖。生产独立卷权限已核对为 0700。尚未真实扫码，未确认该卷已纳入加密备份和恢复演练，灾后可能需重新扫码。
+- `TIEBA_ENABLED` 默认 false。独立 Chromium 目录预期为 `/data/tieba-accounts/default`，根目录由 `TIEBA_ACCOUNTS_ROOT` 指定，账号固定为 `default`。`/admin/automation` 已接入百度 passport/Tieba 官方来源的扫码登录弹窗，使用独立持久化 profile 和统一占用锁，不读取 Edge Cookie，也不要求粘贴密码、Cookie 或 Token。扫码本身不会授权，只有回到贴吧根页面并确认明确登录状态才返回 `AUTHORIZED`。新版首页需同时确认同源个人入口和同一可见账户菜单中的“个人主页 / 账号设置 / 退出登录”，旧版 `PageData.user.is_login` 仍兼容。已有 profile 会先只读检查，重启后无需无故重扫。贴吧 403、安全验证、验证码、非官方来源、过期二维码和未确认状态均安全失败并清理二维码/上下文。登录成功仍不会自动开启发帖。生产独立卷权限已核对为 0700，备份和恢复覆盖仍待核实。
 - 仅允许逐次确认目标吧名后发送一条。账号登录、目标吧及编辑权限均须通过，标题不超过 30 个字符，正文不超过 2000 个字符。图片和草稿在提交前准备。已发一条后至少间隔一小时，有在途或 UNKNOWN 时阻断。验证码、风控或网络超时需人工核实，不自动补发。
 - 贴吧禁止普通 publish-next、批量、自动和日志重试。确认入口会优先处理原有安全待发记录。仅在明确授权真实发帖后使用。
 
 ### 微博站内自有资源逐条确认
 
-管理员可通过 `GET /api/admin/social-publishing/targets/{id}/weibo-owned-preview` 只读预览一个符合条件的 `GYING_PUBLISHED` 资源。候选必须处于 ACTIVE、未软删除、NORMAL、审核通过、自动采集、DISK、存在 `source_ref`、已验证且无检查错误/举报，并且 provider 与 HTTPS 分享地址匹配。结果按影片去重，只返回脱敏分享主机，不返回分享 URL。预览为空时返回 `candidate: null`。
+普通微博目标点击“发下一条”并明确返回无候选时，页面只读打开同一目标的站内预览，不自动创建任务或提交外发。批量请求、排队、准备失败、UNKNOWN、网络错误和其他跳过原因不会打开该预览。管理员仍可通过 `GET /api/admin/social-publishing/targets/{id}/weibo-owned-preview` 只读预览一个符合条件的 `GYING_PUBLISHED` 资源。候选必须处于 ACTIVE、未软删除、NORMAL、审核通过、自动采集、DISK、存在 `source_ref`、已验证且无检查错误/举报，并且 provider 与 HTTPS 分享地址匹配。结果按影片去重，只返回脱敏分享主机，不返回分享 URL。预览为空时返回 `candidate: null`。
 
 确认发布使用 `POST /api/admin/social-publishing/targets/{id}/weibo-owned/{resourceId}`，服务端会重新按指定资源 ID 查询，队列已有在途记录、资源失效或同片存在其它保护记录时拒绝。`GYING_PUBLISHED` 不进入微博普通自动候选，手动自有资源带 `[MANUAL_WEIBO_OWNED]` 标记，状态转移到 `PREPARE_FAILED` 或 `UNKNOWN` 时保留该标记。只有明确 `POSTED` 才显示成功，传输失败或未确认结果仍需人工核验。在自动化中台的多平台发布页，找到微博目标并点“预览站内资源”。预览不会建任务。无普通候选、排队、处理中和结果未知的排查见[发布反馈](history/issues.md#weibo-empty)。
 

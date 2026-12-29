@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { activity } from './service-activity.mjs';
 import { acquireTiebaProfile, tiebaProfile } from './tieba.mjs';
@@ -34,22 +35,54 @@ async function readQr(page) {
   return 'data:image/png;base64,' + Buffer.from(image).toString('base64');
 }
 
-async function checkTieba(page, response) {
-  const url = new URL(page.url());
-  if (!response?.ok() || url.origin !== forum || url.pathname !== '/') return 'VERIFICATION_REQUIRED';
+const avatar = '.top-bar-wrapper .user-or-login .user-avatar';
+
+// Executed in the official page. Only a state code leaves the browser, never an account ID or URL.
+function homeState({ forum, avatar, afterHover }) {
+  if (location.origin !== forum || location.pathname !== '/') return 'UNCONFIRMED';
+  if (document.querySelector('.vcode_wrap, #vcode-dialog, iframe[src*="captcha"]')) return 'VERIFICATION_REQUIRED';
+  const visible = node => node.checkVisibility() && node.getBoundingClientRect().height > 0
+    && node.getBoundingClientRect().width > 0;
+  const all = (selector, root = document) => [...root.querySelectorAll(selector)].filter(visible);
+  const legacy = window.PageData?.user?.is_login;
+  if ([0, false].includes(legacy) || all('.top-bar-wrapper .user-or-login').some(el => el.innerText.trim() === '登录')) {
+    return 'NOT_LOGGED_IN';
+  }
+  if ([1, true].includes(legacy)) return 'AUTHORIZED';
+  if (legacy != null || all(avatar).length !== 1) return false;
+  if (!afterHover) return 'CHECK_MENU';
+  const personal = all('.pc-main-page-layout .left-nav-wrapper a.menu-item[href*="/home/main"]').some(link => {
+    const url = new URL(link.href);
+    return url.origin === forum && url.pathname === '/home/main' && !!url.searchParams.get('id')?.trim();
+  });
+  const accountMenu = all('.popover .menu-list').some(menu => {
+    const labels = all('.menu-item', menu).map(item => item.innerText.trim());
+    return ['个人主页', '账号设置', '退出登录'].every(label => labels.includes(label));
+  });
+  return personal && accountMenu ? 'AUTHORIZED' : false;
+}
+
+export async function checkTieba(page, response) {
+  const home = () => {
+    const url = new URL(page.url());
+    return url.origin === forum && url.pathname === '/';
+  };
+  if (!response?.ok() || !home()) return 'VERIFICATION_REQUIRED';
+  const readState = async afterHover => {
+    const state = await page.waitForFunction(homeState, { forum, avatar, afterHover }, { timeout: 6000 });
+    return state.jsonValue();
+  };
   try {
-    await page.waitForFunction(() => {
-      const loggedIn = window.PageData?.user?.is_login;
-      return [0, 1, true, false].includes(loggedIn)
-        || !!document.querySelector('.vcode_wrap, #vcode-dialog, iframe[src*="captcha"]');
-    }, null, { timeout: 6000 });
-  } catch { return 'VERIFICATION_REQUIRED'; }
-  if (new URL(page.url()).origin !== forum) return 'VERIFICATION_REQUIRED';
-  const state = await page.evaluate(() => ({
-    authenticated: [1, true].includes(window.PageData?.user?.is_login),
-    blocked: !!document.querySelector('.vcode_wrap, #vcode-dialog, iframe[src*="captcha"]'),
-  }));
-  return state.authenticated && !state.blocked ? 'AUTHORIZED' : 'VERIFICATION_REQUIRED';
+    let state = await readState(false);
+    if (state === 'CHECK_MENU' && home()) {
+      await page.locator(avatar + ':visible').hover({ timeout: 3000 });
+      state = await readState(true);
+    }
+    return home() ? state : 'UNCONFIRMED';
+  } catch (error) {
+    if (error.name !== 'TimeoutError') throw error;
+    return 'UNCONFIRMED';
+  }
 }
 
 async function observe(attempt, page, response, waitMs, lifetimeMs) {
@@ -66,6 +99,7 @@ async function observe(attempt, page, response, waitMs, lifetimeMs) {
     const url = new URL(page.url());
     if (url.origin !== passport && url.origin !== forum) return 'VERIFICATION_REQUIRED';
     if (url.origin === forum) {
+      if (url.pathname !== '/' || await page.locator('.vcode_wrap, #vcode-dialog, iframe[src*="captcha"]').count()) return 'VERIFICATION_REQUIRED';
       const check = await page.goto(forum + '/', { waitUntil: 'domcontentloaded', timeout: 12000 });
       return checkTieba(page, check);
     }
@@ -98,10 +132,17 @@ export function startTiebaLogin({ env = process.env, launch = launchProfile, wai
       const profile = tiebaProfile(env);
       await fs.mkdir(profile, { recursive: true, mode: 0o700 });
       attempt.stop.signal.throwIfAborted();
+      const hasProfile = (await fs.stat(path.join(profile, 'Default')).catch(() => null))?.isDirectory();
       const context = await launch(profile);
       attempt.context = context;
       attempt.stop.signal.throwIfAborted();
       const page = await context.newPage();
+      if (hasProfile) {
+        const home = await page.goto(forum + '/', { waitUntil: 'domcontentloaded', timeout: 12000 });
+        status = await checkTieba(page, home);
+        if (status !== 'NOT_LOGGED_IN') return;
+        attempt.stop.signal.throwIfAborted();
+      }
       const response = await page.goto(TIEBA_LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 20000 });
       status = await observe(attempt, page, response, waitMs, lifetimeMs);
     } catch {

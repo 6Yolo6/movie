@@ -143,6 +143,7 @@ interface OwnedWeiboPreview {
 }
 
 interface SocialPublishingActionResult {
+    targetId?: number;
     status: string;
     logId?: number;
     message?: string;
@@ -203,7 +204,7 @@ interface QqLoginAttempt extends QqPublishingAccount {
 }
 
 interface TiebaLoginAttempt {
-    status: 'IDLE' | 'STARTING' | 'WAITING' | 'AUTHORIZED' | 'FAILED' | 'EXPIRED' | 'BUSY' | 'VERIFICATION_REQUIRED';
+    status: 'IDLE' | 'STARTING' | 'WAITING' | 'AUTHORIZED' | 'FAILED' | 'EXPIRED' | 'BUSY' | 'VERIFICATION_REQUIRED' | 'UNCONFIRMED' | 'NOT_LOGGED_IN';
     verificationImage?: string | null;
     expiresAt?: string | null;
     updatedAt?: string | null;
@@ -296,6 +297,7 @@ export default function QqAutomationAdminPage() {
     const [tiebaLoginOpen, setTiebaLoginOpen] = useState(false);
     const [tiebaLoginBusy, setTiebaLoginBusy] = useState(false);
     const [tiebaLoginAttempt, setTiebaLoginAttempt] = useState<TiebaLoginAttempt | null>(null);
+    const [weiboFromEmptyQueue, setWeiboFromEmptyQueue] = useState(false);
     const [weiboPreviewOpen, setWeiboPreviewOpen] = useState(false);
     const [weiboPreviewBusy, setWeiboPreviewBusy] = useState(false);
     const [weiboPreviewTarget, setWeiboPreviewTarget] = useState<SocialPublishTarget | null>(null);
@@ -607,8 +609,9 @@ export default function QqAutomationAdminPage() {
         }
     };
 
-    const previewOwnedWeibo = async (target: SocialPublishTarget) => {
-        if (weiboPreviewBusy || weiboPublishBusy) return;
+    const previewOwnedWeibo = async (target: SocialPublishTarget, fromEmptyQueue = false) => {
+        if (!target.enabled || weiboPreviewBusy || weiboPublishBusy || (socialBusyId && !fromEmptyQueue)) return;
+        setWeiboFromEmptyQueue(fromEmptyQueue);
         setWeiboPreviewTarget(target);
         setWeiboPreview(null);
         setWeiboPreviewOpen(true);
@@ -628,7 +631,7 @@ export default function QqAutomationAdminPage() {
     const publishOwnedWeibo = async () => {
         const target = weiboPreviewTarget;
         const resourceId = weiboPreview?.candidate?.resource_link_id;
-        if (!target || !resourceId || weiboPreview?.queued || weiboPublishBusy) return;
+        if (!target?.enabled || !resourceId || weiboPreview?.queued || weiboPreviewBusy || weiboPublishBusy) return;
         setWeiboPublishBusy(true);
         try {
             const result = await requestJson<SocialPublishingActionResult>(
@@ -736,8 +739,8 @@ export default function QqAutomationAdminPage() {
                 const status = await requestJson<TiebaLoginAttempt>('/api/admin/social-publishing/tieba/login-status');
                 if (cancelled) return;
                 setTiebaLoginAttempt(status);
-                if (status.status === 'AUTHORIZED') {
-                    message.success(i18n.t('socialPublishingTiebaAuthorized'));
+                if (!['STARTING', 'WAITING'].includes(status.status)) {
+                    if (status.status === 'AUTHORIZED') message.success(i18n.t('socialPublishingTiebaAuthorized'));
                     await fetchSocialOverview();
                 }
             } catch {
@@ -859,6 +862,7 @@ export default function QqAutomationAdminPage() {
     const tieba = socialOverview?.publisher?.tieba;
     const tiebaReady = (target: SocialPublishTarget) => !!tieba?.ready && tieba.forum === target.targetRef;
     const publishSocialTarget = async (targetId?: number, confirmedForum?: string): Promise<void> => {
+        if (socialBusyId || weiboPreviewBusy || weiboPublishBusy) return;
         const target = socialOverview?.targets.find(item => item.id === targetId);
         if (target?.platform === 'TIEBA' && !confirmedForum) {
             if (!tiebaReady(target)) return;
@@ -886,6 +890,13 @@ export default function QqAutomationAdminPage() {
                 return reportSocialResult(failed || unknown ? 'warning' : 'info', t('socialPublishingBatchSummary', {
                     posted, pending, processing, failed, unknown, skipped,
                 }));
+            }
+            // Only an explicit empty single-target response may open the read-only preview.
+            if (target?.platform === 'WEIBO' && target.enabled && !confirmedForum && !('items' in result)
+                && result.targetId === target.id && result.status === 'SKIPPED' && result.logId == null
+                && result.message === 'No unposted resource candidate') {
+                reportSocialResult('info', t('socialPublishingWeiboEmptyQueue'));
+                return await previewOwnedWeibo(target, true);
             }
             const outcome = 'items' in result ? result.items[0] : result;
             reportSocialOutcome(outcome);
@@ -1550,6 +1561,9 @@ export default function QqAutomationAdminPage() {
                                     <Alert type={tieba?.ready ? 'success' : 'info'} showIcon
                                         title={[t('automation.TIEBA'), t('automation.' + (tieba?.status || 'NOT_CHECKED')), tieba?.forum].filter(Boolean).join(' · ')}
                                         description={<Space direction="vertical" size={2}>
+                                            <Text data-testid="tieba-login-summary">
+                                                {t('socialPublishingTiebaLastCheck', { state: t('socialPublishingTiebaLoginState.' + (tieba?.loginStatus || 'IDLE')) })}
+                                            </Text>
                                             <Text>{t('socialPublishingTiebaHelp')}</Text>
                                             {!tieba?.ready && <Text type="secondary">{t('socialPublishingTiebaLoginUnavailable')}</Text>}
                                             <Button size="small" icon={<ReloadOutlined />} loading={tiebaLoginBusy} onClick={startTiebaLogin}>
@@ -1674,7 +1688,7 @@ export default function QqAutomationAdminPage() {
                     confirmLoading={weiboPublishBusy}
                     okText={t('socialPublishingOwnedWeiboPublish')}
                     cancelText={t('cancel')}
-                    okButtonProps={{ disabled: !weiboPreview?.candidate?.resource_link_id || !!weiboPreview?.queued || !weiboPreviewTarget?.enabled }}
+                    okButtonProps={{ disabled: weiboPreviewBusy || !weiboPreview?.candidate?.resource_link_id || !!weiboPreview?.queued || !weiboPreviewTarget?.enabled }}
                     closable={!weiboPublishBusy}
                     keyboard={!weiboPublishBusy}
                     maskClosable={!weiboPublishBusy}
@@ -1686,6 +1700,7 @@ export default function QqAutomationAdminPage() {
                     {weiboPreviewBusy ? <Text>{t('loading')}</Text> : weiboPreview ? (
                         <Space direction="vertical" size={8}>
                             <Text strong>{weiboPreviewTarget?.name}</Text>
+                            {weiboFromEmptyQueue && <Alert type="info" showIcon message={t('socialPublishingWeiboEmptyQueue')} />}
                             <Text>{t('socialPublishingOwnedWeiboAvailable', { count: weiboPreview.available })}</Text>
                             {!!weiboPreview.queued && <Alert type="warning" showIcon message={t('socialPublishingOwnedWeiboQueue', { count: weiboPreview.queued })} />}
                             {!!weiboPreview.unknown && <Alert type="info" showIcon message={t('socialPublishingOwnedWeiboUnknown', { count: weiboPreview.unknown })} />}
@@ -1734,8 +1749,9 @@ export default function QqAutomationAdminPage() {
                         {tiebaLoginAttempt?.status === 'WAITING' && <Text type="secondary">{t('socialPublishingTiebaScanHelp')}</Text>}
                         {tiebaLoginAttempt?.status === 'AUTHORIZED' && <Text type="secondary">{t('socialPublishingTiebaLoginKeepDisabled')}</Text>}
                         {tiebaLoginAttempt?.status === 'VERIFICATION_REQUIRED' && <Alert type="warning" showIcon message={t('socialPublishingTiebaVerificationHelp')} />}
-                        {tiebaLoginAttempt && ['FAILED', 'EXPIRED', 'BUSY', 'VERIFICATION_REQUIRED'].includes(tiebaLoginAttempt.status) &&
-                            <Button loading={tiebaLoginBusy} onClick={startTiebaLogin}>{t('socialPublishingGenerateQr')}</Button>}
+                        {tiebaLoginAttempt?.status === 'UNCONFIRMED' && <Text>{t('socialPublishingTiebaUnconfirmedHelp')}</Text>}
+                        {tiebaLoginAttempt && ['FAILED', 'EXPIRED', 'BUSY', 'VERIFICATION_REQUIRED', 'NOT_LOGGED_IN', 'UNCONFIRMED'].includes(tiebaLoginAttempt.status) &&
+                            <Button loading={tiebaLoginBusy} onClick={startTiebaLogin}>{t('socialPublishingTiebaLogin')}</Button>}
                     </Space>
                 </Modal>
                 <Modal

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { closeTiebaLogin, startTiebaLogin, tiebaLoginStatus, TIEBA_LOGIN_URL } from './tieba-sso-login.mjs';
-import { acquireTiebaProfile, tiebaHealth } from './tieba.mjs';
+import { acquireTiebaProfile, tiebaHealth, tiebaProfile } from './tieba.mjs';
 
 const forum = 'https://tieba.baidu.com/';
 
@@ -18,7 +18,7 @@ async function until(status) {
   assert.fail('Expected ' + status + ', got ' + tiebaLoginStatus().status);
 }
 
-function browser({ initialUrl, tiebaOk = true, loggedIn = false, initialOk = true } = {}) {
+function browser({ initialUrl, tiebaOk = true, loggedIn = false, homeStatus, initialOk = true } = {}) {
   let url;
   const fixture = { navigations: [], closes: 0, screenshots: 0, scan: {}, launches: 0 };
   const page = {
@@ -31,9 +31,11 @@ function browser({ initialUrl, tiebaOk = true, loggedIn = false, initialOk = tru
     url: () => url,
     async waitForFunction(_predicate, selector) {
       if (url === TIEBA_LOGIN_URL) assert.equal(selector, 'img.tang-pass-qrcode-img');
+      else return { jsonValue: async () => homeStatus || (loggedIn ? 'AUTHORIZED' : 'NOT_LOGGED_IN') };
     },
-    async evaluate() { return url === forum ? { authenticated: loggedIn, blocked: false } : fixture.scan; },
+    async evaluate() { return fixture.scan; },
     locator(selector) {
+      if (selector.includes('captcha')) return { count: async () => 0 };
       assert.equal(selector, 'img.tang-pass-qrcode-img');
       return { first() { return this; }, async screenshot() { fixture.screenshots++; return Buffer.from('qr'); } };
     },
@@ -86,7 +88,7 @@ test('unexpected origins, Tieba challenge and missing authenticated state fail c
       if (!cfg.initialUrl) {
         await until('WAITING'); fixture.scan = { complete: true };
       }
-      const result = await until('VERIFICATION_REQUIRED');
+      const result = await until(cfg.loggedIn === false ? 'NOT_LOGGED_IN' : 'VERIFICATION_REQUIRED');
       assert.equal(result.verificationImage, null);
       assert.equal(fixture.screenshots, cfg.initialUrl ? 0 : 1);
       assert.equal(fixture.closes, 1);
@@ -109,5 +111,27 @@ test('an expired QR and shutdown clear the QR and release the shared profile', a
     await closeTiebaLogin();
     assert.equal(tiebaLoginStatus().status, 'IDLE');
     assert.equal(tiebaLoginStatus().verificationImage, null);
+  });
+});
+
+
+test('an existing browser profile is rechecked without a new QR, including after restart', async () => {
+  await withProfile(async env => {
+    await mkdir(path.join(tiebaProfile(env), 'Default'), { recursive: true });
+    for (const homeStatus of ['AUTHORIZED', 'VERIFICATION_REQUIRED', 'UNCONFIRMED', 'NOT_LOGGED_IN']) {
+      const fixture = browser({ homeStatus });
+      startTiebaLogin({ env, launch: fixture.launch, waitMs: 5 });
+      if (homeStatus === 'NOT_LOGGED_IN') {
+        await until('WAITING');
+        assert.deepEqual(fixture.navigations, [forum, TIEBA_LOGIN_URL]);
+        await closeTiebaLogin();
+      } else {
+        const result = await until(homeStatus);
+        assert.equal(result.verificationImage, null);
+        assert.equal(fixture.screenshots, 0);
+        assert.deepEqual(fixture.navigations, [forum]);
+        assert.equal(fixture.closes, 1);
+      }
+    }
   });
 });

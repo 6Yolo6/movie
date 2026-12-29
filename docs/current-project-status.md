@@ -20,7 +20,7 @@
 | 部署 | 显式 -p gying-movie -f docker-compose.prod.yml，加各服务现役覆盖；私有配置在仓库外 |
 
 - **QQ / 频道**：QQBot每日推荐沿用12月13日22:12只读回读的关闭状态。原腾讯频道 CLI 1.0.10（位于 `LOCALAPPDATA/GYing/tools/tencent-channel-cli`）于12月28日暂停。`qq.channel.auto_post.enabled=false`，Windows 任务 `GYing QQ Channel Auto Post` 为 Disabled，原计划每日 09:00 发 3 篇、间隔 300 秒。12月29日复核待发、处理中和未知均为 0。保留账号、配置和历史记录。新 `social-publisher` QQ 账号和目标仍为 0，尚未切换。NapCat 停用，旧 secondary/qq-v3 为 `enabled=0`。
-- **贴吧 / 微博**　12月29日 12:50 上线。管理后台 → 自动化中台 → 多平台发布，贴吧区可打开官方扫码，微博目标可预览站内资源。贴吧发帖关闭，账号卷权限 0700，加密备份及恢复覆盖仍待核实。未真实扫码、上传或发帖。微博普通候选 289 部按目标去重后为 0，站内自有候选只读查询 604 部，354 条 POSTED、4 条 UNKNOWN 保留。
+- **贴吧 / 微博**　12月29日 14:15 修复新版贴吧首页登录误判，并在普通微博候选耗尽时引导到站内资源只读预览。贴吧发帖保持关闭，现有独立 profile 只读复核，未真实发帖。微博普通候选按目标去重后为 0，站内自有候选只读查询 604 部，354 条 POSTED、4 条 UNKNOWN 保留。
 - **Docker Desktop**　12月29日 12:40 引擎恢复。两个运行目录原位改名保留，原 10 个容器运行，6 个回退容器仍停止。12:50 部署后本机/公网首页、筛选、片库和 QQ 健康复核通过。首次退出诱因仍待查，见[复发记录](history/issues.md#docker-sockets)。
 - **隧道与网络**：cloudflared 2026.11.1（`E:/gying-tools/cloudflared/config.yml`，产物 `E:/gying-tools/releases/tunnel-stability-20261123/`），规则模式独立组 `GYing-Tunnel → DIRECT`；保留 `argotunnel.com`、两段边缘 IPv4 分流及 fake-IP 过滤。12月17日21:43只重启原隧道任务后，HTTP/2连接4/4、本机/公网首页与筛选API均200；原美国V6666节点健康检查失败，有效备用线路仍待补。BrightData停用/手动启动沿用11月28日记录。
 - **网盘主账号**：普通QQ国内/国外/未知产地均可使用第一夸克账号或现有百度账号生成自有临时分享，光鸭独立QQ临时流程已上线，当前新任务保留1分钟；第二夸克账号不参与替补，Cookie数组保持。后台永久国内/未知产地夸克禁令及1,382条持久追更停用保持。各盘工作流、百度种子补全、迅雷原关和备用栏位保持。
@@ -107,15 +107,16 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 | --- | --- | --- |
 | backend | sha256:2f2e310473fa80e67d9373a85a606ee37cdf6a3e4f7f242ca7c2f2c2ace70a67 | 2026-12-29 12:50 上线 `social-20261229-r1`。贴吧扫码、微博站内预览和指定资源确认。百度宿主镜像已同步，AI 密钥卷只读，账号巡检关闭。 |
 | quark-auto-save | sha256:c64f53ac32959e4b7c704f7666cd39b7328470134ec0978009b4a60dfb500867 | 2026-12-14 18:48:41 启动，23:48 只读核对运行身份 |
-| frontend | sha256:2126db2d38e51a6de17d30066e8d7e669b88bd7381d5a05eecb48e635086c6f6 | 2026-12-29 12:50 上线 `social-20261229-r1`。自动化中台增加贴吧官方扫码、微博站内资源预览和逐条确认，保留发布反馈。 |
+| frontend | sha256:f2d1faeb3aa7141019107ae2e4cc2f726e4bea2b734ea05bc57afce2d76c0ac2 | 2026-12-29 14:15 上线 `social-fix29-r1`。增加贴吧新版登录识别、已有 profile 只读检查，以及微博普通空队列预览引导。 |
 | gying-source | sha256:5b1cf71b22a708e52583698b6ff1e2f55204820ef8d8b1dc79d4ac3a162a7e27 | 2026-12-21T14:03:48+08:00 上线：Phase 5 补齐 glibc `MALLOC_ARENA_MAX=2`/trim 阈值与 `HTTPAdapter` 连接池收紧（保留 `GYING_ACTIVITY_ENABLED=true` 与原有存储/常驻模式）；101 项爬虫测试通过，RSS 54.59→33.91 MiB、0 ERROR；回退标签 `gying-movie-gying-source:rollback-perf-phase5-20261221`（`sha256:f3d69655...`）。 |
 | 本机Agent | JAR 8a055bff84a1181e169aa2179d5b77be0fda0906d40583d4c5d7a4852684e022 | 2026-12-08 21:58:12；Keep-Alive/长轮询；正常排空后独立受管PID25608 |
-| social-publisher | sha256:a8db48e8280daf4b4ae8762a70a5e9f1fb381171d5d894e339c27a23973d2874 | 2026-12-29 12:50 上线 `social-20261229-r2`。贴吧扫码独立会话，发帖仍关闭。微博手动资源隔离，原计划 09:00、每批 3 条、间隔 500 秒。新 QQ 账号和启用目标均为 0。 |
+| social-publisher | sha256:431c208c64bcfa5b3027c148cedc3220db1a0d879e9efd8ce3de9f506c5c1e7a | 2026-12-29 14:15 上线 `social-fix29-r1`。贴吧新版登录只读检查，发帖仍关闭。微博手动资源隔离，原计划 09:00、每批 3 条、间隔 500 秒。新 QQ 账号和启用目标均为 0。 |
 | 模型/索引 | 12月12日13:50只读配置27/Agent27同步，向量为本地OLLAMA/bge-m3、无备用；目录/影视/聊天的21版观测见上文，未由本次刷新。BGE-M3索引11,272条/1024维保持，未重建 | 本次完整文件SHA仍为f74cb9c6afd7c5b029305a3c0a141a3d1348eb5116285fb7de43bcdbc9b43eb4；公开文本指纹逐项验证，模型digest兼容。配置非本轮修改；[S2证据范围](performance-execution.md#s2bge-m3-运行时实验) |
 
 | 回退对象 | 保留材料 |
 | --- | --- |
 | 贴吧扫码与微博逐条确认 | 在 publishing-20261228 后追加 `E:/gying-tools/releases/social-20261229/services-overlay.json`。三个 `rollback-social-20261229` 标签对应 backend `a46cf0330fb7`、frontend `fa48f1ec346c`、发布器 `b2f603643f62`。先核查在途、手动标记及未确认外部结果，旧版本无法隔离手动资源，存在不兼容记录时停止回退。安全时撤末层并核对镜像，仅替换三服务、同步百度宿主镜像、测试并重载 nginx，保留全部卷与审计。 |
+| 本轮贴吧与微博界面修复 | 新覆盖层 `E:/gying-tools/releases/social-fix29-20261229/services-overlay.json` 仅替换 frontend 与 social-publisher。回退标签 `rollback-social-fix29-20261229` 保留旧镜像，后端不重启。回退前检查无在途、贴吧发帖关闭、微博 UNKNOWN 保留，按同一覆盖链只替换两服务并重载 nginx。 |
 | 多平台发布与目录复核 | 在 automation-read 后追加 `E:/gying-tools/releases/publishing-20261228/services-overlay.json`。三服务均保留 `rollback-publishing-20261228`，对应 backend `82e18e749b0c`、frontend `12791a37bc9e`、发布器 `8ca5c786949b`。排除在途及待核实的新增发布后撤下该层，核对解析镜像，仅替换三服务，同步百度宿主镜像指向并重载 nginx。保留账号卷、审计和历史 UNKNOWN。仅回退本次前端时，将该覆盖层的 frontend 镜像改为 `gying-movie-frontend:rollback-publishing-results-20261229`（r2，`43a56473a5ed`），核对后只替换 frontend 并重载 nginx。r1 的回退标签为 `gying-movie-frontend:rollback-publishing-ui-followup-20261229`，指向 `sha256:597e1ca1ae41d3053e62ae4c007c9f745c566871c18d4b2c8e376419b42993af`。 |
 | 自动化中台 | 原覆盖链在 search-choices 后追加 `E:/gying-tools/releases/automation-20261228/services-overlay.json` 和 `automation-read-20261228/services-overlay.json`。前后端均保留 `rollback-automation-read-20261228`（中台首版）和 `rollback-automation-20261228`（上线前）。排除在途后按需撤下末一层或两层，仅替换两应用，同步百度宿主镜像指向、重载 nginx。保留发布历史，未知结果禁止重放。 |
 | 影视与资料候选 | 保留 `gying-movie-backend:rollback-search-choices-20261228`，对应 `materials-owned-20261228-r1`（`49fc4016a7cc`）。现役覆盖链在资料自有转存版后追加 `E:/gying-tools/releases/search-choices-20261228/services-overlay.json`。回退前排除在途和待复核资料任务，撤下最后一层覆盖，仅替换 backend，同步百度宿主镜像指向并重载 nginx。回退后资料搜索会自动转存。 |

@@ -15,7 +15,7 @@ const json = (route, body, status = 200) => route.fulfill({ status, contentType:
 const pageData = records => ({ records, total: records.length, current: 1, size: 20 });
 const states = ['PENDING', 'PREPARE_FAILED', 'PREPARING', 'PUBLISHING', 'POSTED', 'UNKNOWN', 'FAILED', 'FUTURE_STATE'];
 
-async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false, paged = false, tieba = false, publishOutcome = 'UNKNOWN', batchResult, legacyQqPaused = true, owned = 'candidate' } = {}) {
+async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false, paged = false, tieba = false, publishOutcome = 'UNKNOWN', skipOverride, loginStatus = 'IDLE', batchResult, legacyQqPaused = true, owned = 'candidate' } = {}) {
     const context = await browser.newContext({ viewport: { width, height: 1000 },
         locale: lang === 'zh' ? 'zh-CN' : 'en-US', serviceWorkers: 'block' });
     const t = translations[lang];
@@ -68,7 +68,7 @@ async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false
         }
         if (url.pathname === '/api/admin/social-publishing/targets/1/weibo-owned/22' && request.method() === 'POST') {
             mutations.push(url.pathname);
-            return json(route, { code: 'OK', data: { status: publishOutcome, logId: 22 } });
+            return json(route, { code: 'OK', data: { status: publishOutcome === 'SKIPPED' ? 'POSTED' : publishOutcome, logId: 22 } });
         }
         if (request.method() !== 'GET') {
             if (request.method() === 'PUT' && url.pathname === '/api/admin/social-publishing/targets/1') {
@@ -88,7 +88,7 @@ async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false
                 if (batch && batchResult) return json(route, { code: 'OK', data: batchResult });
                 if (publishOutcome !== 'SKIPPED') logs[0].status = publishOutcome;
                 const data = publishOutcome === 'SKIPPED'
-                    ? { targetId: 1, status: 'SKIPPED', message: 'No unposted resource candidate' }
+                    ? { targetId: 1, status: 'SKIPPED', message: 'No unposted resource candidate', ...skipOverride }
                     : { targetId: 1, logId: 1, status: publishOutcome, retryable: publishOutcome === 'PENDING' };
                 return json(route, { code: 'OK', data: batch ? { items: [data] } : data });
             }
@@ -103,7 +103,7 @@ async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false
             reads.overview++;
             return json(route, { targets, posted: 1, failed: 2, pending: 3, postedLast24Hours: 1,
                 processing: 2, unknown: logs.filter(row => row.status === 'UNKNOWN').length, legacyQqPaused,
-                publisher: { ok: true, tieba: { status: tieba ? 'READY' : 'DISABLED', ready: tieba, forum: tieba ? '电影' : '' }, qq: { ready: false, accounts: [] }, weibo: { ready: false } } });
+                publisher: { ok: true, tieba: { loginStatus, status: tieba ? 'READY' : 'DISABLED', ready: tieba, forum: tieba ? '电影' : '' }, qq: { ready: false, accounts: [] }, weibo: { ready: false } } });
         }
         if (url.pathname === '/api/admin/social-publishing/logs') {
             reads.logs++;
@@ -193,8 +193,17 @@ async function main() {
                 assert.deepEqual(f.mutations, []);
             } finally { await f.close(); }
         });
+        await run('Tieba account confirmation is visible with posting off', async () => {
+            const f = await fixture(browser, { lang: 'zh', loginStatus: 'AUTHORIZED' });
+            try {
+                await f.open();
+                await f.page.getByTestId('tieba-login-summary').filter({ hasText: f.t.socialPublishingTiebaLoginState.AUTHORIZED }).waitFor();
+                await f.page.getByText(f.t.socialPublishingTiebaLoginUnavailable, { exact: true }).waitFor();
+                assert.deepEqual(f.mutations, []);
+            } finally { await f.close(); }
+        });
         await run('Tieba QR polls from startup through manual verification with publishing disabled', async () => {
-            const f = await fixture(browser, { width: 390, lang: 'zh', tieba: true });
+            const f = await fixture(browser, { width: 390, lang: 'zh' });
             try {
                 await f.open();
                 await f.page.getByText(f.t.socialPublishingTiebaLogin, { exact: true }).click();
@@ -288,21 +297,47 @@ async function main() {
                 await f.page.locator('.ant-message-warning').filter({ hasText: f.t.socialPublishingUnknownExplain.replace('{{logId}}', '1') }).waitFor();
                 await f.page.waitForFunction(() => document.querySelector('[data-testid="social-retry-1"]')?.disabled);
                 assert.equal(await f.page.locator('.ant-message-success').count(), 0);
+                assert.equal(f.reads.owned, 0);
                 assert.deepEqual(f.mutations, ['/api/admin/social-publishing/publish-next']);
             } finally { await f.close(); }
         });
-        await run('manual publish shows why an empty Weibo queue was skipped', async () => {
-            const f = await fixture(browser, { lang: 'zh', width: 430, publishOutcome: 'SKIPPED' });
+        for (const width of [390, 1440]) await run('manual empty Weibo queue opens a read-only preview at ' + width, async () => {
+            const f = await fixture(browser, { lang: width === 390 ? 'zh' : 'en', width, publishOutcome: 'SKIPPED' });
             try {
                 await f.open();
-                await f.page.getByTestId('social-target-mobile-1').getByRole('button', { name: f.t.socialPublishingPublish }).click();
-                await f.page.locator('.ant-message-info').filter({ hasText: f.t.socialPublishingNoCandidate }).waitFor();
-                assert.deepEqual(f.mutations, ['/api/admin/social-publishing/targets/1/publish-next']);
-                await f.page.getByTestId('social-publish-result').filter({ hasText: f.t.socialPublishingNoCandidate }).waitFor();
-                assert.equal(f.logs[0].status, 'PENDING', 'a skipped request does not change existing logs');
-                assert.ok(f.reads.logs > 1, 'refreshes publishing history after the response');
+                const publish = f.page.getByText(f.t.socialPublishingPublish, { exact: true }).first();
+                await publish.click();
+                const dialog = f.page.getByRole('dialog', { name: f.t.socialPublishingOwnedWeiboPreviewTitle });
+                await dialog.getByText('Fixture owned resource').waitFor();
+                await dialog.getByText(f.t.socialPublishingWeiboEmptyQueue).waitFor();
+                const next = '/api/admin/social-publishing/targets/1/publish-next';
+                assert.equal(f.reads.owned, 1);
+                assert.deepEqual(f.mutations, [next]);
+                await dialog.locator('.ant-modal-footer .ant-btn').first().click();
+                await dialog.waitFor({ state: 'hidden' });
+                await f.page.getByTestId('social-publish-result').filter({ hasText: f.t.socialPublishingWeiboEmptyQueue }).waitFor();
+                assert.equal(f.logs[0].status, 'PENDING');
+                assert.ok(f.reads.logs > 1);
+                assert.deepEqual(f.mutations, [next]);
+                await publish.click();
+                await dialog.getByText('Fixture owned resource').waitFor();
+                await dialog.getByRole('button', { name: f.t.socialPublishingOwnedWeiboPublish, exact: true }).click();
+                await f.page.getByTestId('social-publish-result').filter({ hasText: f.t.socialPublishingPostConfirmed.replace('{{logId}}', '22') }).waitFor();
+                assert.deepEqual(f.mutations, [next, next, '/api/admin/social-publishing/targets/1/weibo-owned/22']);
+                assert.equal(f.reads.owned, 2);
             } finally { await f.close(); }
         });
+        for (const skipOverride of [{ targetId: 2 }, { logId: 1 }, { message: 'Target disabled' }]) {
+            await run('no preview for a different skip response ' + JSON.stringify(skipOverride), async () => {
+                const f = await fixture(browser, { publishOutcome: 'SKIPPED', skipOverride });
+                try {
+                    await f.open();
+                    await f.page.getByText(f.t.socialPublishingPublish, { exact: true }).first().click();
+                    await f.page.getByTestId('social-publish-result').waitFor();
+                    assert.equal(f.reads.owned, 0);
+                } finally { await f.close(); }
+            });
+        }
         await run('manual pending result warns against repeated clicks', async () => {
             const f = await fixture(browser, { width: 430, publishOutcome: 'PENDING' });
             try {
@@ -315,6 +350,7 @@ async function main() {
             ['PREPARE_FAILED', 'error', 'socialPublishingPrepareFailedExplain'],
             ['PUBLISHING', 'info', 'socialPublishingProcessingExplain'],
             ['POSTED', 'success', 'socialPublishingPostConfirmed'],
+            ['UNKNOWN', 'warning', 'socialPublishingUnknownExplain'],
             ['FUTURE_STATE', 'warning', 'socialPublishingUnknownExplain'],
         ]) await run('manual publish preserves the last result for ' + status, async () => {
             const f = await fixture(browser, { width: 390, lang: 'zh', publishOutcome: status });
@@ -324,10 +360,12 @@ async function main() {
                 const text = f.t[key].replace('{{logId}}', '1');
                 await f.page.locator('.ant-message-' + kind).filter({ hasText: text }).waitFor();
                 await f.page.getByTestId('social-publish-result').filter({ hasText: text }).waitFor();
+                assert.equal(f.reads.owned, 0);
                 assert.deepEqual(f.mutations, ['/api/admin/social-publishing/targets/1/publish-next']);
             } finally { await f.close(); }
         });
         for (const [name, batchResult, key] of [
+            ['single empty queue', { items: [{ targetId: 1, status: 'SKIPPED', message: 'No unposted resource candidate' }] }, 'socialPublishingNoCandidate'],
             ['nothing enabled', { items: [] }, 'socialPublishingNoEnabledTargets'],
             ['missing log ID', { items: [{ targetId: 1, status: 'UNKNOWN' }] }, 'socialPublishingUnconfirmed'],
             ['failure and processing counts', { posted: 0, pending: 0, processing: 1, failed: 1, unknown: 1, skipped: 0,
@@ -340,6 +378,7 @@ async function main() {
                 const text = f.t[key].replace(/{{(\w+)}}/g, (_, field) => batchResult[field]);
                 await f.page.getByTestId('social-publish-result').filter({ hasText: text }).waitFor();
                 assert.equal(await f.page.locator('.ant-message-success').count(), 0);
+                assert.equal(f.reads.owned, 0);
                 assert.deepEqual(f.mutations, ['/api/admin/social-publishing/publish-next']);
             } finally { await f.close(); }
         });
