@@ -21,6 +21,13 @@
 - Perform one final acceptance of the affected behavior, real entry point, and startup logs. Reuse passed checks; add verification only for new changes, failures, or a concrete unresolved concern.
 - Keep current values in the status manual, reusable behavior in topic manuals, and history in ledgers/Git. Preserve frozen evaluations, essential recovery evidence, and unresolved security, licensing, or migration limits. Documentation cleanup does not refresh observation dates or require deployment.
 
+## Incident and user feedback records
+
+- Before diagnosing a major or recurring failure or a QQ group search report, search `docs/history/issues.md` and the linked troubleshooting guide by symptom, error text or example title. Verify the match against current evidence.
+- For every significant incident, costly pitfall, regression and reported QQ search, resource, directory or AI assistant error, record the sanitized case in that ledger even if unresolved. Use its template. Update the same case on recurrence with a dated observation and explain why the previous protection missed it. Keep distinct causes separate.
+- Preserve a minimal example and a negative control. Add or link a regression check when fixing a defect. For operational failures, record safe recovery, verification and the remaining prevention work. Distinguish a user report from a replay, a production observation and a verified root cause. Never archive personal identifiers, raw conversations, credentials, or share links.
+- Keep the corresponding interview explanation and follow-up questions in the ignored local career materials only. Keep source links and evidence limits there. Do not export private examples into tracked files.
+
 ## Shell and file operations
 
 - Prefer rg, fd, and git grep over recursive searches; exclude node_modules, bin, obj, dist, target, and .git unless explicitly needed.

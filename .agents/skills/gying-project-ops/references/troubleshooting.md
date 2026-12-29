@@ -6,10 +6,14 @@
 
 时间/主机/提交/容器基线→依赖/内部→backend/SSR→nginx本机→Tunnel/公网→副作用/日志。先只读、按范围处理，保留配置/加密回退；容器Up/单次200不能关闭事故。
 
+先按错误原文、片名或业务阶段搜索[故障与线上反馈台账](../../../../docs/history/issues.md#case-index)。复发时在原条目补日期、上次措施的缺口和本次证据。
+
 ## 现象矩阵
 
 | 现象 | 定位 |
 | --- | --- |
+| Docker Desktop 退出、`dockerDesktopLinuxEngine` 找不到、`rename … .sock.stale` | 先看[旧套接字复发记录](../../../../docs/history/issues.md#docker-sockets)，检查两个运行目录，分清首次退出和重启失败 |
+| QQ 搜片缺版本、库内资源排后、选目录出错、助手答非所问 | 依[反馈分类](../../../../docs/history/issues.md#qq-triage)定位首次偏差，检查脱敏正反例 |
 | MySQL1045/passwordNO | MCP专用身份/密码键/宿主环境，不改grant试错 |
 | GYING5xx/超时 | source会话/短熔断/来源结果，AUTO可PanSou但显式GYING失败不冒成功 |
 | 分享不可用/WAITING_SHARE | 分provider核保存目录/本轮文件完整/分享/任务，HTTP200不代业务 |

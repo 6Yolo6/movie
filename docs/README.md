@@ -13,7 +13,7 @@
 | 主机/安全 | [迅雷会话](xunlei-token-sync.md) · [优雅重启](weekly-graceful-restart.md) · [安全](security/README.md) · [排障](../.agents/skills/gying-project-ops/references/troubleshooting.md) |
 | 性能改进 | [已上线优化与最新瓶颈](performance-execution.md#perf-current) · [执行方案、收益评估与验收门禁](performance-execution.md) · [能力与资源观测](performance-capability-inventory.md) · [调用观测与生命周期](service-activity.md) · [海报文件候选与迁移契约](poster-files.md) |
 | AI机制 | [架构/Harness](ai-architecture.md) · [评测](ai-evaluation.md) · [回答质量](ai-answer-quality-guide.md) |
-| 历史 | [发布台账](history/releases.md) · [问题台账](history/issues.md) · [Git原文](history/README.md#git-history) · [评测/验收索引](evaluation/README.md) |
+| 历史 | [发布台账](history/releases.md) · [重大故障与 QQ 用户反馈](history/issues.md#case-index) · [Git原文](history/README.md#git-history) · [评测/验收索引](evaluation/README.md) |
 
 ## 阅读规则
 
