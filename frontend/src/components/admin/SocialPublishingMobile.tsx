@@ -57,7 +57,7 @@ export function SocialTargetMobileCards({ targets, busyId, loading, onChange, on
                         <Tag color={target.platform === 'WEIBO' ? 'red' : 'blue'}>{target.platform === 'WEIBO' ? t('socialPublishingWeibo') : target.platform === 'TIEBA' ? t('automation.TIEBA') : 'QQ'}</Tag>
                     </div>
                     <div className="text-sm">{t('socialPublishingAccountKey')}: {target.accountKey}</div>
-                    <details>
+                    <details open={target.platform === 'TIEBA'}>
                         <summary className="min-h-11 cursor-pointer py-2 font-medium">{t('socialPublishingEditSettings')}</summary>
                         <div className="grid grid-cols-2 gap-3 pt-2">
                             <label className="col-span-2 min-w-0">
@@ -84,7 +84,7 @@ export function SocialTargetMobileCards({ targets, busyId, loading, onChange, on
                                 </label>
                             </>}
                             <div className="col-span-2 flex min-h-11 flex-wrap items-center justify-between gap-2">
-                                <span>{t('enabled')}</span><Switch aria-label={t('enabled')} checked={target.enabled}
+                                <span>{target.platform === 'TIEBA' ? t('socialPublishingTiebaToggle') : t('enabled')}</span><Switch aria-label={target.platform === 'TIEBA' ? t('socialPublishingTiebaToggle') : t('enabled')} checked={target.enabled}
                                     disabled={!target.enabled && target.platform === 'TIEBA' && !tiebaReady(target)}
                                     onChange={value => onChange(target.id, 'enabled', value)} />
                             </div>
@@ -92,7 +92,7 @@ export function SocialTargetMobileCards({ targets, busyId, loading, onChange, on
                                 {t('socialPublishingTiebaEnableUnavailable')}
                             </Typography.Text>}
                             <div className="col-span-2 flex min-h-11 flex-wrap items-center justify-between gap-2">
-                                <span>{t('socialPublishingAutoPost')}</span><Switch aria-label={t('socialPublishingAutoPost')} disabled={target.platform === 'TIEBA'} checked={target.autoPostEnabled}
+                                <span>{t('socialPublishingAutoPost')}</span><Switch aria-label={t('socialPublishingAutoPost')} checked={target.autoPostEnabled}
                                     onChange={value => onChange(target.id, 'autoPostEnabled', value)} />
                             </div>
                             <label className="min-w-0">

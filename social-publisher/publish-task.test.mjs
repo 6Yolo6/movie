@@ -304,6 +304,21 @@ test('poster dimensions, upload acknowledgement and send boundary', async t => {
 });
 
 import { publishTieba, tiebaHealth, TiebaUncertain } from './tieba.mjs';
+import { checkDaily, dailyMarker } from './publish-task.mjs';
+
+test('daily posts require a matching queue marker, target, schedule and verified share', () => {
+  for (const platform of ['WEIBO', 'TIEBA']) {
+    const row = { platform, target_platform: platform, enabled: 1, auto_post_enabled: 1,
+      owned_eligible: 1, error_message: dailyMarker };
+    checkDaily(row, true, false);
+    for (const change of [{ enabled: 0 }, { auto_post_enabled: 0 }, { owned_eligible: 0 },
+      { error_message: '[MANUAL_WEIBO_OWNED] ' }, { target_platform: 'QQ_CHANNEL' }]) {
+      assert.throws(() => checkDaily({ ...row, ...change }, true, false));
+    }
+    assert.throws(() => checkDaily(row, false, false));
+    assert.throws(() => checkDaily(row, true, true));
+  }
+});
 
 test('Tieba defaults off, read-only probe and manual single-forum controls', async () => {
   const row = { title: '测试', account_key: 'default', enabled: 1, target_ref: '测试', target_platform: 'TIEBA' };
@@ -321,10 +336,12 @@ test('Tieba defaults off, read-only probe and manual single-forum controls', asy
     { checkInterval: async () => { throw new Error('cooldown'); } }]) {
     await assert.rejects(publishTieba(row, 'body', { ...opts, ...overrides }));
   }
-  await assert.rejects(publishTieba({ ...row, auto_post_enabled: 1 }, 'body', opts));
   await assert.rejects(publishTieba({ ...row, title: '影'.repeat(31) }, 'body', opts));
   await assert.rejects(publishTieba(row, '影'.repeat(2001), opts));
   assert.deepEqual(calls, []);
+  assert.equal((await publishTieba({ ...row, auto_post_enabled: 1 }, 'body', opts)).externalUrl, 'https://tieba.baidu.com/p/321');
+  assert.deepEqual(calls, ['probe', ['body', 'poster.jpg'], 'boundary', 'send']);
+  calls.length = 0;
   for (const loggedIn of [true, false]) {
     const denied = async (_, fn) => fn({ loggedIn, allowed: false });
     assert.equal((await tiebaHealth({ env, open: denied })).status, loggedIn ? 'DENIED' : 'EXPIRED');

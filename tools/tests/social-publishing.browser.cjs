@@ -246,7 +246,7 @@ async function main() {
                 const dialog = f.page.getByRole('dialog', { name: f.t.socialPublishingAddTarget, exact: true });
                 await dialog.getByTestId('social-create-platform').click();
                 await f.page.locator('.ant-select-item-option-content').getByText(f.t.automation.TIEBA, { exact: true }).click();
-                const enable = dialog.getByRole('switch', { name: f.t.enabled, exact: true });
+                const enable = dialog.getByRole('switch', { name: f.t.socialPublishingTiebaToggle, exact: true });
                 if (tieba) {
                     assert.ok(await enable.isEnabled());
                     await enable.click();
@@ -256,10 +256,47 @@ async function main() {
                 await dialog.getByText(f.t.socialPublishingTiebaEnableUnavailable, { exact: true }).waitFor();
                 assert.ok(await enable.isDisabled());
                 assert.equal(await enable.getAttribute('aria-checked'), 'false');
+                await dialog.getByRole('switch', { name: f.t.socialPublishingAutoPost, exact: true }).click();
+                await dialog.getByRole('textbox', { name: f.t.socialPublishingTime, exact: true }).fill('09:35');
                 await dialog.locator('.ant-modal-footer .ant-btn-primary').click();
                 await dialog.waitFor({ state: 'hidden' });
                 assert.deepEqual(f.mutations, ['/api/admin/social-publishing/targets']);
                 assert.deepEqual([f.saved[0].platform, f.saved[0].targetRef, f.saved[0].enabled], ['TIEBA', '另一个论坛', false]);
+                assert.equal(f.saved[0].autoPostEnabled, true);
+                assert.equal(f.saved[0].scheduleTime, '09:35');
+                assert.equal(f.saved[0].postsPerRun, 1);
+                assert.equal(f.saved[0].postIntervalSeconds, 3600);
+            } finally { await f.close(); }
+        });
+        for (const width of [390, 1440]) await run('Tieba scheduled publishing settings are available ' + width, async () => {
+            const f = await fixture(browser, { lang: width < 768 ? 'zh' : 'en', width, tieba: true });
+            try {
+                await f.open();
+                await f.page.getByText(f.t.socialPublishingSelectionPolicy, { exact: true }).waitFor();
+                const targetRow = width < 768 ? f.page.getByTestId('social-target-mobile-1')
+                    : f.page.getByRole('switch', { name: f.t.socialPublishingTiebaToggle }).locator('xpath=ancestor::tr');
+                const enabled = targetRow.getByRole('switch', { name: f.t.socialPublishingTiebaToggle, exact: true });
+                assert.equal(await enabled.isEnabled(), true);
+                const auto = targetRow.getByRole('switch', { name: f.t.socialPublishingAutoPost, exact: true });
+                const time = targetRow.getByRole('textbox', { name: f.t.socialPublishingTime, exact: true });
+                await enabled.click();
+                assert.equal(await enabled.getAttribute('aria-checked'), 'false');
+                await enabled.click();
+                assert.equal(await targetRow.getByRole('spinbutton', { name: f.t.socialPublishingPosts }).isDisabled(), true);
+                assert.equal(await targetRow.getByRole('spinbutton', { name: f.t.socialPublishingInterval }).isDisabled(), true);
+                await auto.click();
+                await time.fill('08:30');
+                const saveResponse = f.page.waitForResponse(response => response.url().includes('/api/admin/social-publishing/targets/1') && response.request().method() === 'PUT');
+                if (width < 768) await f.page.getByTestId('social-target-save-1').click();
+                else await targetRow.getByRole('button', { name: f.t.save, exact: true }).click();
+                await saveResponse;
+                assert.deepEqual(f.mutations, ['/api/admin/social-publishing/targets/1']);
+                assert.equal(f.saved[0].platform, 'TIEBA');
+                assert.equal(f.saved[0].enabled, true);
+                assert.equal(f.saved[0].autoPostEnabled, true);
+                assert.equal(f.saved[0].scheduleTime, '08:30');
+                assert.equal(f.saved[0].postsPerRun, 1);
+                assert.equal(f.saved[0].postIntervalSeconds, 3600);
             } finally { await f.close(); }
         });
         for (const settings of [{ lang: 'zh', width: 1440 }, { lang: 'en', width: 1440 }, { lang: 'zh', width: 360 }, { lang: 'en', width: 360 }, { lang: 'zh', width: 390 }, { lang: 'zh', width: 430 }]) {

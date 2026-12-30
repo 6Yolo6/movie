@@ -202,7 +202,7 @@ class SocialPublishingAdminControllerTest {
         assertEquals(0L, data.get("pending"));
     }
     @Test
-    void tiebaDraftRequiresAForumAndManualMode() {
+    void tiebaDraftCanScheduleOnePostToANamedForum() {
         var form = new java.util.HashMap<String, Object>(Map.of("platform", "TIEBA", "accountKey", "default",
                 "name", "草稿", "enabled", false, "targetRef", "电影"));
         SocialPublishTarget draft = controller.createTarget(form, "admin").getData();
@@ -215,7 +215,10 @@ class SocialPublishingAdminControllerTest {
         assertThrows(IllegalArgumentException.class, () -> controller.createTarget(form, "admin"));
         form.put("enabled", false);
         form.put("autoPostEnabled", true);
+        assertTrue(controller.createTarget(form, "admin").getData().getAutoPostEnabled());
+        form.put("postsPerRun", 2);
         assertThrows(IllegalArgumentException.class, () -> controller.createTarget(form, "admin"));
+        form.put("postsPerRun", 1);
         form.put("autoPostEnabled", false);
         form.put("targetRef", "../other");
         assertThrows(IllegalArgumentException.class, () -> controller.createTarget(form, "admin"));

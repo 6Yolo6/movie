@@ -1030,17 +1030,25 @@ export default function QqAutomationAdminPage() {
         {
             title: t('enabled'),
             dataIndex: 'enabled',
-            width: 90,
-            render: (value: boolean, target) => (
-                <Switch checked={value} onChange={checked => updateSocialTargetEnabled(target, checked)} />
-            ),
+            width: 150,
+            render: (value: boolean, target) => target.platform === 'TIEBA' ? (
+                <Tooltip title={!tiebaReady(target) ? t('socialPublishingTiebaEnableUnavailable') : undefined}>
+                    <Space size={6}>
+                        <Switch aria-label={t('socialPublishingTiebaToggle')} checked={value}
+                            disabled={!value && !tiebaReady(target)}
+                            onChange={checked => updateSocialTargetEnabled(target, checked)} />
+                        <Text>{t('socialPublishingTiebaToggle')}</Text>
+                    </Space>
+                </Tooltip>
+            ) : <Switch aria-label={t('enabled')} checked={value}
+                onChange={checked => updateSocialTargetEnabled(target, checked)} />,
         },
         {
             title: t('socialPublishingAutoPost'),
             dataIndex: 'autoPostEnabled',
             width: 100,
             render: (value: boolean, target) => (
-                <Switch disabled={target.platform === 'TIEBA'} checked={value} onChange={checked => updateSocialTargetValue(target.id, 'autoPostEnabled', checked)} />
+                <Switch aria-label={t('socialPublishingAutoPost')} checked={value} onChange={checked => updateSocialTargetValue(target.id, 'autoPostEnabled', checked)} />
             ),
         },
         {
@@ -1048,7 +1056,7 @@ export default function QqAutomationAdminPage() {
             dataIndex: 'scheduleTime',
             width: 110,
             render: (value: string, target) => (
-                <Input value={value} onChange={event => updateSocialTargetValue(target.id, 'scheduleTime', event.target.value)} />
+                <Input aria-label={t('socialPublishingTime')} value={value} onChange={event => updateSocialTargetValue(target.id, 'scheduleTime', event.target.value)} />
             ),
         },
         {
@@ -1056,7 +1064,7 @@ export default function QqAutomationAdminPage() {
             dataIndex: 'postsPerRun',
             width: 100,
             render: (value: number, target) => (
-                <InputNumber disabled={target.platform === 'TIEBA'} min={1} max={20} value={value} onChange={next => updateSocialTargetValue(target.id, 'postsPerRun', next || 1)} />
+                <InputNumber aria-label={t('socialPublishingPosts')} disabled={target.platform === 'TIEBA'} min={1} max={20} value={value} onChange={next => updateSocialTargetValue(target.id, 'postsPerRun', next || 1)} />
             ),
         },
         {
@@ -1065,6 +1073,7 @@ export default function QqAutomationAdminPage() {
             width: 120,
             render: (value: number, target) => (
                 <InputNumber
+                    aria-label={t('socialPublishingInterval')}
                     disabled={target.platform === 'TIEBA'} min={0}
                     max={86400}
                     value={value}
@@ -1092,6 +1101,7 @@ export default function QqAutomationAdminPage() {
             render: (_, target) => (
                 <Space>
                     <Button
+                        aria-label={t('save')}
                         icon={<SaveOutlined />}
                         loading={socialBusyId === target.id}
                         onClick={() => saveSocialTarget(target)}
@@ -1613,6 +1623,8 @@ export default function QqAutomationAdminPage() {
                                         extra={socialMobile ? undefined : socialTargetActions}
                                     >
                                         {socialMobile && <div className="mb-4">{socialTargetActions}</div>}
+                                        <Alert className="mb-4" type="info" showIcon
+                                            message={t('socialPublishingSelectionPolicy')} />
                                         {lastPublishResult && (
                                             <Alert className="mb-4" showIcon type={lastPublishResult.type} data-testid="social-publish-result"
                                                 title={t('socialPublishingLastResult')} description={lastPublishResult.text} />
@@ -1922,8 +1934,8 @@ export default function QqAutomationAdminPage() {
                         )}
                         <Row gutter={12}>
                             <Col span={8}>
-                                <Form.Item name="enabled" label={t('enabled')} valuePropName="checked">
-                                    <Switch aria-label={t('enabled')} disabled={socialTargetPlatform === 'TIEBA' && !tiebaCreateReady} />
+                                <Form.Item name="enabled" label={t(socialTargetPlatform === 'TIEBA' ? 'socialPublishingTiebaToggle' : 'enabled')} valuePropName="checked">
+                                    <Switch aria-label={t(socialTargetPlatform === 'TIEBA' ? 'socialPublishingTiebaToggle' : 'enabled')} disabled={socialTargetPlatform === 'TIEBA' && !tiebaCreateReady} />
                                 </Form.Item>
                             </Col>
                             <Col span={8}>
@@ -1932,7 +1944,7 @@ export default function QqAutomationAdminPage() {
                                     label={t('socialPublishingAutoPost')}
                                     valuePropName="checked"
                                 >
-                                    <Switch disabled={socialTargetPlatform === 'TIEBA'} />
+                                    <Switch aria-label={t('socialPublishingAutoPost')} />
                                 </Form.Item>
                             </Col>
                             <Col span={8}>
@@ -1941,7 +1953,7 @@ export default function QqAutomationAdminPage() {
                                     label={t('socialPublishingTime')}
                                     rules={[{ required: true, pattern: /^([01]\d|2[0-3]):[0-5]\d$/ }]}
                                 >
-                                    <Input placeholder="10:00" />
+                                    <Input aria-label={t('socialPublishingTime')} placeholder="10:00" />
                                 </Form.Item>
                             </Col>
                         </Row>

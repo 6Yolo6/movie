@@ -374,8 +374,8 @@ public class SocialPublishingAdminController {
         } else if ("TIEBA".equals(target.getPlatform())) {
             String forum = requiredText(target.getTargetRef(), "Tieba forum");
             if (!"default".equals(target.getAccountKey()) || !forum.matches("[\\p{L}\\p{N}_-]{1,30}")
-                    || Boolean.TRUE.equals(target.getAutoPostEnabled()) || target.getPostsPerRun() != 1) {
-                throw new IllegalArgumentException("Tieba requires one manual post to a named forum using default");
+                    || target.getPostsPerRun() != 1) {
+                throw new IllegalArgumentException("Tieba requires one post to a named forum using default");
             }
             target.setTargetRef(forum);
             target.setChannelRef(null);

@@ -1,4 +1,5 @@
 import { publishTieba, tiebaHealth } from './tieba.mjs';
+import { checkDaily } from './publish-task.mjs';
 import { preparePoster } from './poster.mjs';
 import http from 'node:http';
 import { createPublishTaskRunner, ownedWeiboMarker } from './publish-task.mjs';
@@ -417,10 +418,10 @@ async function loadPost(logId) {
     `SELECT l.id, l.target_id, l.platform, l.resource_link_id, l.movie_id,
             t.platform AS target_platform, t.enabled, t.auto_post_enabled, t.account_key, t.name AS target_name, t.target_ref, t.channel_ref, t.template,
             rl.url AS resource_url, rl.source AS resource_source, l.error_message,
-            (rl.source = 'GYING_PUBLISHED' AND rl.movie_id = l.movie_id
+            (rl.source IN ('GYING_PUBLISHED', 'RESOURCE_HUB') AND rl.movie_id = l.movie_id
               AND rl.status = 'ACTIVE' AND rl.deleted_at IS NULL AND rl.link_status = 'NORMAL'
               AND rl.audit_status = 1 AND rl.auto_collected = 1 AND rl.type = 'DISK'
-              AND TRIM(COALESCE(rl.source_ref, '')) <> '' AND rl.validated_at IS NOT NULL
+              AND (rl.source = 'RESOURCE_HUB' OR TRIM(COALESCE(rl.source_ref, '')) <> '') AND rl.validated_at IS NOT NULL
               AND COALESCE(rl.last_check_error, '') = '' AND COALESCE(rl.report_count, 0) = 0
               AND REGEXP_LIKE(rl.url, CONCAT('^https://', CASE rl.provider
                 WHEN 'QUARK' THEN 'pan[.]quark[.]cn' WHEN 'BAIDU' THEN 'pan[.]baidu[.]com'
@@ -497,12 +498,13 @@ const publish = createPublishTaskRunner({
   onPersistenceError(error) {
     console.error('security_event=publish_state_write_failed', error?.constructor?.name || 'Error');
   },
-  async work(logId, beforeSend, confirmedForum, confirmedOwnedWeibo) {
+  async work(logId, beforeSend, confirmedForum, confirmedOwnedWeibo, dailySync) {
     const row = await loadPost(logId);
-    if (row.platform === 'WEIBO') {
+    checkDaily(row, dailySync, confirmedOwnedWeibo);
+    if (!dailySync && row.platform === 'WEIBO') {
       const manual = String(row.error_message || '').startsWith(ownedWeiboMarker);
       if (manual || row.resource_source === 'GYING_PUBLISHED' || confirmedOwnedWeibo) {
-        if (!manual || !confirmedOwnedWeibo || !row.enabled || row.owned_eligible !== 1) {
+        if (!manual || !confirmedOwnedWeibo || !row.enabled || row.owned_eligible !== 1 || row.resource_source !== 'GYING_PUBLISHED') {
           throw new Error('Weibo owned resource is ineligible or lacks manual confirmation');
         }
       }
@@ -551,6 +553,19 @@ const publish = createPublishTaskRunner({
   },
 });
 
+let forumCheck;
+function forumHealth() {
+  if (!forumCheck || Date.now() >= forumCheck.expires) {
+    const check = { expires: Date.now() + 60000 };
+    check.result = tiebaHealth().then(state => {
+      if (!state.ready) check.expires = Date.now() + 3000;
+      return state;
+    });
+    forumCheck = check;
+  }
+  return forumCheck.result;
+}
+
 async function health() {
   const result = { ok: true, qq: {}, weibo: {} };
   try {
@@ -564,7 +579,7 @@ async function health() {
     result.qq.error = compact(error.message, 1000);
   }
   result.weibo = weiboWebHealth();
-  result.tieba = { ...await tiebaHealth(), loginStatus: tiebaLoginStatus().status };
+  result.tieba = { ...await forumHealth(), loginStatus: tiebaLoginStatus().status };
   return result;
 }
 
@@ -617,6 +632,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/accounts/tieba/login') {
       await readJsonBody(req);
       if (shuttingDown) return writeJson(res, 503, { error: 'Shutting down' });
+      forumCheck = null;
       writeJson(res, 200, startTiebaLogin());
       return;
     }
@@ -627,7 +643,7 @@ const server = http.createServer(async (req, res) => {
     const postMatch = url.pathname.match(/^\/posts\/(\d+)$/);
     if (req.method === 'POST' && postMatch) {
       const body = await readJsonBody(req);
-      writeJson(res, 200, await publish(Number(postMatch[1]), body?.confirmedForum, body?.confirmedOwnedWeibo === true));
+      writeJson(res, 200, await publish(Number(postMatch[1]), body?.confirmedForum, body?.confirmedOwnedWeibo === true, body?.dailySync === true));
       return;
     }
     writeJson(res, 404, { error: 'Not found' });

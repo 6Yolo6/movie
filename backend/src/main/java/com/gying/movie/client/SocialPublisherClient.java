@@ -36,6 +36,15 @@ public class SocialPublisherClient {
     }
 
     @SuppressWarnings("unchecked")
+    public Map<String, Object> publishDaily(Long logId, String forum) {
+        Map<String, Object> result = restClient.post().uri("/posts/{id}", logId)
+                .header("X-Internal-Token", requiredToken()).contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .body(forum == null ? Map.of("dailySync", true) : Map.of("dailySync", true, "confirmedForum", forum))
+                .retrieve().body(Map.class);
+        return result == null ? Map.of() : result;
+    }
+
+    @SuppressWarnings("unchecked")
     public Map<String, Object> publishOwnedWeibo(Long logId) {
         Map<String, Object> result = restClient.post().uri("/posts/{id}", logId)
                 .header("X-Internal-Token", requiredToken()).contentType(org.springframework.http.MediaType.APPLICATION_JSON)

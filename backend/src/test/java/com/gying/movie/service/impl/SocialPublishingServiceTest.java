@@ -313,10 +313,10 @@ class SocialPublishingServiceTest {
         target.setScheduleTime("00:00"); target.setPostsPerRun(3);
         var spied = spy(service);
         doReturn(Map.of("status", "UNKNOWN", "publisher", Map.of("ok", false, "status", "UNKNOWN")))
-                .when(spied).publishNext(target, true, null);
+                .when(spied).publishNext(eq(target), eq(true), isNull(), any(LocalDateTime.class));
         spied.runDueTargets();
-        verify(spied, timeout(2000)).publishNext(target, true, null);
-        verify(spied, after(100).times(1)).publishNext(target, true, null);
+        verify(spied, timeout(2000)).publishNext(eq(target), eq(true), isNull(), any(LocalDateTime.class));
+        verify(spied, after(100).times(1)).publishNext(eq(target), eq(true), isNull(), any(LocalDateTime.class));
     }
 
     @Test
@@ -324,10 +324,10 @@ class SocialPublishingServiceTest {
         automaticTargetAlreadyRun(); target.setLastAutoRunAt(null);
         target.setScheduleTime("00:00"); target.setPostsPerRun(3);
         var spied = spy(service);
-        doThrow(new IllegalStateException("publisher response lost")).when(spied).publishNext(target, true, null);
+        doThrow(new IllegalStateException("publisher response lost")).when(spied).publishNext(eq(target), eq(true), isNull(), any(LocalDateTime.class));
         spied.runDueTargets();
-        verify(spied, timeout(2000)).publishNext(target, true, null);
-        verify(spied, after(100).times(1)).publishNext(target, true, null);
+        verify(spied, timeout(2000)).publishNext(eq(target), eq(true), isNull(), any(LocalDateTime.class));
+        verify(spied, after(100).times(1)).publishNext(eq(target), eq(true), isNull(), any(LocalDateTime.class));
     }
 
     @Test
@@ -423,6 +423,7 @@ class SocialPublishingServiceTest {
     }
 
     private void automaticTargetAlreadyRun() {
+        when(targets.updateById(any(SocialPublishTarget.class))).thenReturn(true);
         target.setAutoPostEnabled(true); target.setLastAutoRunAt(LocalDateTime.now());
         target.setPostIntervalSeconds(0);
         when(targets.list(any(Wrapper.class))).thenReturn(List.of(target));
@@ -471,7 +472,25 @@ class SocialPublishingServiceTest {
         verify(publisher, never()).publish(anyLong());
     }
 
+    @Test void scheduledTiebaRechecksForumAndPublishesOneDailyChoice() {
+        automaticTargetAlreadyRun();
+        target.setPlatform("TIEBA"); target.setAccountKey("default"); target.setTargetRef("电影");
+        target.setLastAutoRunAt(null); target.setScheduleTime("00:00"); target.setPostsPerRun(1);
+        when(publisher.health()).thenReturn(Map.of("tieba", Map.of("enabled", true, "ready", true, "forum", "电影")));
+        when(jdbc.queryForList(eq(SocialPublishingService.DAILY_SQL), eq(7L), any(LocalDateTime.class)))
+                .thenReturn(List.of(Map.of("resource_link_id", 19L, "movie_id", "m", "title", "film", "daily_sync", 1)));
+        when(logs.save(any(SocialPostLog.class))).thenAnswer(invocation -> {
+            SocialPostLog row = invocation.getArgument(0);
+            assertEquals("[DAILY_SYNC] ", row.getErrorMessage()); row.setId(16L); return true;
+        });
+        when(publisher.publishDaily(16L, "电影")).thenReturn(Map.of("status", "POSTED"));
+        service.runDueTargets();
+        verify(publisher, timeout(2000)).publishDaily(16L, "电影");
+        verify(publisher, never()).publish(anyLong());
+    }
+
     @Test void activeLegacyChannelBlocksAutomaticAndBatchSelectionButNotOtherPlatforms() {
+        target.setAutoPostEnabled(true);
         target.setPlatform("QQ_CHANNEL");
         when(targets.list(any(Wrapper.class))).thenReturn(List.of(target));
         when(jdbc.queryForObject(contains("qq.channel.auto_post.enabled"), eq(Integer.class))).thenReturn(0, 0, 1);

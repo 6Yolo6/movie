@@ -2,7 +2,17 @@ import { TiebaUncertain } from './tieba.mjs';
 // Durable, per-log-ID publication ownership. Never hold a DB transaction across a provider call.
 import { WeiboAuthenticationError, WEIBO_AUTH_REQUIRED } from './weibo-web.mjs';
 export const ownedWeiboMarker = '[MANUAL_WEIBO_OWNED] ';
-const markerSql = "CASE WHEN LEFT(error_message, 21) = '[MANUAL_WEIBO_OWNED] ' THEN '[MANUAL_WEIBO_OWNED] ' ELSE '' END";
+export const dailyMarker = '[DAILY_SYNC] ';
+const markerSql = "CASE WHEN LEFT(error_message, 21) = '[MANUAL_WEIBO_OWNED] ' THEN '[MANUAL_WEIBO_OWNED] ' WHEN LEFT(error_message, 13) = '[DAILY_SYNC] ' THEN '[DAILY_SYNC] ' ELSE '' END";
+
+export function checkDaily(row, requested, manual) {
+  const marked = String(row.error_message || '').startsWith(dailyMarker);
+  if (!marked && !requested) return;
+  if (!requested || !marked || manual || !row.enabled || !row.auto_post_enabled || row.owned_eligible !== 1
+      || !['WEIBO', 'TIEBA'].includes(row.platform) || row.target_platform !== row.platform) {
+    throw new Error('Daily publication is ineligible or disabled');
+  }
+}
 export const publicationSql = Object.freeze({
   claim: `UPDATE social_post_log SET status = 'PREPARING', error_message = NULLIF(${markerSql}, ''), updated_at = NOW()
           WHERE id = ? AND status IN ('PENDING', 'PREPARE_FAILED')`,
@@ -38,7 +48,7 @@ export function createPublishTaskRunner({ db, work, onPersistenceError = () => {
     return rows[0];
   }
 
-  return async function publish(logId, confirmedForum, confirmedOwnedWeibo = false) {
+  return async function publish(logId, confirmedForum, confirmedOwnedWeibo = false, dailySync = false) {
     if (!Number.isSafeInteger(logId) || logId <= 0) throw new Error('Invalid social post log ID');
     // A failed/uncertain claim must never be compensated by resetting someone else's row.
     const [claim] = await db.query(publicationSql.claim, [logId]);
@@ -56,7 +66,7 @@ export function createPublishTaskRunner({ db, work, onPersistenceError = () => {
 
     try {
       // Providers must await beforeSend immediately before the irreversible request.
-      published = await work(logId, beforeSend, confirmedForum, confirmedOwnedWeibo);
+      published = await work(logId, beforeSend, confirmedForum, confirmedOwnedWeibo, dailySync);
       if (!boundaryEntered) throw new Error('Provider did not enter the publication boundary');
       const [saved] = await db.query(publicationSql.posted, [published.externalUrl || null, logId]);
       if (saved.affectedRows !== 1) throw new Error('Publication result was not persisted');

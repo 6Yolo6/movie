@@ -39,6 +39,7 @@ async function openForum({ profile, forum }, action) {
     if (!response?.ok() || url.origin !== origin || url.pathname !== '/f' || url.searchParams.get('kw') !== forum) {
       throw new TiebaUncertain('Tieba requires manual verification');
     }
+    await page.waitForFunction(() => window.PageData?.user?.is_login != null || document.querySelector('.forum-name-main'), null, { timeout: 6000 });
     const state = await page.evaluate(() => ({
       loggedIn: Boolean(window.PageData?.user?.is_login === 1 || window.PageData?.user?.is_login === true),
       loggedOut: [0, false].includes(window.PageData?.user?.is_login),
@@ -46,10 +47,32 @@ async function openForum({ profile, forum }, action) {
       blocked: Boolean(document.querySelector('.vcode_wrap, #vcode-dialog, iframe[src*="captcha"]')),
     }));
     if (state.blocked) throw new TiebaUncertain('Tieba requires manual verification');
-    if (!state.loggedIn && !state.loggedOut) throw new Error('Unverified Tieba login');
-    const title = page.locator('#tb_rich_poster .editor_title input, #tb_rich_poster input[name="title"]');
-    const editor = page.locator('#ueditor_replace[contenteditable="true"]');
-    const send = page.locator('#tb_rich_poster .poster_submit, #tb_rich_poster .j_submit');
+    const modern = !state.loggedIn && !state.loggedOut;
+    const selected = page.locator('.publisher-container .search-warp .forum-name:visible');
+    const matchesForum = async () => !modern || (await selected.innerText()).trim() === forum;
+    if (modern) {
+      const avatar = page.locator('.top-bar-wrapper .user-or-login .user-avatar:visible');
+      const launch = page.locator('.forum-operate .operate-btn.publish:visible');
+      await launch.waitFor({ timeout: 6000 });
+      state.name = (await page.locator('.forum-name-main:visible').innerText()).trim();
+      if (state.name !== forum || (await launch.innerText()).trim() !== '发贴') throw new Error('Forum not confirmed');
+      if (!await avatar.isVisible()) return action({ loggedIn: false, allowed: false });
+      await avatar.hover();
+      const menu = page.locator('.popover .menu-list:visible');
+      await menu.waitFor({ timeout: 3000 });
+      const labels = (await menu.locator('.menu-item:visible').allInnerTexts()).map(label => label.trim());
+      state.loggedIn = ['个人主页', '账号设置', '退出登录'].every(label => labels.includes(label));
+      if (!state.loggedIn) throw new Error('Unverified Tieba login');
+      await launch.click();
+      await selected.waitFor({ timeout: 6000 });
+      if (!await matchesForum() || await page.locator('.vcode_wrap, #vcode-dialog, iframe[src*="captcha"]').count()) {
+        throw new TiebaUncertain('Tieba requires manual verification');
+      }
+    }
+    const title = page.locator(modern ? '.publisher-container .post-title .ql-editor:visible'
+      : '#tb_rich_poster .editor_title input, #tb_rich_poster input[name="title"]');
+    const editor = page.locator(modern ? '.publisher-container .post-editor-content .ql-editor:visible' : '#ueditor_replace[contenteditable="true"]');
+    const send = page.locator(modern ? '.publisher-container .issue-btn:visible' : '#tb_rich_poster .poster_submit, #tb_rich_poster .j_submit');
     const allowed = state.loggedIn && state.name === forum && await title.isVisible() && await title.isEditable()
       && await editor.isVisible() && await editor.isEditable() && await send.isVisible() && await send.isEnabled();
     return await action({ loggedIn: state.loggedIn, allowed,
@@ -57,11 +80,13 @@ async function openForum({ profile, forum }, action) {
         await title.fill(subject);
         await editor.fill(content);
         if (posterPath) {
-          const file = page.locator('#tb_rich_poster input[type=file][accept*="image"]');
+          const file = page.locator(modern ? '.publisher-container input.input-uploadimg[accept*="image"]' : '#tb_rich_poster input[type=file][accept*="image"]');
           await file.setInputFiles(posterPath);
-          await editor.locator('img[src^="https://"]').waitFor({ state: 'visible' });
+          const preview = modern ? page.locator('.publisher-container .tb-img-preview') : editor;
+          await preview.locator('img[src^="https://"]').first().waitFor({ state: 'visible' });
         }
-        if (await title.inputValue() !== subject || (await editor.innerText()).trim() !== content.trim()
+        if ((modern ? (await title.innerText()).trim() : await title.inputValue()) !== subject || (await editor.innerText()).trim() !== content.trim()
+            || !await matchesForum()
             || page.url() !== url.href || !await send.isEnabled()) throw new Error('Tieba draft verification failed');
       },
       async submit() {
@@ -100,8 +125,8 @@ export async function publishTieba(row, content, { confirmedForum, beforeSend, p
   env = process.env, open = openForum }) {
   const cfg = config(env);
   if (!cfg.enabled || !cfg.forum || cfg.forum !== row.target_ref || cfg.forum !== confirmedForum
-      || row.account_key !== 'default' || !row.enabled || row.auto_post_enabled || row.target_platform !== 'TIEBA') {
-    throw new Error('Tieba requires an enabled, manually confirmed forum');
+      || row.account_key !== 'default' || !row.enabled || row.target_platform !== 'TIEBA') {
+    throw new Error('Tieba requires an enabled, confirmed forum');
   }
   const subject = String(row.title || '').trim();
   if (!subject || /[\r\n]/.test(subject) || [...subject].length > 30 || !content.trim() || [...content].length > 2000) {

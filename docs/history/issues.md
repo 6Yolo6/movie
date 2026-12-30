@@ -27,6 +27,8 @@
 
 ### duplicate-entry
 
+- 12月30日复核，Yded 的发现任务已成功。源条目仍有三条 PURGE_UNKNOWN，最近一次只读检查为 PURGE_UNCONFIRMED。待远端清理结果可证实并结案后，按授权方向 tmdb_tv_224377 → Yded 重新预览。未重复清理或改写状态。
+
 - **12月29日 · 反馈与生产只读核对**　去重入口藏在手动修复下方。tmdb_tv_224377 与 Yded 同为 2026 剧集第一季，实际元数据隔离回放命中英文别名和演职员。Yded 有 2 条正常正式资源，建议保留。另一条有 3 条百度临时清理 PURGE_UNKNOWN，Yded 有 PENDING 发现任务，按现行规则阻断。未改库，重复入库起因未确认。
 - **修复与反例**　原扫描覆盖全库，缺少按 ID 定位。新增独立标签和精确查询，筛选时禁用批量，换 ID 清除选择。异年、异季、部分 ID 不匹配。见[扫描回归](../../backend/src/test/java/com/gying/movie/service/impl/MovieDuplicateScannerServiceTest.java)和[审核回归](../../frontend/tests/duplicate-scanner.test.mjs)。待临时清理与发现任务各自核实后再预览，保留未知状态。
 
@@ -43,6 +45,8 @@
 
 ### qq-triage
 
+- 12月30日补充《河谷镇》站内有视频的反馈。第一、二季详情各显示 6 条网盘记录，下载接口 HTTP 200 仅返回数字 0，严格模式拒绝解析。其他发现多次返回同一失效分享。此前只核本库类型，无法证明站点没有视频。当前第一季有两条合规种子网盘链接，无视频时回复“暂无视频资源”并附去重链接和提取码，第二季不得串用第一季链接。见 QqBotServiceImplTest.noVideoReplyAddsOnlyCurrentGyingSeedShareLinksAndCodes。未复现上游可用视频列表。
+
 - **片名识别/候选缺失**：用户反馈“指环王”时，库内资源没有排在前面。代码已有候选排序测试，但排序不等于目标影片已进入候选。排查顺序是关键词归一化、影片身份与年份/季消歧、库内资源审核与有效性过滤、候选合并、最终排序。
 - **2026-12-30 · 处理进展**：QQ无可选网盘视频时，回复明确区分磁力/种子归档与可转存视频，并在常规来源均无可选结果后增加一次限定Telegram补查；错季候选继续过滤。未验证补充频道实际命中率。
 - **2026-12-29 · “河谷镇”回复无资源**：用户报告片库里有资源，生产日志显示 23:32:11 的“河谷镇”和 23:35:34 的“河谷镇 第一季”均命中 `tmdb_tv_69050` 后返回 `NO_RESOURCE`，23:36:39 的第二季命中 `tmdb_tv_69050_s2` 且无资源。第一季的 3 条库内行虽为 ACTIVE、审核通过、NORMAL，但类型是 MAGNET 或 `GYING_P2P_ARCHIVE` 的 TORRENT。QQ 临时转存链路只接受 `type=DISK` 云盘资源，现有回归也明确排除种子归档，因此“资源中心有行”不等于“QQ 可直接返回的网盘资源”。此前一次夸克候选随后报告“好友已取消了分享”，不能当作可用资源。最小反例是已审核的 DISK 夸克/迅雷分享应继续显示，第二季无资源应继续返回无资源。此次未重放群消息、未修改资源或任务状态。
@@ -52,6 +56,9 @@
 - **记录动作**：后续群反馈只记脱敏关键词、时间窗、用户意图、机器人原答、期望结果、资源/目录阶段和是否真实重放。原始 QQ 号、群号、链接、Cookie、Token 和完整会话不进入仓库。
 
 ### weibo-empty
+
+- 12月30日微博 09:00 计划已触发，旧自动规则仅选 RESOURCE_HUB，经目标去重后为零。手动预览没有覆盖定时链路。新增两平台按已确认 GYING 发布事件优先、影片更新时间倒序补位，UNKNOWN 按目标阻断。隔离回归见 AutomationCenterMySqlTest.dailyPublishingPrioritizesVerifiedGyingUpdatesThenFallsBackToNewestMovie。
+- 贴吧新版首页能登录，吧页仍依赖旧 PageData 和旧编辑器，且自动计划在三层被禁用。新版指定吧名和空编辑器只读回放 READY，错吧名继续拒绝。见 SocialPublishingServiceTest.scheduledTiebaRechecksForumAndPublishesOneDailyChoice 和 social-publishing.browser.cjs，未试发。
 
 - **日期与现象**：2026-12-29。用户看到微博界面“待处理”后没有后续。生产只读复核显示基础候选 289 部，但按目标和已有记录去重后普通自动候选为 0。
 - **当前边界**：354 条 POSTED、4 条 UNKNOWN 保留，未重放 UNKNOWN。新增站内资源预览只读查询 604 部，未真实上传或发帖。

@@ -108,6 +108,22 @@ public class GyingSourceWorkflowService {
     private QuarkShareClient quarkShareClient;
 
     @Autowired
+    private org.springframework.jdbc.core.JdbcTemplate publicationEvents;
+
+    private void recordVerifiedPublication(ResourceLink resource) {
+        if (publicationEvents == null || resource.getId() == null) return;
+        try {
+            publicationEvents.update("""
+                    INSERT INTO resource_operation_log(movie_id, resource_link_id, operation_type, provider, status)
+                    VALUES (?, ?, 'GYING_PUBLISH', ?, 'SUCCESS')
+                    """, resource.getMovieId(), resource.getId(), resource.getProvider());
+        } catch (org.springframework.dao.DataAccessException error) {
+            // A logging failure must never trigger another external submission.
+            org.slf4j.LoggerFactory.getLogger(getClass()).warn("Failed to record verified GYING publication for resource {}", resource.getId());
+        }
+    }
+
+    @Autowired
     private P2pArchiveTaskService p2pArchiveTaskService;
 
     @Autowired
@@ -1549,6 +1565,7 @@ public class GyingSourceWorkflowService {
         Map<String, Object> published = publishLocalResource(safeType, safeMid, movie, local);
         String publishedSourceId = required(stringValue(published.get("sourceId")), "published GYING source id");
         verifyPublishedUpdate(safeType, safeMid, publishedSourceId, local.getUrl());
+        recordVerifiedPublication(local);
         result.put("status", "PUBLISHED");
         result.put("resourceId", local.getId());
         result.put("sourceId", publishedSourceId);
@@ -1644,6 +1661,7 @@ public class GyingSourceWorkflowService {
         Map<String, Object> published = publishLocalResource(ingested.typeCode(), ingested.mid(), movie, local);
         String sourceId = required(stringValue(published.get("sourceId")), "published GYING source id");
         verifyPublishedUpdate(ingested.typeCode(), ingested.mid(), sourceId, local.getUrl());
+        recordVerifiedPublication(local);
         result.put("status", "PUBLISHED");
         result.put("resourceId", local.getId());
         result.put("sourceId", sourceId);
@@ -1881,6 +1899,7 @@ public class GyingSourceWorkflowService {
                     movieService.getById(resource.getMovieId()), resource);
             String sourceId = required(stringValue(published.get("sourceId")), "published GYING source id");
             verifyPublishedUpdate(identity.getSourceType(), identity.getExternalId(), sourceId, resource.getUrl());
+            recordVerifiedPublication(resource);
         }
         return true;
     }
@@ -2516,6 +2535,7 @@ public class GyingSourceWorkflowService {
                 if (!(updated.getId() == null ? resourceLinkService.save(updated) : resourceLinkService.updateById(updated))) {
                     throw new IllegalStateException("Repaired resource was not persisted");
                 }
+                recordVerifiedPublication(updated);
                 int syncedBindings = cascadeRepairedBindingLinks(updated, previousUrl);
                 if (transferOutcome != null) {
                     bindDiscoveryToResource(transferOutcome.discovery(), updated);

@@ -105,7 +105,6 @@ public class QqBotServiceImpl implements IQqBotService {
     private static final int MAX_GYING_CANDIDATE_SUGGESTIONS = 4;
     private static final Set<String> OWNED_SHARE_PROVIDERS = Set.of("QUARK", "XUNLEI", "BAIDU");
     private static final String ORIGINAL_LINK_SOURCE = "QQ_BOT_ORIGINAL_LINK";
-    private static final String CATALOG_ARCHIVE_NOTICE = "片库仍有磁力或种子归档。归档不含视频，可到影片详情查看。";
     private static final String ORIGINAL_LINK_NOTICE = "可用资源链接";
     private static final long CANDIDATE_TTL_SECONDS = 300;
     private static final long RESOURCE_CONTEXT_TTL_SECONDS = 300;
@@ -667,7 +666,7 @@ public class QqBotServiceImpl implements IQqBotService {
                     buildResourceSelectionReply(movie, saved, searchNotes), null);
         }
         return finishSearch(userKey, safeKeyword, "NO_RESOURCE", movie.getId(), 0,
-                buildNoResourceReply(movie, searchNotes), "no resource candidate");
+                buildNoResourceReply(movie), "no resource candidate");
     }
 
     private String tryBuildLibraryReply(String userKey, String keyword,
@@ -1120,7 +1119,7 @@ public class QqBotServiceImpl implements IQqBotService {
         List<String> notes = new ArrayList<>();
         List<ResourceChoice> alternatives = findResourceChoices(movie, title(movie), notes, excluded);
         if (alternatives.isEmpty()) return finishSearch(userKey, keyword, "NO_RESOURCE", movie.getId(), 0,
-                buildNoResourceReply(movie, notes), diagnostic);
+                buildNoResourceReply(movie), diagnostic);
         rememberResourceCandidates(userKey, movie, alternatives, excluded);
         return finishSearch(userKey, keyword, "RESOURCE_SELECTION", movie.getId(), alternatives.size(),
                 "已更新可用资源，请选择：\n" + buildResourceSelectionReply(movie, activeResourceCandidates(userKey), notes), diagnostic);
@@ -1302,13 +1301,8 @@ public class QqBotServiceImpl implements IQqBotService {
             }
         }
         if (candidates == null || candidates.allResources().isEmpty()) {
-            String detail = searchNotes.isEmpty()
-                    ? "暂未找到可用的夸克、迅雷或百度资源；已完成多次搜索，请稍后再试。"
-                    : String.join("；", searchNotes);
-            String reply = searchNotes.contains(CATALOG_ARCHIVE_NOTICE)
-                    ? "没有找到可供选择的网盘视频。\n" + CATALOG_ARCHIVE_NOTICE
-                    : "没有找到可供选择的资源：" + detail;
-            return finishSearch(userKey, requestedCommand, "NO_RESOURCE", movie.getId(), 0, reply, detail);
+            return finishSearch(userKey, requestedCommand, "NO_RESOURCE", movie.getId(), 0,
+                    buildNoResourceReply(movie), "no resource candidate");
         }
         List<ResourceChoice> filtered = allProviders
                 ? candidates.allResources()
@@ -1466,24 +1460,7 @@ public class QqBotServiceImpl implements IQqBotService {
             }
             movieFailureNotes.stream().limit(1).forEach(searchNotes::add);
         }
-        List<ResourceChoice> visible = prioritizeResourceChoices(choices.stream()
-                .filter(choice -> !blocked(choice.name())).toList(), deferred);
-        if (visible.isEmpty() && hasLibraryArchiveResources(movie)) {
-            searchNotes.add(CATALOG_ARCHIVE_NOTICE);
-        }
-        return visible;
-    }
-
-    private boolean hasLibraryArchiveResources(MovieMetadata movie) {
-        if (movie == null || movie.getId() == null || resourceLinkService == null) return false;
-        return resourceLinkService.count(new QueryWrapper<ResourceLink>()
-                .eq("movie_id", movie.getId())
-                .eq("audit_status", 1)
-                .eq("status", "ACTIVE")
-                .isNull("deleted_at")
-                .and(q -> q.isNull("link_status").or().eq("link_status", "NORMAL"))
-                .and(q -> q.nested(magnet -> magnet.eq("type", "MAGNET").eq("provider", "P2P"))
-                        .or(archive -> archive.eq("type", "TORRENT").eq("source", "GYING_P2P_ARCHIVE")))) > 0;
+        return prioritizeResourceChoices(choices.stream().filter(choice -> !blocked(choice.name())).toList(), deferred);
     }
 
     private boolean requiresQuarkCollectionVerification(MovieMetadata movie, String title) {
@@ -1537,7 +1514,6 @@ public class QqBotServiceImpl implements IQqBotService {
                 .map(ResourceChoice::originalDiscovery)
                 .filter(choice -> !excluded.contains(resourceChoiceIdentity(choice)))
                 .toList();
-        if (choices.isEmpty() && hasLibraryArchiveResources(movie)) notes.add(CATALOG_ARCHIVE_NOTICE);
         return prioritizeResourceChoices(choices, Set.of());
     }
 
@@ -2092,7 +2068,7 @@ public class QqBotServiceImpl implements IQqBotService {
         List<String> notes = new ArrayList<>();
         List<ResourceChoice> choices = findResourceChoices(movie, title(movie), notes, Set.of());
         if (choices.isEmpty()) return finishSearch(userKey, keyword, "NO_RESOURCE", movie.getId(), 0,
-                buildNoResourceReply(movie, notes), "cached source unavailable; candidates refreshed");
+                buildNoResourceReply(movie), "cached source unavailable; candidates refreshed");
         rememberResourceCandidates(userKey, movie, choices, Set.of());
         return finishSearch(userKey, keyword, "RESOURCE_SELECTION", movie.getId(), choices.size(),
                 "资源模式已更新，请从重新发现的来源选择：\n"
@@ -3787,27 +3763,59 @@ public class QqBotServiceImpl implements IQqBotService {
                 "搜索词包含不支持的内容，请更换关键词。", "blocked content policy");
     }
 
-    private String buildNoResourceReply(MovieMetadata movie, List<String> searchNotes) {
-        StringBuilder reply = new StringBuilder();
-        reply.append("片名：").append(title(movie));
-        if (movie.getYear() != null) {
-            reply.append(" (").append(movie.getYear()).append(")");
+    private String buildNoResourceReply(MovieMetadata movie) {
+        StringBuilder reply = new StringBuilder("暂无视频资源");
+        Map<String, String> codes = new LinkedHashMap<>();
+        for (ResourceLink link : loadP2pSeedSharesForNoVideoReply(movie)) {
+            String code = com.gying.movie.utils.ShareCodeUtils.sanitize(link.getCode());
+            codes.merge(link.getUrl(), code == null ? "" : code, (first, next) -> first.isEmpty() ? next : first);
         }
-        appendLine(reply, "类型", join(movie.getGenres()));
-        appendLine(reply, "地区", join(movie.getRegions()));
-        appendLine(reply, "评分", rating(movie));
-        appendLine(reply, "简介", trim(movie.getSummary(), 180));
-        reply.append(originalLinksOnly() || DriveTransferPolicy.allowedQqTemporary(movie, "QUARK")
-                ? "\n\n多次搜索后仍未找到可供选择的夸克、迅雷或百度资源。"
-                : "\n\n多次搜索后仍未找到可供选择的百度或迅雷资源。");
-        if (searchNotes != null && !searchNotes.isEmpty()) {
-            if (searchNotes.contains(CATALOG_ARCHIVE_NOTICE)) reply.append("\n").append(CATALOG_ARCHIVE_NOTICE);
-            String diagnostics = searchNotes.stream().filter(note -> !CATALOG_ARCHIVE_NOTICE.equals(note))
-                    .collect(java.util.stream.Collectors.joining("；"));
-            if (!diagnostics.isBlank()) reply.append("\n处理提示：").append(diagnostics);
-        }
-        appendResourcePreferenceHint(reply);
+        codes.forEach((url, code) -> {
+            reply.append("\n").append(url);
+            if (hasText(code)) reply.append("\n提取码：").append(code);
+        });
         return reply.toString();
+    }
+
+    private List<ResourceLink> loadP2pSeedSharesForNoVideoReply(MovieMetadata movie) {
+        if (movie == null || !hasText(movie.getId())) return List.of();
+        Set<String> providers = OWNED_SHARE_PROVIDERS;
+        List<ResourceLink> rows = resourceLinkService.list(excludeExpiredTemporaryShares(new QueryWrapper<ResourceLink>()
+                .eq("movie_id", movie.getId()).eq("type", "TORRENT")
+                .eq("source", "GYING_P2P_ARCHIVE").in("provider", providers)
+                .eq("status", "ACTIVE").eq("audit_status", 1).eq("link_status", "NORMAL")
+                .isNotNull("validated_at").isNull("deleted_at").orderByDesc("created_at").last("LIMIT 10")));
+        if (rows == null || rows.isEmpty()) return List.of();
+        return rows.stream().filter(link -> link != null && movie.getId().equals(link.getMovieId())
+                && "TORRENT".equalsIgnoreCase(link.getType())
+                && "GYING_P2P_ARCHIVE".equalsIgnoreCase(link.getSource())
+                && hasText(link.getProvider()) && providers.contains(link.getProvider().toUpperCase(Locale.ROOT))
+                && "ACTIVE".equalsIgnoreCase(link.getStatus()) && Integer.valueOf(1).equals(link.getAuditStatus())
+                && link.getDeletedAt() == null && link.getValidatedAt() != null
+                && "NORMAL".equalsIgnoreCase(link.getLinkStatus())
+                && !blocked(link.getName()) && validP2pSeedShareUrl(link))
+                .toList();
+    }
+
+    private boolean validP2pSeedShareUrl(ResourceLink link) {
+        if (link == null || !hasText(link.getUrl())) return false;
+        try {
+            java.net.URI uri = java.net.URI.create(link.getUrl().trim());
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null
+                    || uri.getPort() != -1 || uri.getFragment() != null) return false;
+            String host = uri.getHost().toLowerCase(Locale.ROOT);
+            boolean sharePath = uri.getPath() != null && uri.getPath().matches("/s/[A-Za-z0-9_-]{4,128}");
+            if (!sharePath) return false;
+            return switch (link.getProvider().toUpperCase(Locale.ROOT)) {
+                case "QUARK" -> host.equals("pan.quark.cn");
+                case "XUNLEI" -> host.equals("pan.xunlei.com");
+                case "BAIDU" -> (host.equals("pan.baidu.com") || host.equals("yun.baidu.com"))
+                        && link.getUrl().equals(com.gying.movie.client.BaiduWebClient.normalizedShareUrl(link.getUrl(), null));
+                default -> false;
+            };
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
     }
 
     private String buildResourceSelectionReply(MovieMetadata movie, ResourceCandidates candidates, List<String> transferNotes) {
@@ -3925,10 +3933,6 @@ public class QqBotServiceImpl implements IQqBotService {
             reply.append("\n提取码：").append(displayCode);
         }
         return reply.toString();
-    }
-
-    private void appendResourcePreferenceHint(StringBuilder reply) {
-        reply.append("\n\n需要筛选网盘，可在 5 分钟内回复“夸克”、“迅雷”或“百度”；不再支持按数量批量转存，请从资源候选中回复序号。");
     }
 
     private void addSavedPathNote(QuarkTransferTask task, List<String> transferNotes) {

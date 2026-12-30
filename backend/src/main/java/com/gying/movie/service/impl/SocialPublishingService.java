@@ -39,6 +39,7 @@ public class SocialPublishingService {
               AND protected_log.status NOT IN ('PENDING', 'PREPARE_FAILED')
             """;
     private static final String OWNED_MARKER = "[MANUAL_WEIBO_OWNED] ";
+    private static final String DAILY_MARKER = "[DAILY_SYNC] ";
     private static final String WEIBO_MANUAL_QUEUE = """
             SELECT 1 FROM resource_link r WHERE r.id = social_post_log.resource_link_id AND r.source = 'GYING_PUBLISHED'
             """;
@@ -102,7 +103,7 @@ public class SocialPublishingService {
     public void requireTiebaReady(SocialPublishTarget target, String forum) {
         if (!"TIEBA".equals(target.getPlatform()) || !"default".equals(target.getAccountKey())
                 || forum == null || forum.isBlank() || !forum.equals(target.getTargetRef())
-                || Boolean.TRUE.equals(target.getAutoPostEnabled()) || !Integer.valueOf(1).equals(target.getPostsPerRun())
+                || !Integer.valueOf(1).equals(target.getPostsPerRun())
                 || !(publisherClient.health().get("tieba") instanceof Map<?, ?> state)
                 || !Boolean.TRUE.equals(state.get("enabled")) || !Boolean.TRUE.equals(state.get("ready"))
                 || !forum.equals(state.get("forum"))) {
@@ -176,13 +177,22 @@ public class SocialPublishingService {
     }
 
     Map<String, Object> publishNext(SocialPublishTarget target, boolean runNow, String forum) {
+        return publishNext(target, runNow, forum, null);
+    }
+
+    Map<String, Object> publishNext(SocialPublishTarget target, boolean runNow, String forum, LocalDateTime since) {
         Long targetId = target.getId();
         // Resume the existing queue first, including logs whose resource version changed.
         boolean weibo = "WEIBO".equals(target.getPlatform());
         QueryWrapper<SocialPostLog> pendingQuery = new QueryWrapper<SocialPostLog>()
                 .eq("target_id", targetId).in("status", RETRYABLE_STATES).notExists(PROTECTED_MOVIE_LOG);
+        if (since == null) pendingQuery.and(q -> q.isNull("error_message").or()
+                .apply("LEFT(error_message, {0}) <> {1}", DAILY_MARKER.length(), DAILY_MARKER));
         if (weibo) {
-            pendingQuery.notExists(WEIBO_MANUAL_QUEUE).notExists("""
+            pendingQuery.and(q -> {
+                q.notExists(WEIBO_MANUAL_QUEUE);
+                if (since != null) q.or().apply("LEFT(error_message, {0}) = {1}", DAILY_MARKER.length(), DAILY_MARKER);
+            }).notExists("""
                     SELECT 1 FROM social_post_log owned
                     WHERE owned.target_id = social_post_log.target_id AND owned.movie_id = social_post_log.movie_id
                       AND LEFT(owned.error_message, 21) = '[MANUAL_WEIBO_OWNED] '
@@ -192,11 +202,12 @@ public class SocialPublishingService {
         List<SocialPostLog> pending = logService.list(pendingQuery.orderByAsc("created_at").orderByAsc("id").last("LIMIT 1"));
         SocialPostLog log;
         if (pending.isEmpty()) {
-            Map<String, Object> candidate = nextCandidate(targetId, weibo);
+            Map<String, Object> candidate = since == null ? nextCandidate(targetId, weibo) : dailyCandidate(targetId, since);
             if (candidate == null) {
                 return Map.of("targetId", targetId, "status", "SKIPPED", "message", "No unposted resource candidate");
             }
             log = queue(target, candidate, false);
+            if (since != null && !isDaily(log)) throw new IllegalStateException("Daily queue changed");
         } else {
             log = pending.get(0);
         }
@@ -286,8 +297,13 @@ public class SocialPublishingService {
     }
 
     private Map<String, Object> send(SocialPostLog log, String forum) {
+        if (isDaily(log)) return publisherClient.publishDaily(log.getId(), forum);
         if (forum != null) return publisherClient.publishTieba(log.getId(), forum);
         return isOwnedManual(log) ? publisherClient.publishOwnedWeibo(log.getId()) : publisherClient.publish(log.getId());
+    }
+
+    private boolean isDaily(SocialPostLog log) {
+        return log.getErrorMessage() != null && log.getErrorMessage().startsWith(DAILY_MARKER);
     }
 
     private boolean isOwnedManual(SocialPostLog log) {
@@ -342,7 +358,7 @@ public class SocialPublishingService {
                 .orderByAsc("id"));
         recoverWeiboAuthenticationFailures(targets);
         for (SocialPublishTarget target : targets) {
-            if ("TIEBA".equals(target.getPlatform()) || legacyBlocks(target)) continue;
+            if (!Boolean.TRUE.equals(target.getEnabled()) || !Boolean.TRUE.equals(target.getAutoPostEnabled()) || legacyBlocks(target)) continue;
             LocalTime due = parseTime(target.getScheduleTime());
             if (activeTargets.contains(target.getId()) || now.toLocalTime().isBefore(due)
                     || (target.getLastAutoRunAt() != null
@@ -350,10 +366,12 @@ public class SocialPublishingService {
                 continue;
             }
             submitTarget(target, () -> {
-                target.setLastAutoRunAt(now);
-                target.setUpdatedAt(now);
-                targetService.updateById(target);
-                runTarget(target);
+                LocalDateTime since = target.getLastAutoRunAt() == null ? now.minusDays(1) : target.getLastAutoRunAt();
+                SocialPublishTarget stamp = new SocialPublishTarget();
+                stamp.setId(target.getId());
+                stamp.setLastAutoRunAt(now);
+                stamp.setUpdatedAt(now);
+                if (targetService.updateById(stamp)) runTarget(target, since);
             });
         }
     }
@@ -415,7 +433,7 @@ public class SocialPublishingService {
         }
     }
 
-    private void runTarget(SocialPublishTarget target) {
+    private void runTarget(SocialPublishTarget target, LocalDateTime since) {
         int count = Math.min(Math.max(value(target.getPostsPerRun(), 1), 1), 20);
         int delay = Math.min(Math.max(value(target.getPostIntervalSeconds(), 60), 0), 86400);
         for (int i = 0; i < count; i++) {
@@ -423,7 +441,18 @@ public class SocialPublishingService {
                 if (legacyBlocks(target)) return;
                 SocialPublishTarget refreshed = requireTarget(target.getId());
                 if (!Boolean.TRUE.equals(refreshed.getAutoPostEnabled())) return;
-                Map<String, Object> result = publishNext(refreshed, true, null);
+                if (!target.getPlatform().equals(refreshed.getPlatform())) return;
+                if ("TIEBA".equals(refreshed.getPlatform())) {
+                    synchronized (this) {
+                        if (!java.util.Objects.equals(target.getTargetRef(), refreshed.getTargetRef())) return;
+                        checkTiebaPost(refreshed, target.getTargetRef());
+                        publishNext(refreshed, true, target.getTargetRef(), since);
+                    }
+                    return;
+                }
+                Map<String, Object> result = "WEIBO".equals(refreshed.getPlatform())
+                        ? publishNext(refreshed, true, null, since) : publishNext(refreshed, true, null);
+                if ("SKIPPED".equals(result.get("status"))) return;
                 if (result.get("publisher") instanceof Map<?, ?> published
                         && (Boolean.FALSE.equals(published.get("ok")) || authenticationRequired(published))) return;
             } catch (Exception ignored) {
@@ -468,13 +497,13 @@ public class SocialPublishingService {
         return target;
     }
 
-    private static final String OWNED_WEIBO_CANDIDATES = """
+    private static final String VERIFIED_SHARES = """
             FROM resource_link rl
             JOIN movie_metadata m ON m.id = rl.movie_id
-            WHERE rl.source = 'GYING_PUBLISHED'
+            WHERE rl.source IN ('GYING_PUBLISHED', 'RESOURCE_HUB')
               AND rl.status = 'ACTIVE' AND rl.deleted_at IS NULL AND rl.link_status = 'NORMAL'
               AND rl.audit_status = 1 AND rl.auto_collected = 1
-              AND rl.type = 'DISK' AND TRIM(COALESCE(rl.source_ref, '')) <> ''
+              AND rl.type = 'DISK' AND (rl.source = 'RESOURCE_HUB' OR TRIM(COALESCE(rl.source_ref, '')) <> '')
               AND rl.validated_at IS NOT NULL AND COALESCE(rl.last_check_error, '') = ''
               AND COALESCE(rl.report_count, 0) = 0
               AND REGEXP_LIKE(rl.url, CONCAT('^https://', CASE rl.provider
@@ -488,6 +517,29 @@ public class SocialPublishingService {
                 WHERE existing.target_id = ? AND existing.movie_id = rl.movie_id
               )
             """;
+    private static final String OWNED_WEIBO_CANDIDATES = VERIFIED_SHARES + " AND rl.source = 'GYING_PUBLISHED' ";
+
+    static final String DAILY_SQL = """
+            WITH eligible AS (
+                SELECT rl.id AS resource_link_id, rl.movie_id, m.updated_at AS movie_updated,
+                       COALESCE(NULLIF(m.title_cn, ''), NULLIF(m.title_en, ''), m.id) AS title
+            """ + VERIFIED_SHARES + """
+            ), recent AS (
+                SELECT movie_id, resource_link_id, MAX(created_at) AS published_at
+                FROM resource_operation_log
+                WHERE operation_type = 'GYING_PUBLISH' AND status = 'SUCCESS' AND created_at >= ?
+                GROUP BY movie_id, resource_link_id
+            )
+            SELECT e.*, 1 AS daily_sync FROM eligible e
+            LEFT JOIN recent r ON r.movie_id = e.movie_id AND r.resource_link_id = e.resource_link_id
+            ORDER BY r.published_at DESC, e.movie_updated DESC, e.resource_link_id DESC LIMIT 1
+            """;
+
+    private Map<String, Object> dailyCandidate(Long targetId, LocalDateTime since) {
+        var rows = jdbcTemplate.queryForList(DAILY_SQL, targetId, since);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
     private static final String OWNED_WEIBO_COLUMNS = """
             SELECT rl.id AS resource_link_id, rl.movie_id,
               COALESCE(NULLIF(m.title_cn, ''), NULLIF(m.title_en, ''), m.id) AS title,
@@ -601,6 +653,7 @@ public class SocialPublishingService {
         log.setStatus("PENDING");
         // Preserve explicit consent across pre-send failures without adding a database column.
         if (owned) log.setErrorMessage(OWNED_MARKER);
+        if (candidate.containsKey("daily_sync")) log.setErrorMessage(DAILY_MARKER);
         log.setUpdatedAt(LocalDateTime.now());
         try {
             if (!logService.save(log)) throw new IllegalStateException("Social post could not be queued");

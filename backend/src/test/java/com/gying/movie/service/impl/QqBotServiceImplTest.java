@@ -168,7 +168,7 @@ class QqBotServiceImplTest {
 
         assertTrue(candidates.contains("2. 剧集 福尔摩斯：基本演绎法 (2012)"));
         assertTrue(candidates.contains("直接回复序号即可，例如：1"));
-        assertTrue(selected.contains("片名：福尔摩斯：基本演绎法"));
+        assertEquals("暂无视频资源", selected);
         verify(tmdbMetadataSyncService).syncSelectedCandidate(second);
     }
 
@@ -352,7 +352,7 @@ class QqBotServiceImplTest {
         assertTrue(reply.contains("蜘蛛侠：英雄无归"));
         verify(tmdbMetadataSyncService, never()).syncExactByKeyword(anyString());
         verify(tmdbMetadataSyncService, never()).syncSelectedCandidate(any());
-        assertTrue(service.buildSearchReply("1", "compact-title-user").contains("蜘蛛侠：英雄无归"));
+        assertEquals("暂无视频资源", service.buildSearchReply("1", "compact-title-user"));
         verify(tmdbMetadataSyncService).syncSelectedCandidate(selected);
     }
 
@@ -376,7 +376,7 @@ class QqBotServiceImplTest {
         assertTrue(failedReply.contains("请重新回复其他候选序号"));
         assertFalse(failedReply.contains("fixture-key"));
         verify(resourceDiscoveryService, never()).enqueue(any());
-        assertTrue(service.buildSearchReply("2", "tmdb-failure-user").contains("福尔摩斯：基本演绎法"));
+        assertEquals("暂无视频资源", service.buildSearchReply("2", "tmdb-failure-user"));
         verify(tmdbMetadataSyncService).syncSelectedCandidate(first);
         verify(tmdbMetadataSyncService).syncSelectedCandidate(second);
     }
@@ -986,23 +986,16 @@ class QqBotServiceImplTest {
     }
 
     @Test
-    void explainsCatalogArchivesWhenNoCloudVideoCanBeSelected() {
+    void repliesWithoutCatalogDetailsWhenNoVideoOrSeedShareExists() {
         useTemporaryLibraryService();
         resourceHubProperties.setEnabled(true);
         when(resourceDiscoveryService.enqueue(any())).thenReturn(task(101L));
         when(resourceDiscoveryService.runTask(101L)).thenReturn(emptyDiscovery(101L));
         MovieMetadata movie = libraryLoki();
         when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(movie));
-        when(resourceLinkService.count(any(QueryWrapper.class))).thenReturn(3L);
-
-        String reply = service.buildSearchReply(movie.getTitleCn(), "qq:archives-only");
-
-        assertTrue(reply.contains("片库仍有磁力或种子归档。归档不含视频，可到影片详情查看。"), reply);
-        assertFalse(reply.contains("请选择资源"), reply);
-        var query = ArgumentCaptor.forClass(QueryWrapper.class);
-        verify(resourceLinkService).count(query.capture());
-        query.getValue().getSqlSegment();
-        assertTrue(query.getValue().getParamNameValuePairs().values().containsAll(List.of(movie.getId(), "MAGNET", "TORRENT")));
+        assertEquals("暂无视频资源", service.buildSearchReply(movie.getTitleCn(), "qq:archives-only"));
+        assertEquals("暂无视频资源", service.buildSearchReply("资源", "qq:archives-only"));
+        verify(resourceLinkService, never()).count(any(QueryWrapper.class));
     }
 
     @Test
@@ -1068,12 +1061,53 @@ class QqBotServiceImplTest {
         String initial = service.buildSearchReply("没有夸克的影片", "no-quark-user");
         String requested = service.buildSearchReply("百度 1", "no-quark-user");
 
-        assertTrue(initial.contains("多次搜索后仍未找到可供选择的夸克、迅雷或百度资源"));
-        assertTrue(requested.contains("没有找到可供选择的资源"));
+        assertEquals("暂无视频资源", initial);
+        assertEquals("暂无视频资源", requested);
         assertFalse(initial.contains(baidu.getUrl()));
         assertFalse(requested.contains(baidu.getUrl()));
         verify(panSouClient, org.mockito.Mockito.never())
                 .searchClouds(anyString(), anySet(), anyInt());
+    }
+
+    @Test
+    void noVideoReplyAddsOnlyCurrentGyingSeedShareLinksAndCodes() {
+        useTemporaryLibraryService();
+        var movie = movie("riverdale-s1", "河谷镇 第一季", 2017);
+        movie.setSeason(1); movie.setCategory("tv"); movie.setSeriesName("河谷镇"); movie.setTmdbType("tv");
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(movie));
+        var seed = archive(movie, "QUARK", "https://pan.quark.cn/s/riverdale-seed");
+        var duplicate = archive(movie, "QUARK", seed.getUrl());
+        duplicate.setCode("7284");
+        var second = archive(movie, "XUNLEI", "https://pan.xunlei.com/s/current");
+        second.setCode("脏码");
+        var wrongSeason = archive(movie, "QUARK", "https://pan.quark.cn/s/other-season");
+        wrongSeason.setMovieId("riverdale-s2");
+        var invalid = archive(movie, "QUARK", "https://pan.quark.cn/s/expired");
+        invalid.setLinkStatus("INVALID");
+        var magnet = archive(movie, "QUARK", "https://pan.quark.cn/s/magnet-metadata");
+        magnet.setType("MAGNET");
+        var unverified = archive(movie, "QUARK", "https://pan.quark.cn/s/unverified");
+        unverified.setValidatedAt(null);
+        var badUrl = archive(movie, "QUARK", "https://evil.example/s/untrusted");
+        var malformedSharePath = archive(movie, "QUARK", "https://pan.quark.cn/s/share/subroute");
+        var missingProvider = archive(movie, null, "https://pan.quark.cn/s/missing-provider");
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(List.of(
+                seed, duplicate, second, wrongSeason, invalid, magnet, unverified, badUrl, malformedSharePath,
+                missingProvider));
+        String expected = "暂无视频资源\n" + seed.getUrl() + "\n提取码：7284\n" + second.getUrl();
+        assertEquals(expected, service.buildSearchReply(movie.getTitleCn(), "qq:seed"));
+        assertEquals(expected, service.buildSearchReply("资源", "qq:seed"));
+        assertEquals(expected, service.buildSearchReply("夸克原链 " + movie.getTitleCn(), "qq:seed-original"));
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, xunleiTransferRunnerService);
+    }
+
+    private ResourceLink archive(MovieMetadata movie, String provider, String url) {
+        ResourceLink seed = link(provider, "河谷镇 磁力种子", url);
+        seed.setMovieId(movie.getId());
+        seed.setType("TORRENT");
+        seed.setSource("GYING_P2P_ARCHIVE");
+        seed.setValidatedAt(java.time.LocalDateTime.now());
+        return seed;
     }
 
     @Test

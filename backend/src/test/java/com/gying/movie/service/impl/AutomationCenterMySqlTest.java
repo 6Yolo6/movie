@@ -26,6 +26,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 @EnabledIfEnvironmentVariable(named = "QUERY_BOUNDARY_MYSQL_FIXTURE", matches = "network-none-tmpfs")
 class AutomationCenterMySqlTest {
     private static AutomationCenterService center;
+    private static JdbcTemplate fixture;
 
     @BeforeAll static void isolatedSchema() throws Exception {
         String id = System.getenv("QUERY_BOUNDARY_FIXTURE_ID");
@@ -41,10 +42,11 @@ class AutomationCenterMySqlTest {
         control.execute("CREATE DATABASE " + db);
         var data = new DriverManagerDataSource(base + db, "root", "");
         var jdbc = new JdbcTemplate(data);
+        fixture = jdbc;
         assertEquals(db, jdbc.queryForObject("SELECT DATABASE()", String.class));
         // Only extract table definitions. Do not run seeds or other migration statements.
         createTables(jdbc, "schema.sql", "movie_metadata", "resource_hub_task", "resource_discovery_result",
-                "resource_link", "social_publish_target", "social_post_log");
+                "resource_link", "resource_operation_log", "social_publish_target", "social_post_log");
         createTables(jdbc, "migration_qq_automation.sql", "qq_bot_search_log", "qq_channel_post_log");
         jdbc.execute("ALTER TABLE resource_link ADD updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, ADD deleted_at DATETIME");
         jdbc.execute("ALTER TABLE movie_metadata ADD deleted_at DATETIME");
@@ -112,6 +114,25 @@ class AutomationCenterMySqlTest {
         }
         assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> center.flow("gone"));
         assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> center.flow("虚构片名"));
+    }
+
+    @Test void dailyPublishingPrioritizesVerifiedGyingUpdatesThenFallsBackToNewestMovie() {
+        var jdbc = fixture;
+        var since = java.time.LocalDateTime.now().minusDays(1);
+        jdbc.update("INSERT INTO movie_metadata(id,title_cn,updated_at) VALUES ('daily-a','A',NOW()-INTERVAL 3 DAY),('daily-b','B',NOW())");
+        jdbc.update("""
+            INSERT INTO resource_link(id,movie_id,url,provider,source,type,status,link_status,audit_status,auto_collected,validated_at,source_ref) VALUES
+            (101,'daily-a','https://pan.quark.cn/s/ABC','QUARK','RESOURCE_HUB','DISK','ACTIVE','NORMAL',1,1,NOW(),NULL),
+            (102,'daily-b','https://pan.baidu.com/s/XYZ','BAIDU','GYING_PUBLISHED','DISK','ACTIVE','NORMAL',1,1,NOW(),'ref')
+            """);
+        java.util.function.Function<Long,Long> pick = target -> jdbc.queryForObject(SocialPublishingService.DAILY_SQL,
+                (rs, n) -> rs.getLong("resource_link_id"), target, since);
+        assertEquals(102L, pick.apply(7L));
+        jdbc.update("INSERT INTO resource_operation_log(movie_id,resource_link_id,operation_type,status) VALUES ('daily-a',101,'GYING_PUBLISH','SUCCESS')");
+        assertEquals(101L, pick.apply(7L));
+        jdbc.update("INSERT INTO social_post_log(target_id,movie_id,resource_link_id,platform,status) VALUES (7,'daily-a',101,'WEIBO','UNKNOWN')");
+        assertEquals(102L, pick.apply(7L));
+        assertEquals(101L, pick.apply(8L));
     }
 
     @Test void movieFlowIsBoundedPerSourceAndExcludesOtherMoviesAndDeletedLinks() {
