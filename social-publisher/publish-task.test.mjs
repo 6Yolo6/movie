@@ -303,7 +303,39 @@ test('poster dimensions, upload acknowledgement and send boundary', async t => {
   }
 });
 
-import { publishTieba, tiebaHealth, TiebaUncertain } from './tieba.mjs';
+import { publishTieba, tiebaHealth, TiebaUncertain, threadReceipt } from './tieba.mjs';
+
+test('Tieba checks the exact modern or legacy thread response and a consistent thread id', async () => {
+  const endpoint = 'https://tieba.baidu.com/c/c/thread/add_pc';
+  const receipt = (body, url = endpoint, method = 'POST', ok = true) => threadReceipt({
+    url: () => url, request: () => ({ method: () => method }), ok: () => ok, json: async () => body,
+  });
+  const valid = { error_code: '0', thread_id: '2345' };
+  assert.equal(await receipt(valid, endpoint + '?client=pc'), '2345');
+  assert.equal(await receipt({ error_code: 0, data: { tid: 42 } }), '42');
+  assert.equal(await receipt({ no: 0, data: { tid: '7' } }, 'https://tieba.baidu.com/f/commit/thread/add'), '7');
+  for (const invalid of [{ thread_id: '1' }, { error_code: 0 }, { ...valid, no: 1 },
+    { ...valid, data: { tid: 9 } }, { ...valid, thread_id: 1e18 }, { ...valid, thread_id: [123] },
+    { ...valid, anti: { need_vcode: 1 } }, { ...valid, error_code: 4 }, { ...valid, success: false }]) {
+    assert.equal(await receipt(invalid), null);
+  }
+  assert.equal(await receipt(valid, endpoint, 'GET'), null);
+  assert.equal(await receipt(valid, endpoint, 'POST', false), null);
+  assert.equal(await receipt(valid, endpoint.replace('tieba.baidu.com', 'example.org')), null);
+  assert.equal(await receipt(valid, endpoint + '/preview'), null);
+});
+
+test('Tieba editor timeouts before the send boundary are safe preparation failures', async () => {
+  const db = database(); db.row.platform = 'TIEBA';
+  const run = createPublishTaskRunner({ db, work: (_, beforeSend) => publishTieba({
+    title: 'subject', target_ref: 'test', account_key: 'default', enabled: 1, target_platform: 'TIEBA',
+  }, 'body', { env: { TIEBA_ENABLED: 'true', TIEBA_FORUM: 'test' }, confirmedForum: 'test', beforeSend,
+    prepareMedia: async () => null, checkInterval: async () => {}, open: async (_, fn) => fn({
+      loggedIn: true, allowed: true, prepare: async () => { throw Object.assign(new Error('timeout'), { name: 'TimeoutError' }); },
+    }) }) });
+  assert.equal((await run(1)).status, 'PREPARE_FAILED');
+  assert.match(db.row.error_message, /尚未提交/);
+});
 import { checkDaily, dailyMarker } from './publish-task.mjs';
 
 test('daily posts require a matching queue marker, target, schedule and verified share', () => {

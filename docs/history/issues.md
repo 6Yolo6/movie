@@ -17,20 +17,28 @@
 
 ### qq-metadata-download
 
+- **12月30日晚**　线上严格详情回读《河谷镇》第一、二季各 4 条夸克和 2 条迅雷候选。仅验证解析。无真实转存或群消息，不能推断链接有效。回归见 test_tabbed_resources_preserve_cloud_and_bt_and_reject_failed_tabs。
+
 - **12月29日 · QQ 用户反馈与复现**　《我家有喜》选片提示无法建立可信元数据。生产只读复核 tv/0Ryk 的片名、2012 年有效，下载接口曾返回整数。旧采集逻辑对非对象调用 .get()，导致详情整体失败，QQ 选片返回 NO_METADATA。无法从这一现象推断有可用分享。
 - **修复与反例**　普通详情保留独立元数据，下载异常时不凭空生成分享。元数据本身缺失仍留空。同步前严格读取资源，异常时停止。上线首测网络超时，重试读到片名、年份及空资源数组，严格接口返回 502。未实发 QQ 或入库。见[采集回归](../../crawler/test_gying_crawler.py)和[同步回归](../../backend/src/test/java/com/gying/movie/service/impl/GyingSourceWorkflowServiceTest.java)。
 
 ### automation-catalog
+
+- **12月30日晚部署偏差**　临时部署只带基础配置及镜像，漏掉后端 AI 密钥卷及采集活动配置。恢复原生产覆盖链、撤下临时内部触发接口，检查只读挂载、宿主 pin、QQ 健康及 nginx 入口。今后对比服务实际环境键和挂载后再切换。
 
 - **12月29日 · 反馈与代码复现**　原中台将输入当影片 ID，空事件也显示发布流。未提供按目标操作，定时巡检关闭时看不出各账号状态。旧回归只覆盖已知影片和已有快照。
 - **修复与反例**　从有效片库选择，随意文本无匹配返回空，未知 ID 拒绝加载。独立手动检查按网盘和平台分组。确认后才执行指定目标，已发、结果未知、失效资源、错误吧名和版本变化均不发。见[查询测试](../../backend/src/test/java/com/gying/movie/service/impl/AutomationCenterMySqlTest.java)、[操作测试](../../backend/src/test/java/com/gying/movie/service/impl/AutomationActionServiceTest.java)及[页面回归](../../tools/tests/admin-automation-ui.cjs)。
 
 ### gying-weekly-source
 
+- **12月30日晚线上复验**　按原每类每来源 10 部提前执行一次并恢复次日原时间。19808/19809/19810 新增发布 2/2/6，10 条 GYING_PUBLISH 成功且 ACTIVE、NORMAL、已验证。另有 18 条已发布、10 条重复、5 条旧分享待修、9 条无可转存来源、5 条未启用，ZnR9Z、GnVK、okk3 报 IllegalStateException，具体原因未确认。单片未完成即令整个来源和批次 FAILED，不能据此认定零发布。回归见 GyingWeeklyTransferServiceTest。
+
 - **2026-12-30 · 定时转存连续失败**：12月29日和30日的电影、剧集、动漫 GYING_WEEKLY 任务均失败。12月30日榜单和最近更新已返回片单，随后多个影片出现 BadGateway，源站日志同时出现上游 RuntimeError。旧采集器只请求 `/res/downurl/{type}/{mid}`，新版详情页实际按 `?tab=pan` 和 `?tab=bt` 分区请求，接口会返回数字 0。
-- **处理与边界**：采集器改为分别读取 pan/bt 分区并合并，严格模式仍拒绝空或错误响应。103项采集测试通过，生产采集服务 `tabfix31` 运行且重启次数为0。GYING真实发布回写和下一次定时任务尚未验收。
+- **处理与边界**：采集器改为分别读取 pan/bt 分区并合并，严格模式仍拒绝空或错误响应。采集测试 85 项通过，18 项环境跳过，生产采集服务 `tabfix31` 运行且重启次数为0。当时未验真实发布，后续见下。
 
 ### duplicate-entry
+
+- **12月30日晚**　23 次检查含只读对账，不代表 23 次提交。三条原路径均不存在，回收站精确匹配。21、22 各提交一次单目录永久删除，返回 132，22 明确要求验证，远端仍有对象。23 未重提。此前仅保存通用未确认摘要，无法区分身份验证与异步等待。保留 PURGE_UNKNOWN 和合并阻断，需官方验证后按原 ID 复核，禁止全量清空或直接置成功。反例和门禁见 BaiduTemporaryCleanupClientTest。
 
 - 12月30日复核，Yded 的发现任务已成功。源条目仍有三条 PURGE_UNKNOWN，最近一次只读检查为 PURGE_UNCONFIRMED。待远端清理结果可证实并结案后，按授权方向 tmdb_tv_224377 → Yded 重新预览。未重复清理或改写状态。
 
@@ -61,6 +69,8 @@
 - **记录动作**：后续群反馈只记脱敏关键词、时间窗、用户意图、机器人原答、期望结果、资源/目录阶段和是否真实重放。原始 QQ 号、群号、链接、Cookie、Token 和完整会话不进入仓库。
 
 ### weibo-empty
+
+- **12月30日晚贴吧再次 UNKNOWN**　首次经用户核实未发出，19:57 重新尝试后在指定吧、个人贴子列表均未见标题，无明确回执。页面新版使用 /c/c/thread/add_pc，原监听只认 /f/commit/thread/add，且提交前 Playwright 超时会误记 UNKNOWN。前次检查仅验证登录及空编辑器，无法追溯本次实际失败阶段。现按同源 POST、成功码及唯一有效主题 ID 判断，明确提交前准备超时为 PREPARE_FAILED。见 publish-task.test.mjs。第二次结果曾误设为可重试，已恢复 UNKNOWN，未第三次发送。
 
 - 12月30日微博 09:00 计划已触发，旧自动规则仅选 RESOURCE_HUB，经目标去重后为零。手动预览没有覆盖定时链路。新增两平台按已确认 GYING 发布事件优先、影片更新时间倒序补位，UNKNOWN 按目标阻断。隔离回归见 AutomationCenterMySqlTest.dailyPublishingPrioritizesVerifiedGyingUpdatesThenFallsBackToNewestMovie。
 - 贴吧新版首页能登录，吧页仍依赖旧 PageData 和旧编辑器，且自动计划在三层被禁用。新版指定吧名和空编辑器只读回放 READY，错吧名继续拒绝。见 SocialPublishingServiceTest.scheduledTiebaRechecksForumAndPublishesOneDailyChoice 和 social-publishing.browser.cjs，未试发。

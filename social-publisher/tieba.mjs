@@ -15,6 +15,30 @@ export function tiebaProfile(env) {
 }
 export class TiebaUncertain extends Error {}
 
+const modernPost = '/c/c/thread/add_pc';
+const legacyPost = '/f/commit/thread/add';
+export function isThreadResponse(response) {
+  const url = new URL(response.url());
+  return url.origin === origin && [modernPost, legacyPost].includes(url.pathname)
+    && response.request().method() === 'POST';
+}
+
+export async function threadReceipt(response) {
+  if (!isThreadResponse(response) || !response.ok()) return null;
+  const body = await response.json();
+  const modern = new URL(response.url()).pathname === modernPost;
+  const codes = [body?.no, body?.error_code, body?.errno, body?.error?.code].filter(v => v !== undefined);
+  if (!codes.length || codes.some(v => v !== 0 && v !== '0') || (!modern && body.no === undefined)
+      || body?.success === false || (body?.error && body.error.code === undefined && body.error !== '0')
+      || [body?.need_vcode, body?.data?.need_vcode, body?.anti?.need_vcode].some(v => v === true || v === 1 || v === '1')) return null;
+  const ids = modern ? [body?.thread_id, body?.tid, body?.data?.thread_id, body?.data?.tid,
+    body?.info?.thread_id, body?.info?.tid] : [body?.data?.tid];
+  const present = ids.filter(v => v !== undefined);
+  if (!present.length || present.some(v => (typeof v !== 'string' && !Number.isSafeInteger(v))
+      || !/^[1-9]\d{0,19}$/.test(String(v)) || String(v) !== String(present[0]))) return null;
+  return String(present[0]);
+}
+
 function config(env) {
   const forum = String(env.TIEBA_FORUM || '').trim();
   return { enabled: env.TIEBA_ENABLED === 'true', forum: forumPattern.test(forum) ? forum : '',
@@ -91,14 +115,9 @@ async function openForum({ profile, forum }, action) {
       },
       async submit() {
         const [receipt] = await Promise.all([
-          page.waitForResponse(res => {
-            const destination = new URL(res.url());
-            return destination.origin === origin && destination.pathname === '/f/commit/thread/add'
-              && res.request().method() === 'POST';
-          }), send.click(),
+          page.waitForResponse(isThreadResponse), send.click(),
         ]);
-        const data = await receipt.json();
-        return receipt.ok() && String(data?.no) === '0' ? data?.data?.tid : null;
+        return threadReceipt(receipt);
       },
     });
   } finally {
@@ -134,18 +153,23 @@ export async function publishTieba(row, content, { confirmedForum, beforeSend, p
   }
   const release = acquireTiebaProfile();
   if (!release) throw new Error('Tieba profile busy');
+  let preparing = true;
   try {
     await checkInterval();
     return await open(cfg, async session => {
       if (!session.loggedIn || !session.allowed) throw new Error('Tieba login or posting permission required');
       const poster = await prepareMedia();
       await session.prepare(subject, content, poster);
+      preparing = false;
       await beforeSend();
       const tid = await session.submit();
       if (!/^[1-9]\d{0,19}$/.test(String(tid))) throw new TiebaUncertain('Unconfirmed Tieba receipt');
       return { externalUrl: origin + '/p/' + tid };
     });
   } catch (error) {
+    if (preparing && error?.name === 'TimeoutError') {
+      throw new Error('贴吧登录检查、编辑器或海报准备超时，尚未提交帖子');
+    }
     if (error instanceof TiebaUncertain || /timeout|timed out|captcha|verification required|net::/i.test(error.message)) {
       throw new TiebaUncertain('Verify Tieba manually');
     }
