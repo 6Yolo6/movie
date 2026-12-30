@@ -247,7 +247,7 @@ class GyingMovieSnapshotTest(unittest.TestCase):
                          [r["is_own"] for r in snapshot["resources"]])
         self.metadata.assert_called_once_with("mv", "MOVIE1")
         self.site_get.assert_called_once()
-        self.assertTrue(self.site_get.call_args.args[0].endswith("/res/downurl/mv/MOVIE1"))
+        self.assertTrue(self.site_get.call_args.args[0].endswith("/res/downurl/mv/MOVIE1?tab=pan"))
 
     def test_identifies_own_resources_from_parallel_detail_arrays(self):
         self.response.json.return_value = {"panlist": {
@@ -295,8 +295,8 @@ class GyingMovieSnapshotTest(unittest.TestCase):
         fetch_movie_resource_snapshot("tv", "SECOND")
 
         self.assertEqual(2, self.site_get.call_count)
-        self.assertTrue(self.site_get.call_args_list[0].args[0].endswith("/res/downurl/mv/FIRST"))
-        self.assertTrue(self.site_get.call_args_list[1].args[0].endswith("/res/downurl/tv/SECOND"))
+        self.assertTrue(self.site_get.call_args_list[0].args[0].endswith("/res/downurl/mv/FIRST?tab=pan"))
+        self.assertTrue(self.site_get.call_args_list[1].args[0].endswith("/res/downurl/tv/SECOND?tab=pan"))
 
 
 class GyingExplicitResourceSyncTest(unittest.TestCase):
@@ -408,6 +408,23 @@ class GyingCompactBtTest(unittest.TestCase):
         self.assertEqual(before, row["url"])
         self.assertEqual(255, len(row["title"]))
 
+
+    def test_tabbed_resources_preserve_cloud_and_bt_and_reject_failed_tabs(self):
+        from crawler.gying_crawler import fetch_download_resources
+        pan, bt = Mock(status_code=200), Mock(status_code=200)
+        pan.json.return_value = {"code": 200, "panlist": {"id": ["A"], "name": ["Title"],
+                                 "user": ["owner"], "url": ["https://pan.quark.cn/s/example"]}}
+        bt.json.return_value = {"code": 200, "downlist": self.payload()}
+        with patch("crawler.gying_crawler.site_get", side_effect=[pan, bt]) as get:
+            rows = fetch_download_resources("tv", "FIRST", [], target_user="", strict=True)
+            self.assertEqual(5, len(rows))
+            self.assertEqual(["tv/FIRST?tab=pan", "tv/FIRST?tab=bt"],
+                             [call.args[0].split("/downurl/")[1] for call in get.call_args_list])
+        bt.json.return_value = 0
+        with patch("crawler.gying_crawler.site_get", side_effect=[pan, bt, pan, bt]):
+            with self.assertRaises(RuntimeError):
+                fetch_download_resources("tv", "FIRST", [], strict=True)
+            self.assertEqual(1, len(fetch_download_resources("tv", "FIRST", [], target_user="")))
 
     def test_strict_resource_fetch_rejects_transport_http_json_and_upstream_failures(self):
         from crawler.gying_crawler import fetch_download_resources

@@ -1454,47 +1454,48 @@ def select_p2p_versions(resources):
 def fetch_download_resources(type_code, mid, fallback_resources, target_user=None, strict=False):
     resolved_target_user = TARGET_USER if target_user is None else target_user
     url = f"{BASE_URL}/res/downurl/{type_code}/{mid}"
-    try:
-        resp = site_get(
-            url,
-            timeout=10,
-            headers={
-                "Accept": "application/json, text/javascript, */*; q=0.01",
-                "Referer": f"{BASE_URL}/{type_code}/{mid}",
-                "X-Requested-With": "XMLHttpRequest",
-            },
-        )
-    except Exception as e:
-        if strict:
-            raise RuntimeError("GYING resource request failed") from e
-        print(f"      ⚠️ Downurl request failed: {e}")
-        return normalize_content_list_resources(fallback_resources)
+    headers = {
+        "Accept": "application/json, text/javascript, */*; q=0.01",
+        "Referer": f"{BASE_URL}/{type_code}/{mid}",
+        "X-Requested-With": "XMLHttpRequest",
+    }
 
-    if resp.status_code != 200:
-        if strict:
-            raise RuntimeError(f"GYING resource HTTP {resp.status_code}")
-        print(f"      ⚠️ Downurl HTTP {resp.status_code}; fallback to content_list resources.")
-        return normalize_content_list_resources(fallback_resources)
-
-    try:
-        data = resp.json()
-    except ValueError as e:
-        if strict:
-            raise RuntimeError("GYING resource response was not JSON") from e
-        print(f"      ⚠️ Downurl JSON decode failed: {e}")
-        return normalize_content_list_resources(fallback_resources)
-
-    # The download API can return a scalar for a film with valid metadata.
-    if not isinstance(data, dict):
-        if strict:
+    def read_tab(tab):
+        try:
+            response = site_get(f"{url}?tab={tab}", timeout=10, headers=headers)
+        except Exception as error:
+            raise RuntimeError("GYING resource request failed") from error
+        if response.status_code != 200:
+            raise RuntimeError(f"GYING resource HTTP {response.status_code}")
+        try:
+            payload = response.json()
+        except ValueError as error:
+            raise RuntimeError("GYING resource response was not JSON") from error
+        if not isinstance(payload, dict) or str(payload.get("code", 200)) != "200":
             raise RuntimeError("GYING resource payload rejected or missing resource sections")
-        return normalize_content_list_resources(fallback_resources)
+        return payload
 
-    if strict and (str(data.get("code", 200)) != "200"
-                   or not any(key in data for key in ("panlist", "downlist", "magnetlist", "btlist",
-                                                      "p2plist", "torrentlist", "magnet", "magnet_url",
-                                                      "torrent", "torrent_url", "download_url"))):
-        raise RuntimeError("GYING resource payload rejected or missing resource sections")
+    try:
+        data = read_tab("pan")
+        # Older sites may return combined sections. Current pages load BT separately.
+        bt_keys = ("downlist", "magnetlist", "btlist", "p2plist", "torrentlist", "magnet",
+                   "magnet_url", "torrent", "torrent_url", "download_url")
+        if not any(key in data for key in bt_keys):
+            if "panlist" not in data or not isinstance(data["panlist"], (dict, list)):
+                raise RuntimeError("GYING resource payload rejected or missing resource sections")
+            if "code" in data:
+                try:
+                    bt = read_tab("bt")
+                    if not any(key in bt for key in bt_keys):
+                        raise RuntimeError("GYING BT resource sections missing")
+                    data = {**data, **{key: bt[key] for key in bt_keys if key in bt}}
+                except RuntimeError:
+                    if strict:
+                        raise
+    except RuntimeError:
+        if strict:
+            raise
+        return normalize_content_list_resources(fallback_resources)
 
     resources = []
     for key in ("panlist", "downlist", "magnetlist", "btlist", "p2plist", "torrentlist"):

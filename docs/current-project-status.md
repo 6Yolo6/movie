@@ -20,7 +20,7 @@
 | 部署 | 显式 -p gying-movie -f docker-compose.prod.yml，加各服务现役覆盖；私有配置在仓库外 |
 
 - **QQ / 频道**：QQBot每日推荐沿用12月13日22:12只读回读的关闭状态。原腾讯频道 CLI 1.0.10（位于 `LOCALAPPDATA/GYing/tools/tencent-channel-cli`）于12月28日暂停。`qq.channel.auto_post.enabled=false`，Windows 任务 `GYing QQ Channel Auto Post` 为 Disabled，原计划每日 09:00 发 3 篇、间隔 300 秒。12月29日复核待发、处理中和未知均为 0。保留账号、配置和历史记录。新 `social-publisher` QQ 账号和目标仍为 0，尚未切换。NapCat 停用，旧 secondary/qq-v3 为 `enabled=0`。
-- **贴吧 / 微博**　12月30日指定贴吧发布器只读 READY，目标及定时保持关闭，预设 10:00 每日 1 条。微博 09:00 每批 3 条、间隔 500 秒，今日已触发。新选片规则只读查询微博 602 部、贴吧 903 部，未试发。
+- **贴吧 / 微博**　12月30日指定贴吧发布器只读 READY，目标及定时保持关闭，预设 10:00 每日 1 条。贴吧 UNKNOWN 记录394（《蜘蛛侠：英雄无归》）已按吧页和个人主页核对，未发现可确认外部地址，保持 UNKNOWN。微博 09:00 每批 3 条、间隔 500 秒，今日已触发。新选片规则只读查询微博 602 部、贴吧 903 部，未试发。
 - **Docker Desktop**　12月29日 12:40 引擎恢复。两个运行目录原位改名保留，原 10 个容器运行，6 个回退容器仍停止。12:50 部署后本机/公网首页、筛选、片库和 QQ 健康复核通过。首次退出诱因仍待查，见[复发记录](history/issues.md#docker-sockets)。
 - **隧道与网络**：cloudflared 2026.11.1（`E:/gying-tools/cloudflared/config.yml`，产物 `E:/gying-tools/releases/tunnel-stability-20261123/`），规则模式独立组 `GYing-Tunnel → DIRECT`；保留 `argotunnel.com`、两段边缘 IPv4 分流及 fake-IP 过滤。12月17日21:43只重启原隧道任务后，HTTP/2连接4/4、本机/公网首页与筛选API均200；原美国V6666节点健康检查失败，有效备用线路仍待补。BrightData停用/手动启动沿用11月28日记录。
 - **网盘主账号**：普通QQ国内/国外/未知产地均可使用第一夸克账号或现有百度账号生成自有临时分享，光鸭独立QQ临时流程已上线，当前新任务保留1分钟；第二夸克账号不参与替补，Cookie数组保持。后台永久国内/未知产地夸克禁令及1,382条持久追更停用保持。各盘工作流、百度种子补全、迅雷原关和备用栏位保持。
@@ -108,7 +108,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 | backend | sha256:b0df5aeb5edbf21b5c86215062a6074ff21fc99a1ac1da31b6d210a254b2f1c9 | 12月30日 daily30-r2，QQ 无视频时附同季种子网盘分享，微博和贴吧按 GYING 已确认事件优先选片。 |
 | quark-auto-save | sha256:c64f53ac32959e4b7c704f7666cd39b7328470134ec0978009b4a60dfb500867 | 2026-12-14 18:48:41 启动，23:48 只读核对运行身份 |
 | frontend | sha256:4c75f5358df0b88de0d21ecc018885b498b7dc61f83193e4c452a4d790c627b9 | 12月30日 daily30-r1，桌面和移动端开放贴吧发布与每日定时。 |
-| gying-source | sha256:c8887e3ed33a548181f991611a3dbe1a041cdc73f1a8d0843e90bebbf6230f57 | 2026-12-29 22:20 上线 `center29-r1`。普通详情保留可用元数据，严格读取拒绝异常资源响应。 |
+| gying-source | sha256:39a1ea7c9b6e3a6bfa9db2a05c70477ac8568d606df0c6951cb0098a0ddb53d3 | 2026-12-30 19:20 上线 tabfix31。按新版 pan/bt 分区读取资源，严格模式拒绝异常响应。 |
 | 本机Agent | JAR 8a055bff84a1181e169aa2179d5b77be0fda0906d40583d4c5d7a4852684e022 | 2026-12-08 21:58:12；Keep-Alive/长轮询；正常排空后独立受管PID25608 |
 | social-publisher | sha256:3994741675dc7b4e8dd72a72f591489c04e4a58443014fb3378e87514758b9c0 | 12月30日 daily30-r1，新版吧页编辑器检查，手动确认与定时任务分别校验。 |
 | 模型/索引 | 12月12日13:50只读配置27/Agent27同步，向量为本地OLLAMA/bge-m3、无备用；目录/影视/聊天的21版观测见上文，未由本次刷新。BGE-M3索引11,272条/1024维保持，未重建 | 本次完整文件SHA仍为f74cb9c6afd7c5b029305a3c0a141a3d1348eb5116285fb7de43bcdbc9b43eb4；公开文本指纹逐项验证，模型digest兼容。配置非本轮修改；[S2证据范围](performance-execution.md#s2bge-m3-运行时实验) |
@@ -157,6 +157,10 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 当前SQL、来源身份、别名、任务审计、上传文件及state/key在应用回退时保留；有新身份历史、百度未决意图或不兼容进度时禁止直接启动旧消费者。存在QQ账号或执行标记时只可恢复识别该标记的后端/夸克组合。早期检查点和旧版本从[发布台账](history/releases.md)及[Git原文](history/README.md#git-history)追溯。
 
 ## 仍需处理
+
+- 百度临时清理任务21、22、23仍为 PURGE_UNKNOWN。已按授权让现有清理器重试至22次，远端回收站删除后仍无法由官方查询确认，未直接改写状态。
+- tmdb_tv_224377 → Yded 尚未合并，等待三条百度任务远端清理结果可证实后重新预览。
+- GYING_WEEKLY 需在下一次调度观察 tabfix31，确认榜单和最近更新能完成转存和发布回读。
 
 | 事项 | 下一步与边界 |
 | --- | --- |

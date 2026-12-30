@@ -25,6 +25,11 @@
 - **12月29日 · 反馈与代码复现**　原中台将输入当影片 ID，空事件也显示发布流。未提供按目标操作，定时巡检关闭时看不出各账号状态。旧回归只覆盖已知影片和已有快照。
 - **修复与反例**　从有效片库选择，随意文本无匹配返回空，未知 ID 拒绝加载。独立手动检查按网盘和平台分组。确认后才执行指定目标，已发、结果未知、失效资源、错误吧名和版本变化均不发。见[查询测试](../../backend/src/test/java/com/gying/movie/service/impl/AutomationCenterMySqlTest.java)、[操作测试](../../backend/src/test/java/com/gying/movie/service/impl/AutomationActionServiceTest.java)及[页面回归](../../tools/tests/admin-automation-ui.cjs)。
 
+### gying-weekly-source
+
+- **2026-12-30 · 定时转存连续失败**：12月29日和30日的电影、剧集、动漫 GYING_WEEKLY 任务均失败。12月30日榜单和最近更新已返回片单，随后多个影片出现 BadGateway，源站日志同时出现上游 RuntimeError。旧采集器只请求 `/res/downurl/{type}/{mid}`，新版详情页实际按 `?tab=pan` 和 `?tab=bt` 分区请求，接口会返回数字 0。
+- **处理与边界**：采集器改为分别读取 pan/bt 分区并合并，严格模式仍拒绝空或错误响应。103项采集测试通过，生产采集服务 `tabfix31` 运行且重启次数为0。GYING真实发布回写和下一次定时任务尚未验收。
+
 ### duplicate-entry
 
 - 12月30日复核，Yded 的发现任务已成功。源条目仍有三条 PURGE_UNKNOWN，最近一次只读检查为 PURGE_UNCONFIRMED。待远端清理结果可证实并结案后，按授权方向 tmdb_tv_224377 → Yded 重新预览。未重复清理或改写状态。
