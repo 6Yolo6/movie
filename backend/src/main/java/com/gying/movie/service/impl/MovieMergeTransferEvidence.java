@@ -21,7 +21,7 @@ final class MovieMergeTransferEvidence {
 
     static Set<String> cleanedReferences(Map<String,List<Map<String,Object>>> all, ObjectMapper json) {
         Map<String,Map<String,Map<String,Object>>> indices = new HashMap<>();
-        for (String table : List.of("quark_transfer_task", "xunlei_transfer_task", "resource_discovery_result", "resource_link")) {
+        for (String table : List.of("quark_transfer_task", "xunlei_transfer_task", "baidu_transfer_task", "resource_discovery_result", "resource_link")) {
             Map<String,Map<String,Object>> rows = new HashMap<>();
             for (Map<String,Object> row : all.getOrDefault(table, List.of())) rows.put(text(row.get("id")), row);
             indices.put(table, rows);
@@ -51,6 +51,7 @@ final class MovieMergeTransferEvidence {
                 if (failedBeforeWrite(task, discovery, provider, json)) cleaned.add(key(table, task));
             }
         }
+        MovieMergeBaiduEvidence.collect(all.getOrDefault("baidu_temporary_cleanup_job", List.of()), indices, json, cleaned);
         return Set.copyOf(cleaned);
     }
 
@@ -62,8 +63,10 @@ final class MovieMergeTransferEvidence {
                 || discovery == null || !text(task.get("movie_id")).equals(discovery.get("movie_id"))
                 || !provider.equals(discovery.get("provider"))) return false;
         String failure = text(task.get("last_error"));
+        boolean unavailable = "QUARK".equals(provider) && Set.of("read Quark share directory failed: 好友已取消了分享",
+                "read Quark share directory failed: 分享地址已失效").contains(failure);
         boolean sourceReadFailure = provider.equals("QUARK")
-                ? Set.of("Quark source movie directory scan limit reached", "read Quark share directory failed").contains(failure)
+                ? unavailable || Set.of("Quark source movie directory scan limit reached", "read Quark share directory failed").contains(failure)
                 : failure.equals("Xunlei share contains no video files");
         if (!sourceReadFailure) return false;
         String request = text(task.get("request_payload"));
@@ -72,6 +75,10 @@ final class MovieMergeTransferEvidence {
             if (marker == null || !marker.isObject() || !QqTransferMarker.isTemporary(request)
                     || marker.has(QqTransferMarker.QUARK_ACCOUNT_ID)) return false;
             Set<String> keys = new HashSet<>(); marker.fieldNames().forEachRemaining(keys::add);
+            if (unavailable && (!"FAILED".equals(discovery.get("status")) || !failure.equals(discovery.get("failure_reason"))
+                    || discovery.get("resource_link_id") != null || discovery.get("share_url") != null || discovery.get("share_url_hash") != null
+                    || !"VERIFICATION".equals(QqTransferMarker.quarkExecutionState(request)))) return false;
+            if ("QUARK".equals(provider) && QqTransferMarker.hasOneMinuteRetention(request)) keys.remove("cleanupRetentionMinutes");
             if (!keys.equals(Set.of("origin", "targetPath"))
                     && !(provider.equals("QUARK") && keys.equals(Set.of("origin", "targetPath", QqTransferMarker.QUARK_EXECUTION_STATE))
                         && "VERIFICATION".equals(QqTransferMarker.quarkExecutionState(request)))) return false;

@@ -224,4 +224,16 @@ class MovieMergeGyingPayloadIdentityTest {
         assertEquals(payload, MovieMergeGyingPayloadIdentity.sanitizeCopy(TO, TO, row("WEEKLY_TRANSFER"), payload, List.of(identity("mv", 0))));
         assertThrows(IllegalArgumentException.class, () -> MovieMergeGyingPayloadIdentity.sanitizeCopy(FROM, TO, row("WEEKLY_TRANSFER"), JSON.createArrayNode(), List.of()));
     }
+    @Test void televisionHistoryAcceptsOnlyRecognizedItemReceiptsAndFirstSeasonIdentity() {
+        var payload=weekly().put("typeCode","tv");
+        var items=payload.withArray("items");
+        items.addObject().put("mid",TO).put("source","RECENT").put("status","ALREADY_PUBLISHED_NEEDS_REPAIR");
+        for (String error : List.of("BadGateway","ResponseStatusException"))
+            items.addObject().put("mid",TO).put("source","WEEKLY_POPULAR").put("status","FAILED").put("errorType",error);
+        var task=row("WEEKLY_TRANSFER"); var ids=List.of(identity("tv",1));
+        assertFalse(containsExact(MovieMergeGyingPayloadIdentity.sanitizeCopy(FROM,TO,task,payload,ids),TO));
+        assertTrue(containsExact(MovieMergeGyingPayloadIdentity.sanitizeCopy(FROM,TO,task,payload,List.of(identity("tv",2))),TO));
+        ((ObjectNode)items.get(2)).put("movieId",FROM);
+        assertTrue(containsExact(MovieMergeGyingPayloadIdentity.sanitizeCopy(FROM,TO,task,payload,ids),TO));
+    }
 }

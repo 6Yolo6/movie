@@ -561,6 +561,23 @@ class MovieDuplicateMergeMySqlTest {
             assertEquals("SUBMITTED",jdbc.queryForObject("SELECT status FROM quark_transfer_task WHERE id=?",String.class,fixture.task()));
         }
     }
+    @Test void retainedPublicationWithReboundUrlRequiresFullReceiptAndCannotBeMovedOrRevalidated() {
+        var pair=p2pPair(); var fixture=completedQuarkFixture(pair,false);
+        String replacement="https://pan.quark.cn/s/Rebound";
+        jdbc.update("UPDATE resource_link SET url=?,url_hash=SHA2(?,256),source_ref='upstream',source_url=?,validated_at=NULL,"
+                +"created_at='2026-09-19 15:16:22',updated_at='2026-09-20 15:16:22' WHERE id=?",
+                replacement,replacement,"https://www.xn--wcv59z.com/tv/"+pair.toMovieId(),fixture.resource());
+        var receipt=jdbc.queryForObject("SELECT response_payload FROM quark_transfer_task WHERE id=?",String.class,fixture.task());
+        var before=jdbc.queryForMap("SELECT * FROM resource_link WHERE id=?",fixture.resource());
+        assertEquals(false,preview(new MovieDuplicateMergeService.Pair(pair.toMovieId(),pair.fromMovieId())).get("canMerge"));
+        jdbc.update("UPDATE quark_transfer_task SET response_payload='{}' WHERE id=?",fixture.task());
+        assertEquals(false,preview(pair).get("canMerge"));
+        jdbc.update("UPDATE quark_transfer_task SET response_payload=? WHERE id=?",receipt,fixture.task());
+        var reviewed=preview(pair); assertEquals(true,reviewed.get("canMerge"),reviewed.toString());
+        assertEquals(1,service.merge(request(reviewed),7L).get("merged"));
+        assertEquals(before,jdbc.queryForMap("SELECT * FROM resource_link WHERE id=?",fixture.resource()));
+    }
+
     @Test void submittedQuarkRejectsAnyMissingContradictoryOrTemporaryEvidence() {
         Map<String,List<String>> changes=new LinkedHashMap<>();
         changes.put("quark_transfer_task",List.of(

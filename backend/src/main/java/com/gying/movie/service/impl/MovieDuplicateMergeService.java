@@ -374,7 +374,7 @@ public class MovieDuplicateMergeService {
             Set<String> cleaned, List<Map<String,Object>> blockers) {
         long pending=0, temporary=0, invalid=0;
         for(var row:rows) {
-            boolean completedQuark=ref.table().equals("quark_transfer_task") && completedQuarkTransfer(row,all);
+            boolean completedQuark=ref.table().equals("quark_transfer_task") && completedQuarkTransfer(row,all,pair.toMovieId());
             boolean settled=cleaned.contains(MovieMergeTransferEvidence.key(ref.table(),row));
             boolean cancelUnstarted=ref.table().equals("resource_hub_task")
                 && MovieMergeUnstartedFollowUp.cancelable(row,all,pair.fromMovieId(),pair.toMovieId(),json);
@@ -419,7 +419,7 @@ public class MovieDuplicateMergeService {
         }
     }
 
-    private boolean completedQuarkTransfer(Map<String,Object> task, Map<String,List<Map<String,Object>>> all) {
+    private boolean completedQuarkTransfer(Map<String,Object> task, Map<String,List<Map<String,Object>>> all, String retained) {
         if(!"SUBMITTED".equals(task.get("status")) || dateTime(task.get("finished_at"))==null
             || text(task.get("saved_path")).isBlank() || !text(task.get("last_error")).isBlank()
             || QqTransferMarker.isTemporary(text(task.get("request_payload")))) return false;
@@ -447,9 +447,41 @@ public class MovieDuplicateMergeService {
         if(link==null || !movieId.equals(text(link.get("movie_id"))) || !"QUARK".equals(link.get("provider")) || !"DISK".equals(link.get("type"))
             || !"ACTIVE".equals(link.get("status")) || link.get("deleted_at")!=null || !"1".equals(text(link.get("audit_status")))
             || !"NORMAL".equals(link.get("link_status")) || Set.of("BAIDU_TEMP","QQ_BOT").contains(text(link.get("source")).toUpperCase(Locale.ROOT))
-            || !text(link.get("last_check_error")).isBlank() || !share.equals(link.get("url")) || !shareHash.equals(link.get("url_hash"))) return false;
+            || !text(link.get("last_check_error")).isBlank()) return false;
+        if (!share.equals(link.get("url"))) {
+            var target=find(all.getOrDefault("movie_metadata",List.of()),"id",retained);
+            return movieId.equals(retained) && target!=null && ("https://www.xn--wcv59z.com/"+target.get("category")+"/"+retained).equals(link.get("source_url"))
+                    && retainedQuarkHistory(task,discovery,link,json);
+        }
+        if (!shareHash.equals(link.get("url_hash"))) return false;
         LocalDateTime verified=dateTime(link.get("validated_at"));
         return verified!=null && !verified.isBefore(dateTime(task.get("finished_at")));
+    }
+
+    // A retained GYING publication may have been rebound. None of these target rows is moved or revalidated.
+    private static boolean retainedQuarkHistory(Map<String,Object> task, Map<String,Object> discovery,
+            Map<String,Object> link, ObjectMapper json) {
+        String movie = text(task.get("movie_id")), original = text(task.get("original_url")), url = text(link.get("url"));
+        LocalDateTime finished = dateTime(task.get("finished_at")), created = dateTime(link.get("created_at")),
+                updated = dateTime(link.get("updated_at"));
+        if (!movie.matches("[A-Za-z0-9]{1,100}") || !"GYING".equals(discovery.get("source")) || !"SAVED".equals(discovery.get("status"))
+                || !"GYING_PUBLISHED".equals(link.get("source")) || text(link.get("source_ref")).isBlank()
+                || !"1".equals(text(task.get("attempts")))
+                || !url.matches("https://pan[.]quark[.]cn/s/[A-Za-z0-9_-]{1,100}") || url.equals(original) || text(task.get("share_url")).split("[?]",2)[0].equals(url)
+                || !ResourceHubHashUtils.sha256(url).equals(link.get("url_hash"))
+                || !ResourceHubHashUtils.sha256(original).equals(task.get("original_url_hash"))
+                || !task.get("original_url_hash").equals(discovery.get("original_url_hash"))
+                || finished == null || created == null || created.isBefore(finished) || updated == null || !updated.isAfter(created)) return false;
+        try {
+            var request=json.readTree(text(task.get("request_payload")));
+            var response=json.readTree(text(task.get("response_payload")));
+            var receipt=response.path("addTask");
+            return request.path("shareurl").asText("").matches(Pattern.quote(original) + "(?:#/list/share/[A-Za-z0-9]{1,100})?")
+                    && text(task.get("saved_path")).equals(request.path("savepath").asText())
+                    && receipt.path("success").isBoolean() && receipt.path("success").booleanValue()
+                    && receipt.path("code").isIntegralNumber() && "0".equals(receipt.path("code").asText())
+                    && response.path("runNowOutput").isTextual() && !response.path("runNowOutput").asText().isBlank();
+        } catch (Exception invalid) { return false; }
     }
 
     private static boolean retainedP2pIdentity(Pair pair, Map<String,Object> row, JsonNode payload) {

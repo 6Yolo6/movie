@@ -39,13 +39,18 @@ final class MovieMergeGyingPayloadIdentity {
     }
 
     private static void sanitizeWeekly(ObjectNode safe, String target, List<Map<String,Object>> identities) {
-        if (!text(safe.get("typeCode"), "mv") || !safe.path("items").isArray()
-                || !trustedIdentity(identities, target, "mv", 0)) return;
+        String type = safe.path("typeCode").asText("");
+        if (!safe.path("items").isArray() || !Set.of("mv", "tv", "ac").contains(type)
+                || !trustedIdentity(identities, target, type, type.equals("mv") ? 0 : 1)) return;
         for (JsonNode item : safe.path("items")) {
-            if (item instanceof ObjectNode object && exactKeys(object, ITEM_KEYS) && text(item.get("mid"), target)
-                    && item.path("source").isTextual() && WEEKLY_SOURCES.contains(item.path("source").textValue())
-                    && item.path("status").isTextual() && WEEKLY_STATUSES.contains(item.path("status").textValue()))
-                object.remove("mid");
+            if (!(item instanceof ObjectNode object) || !text(item.get("mid"), target)
+                    || !WEEKLY_SOURCES.contains(item.path("source").asText(""))) continue;
+            String status = item.path("status").asText("");
+            boolean known = exactKeys(object, ITEM_KEYS) && (WEEKLY_STATUSES.contains(status)
+                    || status.equals("ALREADY_PUBLISHED_NEEDS_REPAIR"));
+            boolean failed = status.equals("FAILED") && exactKeys(object, Set.of("mid", "source", "status", "errorType"))
+                    && Set.of("BadGateway", "ResponseStatusException").contains(item.path("errorType").asText(""));
+            if (known || failed) object.remove("mid");
         }
     }
 

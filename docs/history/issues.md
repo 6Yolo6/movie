@@ -38,6 +38,9 @@
 
 ### duplicate-entry
 
+- **12月30日 21:33 · 生产核验**　用户手动清空回收站后，三条任务仍处于六小时退避。加密备份后仅提前 21、22、23 的核验，正式服务确认原目录和回收站均无对应对象，三条 SUCCEEDED，临时资源 DELETED，发现副本 IGNORED。未重复提交删除。
+- **合并复查**　原审核仍阻断已清理百度记录、五条首次夸克读失败、一条保留侧已换链的分享及六条剧集榜单历史。补齐逐项证据校验，正向只读回放无阻断。未确认清理、错目录、已开始写入、反向迁移换链记录仍拒绝。见[百度证据回归](../../backend/src/test/java/com/gying/movie/service/impl/MovieMergeBaiduEvidenceTest.java)和[合并事务回归](../../backend/src/test/java/com/gying/movie/service/impl/MovieDuplicateMergeMySqlTest.java)。
+
 - **12月30日晚**　23 次检查含只读对账，不代表 23 次提交。三条原路径均不存在，回收站精确匹配。21、22 各提交一次单目录永久删除，返回 132，22 明确要求验证，远端仍有对象。23 未重提。此前仅保存通用未确认摘要，无法区分身份验证与异步等待。保留 PURGE_UNKNOWN 和合并阻断，需官方验证后按原 ID 复核，禁止全量清空或直接置成功。反例和门禁见 BaiduTemporaryCleanupClientTest。
 
 - 12月30日复核，Yded 的发现任务已成功。源条目仍有三条 PURGE_UNKNOWN，最近一次只读检查为 PURGE_UNCONFIRMED。待远端清理结果可证实并结案后，按授权方向 tmdb_tv_224377 → Yded 重新预览。未重复清理或改写状态。

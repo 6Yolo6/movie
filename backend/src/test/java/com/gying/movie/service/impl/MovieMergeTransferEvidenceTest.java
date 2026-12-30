@@ -172,4 +172,23 @@ class MovieMergeTransferEvidenceTest {
         task.put("status", "SUBMITTED"); assertTrue(evidence(all).isEmpty());
         task.put("status", "SUCCEEDED"); task.put("share_url_hash", "c".repeat(64)); assertTrue(evidence(all).isEmpty());
     }
+    @ParameterizedTest
+    @ValueSource(strings={"好友已取消了分享","分享地址已失效"})
+    void expiredSourceNeedsMatchingInitialReadFailureAndNoRemoteIntent(String reason) throws Exception {
+        var all=fixture(); var task=row(all,"quark_transfer_task"); var discovery=row(all,"resource_discovery_result");
+        all.remove("qq_transfer_cleanup_job"); all.remove("resource_link");
+        String failure="read Quark share directory failed: "+reason;
+        for (var record : List.of(task,discovery)) {
+            record.keySet().removeAll(Set.of("share_url","share_url_hash","saved_path","resource_link_id"));
+            record.put("status","FAILED");
+        }
+        task.put("attempts",1); task.put("last_error",failure); discovery.put("failure_reason",failure);
+        var marker=JSON.createObjectNode().put("origin","QQ_BOT").put("targetPath","/QQ/quark-7")
+                .put("quark_execution_state","VERIFICATION").put("cleanupRetentionMinutes",1);
+        task.put("request_payload",marker.toString()); assertEquals(Set.of("quark_transfer_task:7"),evidence(all));
+        discovery.put("failure_reason","other"); assertTrue(evidence(all).isEmpty()); discovery.put("failure_reason",failure);
+        task.put("request_payload",marker.put("cleanupRetentionMinutes",2).toString()); assertTrue(evidence(all).isEmpty());
+        task.put("request_payload",marker.put("cleanupRetentionMinutes",1).put("quark_execution_state","TRANSFER_STARTED").toString());
+        assertTrue(evidence(all).isEmpty());
+    }
 }

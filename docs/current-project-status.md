@@ -105,7 +105,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:b0df5aeb5edbf21b5c86215062a6074ff21fc99a1ac1da31b6d210a254b2f1c9 | 12月30日 daily30-r2，QQ 无视频时附同季种子网盘分享，微博和贴吧按 GYING 已确认事件优先选片。 |
+| backend | sha256:af74ccd2e0f364c055f2a3bb1ac2b6c2ef79cfec8ce30b90b669f3db5f497217 | 12月30日 merge30-r1，去重审核识别已结案百度临时清理、夸克历史和剧集榜单。QQ 无视频时附同季种子网盘分享，微博和贴吧按 GYING 已确认事件优先选片。 |
 | quark-auto-save | sha256:c64f53ac32959e4b7c704f7666cd39b7328470134ec0978009b4a60dfb500867 | 2026-12-14 18:48:41 启动，23:48 只读核对运行身份 |
 | frontend | sha256:4c75f5358df0b88de0d21ecc018885b498b7dc61f83193e4c452a4d790c627b9 | 12月30日 daily30-r1，桌面和移动端开放贴吧发布与每日定时。 |
 | gying-source | sha256:39a1ea7c9b6e3a6bfa9db2a05c70477ac8568d606df0c6951cb0098a0ddb53d3 | 2026-12-30 19:20 上线 tabfix31。按新版 pan/bt 分区读取资源，严格模式拒绝异常响应。 |
@@ -116,6 +116,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 | 回退对象 | 保留材料 |
 | --- | --- |
 | 中台操作、去重与采集 | 在 hub-flow 后追加 E:/gying-tools/releases/center-20261229/services-overlay.json。三服务均保留 rollback-center-20261229（backend f0a3f928580d、frontend dae0d02e4c3f、gying-source 5b1cf71b22a7）。确认无在途后撤该层，仅恢复上述三服务，同步百度宿主镜像、校验并重载 nginx。保留发布历史及清理状态。 |
+| 12月30日去重审核 | 在 gying-tabfix31-20261230 后追加 merge-20261230/services-overlay.json。回退时核对无在途后撤该层，仅恢复 backend 到 rollback-merge30-20261230，同步百度宿主 pin 并校验重载 nginx。保留清理、审核和别名历史。 |
 | 12月30日每日同步 | search-20261230 后追加 daily-20261230 和 daily-qq-20261230 两层 services-overlay.json。仅回退 QQ 可撤末层回到 backend daily30-r1。整体回退先核对无在途及 DAILY_SYNC 未结记录，撤两层，使用三服务 rollback-daily30-20261230 标签，同步百度宿主 pin 并校验重载 nginx。 |
 | 12月30日资源兜底与中台修复 | 在 center-20261229 后追加 E:/gying-tools/releases/search-20261230/services-overlay.json。当时 backend b4c4044afcce、frontend e3fdad2e5dcf，分别保留 rollback-search30b-20261230。确认无在途后撤该层，仅恢复 backend/frontend，同步百度宿主镜像、校验并重载 nginx。Yded 发现任务已成功，保留清理证据、未知清理状态和发布历史。 |
 | 影片发布流与错误复核 | 在 social-fix29 后追加 `E:/gying-tools/releases/hub-flow-20261229/services-overlay.json`。前后端分别保留 `rollback-hub-flow-20261229`（backend `2f2e310473fa`、frontend `f2d1faeb3aa7`）。确认无在途后撤该层，仅恢复这两个服务，同步百度宿主镜像并检查、重载 nginx。 |
@@ -159,7 +160,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 ## 仍需处理
 
 - 百度临时清理任务 21、22、23 原目录均已移入回收站，同账号、同路径、同目录 ID 的对象仍在。21、22 精确删除返回 132，平台要求验证，23 未重提。仅在远端核实对象消失后允许结案。
-- tmdb_tv_224377 → Yded 尚未合并，等待三条百度任务远端清理结果可证实后重新预览。
+- 百度清理任务 21、22、23 已全部成功。tmdb_tv_224377 → Yded 线上只读合并检查无阻断，待管理员创建新预览并执行。
 - 12月30日 20:50–21:01 手动提前执行三类 GYING_WEEKLY，共 10 条新增发布回读成功。3 个批次均含未完成项，详见[台账](history/issues.md#gying-weekly-source)。下次计划恢复 12月31日 12:55、12:58、13:00。
 
 | 事项 | 下一步与边界 |
