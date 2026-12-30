@@ -102,6 +102,8 @@ resource-hub:
     token: ${RESOURCE_HUB_PANSOU_TOKEN:}
     api-base-url: ${PANSOU_API_BASE_URL:https://www.panso.best}
     api-key: ${PANSOU_API_KEY:${PANSO_API_KEY:}}
+    telegram-fallback-enabled: ${RESOURCE_HUB_PANSOU_TELEGRAM_FALLBACK_ENABLED:true}
+    telegram-fallback-channels: ${RESOURCE_HUB_PANSOU_TELEGRAM_FALLBACK_CHANNELS:bdbdndn11,bsbdbfjfjff,MCPH01,MCPH086,Panzi88com}
   quark:
     base-url: ${QUARK_AUTO_SAVE_BASE_URL:http://localhost:5005}
     directory-ai:

@@ -74,6 +74,12 @@ async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false
             return json(route, { code: 'OK', data: { status: publishOutcome === 'SKIPPED' ? 'POSTED' : publishOutcome, logId: 22 } });
         }
         if (request.method() !== 'GET') {
+            if (request.method() === 'POST' && url.pathname === '/api/admin/social-publishing/targets') {
+                mutations.push(url.pathname); saved.push(request.postDataJSON());
+                const created = { id: 3, ...saved.at(-1) };
+                targets.push(created);
+                return json(route, { code: 'OK', data: created });
+            }
             if (request.method() === 'PUT' && url.pathname === '/api/admin/social-publishing/targets/1') {
                 mutations.push(url.pathname); saved.push(request.postDataJSON());
                 Object.assign(targets[0], saved.at(-1)); return json(route, targets[0]);
@@ -230,6 +236,30 @@ async function main() {
                 await f.open();
                 await f.page.getByText(f.t.socialPublishingTiebaLoginUnavailable, { exact: true }).waitFor();
                 assert.deepEqual(f.mutations, []);
+            } finally { await f.close(); }
+        });
+        for (const tieba of [false, true]) await run('Tieba draft can save with publishing unavailable or forum mismatch ' + tieba, async () => {
+            const f = await fixture(browser, { lang: 'zh', tieba });
+            try {
+                await f.open();
+                await f.page.getByText(f.t.socialPublishingAddTarget, { exact: true }).last().click();
+                const dialog = f.page.getByRole('dialog', { name: f.t.socialPublishingAddTarget, exact: true });
+                await dialog.getByTestId('social-create-platform').click();
+                await f.page.locator('.ant-select-item-option-content').getByText(f.t.automation.TIEBA, { exact: true }).click();
+                const enable = dialog.getByRole('switch', { name: f.t.enabled, exact: true });
+                if (tieba) {
+                    assert.ok(await enable.isEnabled());
+                    await enable.click();
+                }
+                await dialog.locator('input:not([readonly])').nth(0).fill('贴吧测试草稿');
+                await dialog.locator('input:not([readonly])').nth(1).fill('另一个论坛');
+                await dialog.getByText(f.t.socialPublishingTiebaEnableUnavailable, { exact: true }).waitFor();
+                assert.ok(await enable.isDisabled());
+                assert.equal(await enable.getAttribute('aria-checked'), 'false');
+                await dialog.locator('.ant-modal-footer .ant-btn-primary').click();
+                await dialog.waitFor({ state: 'hidden' });
+                assert.deepEqual(f.mutations, ['/api/admin/social-publishing/targets']);
+                assert.deepEqual([f.saved[0].platform, f.saved[0].targetRef, f.saved[0].enabled], ['TIEBA', '另一个论坛', false]);
             } finally { await f.close(); }
         });
         for (const settings of [{ lang: 'zh', width: 1440 }, { lang: 'en', width: 1440 }, { lang: 'zh', width: 360 }, { lang: 'en', width: 360 }, { lang: 'zh', width: 390 }, { lang: 'zh', width: 430 }]) {

@@ -423,6 +423,15 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
 
     private DiscoveryFetch discover(DiscoveryPayload payload, MovieMetadata movie) {
         String source = payload.source().toUpperCase();
+        if (payload.telegramOnly()) {
+            if (!resourceHubProperties.getPansou().isTelegramFallbackEnabled()) return new DiscoveryFetch(List.of(), false);
+            Set<String> providers = new LinkedHashSet<>();
+            for (String provider : List.of("QUARK", "XUNLEI", "BAIDU")) {
+                if (requestsProvider(payload, provider) && isDiscoveryProviderEnabled(payload, provider)) providers.add(provider);
+            }
+            return new DiscoveryFetch(providers.isEmpty() ? List.of()
+                    : panSouClient.searchTelegram(resolveKeyword(payload, movie), providers, payload.maxResults()), false);
+        }
         if ("GYING".equals(source)) {
             return new DiscoveryFetch(scoped(gyingSourceWorkflowService.discoverResources(movie, payload.maxResults()), payload, movie), true);
         }
@@ -779,7 +788,8 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                 maxResults,
                 isOriginalLinkSource(source) || "QQ_BOT".equals(source) || Boolean.TRUE.equals(request.getDeferTransfer()),
                 normalizeProviders(request.getProviders(), isOriginalLinkSource(source) || "QQ_BOT".equals(source)),
-                Boolean.TRUE.equals(request.getSkipGying()));
+                Boolean.TRUE.equals(request.getSkipGying()),
+                (isOriginalLinkSource(source) || "QQ_BOT".equals(source)) && Boolean.TRUE.equals(request.getTelegramOnly()));
     }
 
     private List<String> normalizeProviders(List<String> values, boolean interactive) {
@@ -889,7 +899,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                     task.getKeyword(),
                     task.getSource(),
                     DEFAULT_MAX_RESULTS,
-                    isOriginalLinkSource(task.getSource()) || "QQ_BOT".equalsIgnoreCase(task.getSource()), List.of(), false);
+                    isOriginalLinkSource(task.getSource()) || "QQ_BOT".equalsIgnoreCase(task.getSource()), List.of(), false, false);
         }
         try {
             Map<String, Object> payload = objectMapper.readValue(task.getPayload(),
@@ -911,6 +921,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
             request.setMaxResults(maxResults);
             request.setDeferTransfer(Boolean.TRUE.equals(payload.get("deferTransfer")));
             request.setSkipGying(Boolean.TRUE.equals(payload.get("skipGying")));
+            request.setTelegramOnly(Boolean.TRUE.equals(payload.get("telegramOnly")));
             if (payload.containsKey("providers")) {
                 if (!(payload.get("providers") instanceof List<?> values)
                         || values.stream().anyMatch(value -> !(value instanceof String))) {
@@ -934,6 +945,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
             value.put("deferTransfer", payload.deferTransfer());
             if (!payload.providers().isEmpty()) value.put("providers", payload.providers());
             if (payload.skipGying()) value.put("skipGying", true);
+            if (payload.telegramOnly()) value.put("telegramOnly", true);
             return objectMapper.writeValueAsString(value);
         } catch (Exception e) {
             throw new IllegalStateException("Failed to serialize task payload", e);
@@ -1024,6 +1036,6 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
             String keyword,
             String source,
             int maxResults,
-            boolean deferTransfer, List<String> providers, boolean skipGying) {
+            boolean deferTransfer, List<String> providers, boolean skipGying, boolean telegramOnly) {
     }
 }

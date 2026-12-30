@@ -359,6 +359,9 @@ export default function DuplicateMovieScanner({ initialMovieId = '' }: { initial
                 onClick={() => void prepareBulk()} data-testid="duplicate-deduplicate">{t('resourceHubDuplicates.oneClick')}</Button>
         </div>
         <Typography.Text type="secondary">{t(filter ? 'resourceHubDuplicates.filteredHelp' : 'resourceHubDuplicates.help')}</Typography.Text>
+        {filter && <Button href={'/admin/resource-hub?tab=tasks&movieId=' + encodeURIComponent(filter) + '&status=PENDING'} target="_self">
+            {t('resourceHubDuplicates.viewTasks')}
+        </Button>}
         {error && <Alert type="error" showIcon title={t('resourceHubDuplicates.' + error)} data-testid="duplicate-scan-error" />}
         {success !== null && <Alert type="success" showIcon title={t('resourceHubDuplicates.merged', { count: success })} data-testid="duplicate-merge-success" />}
         {result && <>

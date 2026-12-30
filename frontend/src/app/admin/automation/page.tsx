@@ -255,6 +255,7 @@ export default function QqAutomationAdminPage() {
     const [socialTargetForm] = Form.useForm<SocialTargetFormValues>();
     const [qqAccountForm] = Form.useForm<QqAccountFormValues>();
     const socialTargetPlatform = Form.useWatch('platform', socialTargetForm);
+    const socialTargetForum = Form.useWatch('targetRef', socialTargetForm);
     const [overview, setOverview] = useState<AutomationOverview | null>(null);
     const [loading, setLoading] = useState(false);
     const [saving, setSaving] = useState(false);
@@ -572,6 +573,10 @@ export default function QqAutomationAdminPage() {
     };
 
     const saveSocialTarget = async (target: SocialPublishTarget) => {
+        if (target.platform === 'TIEBA' && target.enabled && !tiebaReady(target)) {
+            message.warning(t('socialPublishingTiebaEnableUnavailable'));
+            return;
+        }
         setSocialBusyId(target.id);
         try {
             await requestJson(`/api/admin/social-publishing/targets/${target.id}`, {
@@ -844,6 +849,11 @@ export default function QqAutomationAdminPage() {
     };
 
     const createSocialTarget = async (values: SocialTargetFormValues) => {
+        if (values.platform === 'TIEBA' && values.enabled && !isTiebaForumReady(values.targetRef)) {
+            socialTargetForm.setFieldValue('enabled', false);
+            message.warning(t('socialPublishingTiebaEnableUnavailable'));
+            return;
+        }
         setSocialCreating(true);
         try {
             await requestJson('/api/admin/social-publishing/targets', {
@@ -861,7 +871,16 @@ export default function QqAutomationAdminPage() {
     };
 
     const tieba = socialOverview?.publisher?.tieba;
-    const tiebaReady = (target: SocialPublishTarget) => !!tieba?.ready && tieba.forum === target.targetRef;
+    const isTiebaForumReady = (forum?: string | null) => !!tieba?.ready && !!tieba.forum && tieba.forum === forum;
+    const tiebaReady = (target: SocialPublishTarget) => isTiebaForumReady(target.targetRef);
+    const tiebaCreateReady = isTiebaForumReady(socialTargetForum);
+    const updateSocialTargetEnabled = (target: SocialPublishTarget, enabled: boolean) => {
+        if (enabled && target.platform === 'TIEBA' && !tiebaReady(target)) {
+            message.warning(t('socialPublishingTiebaEnableUnavailable'));
+            return;
+        }
+        updateSocialTargetValue(target.id, 'enabled', enabled);
+    };
     const publishSocialTarget = async (targetId?: number, confirmedForum?: string): Promise<void> => {
         if (socialBusyId || weiboPreviewBusy || weiboPublishBusy) return;
         const target = socialOverview?.targets.find(item => item.id === targetId);
@@ -1013,7 +1032,7 @@ export default function QqAutomationAdminPage() {
             dataIndex: 'enabled',
             width: 90,
             render: (value: boolean, target) => (
-                <Switch checked={value} onChange={checked => updateSocialTargetValue(target.id, 'enabled', checked)} />
+                <Switch checked={value} onChange={checked => updateSocialTargetEnabled(target, checked)} />
             ),
         },
         {
@@ -1828,6 +1847,7 @@ export default function QqAutomationAdminPage() {
                                     rules={[{ required: true }]}
                                 >
                                     <Select
+                                        data-testid="social-create-platform"
                                         options={[
                                             { value: 'QQ_CHANNEL', label: 'QQ' },
                                             { value: 'WEIBO', label: t('socialPublishingWeibo') },
@@ -1874,8 +1894,13 @@ export default function QqAutomationAdminPage() {
                             <Form.Item name="targetRef" label={t('socialPublishingTiebaForum')}
                                 extra={t('socialPublishingTiebaHelp')}
                                 rules={[{ required: true, pattern: /^[\p{L}\p{N}_-]{1,30}$/u }]}>
-                                <Input maxLength={30} />
+                                <Input maxLength={30} onChange={event => {
+                                    if (!isTiebaForumReady(event.target.value)) socialTargetForm.setFieldValue('enabled', false);
+                                }} />
                             </Form.Item>
+                        )}
+                        {socialTargetPlatform === 'TIEBA' && !tiebaCreateReady && (
+                            <Alert type="warning" showIcon message={t('socialPublishingTiebaEnableUnavailable')} />
                         )}
                         {socialTargetPlatform === 'QQ_CHANNEL' && (
                             <Row gutter={12}>
@@ -1898,7 +1923,7 @@ export default function QqAutomationAdminPage() {
                         <Row gutter={12}>
                             <Col span={8}>
                                 <Form.Item name="enabled" label={t('enabled')} valuePropName="checked">
-                                    <Switch disabled={socialTargetPlatform === 'TIEBA' && !tieba?.ready} />
+                                    <Switch aria-label={t('enabled')} disabled={socialTargetPlatform === 'TIEBA' && !tiebaCreateReady} />
                                 </Form.Item>
                             </Col>
                             <Col span={8}>

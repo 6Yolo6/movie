@@ -392,6 +392,7 @@
   "resourceHubTmdbTaskCreated": "TMDB 采集任务已创建",
   "resourceHubTmdbTaskFailed": "创建 TMDB 采集任务失败",
   "resourceHubDiscoveryRunDone": "资源搜索已完成",
+  "resourceHubDiscoveryTaskRunDone": "资源搜索已完成，发现 {{discovered}} 条，重复 {{duplicate}} 条，加入转存队列 {{transfers}} 个。",
   "resourceHubDiscoveryRunDoneWithCounts": "资源搜索已完成：发现 {{discovered}} 条，重复 {{duplicate}} 条，创建转存 {{transfers}} 个，发布 {{published}} 条，跳过 {{skipped}} 条",
   "resourceHubDiscoveryStarted": "资源搜索已开始，正在后台处理",
   "resourceHubDiscoveryFailed": "资源搜索任务失败",
@@ -905,6 +906,7 @@
   "socialPublishingPlatform": "平台",
   "socialPublishingTiebaConfirm": "确认向「{{forum}}」吧发布下一条？",
   "socialPublishingTiebaHelp": "只允许向指定贴吧逐条确认发布，每小时最多一条。关闭时可保存停用草稿。遇到验证或结果不明，请先在平台核对。",
+  "socialPublishingTiebaEnableUnavailable": "可以先保存停用的目标。启用前需打开贴吧发布开关，并确认账号已登录且能在指定吧发帖。",
   "socialPublishingTiebaLoginUnavailable": "贴吧使用百度官方扫码登录，发布器不会读取本机 Edge 登录态。登录不会自动发帖，贴吧发布仍需单独启用。",
   "socialPublishingTiebaLogin": "检查登录或扫码",
   "socialPublishingTiebaLastCheck": "账号上次检查结果为「{{state}}」",
@@ -1933,6 +1935,7 @@
     }
   },
   "resourceHubDuplicates": {
+    "viewTasks": "查看该影片的待处理任务",
     "tab": "影片去重",
     "placeholder": "输入任一影片 ID，留空扫描全库",
     "find": "查找重复影片",

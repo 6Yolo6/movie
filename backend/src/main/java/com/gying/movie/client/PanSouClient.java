@@ -27,6 +27,7 @@ public class PanSouClient {
     private static final Logger log = LoggerFactory.getLogger(PanSouClient.class);
 
     private final RestTemplate restTemplate;
+    private final RestTemplate telegramTemplate;
     private final ObjectMapper objectMapper;
     private final ResourceHubProperties properties;
     private final PanSouApiClient panSouApiClient;
@@ -36,6 +37,10 @@ public class PanSouClient {
         this.restTemplate = restTemplateBuilder
                 .connectTimeout(java.time.Duration.ofSeconds(3))
                 .readTimeout(java.time.Duration.ofSeconds(30))
+                .build();
+        this.telegramTemplate = restTemplateBuilder
+                .connectTimeout(java.time.Duration.ofSeconds(2))
+                .readTimeout(java.time.Duration.ofSeconds(6))
                 .build();
         this.objectMapper = objectMapper;
         this.properties = properties;
@@ -48,6 +53,22 @@ public class PanSouClient {
 
     public List<DiscoveredResource> searchOtherClouds(String keyword, int maxResults) {
         return searchClouds(keyword, PanSouSearchResultParser.otherCloudProviders(), maxResults);
+    }
+
+    /** Searches only PanSou's Telegram channel source. */
+    public List<DiscoveredResource> searchTelegram(String keyword, Set<String> providers, int maxResults) {
+        if (!properties.getPansou().isTelegramFallbackEnabled() || !hasText(keyword)
+                || providers == null || providers.isEmpty() || maxResults <= 0) return List.of();
+        List<String> channels = properties.getPansou().getTelegramFallbackChannels().stream()
+                .filter(this::hasText).map(String::trim)
+                .filter(channel -> channel.matches("[a-zA-Z0-9_]{5,32}"))
+                .distinct().limit(12).toList();
+        // An empty channels array makes PanSou silently repeat its default channel pool.
+        if (channels.isEmpty()) return List.of();
+        List<DiscoveredResource> results = mergeResults(
+                searchLocal(keyword, providers, maxResults, channels), List.of(), maxResults);
+        results.forEach(resource -> resource.setSourceRef("TG:" + firstText(resource.getSourceRef(), "channel")));
+        return results;
     }
 
     public List<DiscoveredResource> searchClouds(
@@ -67,7 +88,7 @@ public class PanSouClient {
         RuntimeException localError = null;
         List<DiscoveredResource> localResults;
         try {
-            localResults = searchLocal(keyword, acceptedProviders, maxResults);
+            localResults = searchLocal(keyword, acceptedProviders, maxResults, List.of());
         } catch (RuntimeException e) {
             localResults = List.of();
             localError = e;
@@ -95,7 +116,8 @@ public class PanSouClient {
     private List<DiscoveredResource> searchLocal(
             String keyword,
             Set<String> providers,
-            int maxResults) {
+            int maxResults,
+            List<String> channels) {
         String baseUrl = properties.getPansou().getBaseUrl();
         if (!hasText(baseUrl)) {
             throw new IllegalStateException("PanSou base URL is not configured");
@@ -104,6 +126,10 @@ public class PanSouClient {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("kw", keyword.trim());
         body.put("res", "all");
+        if (!channels.isEmpty()) {
+            body.put("src", "tg");
+            body.put("channels", channels);
+        }
         if (providers != null && !providers.isEmpty()) {
             body.put("cloud_types", providers.stream().map(this::diskType).toList());
         }
@@ -118,11 +144,16 @@ public class PanSouClient {
                 .path("/api/search")
                 .toUriString();
         try {
-            ResponseEntity<String> response = restTemplate.postForEntity(
+            RestTemplate client = channels.isEmpty() ? restTemplate : telegramTemplate;
+            ResponseEntity<String> response = client.postForEntity(
                     url,
                     new HttpEntity<>(body, headers),
                     String.class);
             JsonNode root = objectMapper.readTree(response.getBody());
+            if (!channels.isEmpty() && (root == null || root.path("code").asInt(0) != 0
+                    || !root.path("data").isObject())) {
+                throw new IllegalStateException("PanSou Telegram search unavailable");
+            }
             return PanSouSearchResultParser.parseProviders(root, maxResults, providers);
         } catch (RestClientException e) {
             throw new IllegalStateException("PanSou search request failed", e);

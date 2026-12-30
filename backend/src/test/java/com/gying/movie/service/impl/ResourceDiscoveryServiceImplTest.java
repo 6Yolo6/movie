@@ -171,6 +171,42 @@ class ResourceDiscoveryServiceImplTest {
     }
 
     @Test
+    void interactiveTelegramRoundUsesOnlySupplementalSourceAndDoesNotTransfer() {
+        properties.getPansou().setTelegramFallbackEnabled(true);
+        task.setSource("QQ_BOT");
+        task.setPayload("""
+                {"movieId":"tmdb_movie_278","keyword":"肖申克的救赎","telegramOnly":true,"providers":["QUARK"]}
+                """);
+        DiscoveredResource telegram = resource(
+                "肖申克的救赎 4K", "https://pan.quark.cn/s/fixture-tg", "PANSOU");
+        telegram.setSourceRef("TG:fixture:42");
+        when(panSouClient.searchTelegram("肖申克的救赎", Set.of("QUARK"), 10)).thenReturn(List.of(telegram));
+
+        ResourceDiscoveryRunResult result = service.runTask(1L);
+
+        assertEquals(1, result.getDiscovered());
+        assertEquals(0, result.getTransferTasksCreated());
+        verify(panSouClient).searchTelegram("肖申克的救赎", Set.of("QUARK"), 10);
+        verifyNoMoreInteractions(panSouClient);
+        verifyNoInteractions(gyingWorkflow, quarkTransferTaskService);
+        ArgumentCaptor<ResourceDiscoveryResult> saved = ArgumentCaptor.forClass(ResourceDiscoveryResult.class);
+        verify(discoveryService).save(saved.capture());
+        assertEquals("TG:fixture:42", saved.getValue().getSourceRef());
+    }
+
+    @Test
+    void disabledTelegramFallbackDoesNotIssueTelegramQuery() {
+        properties.getPansou().setTelegramFallbackEnabled(false);
+        task.setSource("QQ_BOT");
+        task.setPayload("""
+                {"movieId":"tmdb_movie_278","keyword":"肖申克的救赎","telegramOnly":true}
+                """);
+
+        assertEquals(0, service.runTask(1L).getDiscovered());
+        verifyNoInteractions(panSouClient, gyingWorkflow, discoveryService);
+    }
+
+    @Test
     void keepsQuarkAndXunleiCandidatesWhenQuarkHasMoreResults() {
         when(gyingWorkflow.discoverResources(movie, 10)).thenReturn(List.of());
         DiscoveredResource quark = resource(

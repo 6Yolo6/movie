@@ -16,4 +16,6 @@ public class ResourceDiscoveryRequest {
     private java.util.List<String> providers;
     /** Optional internal hint to skip redundant GYING page fetches within the same multi-keyword request. */
     private Boolean skipGying;
+    /** Selects the configured supplemental channels for the last interactive search. */
+    private Boolean telegramOnly;
 }

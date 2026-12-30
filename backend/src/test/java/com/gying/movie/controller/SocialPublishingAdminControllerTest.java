@@ -4,7 +4,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -206,6 +208,12 @@ class SocialPublishingAdminControllerTest {
         SocialPublishTarget draft = controller.createTarget(form, "admin").getData();
         assertEquals(3600, draft.getPostIntervalSeconds());
         assertEquals(false, draft.getEnabled());
+        verify(publishing, never()).requireTiebaReady(any(), any());
+        doThrow(new IllegalArgumentException("Tieba disabled, unconfirmed or unavailable"))
+                .when(publishing).requireTiebaReady(any(), any());
+        form.put("enabled", true);
+        assertThrows(IllegalArgumentException.class, () -> controller.createTarget(form, "admin"));
+        form.put("enabled", false);
         form.put("autoPostEnabled", true);
         assertThrows(IllegalArgumentException.class, () -> controller.createTarget(form, "admin"));
         form.put("autoPostEnabled", false);

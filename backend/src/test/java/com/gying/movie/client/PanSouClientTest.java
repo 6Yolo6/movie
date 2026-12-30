@@ -3,6 +3,8 @@ package com.gying.movie.client;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gying.movie.client.PanSouClient.LinkCheckResult;
@@ -21,6 +23,7 @@ import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestTemplate;
 
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import static org.mockito.Mockito.mock;
@@ -211,6 +214,79 @@ class PanSouClientTest {
         assertTrue(results.get(0).getUrl().endsWith("/external"));
         assertTrue(results.get(1).getUrl().endsWith("/local"));
         server.verify();
+    }
+
+    @Test
+    void searchesOnlyAdditionalTelegramChannelsAndKeepsScopedUniqueShares() throws Exception {
+        ResourceHubProperties properties = new ResourceHubProperties();
+        properties.getPansou().setBaseUrl("http://pansou.test");
+        properties.getPansou().setTelegramFallbackChannels(List.of(" MovieSource ", "MovieSource", "!", "newfilms"));
+        PanSouApiClient apiClient = mock(PanSouApiClient.class);
+        PanSouClient client = new PanSouClient(
+                new RestTemplateBuilder(), new ObjectMapper(), properties, apiClient);
+        MockRestServiceServer server = telegramServer(client);
+        server.expect(requestTo("http://pansou.test/api/search"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(content().json("""
+                        {"kw":"河谷镇","res":"all","src":"tg","channels":["MovieSource","newfilms"],
+                         "cloud_types":["quark"]}
+                        """, true))
+                .andRespond(withSuccess("""
+                        {"code":0,"data":{"results":[
+                          {"channel":"MovieSource","unique_id":"MovieSource_42","title":"河谷镇 第一季",
+                           "links":[{"url":"https://pan.baidu.com/s/other"},
+                                    {"url":"https://pan.quark.cn/s/tg-source"},
+                                    {"url":"https://pan.quark.cn/s/tg-source"}]}
+                        ]}}
+                        """, MediaType.APPLICATION_JSON));
+
+        List<DiscoveredResource> results = client.searchTelegram("河谷镇", Set.of("QUARK"), 5);
+
+        assertEquals(1, results.size());
+        assertEquals("PANSOU", results.get(0).getSource());
+        assertEquals("QUARK", results.get(0).getProvider());
+        assertEquals("TG:MovieSource_42", results.get(0).getSourceRef());
+        verifyNoInteractions(apiClient);
+        server.verify();
+    }
+
+    @Test
+    void disabledOrInvalidTelegramChannelListNeverRepeatsDefaultPool() throws Exception {
+        ResourceHubProperties properties = new ResourceHubProperties();
+        PanSouApiClient apiClient = mock(PanSouApiClient.class);
+        PanSouClient client = new PanSouClient(new RestTemplateBuilder(), new ObjectMapper(), properties, apiClient);
+        MockRestServiceServer server = telegramServer(client);
+        properties.getPansou().setTelegramFallbackChannels(List.of(" ", "not/a/channel"));
+        assertTrue(client.searchTelegram("河谷镇", Set.of("QUARK"), 5).isEmpty());
+        properties.getPansou().setTelegramFallbackChannels(List.of("MovieSource"));
+        assertTrue(client.searchTelegram("河谷镇", Set.of(), 5).isEmpty());
+        properties.getPansou().setTelegramFallbackEnabled(false);
+        assertTrue(client.searchTelegram("河谷镇", Set.of("QUARK"), 5).isEmpty());
+        verifyNoInteractions(apiClient);
+        server.verify();
+    }
+
+    @Test
+    void telegramErrorsAreNotReportedAsAnEmptyResult() throws Exception {
+        ResourceHubProperties properties = new ResourceHubProperties();
+        properties.getPansou().setBaseUrl("http://pansou.test");
+        properties.getPansou().setTelegramFallbackChannels(List.of("MovieSource"));
+        PanSouApiClient apiClient = mock(PanSouApiClient.class);
+        PanSouClient client = new PanSouClient(new RestTemplateBuilder(), new ObjectMapper(), properties, apiClient);
+        MockRestServiceServer server = telegramServer(client);
+        server.expect(requestTo("http://pansou.test/api/search"))
+                .andRespond(withSuccess("""
+                        {"code":503,"data":{}}
+                        """, MediaType.APPLICATION_JSON));
+        assertThrows(IllegalStateException.class, () -> client.searchTelegram("河谷镇", Set.of("QUARK"), 5));
+        verifyNoInteractions(apiClient);
+        server.verify();
+    }
+
+    private MockRestServiceServer telegramServer(PanSouClient client) throws Exception {
+        Field field = PanSouClient.class.getDeclaredField("telegramTemplate");
+        field.setAccessible(true);
+        return MockRestServiceServer.createServer((RestTemplate) field.get(client));
     }
 
     private com.gying.movie.dto.DiscoveredResource resource(String title, String url) {

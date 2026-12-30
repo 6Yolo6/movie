@@ -9,12 +9,15 @@ const reason = 'quark-auto-save run failed: GYING_QQ_TRANSFER_ERROR code=QUARK_F
 const failed = { movieId, id: 71, provider: 'QUARK', source: 'TEST', status: 'FAILED', title: 'Example', failureReason: reason };
 const recovered = { ...failed, id: 72, status: 'DISCOVERED', failureReason: null };
 const task = { movieId, id: 3, status: 'FAILED', taskType: 'METADATA_SYNC', lastError: reason };
+const pendingDiscoveryTask = { movieId: 'Yded', id: 19648, status: 'PENDING', taskType: 'RESOURCE_DISCOVERY', source: 'PANSOU', lastError: null };
 const link = { movieId, id: 82, name: 'Review resource', linkStatus: 'INVALID', lastCheckError: reason };
 const prefix = '/api/admin/resource-hub/';
+const discoveryPath = ['discover', '19648', 'run'].join('/');
 const path = '/admin/resource-hub?review=';
 const movie = '&movieId=' + encodeURIComponent(movieId);
 
 async function run(browser, lang, width) {
+    let discoveryRunCount = 0;
     const f = await fixture(browser, {
         width, lang, theme: width < 600 ? 'dark' : 'light',
         onApi: async (route, url) => {
@@ -24,7 +27,15 @@ async function run(browser, lang, width) {
             const result = rows => ({ records: rows, total: rows.length });
             let data;
             if (key === 'overview') data = { config: {}, worker: {}, tmdbConfigured: true };
-            else if (key === 'tasks') data = result([task]);
+            else if (key === 'tasks') {
+                const rows = q.get('status') === 'PENDING' ? (discoveryRunCount ? [] : [pendingDiscoveryTask]) : [task];
+                data = result(rows);
+            }
+            else if (key === discoveryPath && route.request().method() === 'POST') {
+                discoveryRunCount++;
+                await json(route, { code: 'OK', data: { status: 'SUCCEEDED', discovered: 1, duplicate: 0, transferTasksCreated: 0 } });
+                return true;
+            }
             else if (key === 'links/82/review') data = link;
             else if (key === 'cleanup/duplicate-tmdb') {
                 const items = q.get('movieId') === 'Yded' ? [{ fromMovieId: 'tmdb_tv_224377', fromTitle: 'Series',
@@ -123,7 +134,19 @@ async function run(browser, lang, width) {
     assert.deepEqual(queries('cleanup/duplicate-tmdb'), []);
     await filter.press('Enter');
     await page.locator('.ant-table-row[data-row-key="tmdb_tv_224377:Yded"]').waitFor();
+    const taskLink = page.getByRole('link', { name: t.resourceHubDuplicates.viewTasks, exact: true });
+    await taskLink.waitFor();
+    await taskLink.click();
+    await page.getByRole('tab', { name: t.resourceHubTasks, selected: true, exact: true }).waitFor();
+    await page.locator('.ant-table-row[data-row-key="19648"]').waitFor();
+    assert.deepEqual(queries('tasks').at(-1), { page: '1', size: '20', movieId: 'Yded', status: 'PENDING' });
+    assert.equal(discoveryRunCount, 0);
+    await page.getByText(t.resourceHubRun, { exact: true }).last().click();
+    await page.locator('.ant-table-row[data-row-key="19648"]').waitFor({ state: 'hidden' });
+    assert.equal(discoveryRunCount, 1);
     assert.deepEqual(queries('cleanup/duplicate-tmdb'), [{ dryRun: 'true', limit: '100', page: '1', movieId: 'Yded' }]);
+    await page.goto(base + '/admin/resource-hub?tab=duplicates&movieId=Yded', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('tab', { name: t.resourceHubDuplicates.tab, selected: true, exact: true }).waitFor();
     await f.overflow();
     await filter.fill('no-match');
     await page.getByTestId('duplicate-scan').click();

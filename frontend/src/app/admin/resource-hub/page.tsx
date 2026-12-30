@@ -309,6 +309,7 @@ const GYING_SOURCE_KEYS = [
 
 const TASK_TYPE_OPTIONS = ['METADATA_SYNC', 'RESOURCE_DISCOVERY', 'WEEKLY_TRANSFER'];
 const TASK_STATUS_OPTIONS = ['PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELED'];
+
 const DISCOVERY_STATUS_OPTIONS = ['DISCOVERED', 'SAVED', 'DUPLICATE', 'IGNORED', 'FAILED'];
 
 function unwrap<T>(payload: ApiEnvelope<T> | T): T {
@@ -417,6 +418,7 @@ export default function ResourceHubAdminPage() {
     const [taskTotal, setTaskTotal] = useState(0);
     const [taskType, setTaskType] = useState<string | undefined>();
     const [taskStatus, setTaskStatus] = useState<string | undefined>();
+    const [taskMovieId, setTaskMovieId] = useState('');
     const [discoveries, setDiscoveries] = useState<DiscoveryResult[]>([]);
     const [discoveriesLoading, setDiscoveriesLoading] = useState(false);
     const [discoveryPage, setDiscoveryPage] = useState(1);
@@ -443,6 +445,14 @@ export default function ResourceHubAdminPage() {
             setDuplicateMovieId((params.get('movieId') || '').trim());
             setActiveTab('duplicates');
         }
+        if (!target && params.get('tab') === 'tasks') {
+            setActiveTab('tasks');
+            setVisitedTabs(previous => ({ ...previous, tasks: true }));
+            const requestedMovieId = (params.get('movieId') || '').trim();
+            if (requestedMovieId.length <= 128 && params.getAll('movieId').length === 1) setTaskMovieId(requestedMovieId);
+            const requestedStatus = params.get('status') || undefined;
+            if (requestedStatus && TASK_STATUS_OPTIONS.includes(requestedStatus)) setTaskStatus(requestedStatus);
+        }
         setReview(target);
         if (!target) return;
         if (target.tab === 'discoveries' && !target.invalid) {
@@ -464,6 +474,7 @@ export default function ResourceHubAdminPage() {
         if (review.tab === 'tasks') {
             setTaskStatus(undefined);
             setTaskType(undefined);
+            setTaskMovieId('');
             setTaskPage(1);
         } else {
             setDiscoveryStatus(undefined);
@@ -576,7 +587,8 @@ export default function ResourceHubAdminPage() {
         setTasksLoading(true);
         try {
             const query = new URLSearchParams({ page: String(taskPage), size: '20' });
-            if (taskReview?.movieId) query.set('movieId', taskReview.movieId);
+            const requestedMovieId = taskReview?.movieId || taskMovieId.trim();
+            if (requestedMovieId) query.set('movieId', requestedMovieId);
             if (taskReview?.id) query.set('taskId', taskReview.id);
             if (taskType) query.set('taskType', taskType);
             if (taskStatus) query.set('status', taskStatus);
@@ -591,7 +603,7 @@ export default function ResourceHubAdminPage() {
         } finally {
             if (request === taskRequest.current) setTasksLoading(false);
         }
-    }, [message, requestJson, taskPage, taskStatus, taskType, token, taskReview, tasksVisited]);
+    }, [message, requestJson, taskMovieId, taskPage, taskStatus, taskType, token, taskReview, tasksVisited]);
 
     const fetchDiscoveries = useCallback(async () => {
         if (!token || discoveryReview?.invalid) return;
@@ -827,7 +839,11 @@ export default function ResourceHubAdminPage() {
         setRunningAction(key);
         try {
             const data = await requestJson<Record<string, unknown>>(path, { method: 'POST' });
-            message.success(formatActionResult(key, data));
+            if (key.startsWith('discovery-task-') && data.status !== 'SUCCEEDED') {
+                message.error(t('resourceHubDiscoveryFailed'));
+            } else {
+                message.success(formatActionResult(key, data));
+            }
             await refreshAll();
         } catch (error) {
             message.error(error instanceof Error ? error.message : t('operationFailed'));
@@ -863,6 +879,13 @@ export default function ResourceHubAdminPage() {
     };
 
     const formatActionResult = (key: string, data: Record<string, unknown>) => {
+        if (key.startsWith('discovery-task-')) {
+            return t('resourceHubDiscoveryTaskRunDone', {
+                discovered: countValue(data, 'discovered'),
+                duplicate: countValue(data, 'duplicate'),
+                transfers: countValue(data, 'transferTasksCreated'),
+            });
+        }
         if (key === 'publish' || key.startsWith('publish-')) {
             return t('resourceHubPublishRunDone', {
                 published: countValue(data, 'published'),
@@ -1220,12 +1243,15 @@ export default function ResourceHubAdminPage() {
             key: 'actions',
             fixed: screens.md ? 'right' : false,
             width: 120,
-            render: (_: unknown, record) => record.status === 'PENDING' && record.taskType === 'METADATA_SYNC' ? (
+            render: (_: unknown, record) => record.status === 'PENDING' && (record.taskType === 'METADATA_SYNC'
+                || record.taskType === 'RESOURCE_DISCOVERY') ? (
                 <Button
                     size="small"
                     icon={<PlayCircleOutlined />}
-                    loading={runningAction === `task-${record.id}`}
-                    onClick={() => runAction(`task-${record.id}`, `/api/admin/resource-hub/${record.source === 'TVMAZE' ? 'tvmaze' : 'tmdb'}/metadata-sync/${record.id}/run`)}
+                    loading={runningAction === (record.taskType === 'RESOURCE_DISCOVERY' ? 'discovery-task-' : 'task-') + record.id}
+                    onClick={() => runAction((record.taskType === 'RESOURCE_DISCOVERY' ? 'discovery-task-' : 'task-') + record.id, record.taskType === 'RESOURCE_DISCOVERY'
+                        ? `/api/admin/resource-hub/discover/${record.id}/run`
+                        : `/api/admin/resource-hub/${record.source === 'TVMAZE' ? 'tvmaze' : 'tmdb'}/metadata-sync/${record.id}/run`)}
                 >
                     {t('resourceHubRun')}
                 </Button>
@@ -2009,6 +2035,13 @@ export default function ResourceHubAdminPage() {
                                 <Card>
                                     {reviewPanel(taskReview)}
                                     <Space className="mb-4" wrap>
+                                        {taskMovieId && <Tag closable onClose={() => {
+                                            const url = new URL(window.location.href);
+                                            url.searchParams.delete('movieId');
+                                            window.history.replaceState(window.history.state, '', url);
+                                            setTaskMovieId('');
+                                            setTaskPage(1);
+                                        }}>{t('movieId')} · {taskMovieId}</Tag>}
                                         <Select
                                             allowClear
                                             placeholder={t('resourceHubTaskTypeFilter')}

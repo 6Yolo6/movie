@@ -986,6 +986,74 @@ class QqBotServiceImplTest {
     }
 
     @Test
+    void explainsCatalogArchivesWhenNoCloudVideoCanBeSelected() {
+        useTemporaryLibraryService();
+        resourceHubProperties.setEnabled(true);
+        when(resourceDiscoveryService.enqueue(any())).thenReturn(task(101L));
+        when(resourceDiscoveryService.runTask(101L)).thenReturn(emptyDiscovery(101L));
+        MovieMetadata movie = libraryLoki();
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(movie));
+        when(resourceLinkService.count(any(QueryWrapper.class))).thenReturn(3L);
+
+        String reply = service.buildSearchReply(movie.getTitleCn(), "qq:archives-only");
+
+        assertTrue(reply.contains("片库仍有磁力或种子归档。归档不含视频，可到影片详情查看。"), reply);
+        assertFalse(reply.contains("请选择资源"), reply);
+        var query = ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(resourceLinkService).count(query.capture());
+        query.getValue().getSqlSegment();
+        assertTrue(query.getValue().getParamNameValuePairs().values().containsAll(List.of(movie.getId(), "MAGNET", "TORRENT")));
+    }
+
+    @Test
+    void explicitSeasonSearchDoesNotOfferKnownDifferentSeasonAsFallback() {
+        MovieMetadata first = libraryLoki();
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(first));
+
+        String reply = service.buildSearchReply("洛基第二季", "qq:season-guard");
+
+        assertTrue(reply.contains("没有找到可信影片元数据"), reply);
+        assertFalse(reply.contains("请选择要搜索的影片"), reply);
+        verify(resourceDiscoveryService, never()).enqueue(any());
+    }
+
+    @Test
+    void searchesSupplementalChannelsOnceAfterRegularCandidatesAreRejected() {
+        useTemporaryLibraryService();
+        resourceHubProperties.setEnabled(true);
+        resourceHubProperties.getPansou().setTelegramFallbackEnabled(true);
+        MovieMetadata movie = libraryLoki();
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(movie));
+        var rejected = discovery(13101L, movie.getId(), "QUARK", "洛基 第二季", "https://pan.quark.cn/s/wrong-season");
+        var match = discovery(13102L, movie.getId(), "QUARK", "洛基 第一季 1080P", "https://pan.quark.cn/s/fixture-tg-season1");
+        match.setSourceRef("TG:sample:42");
+        var supplemental = new java.util.concurrent.atomic.AtomicBoolean();
+        when(resourceDiscoveryService.enqueue(any())).thenAnswer(call -> {
+            ResourceDiscoveryRequest request = call.getArgument(0);
+            if (Boolean.TRUE.equals(request.getTelegramOnly())) supplemental.set(true);
+            return task(101L);
+        });
+        var discovered = emptyDiscovery(101L);
+        discovered.setDiscovered(1);
+        when(resourceDiscoveryService.runTask(101L)).thenReturn(discovered);
+        when(discoveryResultService.list(any(QueryWrapper.class))).thenAnswer(call ->
+                supplemental.get() ? List.of(rejected, match) : List.of(rejected));
+
+        String reply = service.buildSearchReply(movie.getTitleCn(), "qq:one-telegram-round");
+
+        assertTrue(reply.contains(match.getTitle()), reply);
+        assertFalse(reply.contains(rejected.getTitle()), reply);
+        var calls = ArgumentCaptor.forClass(ResourceDiscoveryRequest.class);
+        verify(resourceDiscoveryService, org.mockito.Mockito.atLeast(2)).enqueue(calls.capture());
+        var requests = calls.getAllValues();
+        assertEquals(1, requests.stream().filter(request -> Boolean.TRUE.equals(request.getTelegramOnly())).count());
+        assertTrue(Boolean.TRUE.equals(requests.get(requests.size() - 1).getTelegramOnly()));
+        assertTrue(Boolean.TRUE.equals(requests.get(requests.size() - 1).getDeferTransfer()));
+        assertEquals("洛基", requests.get(requests.size() - 1).getKeyword());
+        verify(resourceDiscoveryService, never()).ensureTransferTask(any());
+    }
+
+    @Test
     void doesNotReturnOtherProvidersWithoutAValidOwnedQuarkShare() {
         MovieMetadata movie = movie("movie_404", "没有夸克的影片", 2024);
         when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(movie));

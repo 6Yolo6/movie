@@ -85,8 +85,12 @@ export function SocialTargetMobileCards({ targets, busyId, loading, onChange, on
                             </>}
                             <div className="col-span-2 flex min-h-11 flex-wrap items-center justify-between gap-2">
                                 <span>{t('enabled')}</span><Switch aria-label={t('enabled')} checked={target.enabled}
+                                    disabled={!target.enabled && target.platform === 'TIEBA' && !tiebaReady(target)}
                                     onChange={value => onChange(target.id, 'enabled', value)} />
                             </div>
+                            {target.platform === 'TIEBA' && !tiebaReady(target) && <Typography.Text type="secondary" className="col-span-2">
+                                {t('socialPublishingTiebaEnableUnavailable')}
+                            </Typography.Text>}
                             <div className="col-span-2 flex min-h-11 flex-wrap items-center justify-between gap-2">
                                 <span>{t('socialPublishingAutoPost')}</span><Switch aria-label={t('socialPublishingAutoPost')} disabled={target.platform === 'TIEBA'} checked={target.autoPostEnabled}
                                     onChange={value => onChange(target.id, 'autoPostEnabled', value)} />

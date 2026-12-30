@@ -392,6 +392,7 @@
   "resourceHubTmdbTaskCreated": "TMDB sync task created",
   "resourceHubTmdbTaskFailed": "Failed to create TMDB sync task",
   "resourceHubDiscoveryRunDone": "Resource discovery completed",
+  "resourceHubDiscoveryTaskRunDone": "Resource discovery completed. Found {{discovered}}, duplicates {{duplicate}}, transfer tasks queued {{transfers}}.",
   "resourceHubDiscoveryRunDoneWithCounts": "Resource discovery completed: discovered {{discovered}}, duplicate {{duplicate}}, transfer tasks {{transfers}}, published {{published}}, skipped {{skipped}}",
   "resourceHubDiscoveryStarted": "Resource discovery started in the background",
   "resourceHubDiscoveryFailed": "Resource discovery job failed",
@@ -905,6 +906,7 @@
   "socialPublishingPlatform": "Platform",
   "socialPublishingTiebaConfirm": "Publish the next post to {{forum}}?",
   "socialPublishingTiebaHelp": "Confirm one post at a time to the designated forum, at most once per hour. Save disabled drafts while off. Check challenges and unknown outcomes on Tieba.",
+  "socialPublishingTiebaEnableUnavailable": "You can save this target disabled. Enabling requires the publisher to be on and the account to have posting access to the designated forum.",
   "socialPublishingTiebaLoginUnavailable": "Tieba uses the official Baidu QR sign-in. The publisher does not read your local Edge session. Sign-in does not post automatically, and Tieba publishing remains a separate switch.",
   "socialPublishingTiebaLogin": "Check sign-in or scan a QR code",
   "socialPublishingTiebaLastCheck": "Last account check · {{state}}",
@@ -1933,6 +1935,7 @@
     }
   },
   "resourceHubDuplicates": {
+    "viewTasks": "View pending tasks for this movie",
     "tab": "Movie duplicates",
     "placeholder": "Movie ID or leave blank for all movies",
     "find": "Find duplicates",

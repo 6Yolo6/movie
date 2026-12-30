@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新时间为 2026-12-29（Asia/Shanghai）。
+更新时间为 2026-12-30（Asia/Shanghai）。
 
 [文档导航](README.md) · [部署与回退](deployment.md) · [发布台账](history/releases.md) · [问题台账](history/issues.md) · [模型配置](ai-model-providers.md)
 
@@ -20,7 +20,7 @@
 | 部署 | 显式 -p gying-movie -f docker-compose.prod.yml，加各服务现役覆盖；私有配置在仓库外 |
 
 - **QQ / 频道**：QQBot每日推荐沿用12月13日22:12只读回读的关闭状态。原腾讯频道 CLI 1.0.10（位于 `LOCALAPPDATA/GYing/tools/tencent-channel-cli`）于12月28日暂停。`qq.channel.auto_post.enabled=false`，Windows 任务 `GYing QQ Channel Auto Post` 为 Disabled，原计划每日 09:00 发 3 篇、间隔 300 秒。12月29日复核待发、处理中和未知均为 0。保留账号、配置和历史记录。新 `social-publisher` QQ 账号和目标仍为 0，尚未切换。NapCat 停用，旧 secondary/qq-v3 为 `enabled=0`。
-- **贴吧 / 微博**　12月29日 14:15 修复新版贴吧首页登录误判，并在普通微博候选耗尽时引导到站内资源只读预览。贴吧发帖保持关闭，现有独立 profile 只读复核，未真实发帖。微博普通候选按目标去重后为 0，当时站内自有候选只读查询 604 部。22:20 上线前后均为 355 条 POSTED、4 条 UNKNOWN。
+- **贴吧 / 微博**　12月30日贴吧目标表单补充启用门禁提示，未满足指定吧名、登录和发布器开关时可保存停用配置但不能启用。发帖仍关闭，未真实发帖。贴吧发帖保持关闭，现有独立 profile 只读复核，未真实发帖。微博普通候选按目标去重后为 0，当时站内自有候选只读查询 604 部。22:20 上线前后均为 355 条 POSTED、4 条 UNKNOWN。
 - **Docker Desktop**　12月29日 12:40 引擎恢复。两个运行目录原位改名保留，原 10 个容器运行，6 个回退容器仍停止。12:50 部署后本机/公网首页、筛选、片库和 QQ 健康复核通过。首次退出诱因仍待查，见[复发记录](history/issues.md#docker-sockets)。
 - **隧道与网络**：cloudflared 2026.11.1（`E:/gying-tools/cloudflared/config.yml`，产物 `E:/gying-tools/releases/tunnel-stability-20261123/`），规则模式独立组 `GYing-Tunnel → DIRECT`；保留 `argotunnel.com`、两段边缘 IPv4 分流及 fake-IP 过滤。12月17日21:43只重启原隧道任务后，HTTP/2连接4/4、本机/公网首页与筛选API均200；原美国V6666节点健康检查失败，有效备用线路仍待补。BrightData停用/手动启动沿用11月28日记录。
 - **网盘主账号**：普通QQ国内/国外/未知产地均可使用第一夸克账号或现有百度账号生成自有临时分享，光鸭独立QQ临时流程已上线，当前新任务保留1分钟；第二夸克账号不参与替补，Cookie数组保持。后台永久国内/未知产地夸克禁令及1,382条持久追更停用保持。各盘工作流、百度种子补全、迅雷原关和备用栏位保持。
@@ -116,6 +116,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 | 回退对象 | 保留材料 |
 | --- | --- |
 | 中台操作、去重与采集 | 在 hub-flow 后追加 E:/gying-tools/releases/center-20261229/services-overlay.json。三服务均保留 rollback-center-20261229（backend f0a3f928580d、frontend dae0d02e4c3f、gying-source 5b1cf71b22a7）。确认无在途后撤该层，仅恢复上述三服务，同步百度宿主镜像、校验并重载 nginx。保留发布历史及清理状态。 |
+| 12月30日资源兜底与中台修复 | 在 center-20261229 后追加 E:/gying-tools/releases/search-20261230/services-overlay.json。现役 backend b4c4044afcce、frontend e3fdad2e5dcf，分别保留 rollback-search30b-20261230。确认无在途后撤该层，仅恢复 backend/frontend，同步百度宿主镜像、校验并重载 nginx。保留 Yded 待处理任务、未知清理状态和发布历史。 |
 | 影片发布流与错误复核 | 在 social-fix29 后追加 `E:/gying-tools/releases/hub-flow-20261229/services-overlay.json`。前后端分别保留 `rollback-hub-flow-20261229`（backend `2f2e310473fa`、frontend `f2d1faeb3aa7`）。确认无在途后撤该层，仅恢复这两个服务，同步百度宿主镜像并检查、重载 nginx。 |
 | 贴吧扫码与微博逐条确认 | 在 publishing-20261228 后追加 `E:/gying-tools/releases/social-20261229/services-overlay.json`。三个 `rollback-social-20261229` 标签对应 backend `a46cf0330fb7`、frontend `fa48f1ec346c`、发布器 `b2f603643f62`。先核查在途、手动标记及未确认外部结果，旧版本无法隔离手动资源，存在不兼容记录时停止回退。安全时撤末层并核对镜像，仅替换三服务、同步百度宿主镜像、测试并重载 nginx，保留全部卷与审计。 |
 | 贴吧与微博界面修复 | 覆盖层 `E:/gying-tools/releases/social-fix29-20261229/services-overlay.json` 仅替换 frontend 与 social-publisher。回退标签 `rollback-social-fix29-20261229` 保留旧镜像，后端不重启。回退前检查无在途、贴吧发帖关闭、微博 UNKNOWN 保留，按同一覆盖链只替换两服务并重载 nginx。 |

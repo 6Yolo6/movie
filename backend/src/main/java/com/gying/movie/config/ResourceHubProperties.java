@@ -2,6 +2,7 @@ package com.gying.movie.config;
 
 import lombok.Data;
 import com.gying.movie.dto.MetadataCrawlRange;
+import java.util.List;
 import java.util.Map;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
@@ -177,6 +178,9 @@ public class ResourceHubProperties {
         private String token;
         private String apiBaseUrl = "https://www.panso.best";
         private String apiKey;
+        /** Search Telegram-backed PanSou channels only after the ordinary query returns no candidates. */
+        private boolean telegramFallbackEnabled = true;
+        private List<String> telegramFallbackChannels = List.of();
     }
 
     @Data
