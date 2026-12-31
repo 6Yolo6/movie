@@ -52,6 +52,57 @@ export async function threadReceipt(response) {
   return String(present[0]);
 }
 
+// The persistent file input on the current page belongs to the hidden video cover form.
+// The post toolbar creates a separate, transient chooser and inserts the image into Quill.
+function isPictureResponse(response) {
+  const url = new URL(response.url());
+  return url.origin === origin && url.pathname === '/c/s/uploadPicture_pc'
+    && response.request().method() === 'POST';
+}
+
+async function attachPostImage(page, editor, posterPath, setStage) {
+  setStage('正文图片选择');
+  const image = editor.locator('.tb-plugin-image img.tb-plugin-image__img');
+  if (await image.count()) throw new Error('Unexpected image in draft');
+  await editor.press('Control+End');
+  const button = page.locator('.publisher-container:visible .image-post .action-buttons .action-btn:visible')
+    .filter({ hasText: /^\s*图片\s*$/ });
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), button.click()]);
+  const accept = await chooser.element().getAttribute('accept');
+  if (!accept?.split(',').some(type => ['image/jpeg', 'image/*'].includes(type.trim().toLowerCase()))) {
+    throw new Error('Unexpected file chooser');
+  }
+
+  setStage('正文海报上传');
+  const [response] = await Promise.all([
+    page.waitForResponse(isPictureResponse, { timeout: 30000 }), chooser.setFiles(posterPath),
+  ]);
+  const body = response.ok() ? await response.json() : null;
+  if (![0, '0'].includes(body?.error_code) || typeof body?.picId !== 'string' || !body.picId.trim()
+      || body.picId === '0' || body.success === false || [1, '1', true].includes(body.need_vcode)) {
+    throw new Error('Tieba did not confirm the image upload');
+  }
+
+  setStage('正文海报预览核对');
+  // The editor can display an http: thumbnail even on HTTPS. A blob: preview is still pending.
+  await image.waitFor({ state: 'visible', timeout: 15000 });
+  await editor.locator('.image-uploading').waitFor({ state: 'hidden' });
+  await page.waitForFunction(img => img.isConnected && /^https?:\/\//.test(img.src)
+    && img.complete && img.naturalWidth > 0, await image.elementHandle(), { timeout: 15000 });
+}
+
+// Chromium's innerText inserts two newlines between Quill paragraphs. Preserve
+// real empty paragraphs and omit only the non-text image widget.
+function postBody(element) {
+  const nodes = [...element.childNodes].filter(node => !node.matches?.('.tb-plugin-image'));
+  if (!nodes.every(node => node.nodeName === 'P')) return element.innerText;
+  return nodes.map(node => node.textContent).join('\n');
+}
+
+function normalizeLineEndings(value) {
+  return value.replace(/\r\n?/g, '\n').trim();
+}
+
 function config(env) {
   const forum = String(env.TIEBA_FORUM || '').trim();
   return { enabled: env.TIEBA_ENABLED === 'true', forum: forumPattern.test(forum) ? forum : '',
@@ -113,17 +164,26 @@ async function openForum({ profile, forum }, action) {
     const allowed = state.loggedIn && state.name === forum && await title.isVisible() && await title.isEditable()
       && await editor.isVisible() && await editor.isEditable() && await send.isVisible() && await send.isEnabled();
     return await action({ loggedIn: state.loggedIn, allowed,
-      async prepare(subject, content, posterPath) {
+      async prepare(subject, content, posterPath, setStage) {
+        setStage('标题填写');
         await title.fill(subject);
+        setStage('正文填写');
         await editor.fill(content);
-        if (posterPath) {
-          const file = page.locator(modern ? '.publisher-container input.input-uploadimg[accept*="image"]' : '#tb_rich_poster input[type=file][accept*="image"]');
-          await file.setInputFiles(posterPath);
-          const preview = modern ? page.locator('.publisher-container .tb-img-preview') : editor;
-          await preview.locator('img[src^="https://"]').first().waitFor({ state: 'visible' });
+        const draftMatches = async () => {
+          const heading = modern ? (await title.innerText()).trim() : await title.inputValue();
+          const body = modern ? await editor.evaluate(postBody) : await editor.innerText();
+          return heading === subject && normalizeLineEndings(body) === normalizeLineEndings(content);
+        };
+        if (posterPath && !await draftMatches()) throw new Error('Tieba text verification failed');
+        if (posterPath && modern) {
+          await attachPostImage(page, editor, posterPath, setStage);
+        } else if (posterPath) {
+          setStage('旧版海报上传');
+          await page.locator('#tb_rich_poster input[type=file][accept*="image"]').setInputFiles(posterPath);
+          await editor.locator('img[src^="https://"]').first().waitFor({ state: 'visible' });
         }
-        if ((modern ? (await title.innerText()).trim() : await title.inputValue()) !== subject || (await editor.innerText()).trim() !== content.trim()
-            || !await matchesForum()
+        setStage('草稿核对');
+        if (!await draftMatches() || !await matchesForum()
             || page.url() !== url.href || !await send.isEnabled()) throw new Error('Tieba draft verification failed');
       },
       async submit() {
@@ -174,8 +234,8 @@ export async function publishTieba(row, content, { confirmedForum, beforeSend, p
       if (!session.loggedIn || !session.allowed) throw new Error('Tieba login or posting permission required');
       stage = '海报下载和转换';
       const poster = await prepareMedia();
-      stage = poster ? '编辑器填写和海报上传' : '编辑器填写';
-      await session.prepare(subject, content, poster);
+      stage = '编辑器填写';
+      await session.prepare(subject, content, poster, step => { stage = step; });
       stage = null;
       await beforeSend();
       const tid = await session.submit();

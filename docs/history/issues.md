@@ -73,6 +73,8 @@
 
 ### weibo-empty
 
+- **12月31日贴吧海报准备超时**　线上新记录 PREPARE_FAILED。旧测试只覆盖空编辑器和纯文字。实测隐藏的视频封面输入框选图后没有正文上传请求，正文工具栏“图片”则返回成功码和图片编号。旧检查只找 HTTPS 缩略图，实际正文组件使用 HTTP 预览，且直接读取段落会多出空行。已改为核对上传回执、成图和原文段落。授权海报配模拟正文通过提交前校验，未发帖。缺图片编号、错误码或正文变化均停止，见 [浏览器回归](../../social-publisher/tieba-editor.test.mjs)。
+
 - **12月31日复发 · Tieba cooldown or unresolved post**　线上仅一条贴吧 UNKNOWN，已超过 15 小时，仍拦截其他影片。上次修正回执识别无法追溯旧请求，冷却与待核实共用提示，等待不会解除 UNKNOWN。用户明确核实第二次未发后，单条结案为不可重试的 FAILED，保留原时间及原因，线上从 UNKNOWN 转为 CLEAR，未重发。反例为已有回执、在途、版本变化或仍处冷却期的记录。回归见 [隔离 MySQL](../../social-publisher/publish-task.mysql.integration.mjs) 和 SocialPublishingServiceTest。
 
 - **12月30日晚贴吧再次 UNKNOWN**　首次经用户核实未发出，19:57 重新尝试后在指定吧、个人贴子列表均未见标题，无明确回执。页面新版使用 /c/c/thread/add_pc，原监听只认 /f/commit/thread/add，且提交前 Playwright 超时会误记 UNKNOWN。前次检查仅验证登录及空编辑器，无法追溯本次实际失败阶段。现按同源 POST、成功码及唯一有效主题 ID 判断，明确提交前准备超时为 PREPARE_FAILED。见 publish-task.test.mjs。第二次结果曾误设为可重试，已恢复 UNKNOWN，未第三次发送。

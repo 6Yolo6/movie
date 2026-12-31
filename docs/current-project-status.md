@@ -110,12 +110,13 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 | frontend | sha256:4c75f5358df0b88de0d21ecc018885b498b7dc61f83193e4c452a4d790c627b9 | 12月30日 daily30-r1，桌面和移动端开放贴吧发布与每日定时。 |
 | gying-source | sha256:39a1ea7c9b6e3a6bfa9db2a05c70477ac8568d606df0c6951cb0098a0ddb53d3 | 2026-12-30 19:20 上线 tabfix31。按新版 pan/bt 分区读取资源，严格模式拒绝异常响应。 |
 | 本机Agent | JAR 8a055bff84a1181e169aa2179d5b77be0fda0906d40583d4c5d7a4852684e022 | 2026-12-08 21:58:12；Keep-Alive/长轮询；正常排空后独立受管PID25608 |
-| social-publisher | sha256:89de03d54fbc2d2337ba28ae5d7b2a0b685ede3e6c9198dc1420c2e48d07f704 | 12月31日 tieba31-r1，实时检查发布记录，支持核实未发后单条结案，保留新版和旧版回执判断。 |
+| social-publisher | sha256:10c1cc15298819bc7649cc7d32102ebaa7fd8f17fc614bfdeeaab632f0527cca | 12月31日 13:08 picture31-r1，贴吧改用正文工具栏上传。原海报与模拟多行正文通过真实编辑器校验，未提交。记录 402 保留 PREPARE_FAILED，等待下次确认。 |
 | 模型/索引 | 12月12日13:50只读配置27/Agent27同步，向量为本地OLLAMA/bge-m3、无备用；目录/影视/聊天的21版观测见上文，未由本次刷新。BGE-M3索引11,272条/1024维保持，未重建 | 本次完整文件SHA仍为f74cb9c6afd7c5b029305a3c0a141a3d1348eb5116285fb7de43bcdbc9b43eb4；公开文本指纹逐项验证，模型digest兼容。配置非本轮修改；[S2证据范围](performance-execution.md#s2bge-m3-运行时实验) |
 
 | 回退对象 | 保留材料 |
 | --- | --- |
 | 中台操作、去重与采集 | 在 hub-flow 后追加 E:/gying-tools/releases/center-20261229/services-overlay.json。三服务均保留 rollback-center-20261229（backend f0a3f928580d、frontend dae0d02e4c3f、gying-source 5b1cf71b22a7）。确认无在途后撤该层，仅恢复上述三服务，同步百度宿主镜像、校验并重载 nginx。保留发布历史及清理状态。 |
+| 12月31日贴吧配图 | 在 tieba31-20261231 后追加 picture31-20261231/services-overlay.json。回退前确认没有在途，撤末层，仅重建 social-publisher，旧镜像保留为 rollback-picture31-20261231。 |
 | 12月31日贴吧 | gying-tabfix31-20261230 后依次追加 receipt30-20261230、merge-20261230、tieba31-20261231 的 services-overlay.json。回退前核对无在途，撤末层，仅重建 backend 与 social-publisher，保留 rollback-tieba31-20261231 标签，同步百度宿主 pin 并校验重载 nginx。保留结案历史，旧版会把结案后一小时计作冷却。 |
 | 12月30日去重审核 | 在 gying-tabfix31-20261230 后追加 merge-20261230/services-overlay.json。回退时核对无在途后撤该层，仅恢复 backend 到 rollback-merge30-20261230，同步百度宿主 pin 并校验重载 nginx。保留清理、审核和别名历史。 |
 | 12月30日每日同步 | search-20261230 后追加 daily-20261230 和 daily-qq-20261230 两层 services-overlay.json。仅回退 QQ 可撤末层回到 backend daily30-r1。整体回退先核对无在途及 DAILY_SYNC 未结记录，撤两层，使用三服务 rollback-daily30-20261230 标签，同步百度宿主 pin 并校验重载 nginx。 |
