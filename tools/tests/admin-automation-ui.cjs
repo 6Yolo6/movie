@@ -47,12 +47,17 @@ const overview = {
 };
 async function run(browser, lang, width) {
     let disabled = false;
+    const reviewed = { ...flow.actions[2], kind: 'REVIEW_TIEBA', logId: 35, version: 'review1' };
+    let sentToForum = false, checkedLink = false;
+    const recheck = { ...reviewed, kind: 'CHECK_TIEBA_LINK' };
     const f = await fixture(browser, {
         width, lang, theme: width < 600 ? 'dark' : 'light',
         onApi: async (route, url) => {
             const reply = data => json(route, { code: 'OK', data });
             if (url.pathname === '/api/admin/automation/overview') {
-                await reply(disabled ? { ...overview, health: { enabled: false } } : overview);
+                await reply(disabled ? { ...overview, health: { enabled: false }, tiebaFollowUp: [
+                    { logId: 35, movieId: record.movieId, title: flow.title, status: 'UNKNOWN' },
+                ] } : overview);
             } else if (url.pathname === '/api/admin/automation/movies') {
                 const query = url.searchParams.get('q');
                 await reply(query === '我家有喜' ? [{ movieId: 'tmdb_new+7', title: '我家有喜', year: 2012 }] : []);
@@ -62,11 +67,31 @@ async function run(browser, lang, width) {
                 const command = route.request().postDataJSON();
                 assert.equal(command.movieId, record.movieId);
                 assert.equal(command.confirmed, true);
-                assert.deepEqual(command.choice, flow.actions[3]);
+                if (command.choice.platform === 'TIEBA') {
+                    if (command.choice.kind === 'CHECK_TIEBA_LINK') {
+                        assert.deepEqual(command.choice, recheck);
+                        assert.equal(command.confirmedForum, null);
+                        checkedLink = true;
+                        await reply({ status: 'CHECKED' });
+                        return true;
+                    }
+                    assert.equal(command.confirmedForum, 'test');
+                    if (!sentToForum) {
+                        assert.deepEqual(command.choice, flow.actions[2]);
+                        assert.equal(command.confirmedNotPosted, undefined);
+                        sentToForum = true;
+                        await reply({ status: 'UNKNOWN' });
+                        return true;
+                    }
+                    assert.deepEqual(command.choice, reviewed);
+                    assert.equal(command.confirmedNotPosted, true);
+                } else assert.deepEqual(command.choice, flow.actions[3]);
                 await reply({ status: 'POSTED' });
             } else if (url.pathname === '/api/admin/automation/flow') {
                 const movieId = url.searchParams.get('movieId');
-                if (movieId === record.movieId) await reply(flow);
+                if (movieId === record.movieId) await reply(sentToForum ? {
+                    ...flow, actions: flow.actions.map(action => action.platform === 'TIEBA' ? (checkedLink ? reviewed : recheck) : action),
+                } : flow);
                 else if (movieId === discovery.movieId) await reply({ movieId, events: [discovery, missing] });
                 else await reply({ movieId, events: [{ ...record, movieId, platform: 'TIEBA', status: 'POSTED', failureCode: null }] });
             } else if (url.pathname === '/api/admin/automation/events/RESOURCE_LINK/82') {
@@ -210,11 +235,32 @@ async function run(browser, lang, width) {
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
     assert.ok(!f.requests.some(r => r.path.endsWith('/automation/action')));
+    await page.getByRole('button', { name: a.sendTieba, exact: true }).click();
+    await dialog.getByRole('textbox').fill('test');
+    await dialog.getByRole('button', { name: a.confirmAction }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: new RegExp(a.tiebaFollowUp) }).click();
+    await page.locator('[data-operation="CHECK_TIEBA_LINK"]').click();
+    await dialog.getByText(a.confirmTiebaCheck).waitFor();
+    assert.equal(await dialog.getByRole('textbox').count(), 0);
+    await dialog.getByRole('button', { name: a.confirmAction }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    await page.locator('[data-operation="REVIEW_TIEBA"]').click();
+    await dialog.getByRole('textbox').fill('test');
+    assert.ok(await dialog.getByRole('button', { name: a.confirmAction }).isDisabled());
+    await dialog.getByRole('checkbox').check();
+    await dialog.getByRole('textbox').fill('other');
+    assert.ok(await dialog.getByRole('button', { name: a.confirmAction }).isDisabled());
+    await dialog.getByRole('textbox').fill('test');
+    await overflow();
+    await dialog.getByRole('button', { name: a.confirmAction }).click();
+    await dialog.waitFor({ state: 'hidden' });
     await page.locator('[data-operation="RETRY"]').click();
     await dialog.getByRole('button', { name: a.confirmAction }).click();
-    await page.getByText(a.sent).waitFor();
+    await page.getByText(a.sent).first().waitFor();
+    await dialog.waitFor({ state: 'hidden' });
     assert.deepEqual(f.requests.filter(r => r.method !== 'GET' && r.path.startsWith('/api/admin/automation/')).map(r => r.path),
-        ['/api/admin/automation/health/check', '/api/admin/automation/action']);
+        ['/api/admin/automation/health/check', ...Array(4).fill('/api/admin/automation/action')]);
     await f.done();
     console.log('PASS', lang, width);
 }

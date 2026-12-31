@@ -508,6 +508,59 @@ class SocialPublishingServiceTest {
         verify(publisher, never()).publish(anyLong());
     }
 
+    private java.util.concurrent.BlockingQueue<Runnable> startTiebaBatch(String secondResult) {
+        automaticTargetAlreadyRun();
+        target.setPlatform("TIEBA"); target.setAccountKey("default"); target.setTargetRef("电影");
+        target.setLastAutoRunAt(null); target.setScheduleTime("00:00"); target.setPostsPerRun(3);
+        when(publisher.health()).thenReturn(tiebaHealth("CLEAR"));
+        var next = new java.util.concurrent.atomic.AtomicLong(10);
+        when(jdbc.queryForList(eq(SocialPublishingService.DAILY_SQL), eq(7L), any(LocalDateTime.class)))
+                .thenAnswer(call -> List.of(Map.of("resource_link_id", next.get(), "movie_id", "film" + next.get(),
+                        "title", "film", "daily_sync", 1)));
+        when(logs.save(any(SocialPostLog.class))).thenAnswer(call -> {
+            SocialPostLog row = call.getArgument(0);
+            row.setId(next.getAndIncrement());
+            return true;
+        });
+        when(publisher.publishDaily(anyLong(), eq("电影"))).thenAnswer(call ->
+                Map.of("status", Long.valueOf(11L).equals(call.getArgument(0)) ? secondResult : "POSTED"));
+        var callbacks = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        var batch = spy(service);
+        doAnswer(call -> { callbacks.add(call.getArgument(0)); return null; }).when(batch).afterTiebaCooldown(any());
+        batch.runDueTargets();
+        return callbacks;
+    }
+
+    @Test void schedulesThreeSeparateTiebaPostsWithFreshChecksAndOneDailyStamp() throws Exception {
+        var callbacks = startTiebaBatch("POSTED");
+        for (int i = 0; i < 2; i++) {
+            var next = callbacks.poll(2, java.util.concurrent.TimeUnit.SECONDS);
+            assertNotNull(next);
+            verify(publisher, times(i + 1)).publishDaily(anyLong(), eq("电影"));
+            next.run();
+        }
+        verify(publisher, timeout(2000)).publishDaily(12L, "电影");
+        verify(publisher, times(3)).health();
+        verify(targets).updateById(any(SocialPublishTarget.class));
+        assertNull(callbacks.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS));
+    }
+
+    @Test void tiebaDoesNotAdvanceAfterMissingReceiptOrTargetChange() throws Exception {
+        var callbacks = startTiebaBatch("UNKNOWN");
+        callbacks.poll(2, java.util.concurrent.TimeUnit.SECONDS).run();
+        verify(publisher, timeout(2000)).publishDaily(11L, "电影");
+        assertNull(callbacks.poll(150, java.util.concurrent.TimeUnit.MILLISECONDS));
+    }
+
+    @Test void tiebaRechecksTheEnabledScheduleBetweenPosts() throws Exception {
+        var callbacks = startTiebaBatch("POSTED");
+        var next = callbacks.poll(2, java.util.concurrent.TimeUnit.SECONDS);
+        target.setAutoPostEnabled(false);
+        next.run();
+        verify(targets, timeout(2000).times(2)).getById(7L);
+        verify(publisher, times(1)).publishDaily(anyLong(), eq("电影"));
+    }
+
     @Test void activeLegacyChannelBlocksAutomaticAndBatchSelectionButNotOtherPlatforms() {
         target.setAutoPostEnabled(true);
         target.setPlatform("QQ_CHANNEL");

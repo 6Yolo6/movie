@@ -2,6 +2,7 @@ package com.gying.movie.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.gying.movie.client.SocialPublisherClient;
+import com.gying.movie.client.PanSouClient;
 import com.gying.movie.config.ResourceHubProperties;
 import com.gying.movie.entity.*;
 import com.gying.movie.service.*;
@@ -25,8 +26,9 @@ class AutomationActionServiceTest {
     final SocialPublisherClient client = mock(SocialPublisherClient.class);
     final JdbcTemplate jdbc = mock(JdbcTemplate.class);
     final SocialPublishingService social = new SocialPublishingService(targets, logs, client, jdbc);
+    final PanSouClient panSou = mock(PanSouClient.class);
     final AutomationActionService service = new AutomationActionService(
-            movies, links, targets, logs, channels, identities, config, gying, social);
+            movies, links, targets, logs, channels, identities, config, gying, social, panSou);
     final ResourceLink link = new ResourceLink();
     final SocialPublishTarget target = new SocialPublishTarget();
     final SocialPostLog log = new SocialPostLog();
@@ -52,7 +54,7 @@ class AutomationActionServiceTest {
 
     AutomationActionService.Confirmation confirm(int index) {
         var action = service.options("film").get(index);
-        return new AutomationActionService.Confirmation("film", action, true, action.forum());
+        return new AutomationActionService.Confirmation("film", action, true, action.forum(), false);
     }
 
     @Test void sendsOnlyTheSelectedResourceWithoutAdvancingAnotherMovie() {
@@ -66,7 +68,7 @@ class AutomationActionServiceTest {
         var command = confirm(1);
         assertEquals("SEND", command.choice().kind());
         assertThrows(ResponseStatusException.class, () -> service.execute(
-                new AutomationActionService.Confirmation("film", command.choice(), false, null)));
+                new AutomationActionService.Confirmation("film", command.choice(), false, null, false)));
         assertEquals(Map.of("status", "POSTED"), service.execute(command));
         verify(client).publish(11L);
         verify(jdbc, never()).queryForList(anyString(), any(Object[].class));
@@ -97,13 +99,96 @@ class AutomationActionServiceTest {
         assertThrows(ResponseStatusException.class, () -> service.execute(command));
         target.setEnabled(true);
         assertThrows(ResponseStatusException.class, () -> service.execute(
-                new AutomationActionService.Confirmation("other", command.choice(), true, null)));
+                new AutomationActionService.Confirmation("other", command.choice(), true, null, false)));
         target.setPlatform("TIEBA"); target.setTargetRef("测试吧");
         var tieba = confirm(1);
         assertThrows(ResponseStatusException.class, () -> service.execute(
-                new AutomationActionService.Confirmation("film", tieba.choice(), true, "其他吧")));
+                new AutomationActionService.Confirmation("film", tieba.choice(), true, "其他吧", false)));
         target.setPlatform("QQ_CHANNEL");
         assertEquals("CHECK_LEGACY", confirm(1).choice().reason());
+        verifyNoInteractions(client);
+    }
+
+    @Test void tiebaFlowSendsTheSelectedOwnedShareAndRetriesItsOwnLogOnly() {
+        target.setPlatform("TIEBA"); target.setTargetRef("电影"); target.setAccountKey("default");
+        target.setPostsPerRun(3);
+        link.setSource("GYING_PUBLISHED"); link.setSourceRef("ref");
+        log.setPlatform("TIEBA");
+        when(client.health()).thenReturn(Map.of("tieba", Map.of("ready", true, "enabled", true,
+                "forum", "电影", "publication", Map.of("status", "CLEAR"))));
+        when(logs.save(any(SocialPostLog.class))).thenAnswer(invocation -> {
+            SocialPostLog row = invocation.getArgument(0);
+            assertEquals(9L, row.getResourceLinkId());
+            assertEquals("film", row.getMovieId());
+            row.setId(11L);
+            return true;
+        });
+        when(client.publishTieba(11L, "电影")).thenReturn(Map.of("status","PREPARE_FAILED"));
+        var send = confirm(1);
+        assertEquals("SEND", send.choice().kind());
+        assertEquals("PREPARE_FAILED", service.execute(send).get("status"));
+        when(logs.list(any(Wrapper.class))).thenReturn(List.of(log));
+        var retry = confirm(1);
+        assertEquals("RETRY", retry.choice().kind());
+        assertEquals(11L, retry.choice().logId());
+        assertThrows(ResponseStatusException.class, () -> service.execute(send));
+        when(client.publishTieba(11L, "电影")).thenReturn(Map.of("status","POSTED"));
+        assertEquals("POSTED", service.execute(retry).get("status"));
+        log.setStatus("UNKNOWN");
+        assertThrows(ResponseStatusException.class, () -> service.execute(retry));
+        log.setStatus("PENDING");
+        link.setSourceRef(null);
+        assertEquals("NO_SHARE", confirm(1).choice().reason());
+        verify(client, times(2)).publishTieba(11L, "电影");
+        verify(logs).save(any(SocialPostLog.class));
+        verifyNoInteractions(jdbc);
+    }
+
+    @Test void onlyAnExplicitReviewCanSendTheExactUnconfirmedTiebaAttempt() {
+        target.setPlatform("TIEBA"); target.setTargetRef("电影"); target.setAccountKey("default"); target.setPostsPerRun(3);
+        log.setPlatform("TIEBA"); log.setStatus("UNKNOWN");
+        log.setUpdatedAt(java.time.LocalDateTime.of(2026, 12, 31, 13, 15));
+        when(logs.list(any(Wrapper.class))).thenReturn(List.of(log));
+        var unconfirmed = confirm(1);
+        assertEquals("REVIEW_TIEBA", unconfirmed.choice().kind());
+        assertThrows(ResponseStatusException.class, () -> service.execute(unconfirmed));
+        var review = new AutomationActionService.Confirmation("film", unconfirmed.choice(), true, "电影", true);
+        when(client.health()).thenReturn(Map.of("tieba", Map.of("ready", true, "enabled", true,
+                "forum", "电影", "publication", Map.of("status", "UNKNOWN", "logId", 11))));
+        when(client.publishReviewedTieba(eq(11L), anyMap())).thenReturn(Map.of("status","POSTED"));
+        assertEquals("POSTED", service.execute(review).get("status"));
+        log.setUpdatedAt(log.getUpdatedAt().plusSeconds(1));
+        assertThrows(ResponseStatusException.class, () -> service.execute(review));
+        log.setExternalUrl("https://example.org/post");
+        assertEquals("BLOCKED", confirm(1).choice().kind());
+        verify(client).publishReviewedTieba(eq(11L), argThat(r -> "2026-12-31 13:15:00".equals(r.get("expectedUpdatedAt"))));
+        verify(client, never()).publishTieba(anyLong(), anyString());
+        verify(logs, never()).save(any(SocialPostLog.class));
+    }
+
+    @Test void rechecksOnlyTheExactProviderAndLeavesThePublicationUntouched() {
+        target.setPlatform("TIEBA"); target.setTargetRef("电影");
+        log.setPlatform("TIEBA"); log.setStatus("UNKNOWN");
+        when(logs.list(any(Wrapper.class))).thenReturn(List.of(log));
+        when(links.list(any(Wrapper.class))).thenReturn(List.of());
+        link.setProvider("XUNLEI"); link.setUrl("https://pan.xunlei.com/s/example");
+        link.setType("DISK"); link.setStatus("ACTIVE"); link.setLinkStatus("NORMAL");
+        link.setAuditStatus(1); link.setAutoCollected(true); link.setLastCheckError("bad");
+        link.setUpdatedAt(java.time.LocalDateTime.now()); link.setValidatedAt(link.getUpdatedAt());
+        var check = confirm(1);
+        assertEquals("CHECK_TIEBA_LINK", check.choice().kind());
+        verifyNoInteractions(panSou);
+        var url = link.getUrl();
+        when(panSou.checkLinksByProvider(Map.of(url, "XUNLEI"))).thenReturn(
+                Map.of(url, new PanSouClient.LinkCheckResult(url, false, true, "unclear")),
+                Map.of(url, new PanSouClient.LinkCheckResult(url, true, true, "ok")));
+        assertEquals("CHECK_FAILED", service.execute(check).get("status"));
+        verify(links, never()).update(any(Wrapper.class));
+        when(links.update(any(Wrapper.class))).thenReturn(true);
+        assertEquals("CHECKED", service.execute(check).get("status"));
+        link.setReportCount(1);
+        assertThrows(ResponseStatusException.class, () -> service.execute(check));
+        verify(links).update(any(Wrapper.class));
         verifyNoInteractions(client);
     }
 

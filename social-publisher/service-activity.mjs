@@ -19,7 +19,7 @@ export function requestRoute(method, rawUrl, detailedHealth = false) {
   if (method === 'POST' && pathname === '/accounts/tieba/login') return 'tieba-login';
   if (method === 'GET' && pathname === '/accounts/tieba/login-status') return 'tieba-login-status';
   if (method === 'POST' && /^\/posts\/\d+\/confirm-tieba-not-posted$/.test(pathname)) return 'tieba-review';
-  if (method === 'POST' && /^\/posts\/\d+$/.test(pathname)) return 'publish';
+  if (method === 'POST' && /^\/posts\/\d+(?:\/reviewed-tieba)?$/.test(pathname)) return 'publish';
   return 'other';
 }
 

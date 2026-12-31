@@ -182,7 +182,7 @@ public class SocialPublishingAdminController {
         target.setAutoPostEnabled(request.containsKey("autoPostEnabled")
                 && bool(request.get("autoPostEnabled")));
         target.setScheduleTime(scheduleTime(request.get("scheduleTime"), "10:00"));
-        target.setPostsPerRun(integer(request.get("postsPerRun"), 1, 20, 1));
+        target.setPostsPerRun(integer(request.get("postsPerRun"), 1, 20, "TIEBA".equals(target.getPlatform()) ? 3 : 1));
         target.setPostIntervalSeconds(integer(request.get("postIntervalSeconds"), 0, 86400, 60));
         target.setTemplate(text(request.get("template"), defaultTemplate(target.getPlatform())));
         normalizeAndValidateTarget(target);
@@ -374,8 +374,8 @@ public class SocialPublishingAdminController {
         } else if ("TIEBA".equals(target.getPlatform())) {
             String forum = requiredText(target.getTargetRef(), "Tieba forum");
             if (!"default".equals(target.getAccountKey()) || !forum.matches("[\\p{L}\\p{N}_-]{1,30}")
-                    || target.getPostsPerRun() != 1) {
-                throw new IllegalArgumentException("Tieba requires one post to a named forum using default");
+                    || target.getPostsPerRun() > 3) {
+                throw new IllegalArgumentException("Tieba requires a named forum, default account and 1 to 3 posts");
             }
             target.setTargetRef(forum);
             target.setChannelRef(null);

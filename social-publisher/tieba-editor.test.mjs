@@ -19,13 +19,17 @@ const fixture = `<!doctype html><meta charset="utf-8">
   <div hidden class="form-thumbnail-wrap"><input type="file" class="input-uploadimg" accept="image/jpeg"
     onchange="fetch('/wrong-cover')"></div>
   <div class="image-post">
-    <div class="post-title"><div contenteditable="true" class="ql-editor"></div></div>
+    <div class="post-title"><div data-placeholder="必填，请输入贴子标题(5-31个字)" contenteditable="true" class="ql-editor"></div></div>
     <div class="post-editor-content"><div id="editor" contenteditable="true" class="ql-editor"></div></div>
     <div class="action-buttons"><button class="action-btn" onclick="pick()">图片</button></div>
   </div>
-  <div class="issue-btn" onclick="fetch('/c/c/thread/add_pc',{method:'POST'})">发布</div>
+  <div class="issue-btn" onclick="publish()">发布</div>
 </div>
 <script>
+function publish() {
+  const heading = document.querySelector('.post-title .ql-editor').innerText;
+  if (heading.length >= 5 && heading.length <= 31) fetch('/c/c/thread/add_pc',{method:'POST', body:heading});
+}
 editor.oninput = () => {
   const lines = [...editor.childNodes].map(node => node.textContent);
   editor.replaceChildren(...lines.map(line => {
@@ -62,7 +66,7 @@ test('modern Tieba uses the post chooser and verifies both the upload receipt an
     const poster = join(root, 'poster.jpg');
     await writeFile(poster, 'fixture');
     const launch = chromium.launchPersistentContext.bind(chromium);
-    let receipt, uploads = 0, sends = 0, claims = 0, wrongCover = 0;
+    let receipt, sentTitle, uploads = 0, sends = 0, claims = 0, wrongCover = 0;
     t.mock.method(chromium, 'launchPersistentContext', async (...args) => {
       const context = await launch(...args);
       await context.route('**/*', async route => {
@@ -79,6 +83,7 @@ test('modern Tieba uses the post chooser and verifies both the upload receipt an
           return route.fulfill({ json: receipt });
         }
         if (req.method() === 'POST' && url.pathname === '/c/c/thread/add_pc') {
+          sentTitle = req.postData();
           sends++;
           return route.fulfill({ json: { error_code: 0, data: { tid: '4321' } } });
         }
@@ -86,7 +91,7 @@ test('modern Tieba uses the post chooser and verifies both the upload receipt an
       });
       return context;
     });
-    const run = () => publishTieba({ title: '测试', target_ref: forum, account_key: 'default',
+    const run = () => publishTieba({ title: '四字片名', release_year: 2025, target_ref: forum, account_key: 'default',
       enabled: 1, target_platform: 'TIEBA' }, '标题\n正文\n\n保留空行', {
       env: { TIEBA_ENABLED: 'true', TIEBA_FORUM: forum, TIEBA_ACCOUNTS_ROOT: root },
       confirmedForum: forum, checkInterval: async () => ({ status: 'CLEAR' }),
@@ -94,6 +99,7 @@ test('modern Tieba uses the post chooser and verifies both the upload receipt an
     });
     receipt = { error_code: '0', picId: 'fixture' };
     assert.equal((await run()).externalUrl, 'https://tieba.baidu.com/p/4321');
+    assert.equal(sentTitle, '四字片名（2025）');
     assert.deepEqual([claims, sends, uploads, wrongCover], [1, 1, 1, 0]);
     for (receipt of [{ error_code: '4', picId: 'fixture' }, { error_code: 0 }]) {
       await assert.rejects(run(), /正文海报上传失败.*尚未提交/);

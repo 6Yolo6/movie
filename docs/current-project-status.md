@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新时间为 2026-12-30（Asia/Shanghai）。
+更新时间为 2026-12-31（Asia/Shanghai）。
 
 [文档导航](README.md) · [部署与回退](deployment.md) · [发布台账](history/releases.md) · [问题台账](history/issues.md) · [模型配置](ai-model-providers.md)
 
@@ -20,7 +20,7 @@
 | 部署 | 显式 -p gying-movie -f docker-compose.prod.yml，加各服务现役覆盖；私有配置在仓库外 |
 
 - **QQ / 频道**：QQBot每日推荐沿用12月13日22:12只读回读的关闭状态。原腾讯频道 CLI 1.0.10（位于 `LOCALAPPDATA/GYing/tools/tencent-channel-cli`）于12月28日暂停。`qq.channel.auto_post.enabled=false`，Windows 任务 `GYing QQ Channel Auto Post` 为 Disabled，原计划每日 09:00 发 3 篇、间隔 300 秒。12月29日复核待发、处理中和未知均为 0。保留账号、配置和历史记录。新 `social-publisher` QQ 账号和目标仍为 0，尚未切换。NapCat 停用，旧 secondary/qq-v3 为 `enabled=0`。
-- **贴吧 / 微博**　12月31日 12:55 两目标均启用、账号就绪。贴吧 10:00 每日 1 条，今日调度已执行检查，未建新帖。经用户确认第二次未发，记录 394 已按核实未发结案，发布检查 CLEAR，未补发。微博 09:00 每批 3 条、间隔 500 秒，12月30日手动批次 3 条 POSTED。
+- **贴吧 / 微博**　12月31日 17:28 两目标均启用、账号就绪。贴吧每日 10:00 开始，最多 3 条，每条成功后至少间隔 1 小时。17:26 由影片发布流补发 1 条，POSTED，账号内回读标题、原链接和海报通过，匿名访问 403。首个三条定时批次待自然运行。微博仍为 09:00 每批 3 条、间隔 500 秒。
 - **Docker Desktop**　12月29日 12:40 引擎恢复。两个运行目录原位改名保留，原 10 个容器运行，6 个回退容器仍停止。12:50 部署后本机/公网首页、筛选、片库和 QQ 健康复核通过。首次退出诱因仍待查，见[复发记录](history/issues.md#docker-sockets)。
 - **隧道与网络**：cloudflared 2026.11.1（`E:/gying-tools/cloudflared/config.yml`，产物 `E:/gying-tools/releases/tunnel-stability-20261123/`），规则模式独立组 `GYing-Tunnel → DIRECT`；保留 `argotunnel.com`、两段边缘 IPv4 分流及 fake-IP 过滤。12月17日21:43只重启原隧道任务后，HTTP/2连接4/4、本机/公网首页与筛选API均200；原美国V6666节点健康检查失败，有效备用线路仍待补。BrightData停用/手动启动沿用11月28日记录。
 - **网盘主账号**：普通QQ国内/国外/未知产地均可使用第一夸克账号或现有百度账号生成自有临时分享，光鸭独立QQ临时流程已上线，当前新任务保留1分钟；第二夸克账号不参与替补，Cookie数组保持。后台永久国内/未知产地夸克禁令及1,382条持久追更停用保持。各盘工作流、百度种子补全、迅雷原关和备用栏位保持。
@@ -105,17 +105,18 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:30d0c660cf6a7d75f1234173894081be1ae62aa32b7e009bcf34b1277b105e97 | 12月31日 tieba31-r1，贴吧发布前区分冷却、在途和结果未确认，无法核对时停止。 |
+| backend | sha256:87fc0d1cce3fabd1d578534861d7c47d66d3893842a6c9b21439e8f95ab54362 | 12月31日 13:41 forum31-r2，按影片复检原链接、核实未发后补发，定时支持 1 至 3 条。 |
 | quark-auto-save | sha256:c64f53ac32959e4b7c704f7666cd39b7328470134ec0978009b4a60dfb500867 | 2026-12-14 18:48:41 启动，23:48 只读核对运行身份 |
-| frontend | sha256:4c75f5358df0b88de0d21ecc018885b498b7dc61f83193e4c452a4d790c627b9 | 12月30日 daily30-r1，桌面和移动端开放贴吧发布与每日定时。 |
+| frontend | sha256:485a4cd5ac4309288995c207bb6e99eac96ba5082140544317ae5908f5308642 | 12月31日 13:41 forum31-r2，桌面及手机总览增加贴吧待处理和补发确认。 |
 | gying-source | sha256:39a1ea7c9b6e3a6bfa9db2a05c70477ac8568d606df0c6951cb0098a0ddb53d3 | 2026-12-30 19:20 上线 tabfix31。按新版 pan/bt 分区读取资源，严格模式拒绝异常响应。 |
 | 本机Agent | JAR 8a055bff84a1181e169aa2179d5b77be0fda0906d40583d4c5d7a4852684e022 | 2026-12-08 21:58:12；Keep-Alive/长轮询；正常排空后独立受管PID25608 |
-| social-publisher | sha256:10c1cc15298819bc7649cc7d32102ebaa7fd8f17fc614bfdeeaab632f0527cca | 12月31日 13:08 picture31-r1，贴吧改用正文工具栏上传。原海报与模拟多行正文通过真实编辑器校验，未提交。记录 402 保留 PREPARE_FAILED，等待下次确认。 |
+| social-publisher | sha256:13e4ca655c253f13f39b7770335723ba5c155497f2ab86b578a00e92b7743de1 | 12月31日 13:41 forum31-r1，短标题补年份，按原记录和版本认领核实后的补发。 |
 | 模型/索引 | 12月12日13:50只读配置27/Agent27同步，向量为本地OLLAMA/bge-m3、无备用；目录/影视/聊天的21版观测见上文，未由本次刷新。BGE-M3索引11,272条/1024维保持，未重建 | 本次完整文件SHA仍为f74cb9c6afd7c5b029305a3c0a141a3d1348eb5116285fb7de43bcdbc9b43eb4；公开文本指纹逐项验证，模型digest兼容。配置非本轮修改；[S2证据范围](performance-execution.md#s2bge-m3-运行时实验) |
 
 | 回退对象 | 保留材料 |
 | --- | --- |
 | 中台操作、去重与采集 | 在 hub-flow 后追加 E:/gying-tools/releases/center-20261229/services-overlay.json。三服务均保留 rollback-center-20261229（backend f0a3f928580d、frontend dae0d02e4c3f、gying-source 5b1cf71b22a7）。确认无在途后撤该层，仅恢复上述三服务，同步百度宿主镜像、校验并重载 nginx。保留发布历史及清理状态。 |
+| 12月31日贴吧补发 | 在 picture31-20261231 后追加 E:/gying-tools/releases/forum31-20261231/services-overlay.json。旧版仅支持每批 1 条。回退前先用当前后台停用该计划并保存为 1 条，核对无在途、未决及待续批次，保留已发记录。撤末层，仅重建 backend、frontend、social-publisher，三镜像保留 rollback-forum31-20261231 标签，同步百度宿主 pin 并检查重载 nginx。 |
 | 12月31日贴吧配图 | 在 tieba31-20261231 后追加 picture31-20261231/services-overlay.json。回退前确认没有在途，撤末层，仅重建 social-publisher，旧镜像保留为 rollback-picture31-20261231。 |
 | 12月31日贴吧 | gying-tabfix31-20261230 后依次追加 receipt30-20261230、merge-20261230、tieba31-20261231 的 services-overlay.json。回退前核对无在途，撤末层，仅重建 backend 与 social-publisher，保留 rollback-tieba31-20261231 标签，同步百度宿主 pin 并校验重载 nginx。保留结案历史，旧版会把结案后一小时计作冷却。 |
 | 12月30日去重审核 | 在 gying-tabfix31-20261230 后追加 merge-20261230/services-overlay.json。回退时核对无在途后撤该层，仅恢复 backend 到 rollback-merge30-20261230，同步百度宿主 pin 并校验重载 nginx。保留清理、审核和别名历史。 |

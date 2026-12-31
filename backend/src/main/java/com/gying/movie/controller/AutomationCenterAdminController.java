@@ -42,6 +42,7 @@ public class AutomationCenterAdminController {
         authHelper.requireAdmin(token);
         Map<String, Object> result = new java.util.LinkedHashMap<>(center.overview(limit, domain, status));
         result.put("health", health.snapshot());
+        result.put("tiebaFollowUp", actions.tiebaFollowUp());
         return ApiResponse.ok(result);
     }
 

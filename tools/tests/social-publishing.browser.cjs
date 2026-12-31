@@ -264,7 +264,7 @@ async function main() {
                 assert.deepEqual([f.saved[0].platform, f.saved[0].targetRef, f.saved[0].enabled], ['TIEBA', '另一个论坛', false]);
                 assert.equal(f.saved[0].autoPostEnabled, true);
                 assert.equal(f.saved[0].scheduleTime, '09:35');
-                assert.equal(f.saved[0].postsPerRun, 1);
+                assert.equal(f.saved[0].postsPerRun, 3);
                 assert.equal(f.saved[0].postIntervalSeconds, 3600);
             } finally { await f.close(); }
         });
@@ -282,7 +282,10 @@ async function main() {
                 await enabled.click();
                 assert.equal(await enabled.getAttribute('aria-checked'), 'false');
                 await enabled.click();
-                assert.equal(await targetRow.getByRole('spinbutton', { name: f.t.socialPublishingPosts }).isDisabled(), true);
+                const count = targetRow.getByRole('spinbutton', { name: f.t.socialPublishingPosts });
+                assert.equal(await count.isEnabled(), true);
+                assert.equal(await count.getAttribute('aria-valuemax'), '3');
+                await count.fill('3');
                 assert.equal(await targetRow.getByRole('spinbutton', { name: f.t.socialPublishingInterval }).isDisabled(), true);
                 await auto.click();
                 await time.fill('08:30');
@@ -295,7 +298,7 @@ async function main() {
                 assert.equal(f.saved[0].enabled, true);
                 assert.equal(f.saved[0].autoPostEnabled, true);
                 assert.equal(f.saved[0].scheduleTime, '08:30');
-                assert.equal(f.saved[0].postsPerRun, 1);
+                assert.equal(f.saved[0].postsPerRun, 3);
                 assert.equal(f.saved[0].postIntervalSeconds, 3600);
             } finally { await f.close(); }
         });

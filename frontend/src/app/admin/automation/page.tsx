@@ -1064,7 +1064,7 @@ export default function QqAutomationAdminPage() {
             dataIndex: 'postsPerRun',
             width: 100,
             render: (value: number, target) => (
-                <InputNumber aria-label={t('socialPublishingPosts')} disabled={target.platform === 'TIEBA'} min={1} max={20} value={value} onChange={next => updateSocialTargetValue(target.id, 'postsPerRun', next || 1)} />
+                <InputNumber aria-label={t('socialPublishingPosts')} min={1} max={target.platform === 'TIEBA' ? 3 : 20} value={value} onChange={next => updateSocialTargetValue(target.id, 'postsPerRun', next || 1)} />
             ),
         },
         {
@@ -1869,7 +1869,7 @@ export default function QqAutomationAdminPage() {
                                             socialTargetForm.setFieldsValue({
                                                 accountKey: platform === 'QQ_CHANNEL' ? qqAccountOptions[0]?.value : 'default',
                                                 targetRef: platform === 'WEIBO' ? 'default' : platform === 'TIEBA' ? tieba?.forum : undefined,
-                                                enabled: platform !== 'TIEBA', autoPostEnabled: false, postsPerRun: 1,
+                                                enabled: platform !== 'TIEBA', autoPostEnabled: false, postsPerRun: platform === 'TIEBA' ? 3 : 1,
                                                 postIntervalSeconds: platform === 'TIEBA' ? 3600 : 60,
                                                 channelRef: undefined,
                                                 template: platform === 'QQ_CHANNEL'
@@ -1964,7 +1964,7 @@ export default function QqAutomationAdminPage() {
                                     label={t('socialPublishingPosts')}
                                     rules={[{ required: true }]}
                                 >
-                                    <InputNumber disabled={socialTargetPlatform === 'TIEBA'} min={1} max={20} className="w-full" />
+                                    <InputNumber min={1} max={socialTargetPlatform === 'TIEBA' ? 3 : 20} className="w-full" />
                                 </Form.Item>
                             </Col>
                             <Col span={12}>

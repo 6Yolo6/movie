@@ -30,7 +30,7 @@ try {
   await db.query(`CREATE TABLE social_post_log (
     id BIGINT UNSIGNED NOT NULL PRIMARY KEY, platform VARCHAR(30) NOT NULL,
     status VARCHAR(30) NOT NULL DEFAULT 'PENDING', external_url VARCHAR(2000),
-    target_id BIGINT, error_message VARCHAR(1000), posted_at DATETIME, updated_at DATETIME
+    target_id BIGINT, resource_link_id BIGINT, movie_id VARCHAR(80), error_message VARCHAR(1000), posted_at DATETIME, updated_at DATETIME
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
 
   await run('40 independent MySQL connections claim a log only once', async () => {
@@ -136,9 +136,9 @@ try {
     assert.equal((await read(31)).status, 'UNKNOWN');
   });
   await db.query(`CREATE TABLE social_publish_target (
-    id BIGINT PRIMARY KEY, platform VARCHAR(30), account_key VARCHAR(30), target_ref VARCHAR(60)
+    id BIGINT PRIMARY KEY, platform VARCHAR(30), account_key VARCHAR(30), target_ref VARCHAR(60), enabled TINYINT
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
-  await db.query("INSERT INTO social_publish_target VALUES (7,'TIEBA','default','测试')");
+  await db.query("INSERT INTO social_publish_target VALUES (7,'TIEBA','default','测试',1)");
   const review = { targetId: 7, confirmedNotPosted: true, confirmedForum: '测试', expectedUpdatedAt: '2020-01-02 03:04:05' };
   const close = (id, changes = {}) => confirmTiebaNotPosted(db, id, { ...review, ...changes }, '测试');
   await run('only one verified Tieba review can close a stale UNKNOWN without replay or a fresh cooldown', async () => {
@@ -159,6 +159,33 @@ try {
     assert.deepEqual(await tiebaPublicationGate(db), { status: 'CLEAR' });
     const result = await createPublishTaskRunner({ db, work: () => assert.fail('never retry') })(41);
     assert.equal(result.status, 'FAILED'); assert.equal(result.retryable, false);
+  });
+
+  await run('only an explicit versioned Tieba review can claim the exact UNKNOWN once', async () => {
+    process.env.TIEBA_FORUM = '测试';
+    const input = { ...review, movieId: 'film', resourceId: 9 };
+    await db.query(`INSERT INTO social_post_log (id,target_id,platform,status,updated_at,movie_id,resource_link_id)
+      VALUES (45,7,'TIEBA','UNKNOWN',?,'film',9)`, [review.expectedUpdatedAt]);
+    let sent = 0;
+    const publish = createPublishTaskRunner({ db, work: async (id, start, forum, owned, daily, reviewInput) => {
+      assert.deepEqual(reviewInput, input);
+      assert.equal((await read(id)).status, 'PREPARING');
+      await start(); sent++;
+      return { platform: 'TIEBA', externalUrl: 'https://example.invalid/p/1' };
+    } });
+    const attempt = changes => publish(45, '测试', false, false, { ...input, ...changes });
+    assert.equal((await publish(45, '测试')).status, 'UNKNOWN');
+    for (const mismatch of [{ confirmedNotPosted: false }, { confirmedForum: '其他' }, { targetId: 8 },
+      { expectedUpdatedAt: '2020-01-02 03:04:04' }, { movieId: 'Film' }, { resourceId: 10 }]) {
+      assert.equal((await attempt(mismatch)).status, 'REVIEW_REQUIRED');
+    }
+    await db.query("UPDATE social_post_log SET external_url='https://example.invalid' WHERE id=45");
+    assert.equal((await attempt()).status, 'REVIEW_REQUIRED');
+    await db.query("UPDATE social_post_log SET external_url=NULL WHERE id=45");
+    const results = await Promise.all([attempt(), attempt()]);
+    assert.equal(results.filter(r => r.status === 'POSTED').length, 1);
+    assert.equal(sent, 1);
+    await db.query("UPDATE social_post_log SET updated_at=NOW()-INTERVAL 2 HOUR WHERE id=45");
   });
 
   await run('Tieba keeps cooldown, in-flight attempts, other unknowns and external evidence protected', async () => {

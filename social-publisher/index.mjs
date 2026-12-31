@@ -2,7 +2,7 @@ import { publishTieba, tiebaHealth } from './tieba.mjs';
 import { confirmTiebaNotPosted, tiebaPublicationGate } from './tieba-publication.mjs';
 import { preparePoster } from './poster.mjs';
 import http from 'node:http';
-import { checkDaily, createPublishTaskRunner, ownedWeiboMarker } from './publish-task.mjs';
+import { dailyMarker, checkDaily, createPublishTaskRunner, ownedWeiboMarker } from './publish-task.mjs';
 import { publishQqPost } from './publish-qq.mjs';
 import { authenticated, validateConfiguration } from './security.mjs';
 import fs from 'node:fs/promises';
@@ -498,8 +498,15 @@ const publish = createPublishTaskRunner({
   onPersistenceError(error) {
     console.error('security_event=publish_state_write_failed', error?.constructor?.name || 'Error');
   },
-  async work(logId, beforeSend, confirmedForum, confirmedOwnedWeibo, dailySync) {
+  async work(logId, beforeSend, confirmedForum, confirmedOwnedWeibo, dailySync, review) {
     const row = await loadPost(logId);
+    if (review) {
+      if (row.platform !== 'TIEBA' || row.owned_eligible !== 1 || row.movie_id !== review.movieId
+          || Number(row.resource_link_id) !== review.resourceId || Number(row.target_id) !== review.targetId) {
+        throw new Error('Tieba reviewed share is no longer eligible');
+      }
+      dailySync = String(row.error_message || '').startsWith(dailyMarker);
+    }
     checkDaily(row, dailySync, confirmedOwnedWeibo);
     if (!dailySync && row.platform === 'WEIBO') {
       const manual = String(row.error_message || '').startsWith(ownedWeiboMarker);
@@ -533,6 +540,9 @@ const publish = createPublishTaskRunner({
       } else if (row.platform === 'WEIBO') {
         published = await publishWeiboWeb(content, { posterPath, beforeSend });
       } else if (row.platform === 'TIEBA') {
+        if (row.resource_source === 'GYING_PUBLISHED' && row.owned_eligible !== 1) {
+          throw new Error('Tieba owned share no longer eligible');
+        }
         published = await publishTieba(row, content, { confirmedForum, beforeSend, prepareMedia,
           checkInterval: () => tiebaPublicationGate(pool, logId),
         });
@@ -645,6 +655,17 @@ const server = http.createServer(async (req, res) => {
       writeJson(res, closed ? 200 : 409, closed
         ? { ok: true, logId, status: 'FAILED', retryable: false }
         : { ok: false, error: 'Review the forum, log and attempt before closing' });
+      return;
+    }
+    const reviewedPost = url.pathname.match(/^\/posts\/(\d+)\/reviewed-tieba$/);
+    if (req.method === 'POST' && reviewedPost) {
+      const body = await readJsonBody(req);
+      if (!body || body.confirmedNotPosted !== true) {
+        writeJson(res, 400, { ok: false, error: 'Review required' });
+        return;
+      }
+      const result = await publish(Number(reviewedPost[1]), body.confirmedForum, false, false, body);
+      writeJson(res, result.status === 'REVIEW_REQUIRED' ? 409 : 200, result);
       return;
     }
     const postMatch = url.pathname.match(/^\/posts\/(\d+)$/);

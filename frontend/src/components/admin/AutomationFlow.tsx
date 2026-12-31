@@ -1,7 +1,7 @@
 'use client';
 
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import { Alert, App, Empty, Input, Modal, Select, Skeleton } from 'antd';
+import { Alert, App, Checkbox, Empty, Input, Modal, Select, Skeleton } from 'antd';
 import {
     CloudUploadOutlined, CommentOutlined, DownOutlined, PlaySquareOutlined, QqOutlined,
     RightOutlined, SearchOutlined, WeiboOutlined,
@@ -37,7 +37,7 @@ export interface ChannelAction {
     targetId?: number;
     targetName?: string;
     forum?: string;
-    kind: 'SEND' | 'SEND_OWNED' | 'SYNC' | 'RETRY' | 'BLOCKED';
+    kind: 'SEND' | 'SEND_OWNED' | 'SYNC' | 'RETRY' | 'REVIEW_TIEBA' | 'CHECK_TIEBA_LINK' | 'BLOCKED';
     resourceId?: number;
     provider?: string;
     logId?: number;
@@ -69,6 +69,13 @@ export default function AutomationFlow({ recent, movieId, data, failed, choose, 
     const [pending, setPending] = useState<ChannelAction>();
     const [busy, setBusy] = useState(false);
     const [forum, setForum] = useState('');
+    const [reviewed, setReviewed] = useState(false);
+    const needsReview = pending?.kind === 'REVIEW_TIEBA';
+    const checkingLink = pending?.kind === 'CHECK_TIEBA_LINK';
+    const needsForum = pending?.platform === 'TIEBA' && !checkingLink;
+    const canConfirm = (!needsForum || (!!pending?.forum && forum === pending.forum)) && (!needsReview || reviewed);
+    const actionTitle = (action: ChannelAction) => label(action.platform === 'TIEBA' && ['SEND', 'RETRY'].includes(action.kind)
+        ? 'sendTieba' : action.kind);
     const submitting = useRef(false);
     useEffect(() => {
         if (!query || query.length > 128) return;
@@ -90,18 +97,24 @@ export default function AutomationFlow({ recent, movieId, data, failed, choose, 
         value: item.movieId, label: [item.title, item.year, item.season && 'S' + item.season, item.movieId].filter(Boolean).join(' · '),
     }));
     const execute = async () => {
-        if (!pending || submitting.current || !movieId || (pending.forum && forum !== pending.forum)) return;
+        if (!pending || submitting.current || !movieId || !canConfirm) return;
         submitting.current = true;
         setBusy(true);
         try {
             const result = await request<{ status: string }>('/api/admin/automation/action', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ movieId, choice: pending, confirmed: true, confirmedForum: pending.forum || null }),
+                body: JSON.stringify({ movieId, choice: pending, confirmed: true, confirmedForum: needsForum ? forum : null,
+                    ...(needsReview ? { confirmedNotPosted: reviewed } : {}) }),
             });
-            if (result.status === 'POSTED' || result.status === 'SYNCED') message.success(label(result.status === 'POSTED' ? 'sent' : 'synced'));
+            if (checkingLink) {
+                if (result.status === 'CHECKED') message.success(label('tiebaLinkChecked'));
+                else message.warning(label('tiebaCheckFailed'), 7);
+            } else if (result.status === 'POSTED' || result.status === 'SYNCED') message.success(label(result.status === 'POSTED' ? 'sent' : 'synced'));
+            else if (result.status === 'PREPARE_FAILED' && needsForum) message.error(label('tiebaPreparationFailed'), 7);
             else message.warning(label('verifyResult') + ' · ' + (result.status || 'UNKNOWN'), 7);
-        } catch {
-            message.warning(label('verifyResult'), 7);
+        } catch (error) {
+            const detail = error instanceof Error ? error.message : '';
+            message.warning(checkingLink ? label('tiebaCheckFailed') : needsForum && /^(贴吧记录|贴吧处于|无法核对贴吧)/.test(detail) ? detail : label('verifyResult'), 7);
         } finally {
             setBusy(false);
             setPending(undefined);
@@ -177,11 +190,11 @@ export default function AutomationFlow({ recent, movieId, data, failed, choose, 
                                                 const review = reason === 'CHECK_HISTORY' || reason === 'CHECK_LEGACY';
                                                 return <div className={styles.operation} key={action.targetId || key}>
                                                     <span>{[action.targetName, action.provider, action.resourceId && '#' + action.resourceId,
-                                                        reason && label(reason)].filter(Boolean).join(' · ')}</span>
+                                                        action.logId && label('log') + ' #' + action.logId, reason && label(reason)].filter(Boolean).join(' · ')}</span>
                                                     {action.kind !== 'BLOCKED' ? <button type="button" className={styles.execute}
                                                         data-operation={action.kind} disabled={busy}
-                                                        onClick={() => { setForum(''); setPending(action); }}>
-                                                        {label(action.kind)}
+                                                        onClick={() => { setReviewed(false); setForum(''); setPending(action); }}>
+                                                        {actionTitle(action)}
                                                     </button> : reason === 'NO_SHARE' ?
                                                         <a href={'/admin/resource-hub?review=discoveries&movieId=' + encodeURIComponent(movieId)}>
                                                             {label('reviewShares')}</a> : key === 'GYING' ?
@@ -213,16 +226,20 @@ export default function AutomationFlow({ recent, movieId, data, failed, choose, 
                         ))}
                     </div>}
                 </>}
-            <Modal open={!!pending} title={pending && label(pending.kind)} onOk={execute} confirmLoading={busy}
+            <Modal open={!!pending} title={pending && actionTitle(pending)} onOk={execute} confirmLoading={busy}
                 okText={label('confirmAction')} cancelText={t('cancel')} maskClosable={false} closable={!busy}
                 cancelButtonProps={{ disabled: busy }} onCancel={() => { if (!busy) setPending(undefined); }}
-                okButtonProps={{ disabled: !!pending?.forum && pending.forum !== forum }}>
+                okButtonProps={{ disabled: !canConfirm }}>
                 {pending && <div style={{ display: 'grid', gap: 12, overflowWrap: 'anywhere' }}>
                     <strong>{title} · {movieId}</strong>
                     <div>{[label(pending.platform), pending.targetName, pending.provider, label('link') + ' #' + pending.resourceId,
                         pending.logId && label('log') + ' #' + pending.logId].filter(Boolean).join(' · ')}</div>
-                    <Alert showIcon type="warning" title={label(pending.kind === 'SYNC' ? 'confirmSync' : 'confirmSend')} />
-                    {pending.forum && <label>{label('confirmForum')} · {pending.forum}
+                    <Alert showIcon type={checkingLink ? 'info' : 'warning'}
+                        title={label(checkingLink ? 'confirmTiebaCheck' : pending.kind === 'SYNC' ? 'confirmSync' : 'confirmSend')} />
+                    {needsReview && <Checkbox checked={reviewed} onChange={event => setReviewed(event.target.checked)}>
+                        {label('tiebaReviewed')}
+                    </Checkbox>}
+                    {needsForum && pending.forum && <label>{label('confirmForum')} · {pending.forum}
                         <Input value={forum} onChange={event => setForum(event.target.value)} />
                     </label>}
                 </div>}

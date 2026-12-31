@@ -202,11 +202,12 @@ class SocialPublishingAdminControllerTest {
         assertEquals(0L, data.get("pending"));
     }
     @Test
-    void tiebaDraftCanScheduleOnePostToANamedForum() {
+    void tiebaDraftDefaultsToThreePostsAndRetainsAnHourlyMinimum() {
         var form = new java.util.HashMap<String, Object>(Map.of("platform", "TIEBA", "accountKey", "default",
                 "name", "草稿", "enabled", false, "targetRef", "电影"));
         SocialPublishTarget draft = controller.createTarget(form, "admin").getData();
         assertEquals(3600, draft.getPostIntervalSeconds());
+        assertEquals(3, draft.getPostsPerRun());
         assertEquals(false, draft.getEnabled());
         verify(publishing, never()).requireTiebaReady(any(), any());
         doThrow(new IllegalArgumentException("Tieba disabled, unconfirmed or unavailable"))
@@ -217,6 +218,8 @@ class SocialPublishingAdminControllerTest {
         form.put("autoPostEnabled", true);
         assertTrue(controller.createTarget(form, "admin").getData().getAutoPostEnabled());
         form.put("postsPerRun", 2);
+        assertEquals(2, controller.createTarget(form, "admin").getData().getPostsPerRun());
+        form.put("postsPerRun", 4);
         assertThrows(IllegalArgumentException.class, () -> controller.createTarget(form, "admin"));
         form.put("postsPerRun", 1);
         form.put("autoPostEnabled", false);

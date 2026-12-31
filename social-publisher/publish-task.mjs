@@ -1,3 +1,4 @@
+import { claimReviewedTieba } from './tieba-publication.mjs';
 import { TiebaUncertain } from './tieba.mjs';
 // Durable, per-log-ID publication ownership. Never hold a DB transaction across a provider call.
 import { WeiboAuthenticationError, WEIBO_AUTH_REQUIRED } from './weibo-web.mjs';
@@ -48,11 +49,19 @@ export function createPublishTaskRunner({ db, work, onPersistenceError = () => {
     return rows[0];
   }
 
-  return async function publish(logId, confirmedForum, confirmedOwnedWeibo = false, dailySync = false) {
+  return async function publish(logId, confirmedForum, confirmedOwnedWeibo = false, dailySync = false, review = null) {
     if (!Number.isSafeInteger(logId) || logId <= 0) throw new Error('Invalid social post log ID');
     // A failed/uncertain claim must never be compensated by resetting someone else's row.
-    const [claim] = await db.query(publicationSql.claim, [logId]);
-    if (claim.affectedRows !== 1) return view(await state(logId), true);
+    if (review !== null) {
+      if (confirmedOwnedWeibo || dailySync || review?.confirmedForum !== confirmedForum
+          || !await claimReviewedTieba(db, logId, review, process.env.TIEBA_FORUM?.trim())) {
+        return { ok: false, logId, status: 'REVIEW_REQUIRED', blocked: true, retryable: false };
+      }
+      console.info('event=tieba_reviewed_retry', logId, review.expectedUpdatedAt);
+    } else {
+      const [claim] = await db.query(publicationSql.claim, [logId]);
+      if (claim.affectedRows !== 1) return view(await state(logId), true);
+    }
 
     let boundaryEntered = false;
     let published;
@@ -66,7 +75,7 @@ export function createPublishTaskRunner({ db, work, onPersistenceError = () => {
 
     try {
       // Providers must await beforeSend immediately before the irreversible request.
-      published = await work(logId, beforeSend, confirmedForum, confirmedOwnedWeibo, dailySync);
+      published = await work(logId, beforeSend, confirmedForum, confirmedOwnedWeibo, dailySync, review);
       if (!boundaryEntered) throw new Error('Provider did not enter the publication boundary');
       const [saved] = await db.query(publicationSql.posted, [published.externalUrl || null, logId]);
       if (saved.affectedRows !== 1) throw new Error('Publication result was not persisted');

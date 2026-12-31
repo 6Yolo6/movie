@@ -20,6 +20,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -50,6 +52,12 @@ public class SocialPublishingService {
     private final SocialPublisherClient publisherClient;
     private final JdbcTemplate jdbcTemplate;
     private final ExecutorService executor = createExecutor();
+    // Do not hold an executor worker, a target lock or a browser for the hour between posts.
+    private final ScheduledExecutorService tiebaTimer = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread thread = new Thread(r, "tieba-cooldown");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private static ExecutorService createExecutor() {
         java.util.concurrent.ThreadPoolExecutor pool = new java.util.concurrent.ThreadPoolExecutor(
@@ -78,6 +86,7 @@ public class SocialPublishingService {
 
     @PreDestroy
     public void shutdown() {
+        tiebaTimer.shutdownNow();
         executor.shutdownNow();
     }
 
@@ -103,7 +112,7 @@ public class SocialPublishingService {
     public Map<?, ?> requireTiebaReady(SocialPublishTarget target, String forum) {
         if (!"TIEBA".equals(target.getPlatform()) || !"default".equals(target.getAccountKey())
                 || forum == null || forum.isBlank() || !forum.equals(target.getTargetRef())
-                || !Integer.valueOf(1).equals(target.getPostsPerRun())
+                || target.getPostsPerRun() == null || target.getPostsPerRun() < 1 || target.getPostsPerRun() > 3
                 || !(publisherClient.health().get("tieba") instanceof Map<?, ?> state)
                 || !Boolean.TRUE.equals(state.get("enabled")) || !Boolean.TRUE.equals(state.get("ready"))
                 || !forum.equals(state.get("forum"))) {
@@ -114,8 +123,10 @@ public class SocialPublishingService {
 
     public synchronized Map<String, Object> confirmTieba(Long targetId, String forum) {
         SocialPublishTarget target = requireTarget(targetId);
-        checkTiebaPost(target, forum);
-        return publishNext(target, true, forum);
+        return withTarget(targetId, () -> {
+            checkTiebaPost(target, forum);
+            return publishNext(target, true, forum);
+        });
     }
 
     private void checkTiebaPost(SocialPublishTarget target, String forum) {
@@ -148,6 +159,25 @@ public class SocialPublishingService {
             if ("TIEBA".equals(choice.platform())) {
                 synchronized (this) {
                     var movie = revalidate.get();
+                    if ("REVIEW_TIEBA".equals(choice.kind())) {
+                        var state = requireTiebaReady(requireTarget(choice.targetId()), input.confirmedForum());
+                        if (!input.confirmedNotPosted() || !(state.get("publication") instanceof Map<?, ?> gate)
+                                || !"UNKNOWN".equals(gate.get("status")) || !(gate.get("logId") instanceof Number id)
+                                || !Long.valueOf(id.longValue()).equals(choice.logId())) {
+                            throw new ResponseStatusException(HttpStatus.CONFLICT, "Review the current Tieba attempt first");
+                        }
+                        var log = requireLog(choice.logId());
+                        if (!"UNKNOWN".equals(log.getStatus()) || log.getUpdatedAt() == null
+                                || !choice.version().endsWith("/" + log.getUpdatedAt())
+                                || !movie.getId().equals(log.getMovieId()) || !choice.resourceId().equals(log.getResourceLinkId())
+                                || !choice.targetId().equals(log.getTargetId()) || log.getExternalUrl() != null || log.getPostedAt() != null) {
+                            throw new ResponseStatusException(HttpStatus.CONFLICT, "Tieba attempt changed");
+                        }
+                        return publisherClient.publishReviewedTieba(log.getId(), Map.of(
+                                "confirmedNotPosted", true, "confirmedForum", input.confirmedForum(),
+                                "targetId", choice.targetId(), "resourceId", choice.resourceId(), "movieId", movie.getId(),
+                                "expectedUpdatedAt", log.getUpdatedAt().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))));
+                    }
                     checkTiebaPost(requireTarget(choice.targetId()), input.confirmedForum());
                     return dispatchSelected(input, movie);
                 }
@@ -443,7 +473,36 @@ public class SocialPublishingService {
         }
     }
 
+    void afterTiebaCooldown(Runnable continuation) {
+        tiebaTimer.schedule(continuation, 1, TimeUnit.HOURS);
+    }
+
+    private void runTiebaPost(SocialPublishTarget batch, LocalDateTime since, LocalDate date, int index) {
+        try {
+            SocialPublishTarget current = requireTarget(batch.getId());
+            if (!date.equals(LocalDate.now()) || !Boolean.TRUE.equals(current.getAutoPostEnabled())
+                    || !java.util.Objects.equals(batch.getScheduleTime(), current.getScheduleTime())
+                    || !java.util.Objects.equals(batch.getTargetRef(), current.getTargetRef())
+                    || current.getPostsPerRun() == null || index >= current.getPostsPerRun()) return;
+            synchronized (this) {
+                checkTiebaPost(current, batch.getTargetRef());
+                var result = publishNext(current, true, batch.getTargetRef(), since);
+                if (!"POSTED".equals(result.get("status")) || !(result.get("publisher") instanceof Map<?, ?> reply)
+                        || Boolean.FALSE.equals(reply.get("ok")) || Boolean.TRUE.equals(reply.get("reused"))) return;
+            }
+            if (index + 1 < Math.min(batch.getPostsPerRun(), current.getPostsPerRun())) {
+                afterTiebaCooldown(() -> submitTarget(batch, () -> runTiebaPost(batch, since, date, index + 1)));
+            }
+        } catch (RuntimeException ignored) {
+            // No follow-up after a failed gate or an unconfirmed request.
+        }
+    }
+
     private void runTarget(SocialPublishTarget target, LocalDateTime since) {
+        if ("TIEBA".equals(target.getPlatform())) {
+            runTiebaPost(target, since, LocalDate.now(), 0);
+            return;
+        }
         int count = Math.min(Math.max(value(target.getPostsPerRun(), 1), 1), 20);
         int delay = Math.min(Math.max(value(target.getPostIntervalSeconds(), 60), 0), 86400);
         for (int i = 0; i < count; i++) {
@@ -452,14 +511,6 @@ public class SocialPublishingService {
                 SocialPublishTarget refreshed = requireTarget(target.getId());
                 if (!Boolean.TRUE.equals(refreshed.getAutoPostEnabled())) return;
                 if (!target.getPlatform().equals(refreshed.getPlatform())) return;
-                if ("TIEBA".equals(refreshed.getPlatform())) {
-                    synchronized (this) {
-                        if (!java.util.Objects.equals(target.getTargetRef(), refreshed.getTargetRef())) return;
-                        checkTiebaPost(refreshed, target.getTargetRef());
-                        publishNext(refreshed, true, target.getTargetRef(), since);
-                    }
-                    return;
-                }
                 Map<String, Object> result = "WEIBO".equals(refreshed.getPlatform())
                         ? publishNext(refreshed, true, null, since) : publishNext(refreshed, true, null);
                 if ("SKIPPED".equals(result.get("status"))) return;

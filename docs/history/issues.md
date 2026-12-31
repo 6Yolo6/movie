@@ -73,6 +73,10 @@
 
 ### weibo-empty
 
+- **12月31日复发 · 贴吧四字标题无回执**　用户核实未发。线上先是 PREPARE_FAILED，配图修复后的另一次尝试为 UNKNOWN。上次验证止于上传和草稿，遗漏标题下限。真实编辑器拦截出站回放中，四字标题触发字数错误且无提交请求，补年份后产生一次请求。旧尝试无请求记录可追溯，不能据超时直接认定未发。
+  - 新版标题按 5 至 31 字检查。经核实和授权，工作流仅补发原记录一次，回执 POSTED，账号内可读。旧版本确认、已有回执、同片多条历史及结果未核实均不得重发。见[编辑器回归](../../social-publisher/tieba-editor.test.mjs)和[并发认领](../../social-publisher/publish-task.mysql.integration.mjs)。
+- **12月31日复检原分享**　线上一条 NORMAL 迅雷资源残留旧检查错误，阻止补发。之前只判断错误字段，未提供单独复检入口。保存目标后旧页面返回 409，刷新后按原网盘与地址复检有效才消除旧错误。复检不触发发布，结果不明、举报或版本变化不更新。见[工作流回归](../../backend/src/test/java/com/gying/movie/service/impl/AutomationActionServiceTest.java)。
+
 - **12月31日贴吧海报准备超时**　线上新记录 PREPARE_FAILED。旧测试只覆盖空编辑器和纯文字。实测隐藏的视频封面输入框选图后没有正文上传请求，正文工具栏“图片”则返回成功码和图片编号。旧检查只找 HTTPS 缩略图，实际正文组件使用 HTTP 预览，且直接读取段落会多出空行。已改为核对上传回执、成图和原文段落。授权海报配模拟正文通过提交前校验，未发帖。缺图片编号、错误码或正文变化均停止，见 [浏览器回归](../../social-publisher/tieba-editor.test.mjs)。
 
 - **12月31日复发 · Tieba cooldown or unresolved post**　线上仅一条贴吧 UNKNOWN，已超过 15 小时，仍拦截其他影片。上次修正回执识别无法追溯旧请求，冷却与待核实共用提示，等待不会解除 UNKNOWN。用户明确核实第二次未发后，单条结案为不可重试的 FAILED，保留原时间及原因，线上从 UNKNOWN 转为 CLEAR，未重发。反例为已有回执、在途、版本变化或仍处冷却期的记录。回归见 [隔离 MySQL](../../social-publisher/publish-task.mysql.integration.mjs) 和 SocialPublishingServiceTest。

@@ -102,7 +102,7 @@ export function SocialTargetMobileCards({ targets, busyId, loading, onChange, on
                             </label>
                             <label className="min-w-0">
                                 <span className="mb-1 block">{t('socialPublishingPosts')}</span>
-                                <InputNumber disabled={target.platform === 'TIEBA'} aria-label={t('socialPublishingPosts')} min={1} max={20} value={target.postsPerRun} size="large" style={{ width: '100%' }}
+                                <InputNumber aria-label={t('socialPublishingPosts')} min={1} max={target.platform === 'TIEBA' ? 3 : 20} value={target.postsPerRun} size="large" style={{ width: '100%' }}
                                     onChange={value => onChange(target.id, 'postsPerRun', value || 1)} />
                             </label>
                             <label className="col-span-2 min-w-0">

@@ -303,7 +303,7 @@ test('poster dimensions, upload acknowledgement and send boundary', async t => {
   }
 });
 
-import { publishTieba, tiebaHealth, TiebaUncertain, threadReceipt } from './tieba.mjs';
+import { publishTieba, tiebaHealth, TiebaUncertain, threadReceipt, tiebaSubject } from './tieba.mjs';
 
 test('Tieba checks the exact modern or legacy thread response and a consistent thread id', async () => {
   const endpoint = 'https://tieba.baidu.com/c/c/thread/add_pc';
@@ -323,6 +323,16 @@ test('Tieba checks the exact modern or legacy thread response and a consistent t
   assert.equal(await receipt(valid, endpoint, 'POST', false), null);
   assert.equal(await receipt(valid, endpoint.replace('tieba.baidu.com', 'example.org')), null);
   assert.equal(await receipt(valid, endpoint + '/preview'), null);
+});
+
+test('Tieba qualifies short film titles without changing a valid heading or the original film', () => {
+  const film = { title: '四字片名', release_year: '2025' };
+  assert.equal(tiebaSubject(film), '四字片名（2025）');
+  assert.equal(film.title, '四字片名');
+  assert.equal(tiebaSubject({ title: '海', media_type: 'tv' }), '《海》剧集推荐');
+  assert.equal(tiebaSubject({ title: '海', release_year: '202x' }), '《海》电影推荐');
+  for (const length of [5, 31]) assert.equal(tiebaSubject({ title: '影'.repeat(length) }), '影'.repeat(length));
+  for (const title of ['', '  ', '片\n名', '影'.repeat(32)]) assert.throws(() => tiebaSubject({ title }));
 });
 
 test('Tieba editor timeouts before the send boundary are safe preparation failures', async () => {
@@ -368,7 +378,7 @@ test('Tieba defaults off, read-only probe and manual single-forum controls', asy
     { checkInterval: async () => { throw new Error('cooldown'); } }]) {
     await assert.rejects(publishTieba(row, 'body', { ...opts, ...overrides }));
   }
-  await assert.rejects(publishTieba({ ...row, title: '影'.repeat(31) }, 'body', opts));
+  await assert.rejects(publishTieba({ ...row, title: '影'.repeat(32) }, 'body', opts));
   await assert.rejects(publishTieba(row, '影'.repeat(2001), opts));
   assert.deepEqual(calls, []);
   assert.equal((await publishTieba({ ...row, auto_post_enabled: 1 }, 'body', opts)).externalUrl, 'https://tieba.baidu.com/p/321');

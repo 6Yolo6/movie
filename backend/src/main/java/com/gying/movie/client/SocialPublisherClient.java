@@ -53,6 +53,14 @@ public class SocialPublisherClient {
     }
 
     @SuppressWarnings("unchecked")
+    public Map<String, Object> publishReviewedTieba(Long logId, Map<String, Object> review) {
+        Map<String, Object> result = restClient.post().uri("/posts/{id}/reviewed-tieba", logId)
+                .header("X-Internal-Token", requiredToken()).contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .body(review).retrieve().body(Map.class);
+        return result == null ? Map.of() : result;
+    }
+
+    @SuppressWarnings("unchecked")
     public Map<String, Object> publishTieba(Long logId, String forum) {
         Map<String, Object> result = restClient.post().uri("/posts/{id}", logId)
                 .header("X-Internal-Token", requiredToken()).contentType(org.springframework.http.MediaType.APPLICATION_JSON)

@@ -52,6 +52,7 @@ export interface HealthRow {
 
 export interface Overview {
     movies: MovieOption[];
+    tiebaFollowUp?: { logId: number; movieId: string; title?: string; status: string }[];
     generatedAt: string;
     domains: Record<string, number>;
     statuses: Record<string, Record<string, number>>;
@@ -170,6 +171,8 @@ export default function AutomationOverviewPanel({ request, revision: externalRev
     }
     const record = detail?.data?.record;
     const hubUrl = record && resourceHubUrl(record);
+    const tiebaFollowUp = record?.domain === 'SOCIAL_POST' && record.platform === 'TIEBA'
+        && ['PREPARE_FAILED', 'PENDING', 'UNKNOWN'].includes(record.status) && !record.postedAt && !record.externalUrl;
     const selectDomain = (key?: string) => {
         setDomain(key);
         setStatus(undefined);
@@ -185,6 +188,14 @@ export default function AutomationOverviewPanel({ request, revision: externalRev
     return (
         <div className={styles.panel}>
             <div ref={flowRef} className={styles.flowAnchor}>
+                {!!data.tiebaFollowUp?.length && <Flex wrap gap={8} className="mb-3">
+                    {data.tiebaFollowUp.map(row => (
+                        <Button key={row.logId} type="dashed" size="small" style={{ maxWidth: '100%', whiteSpace: 'normal', height: 'auto' }}
+                            aria-pressed={movieId === row.movieId} onClick={() => setMovie(row.movieId)}>
+                            {label('tiebaFollowUp')} #{row.logId} · {row.title || row.movieId} · {state(row.status)}
+                        </Button>
+                    ))}
+                </Flex>}
                 <AutomationFlow key={movieId} movieId={movieId} recent={recent}
                     data={flow?.data} failed={flow?.failed} choose={setMovie} request={request} openTab={openTab}
                     refresh={() => { setMovie(movieId); setUpdates(value => value + 1); }}
@@ -261,7 +272,8 @@ export default function AutomationOverviewPanel({ request, revision: externalRev
                                     label(record.domain) + ' #' + record.recordId + ' · ' + record.status,
                                     ids(record), provenance(record),
                                 ].filter(Boolean).join('\n')} />}
-                                <span>{record.retryEligible ? label('eligible') : label(record.retryBlockedReason || 'blocked')}</span>
+                                <span>{tiebaFollowUp ? label('tiebaFlowHelp')
+                                    : record.retryEligible ? label('eligible') : label(record.retryBlockedReason || 'blocked')}</span>
                             </div>} />
                         {record.directoryReview && <Card size="small" title={label('reviewTitle')}>
                             <Space orientation="vertical" className={styles.full}>
@@ -288,11 +300,12 @@ export default function AutomationOverviewPanel({ request, revision: externalRev
                             {tabs[record.domain] && <Button onClick={() => { setSelected(''); openTab(tabs[record.domain]); }}>
                                 {label('viewLog')} <ArrowRightOutlined />
                             </Button>}
-                            {record.movieId && <Button onClick={() => {
+                            {record.movieId && <Button type={tiebaFollowUp ? 'primary' : 'default'} onClick={() => {
+                                if (tiebaFollowUp) setUpdates(value => value + 1);
                                 setMovie(record.movieId);
                                 setSelected('');
                                 flowRef.current?.scrollIntoView({ block: 'start' });
-                            }}>{label('openFlow')}</Button>}
+                            }}>{label(tiebaFollowUp ? 'openTiebaFlow' : 'openFlow')}</Button>}
                         </Flex>
                         <Typography.Title level={5}>{label('timeline')}</Typography.Title>
                         {detail.data?.truncated && <Typography.Text type="secondary">{label('truncated')}</Typography.Text>}

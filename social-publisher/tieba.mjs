@@ -103,6 +103,18 @@ function normalizeLineEndings(value) {
   return value.replace(/\r\n?/g, '\n').trim();
 }
 
+// The PC editor silently refuses to submit a title shorter than five characters.
+// Keep the film name in the body and in the queue intact. Only qualify a short heading.
+export function tiebaSubject(row) {
+  const title = String(row.title || '').trim();
+  if (!title || /[\r\n]/.test(title) || [...title].length > 31) throw new Error('Tieba title length invalid');
+  if ([...title].length >= 5) return title;
+  const year = String(row.release_year || '').trim();
+  if (/^[12]\d{3}$/.test(year)) return title + '（' + year + '）';
+  const type = ['tv', 'series', 'show', 'drama'].includes(String(row.media_type || '').toLowerCase()) ? '剧集' : '电影';
+  return '《' + title + '》' + type + '推荐';
+}
+
 function config(env) {
   const forum = String(env.TIEBA_FORUM || '').trim();
   return { enabled: env.TIEBA_ENABLED === 'true', forum: forumPattern.test(forum) ? forum : '',
@@ -166,6 +178,14 @@ async function openForum({ profile, forum }, action) {
     return await action({ loggedIn: state.loggedIn, allowed,
       async prepare(subject, content, posterPath, setStage) {
         setStage('标题填写');
+        // Check the active editor contract before uploading a poster or claiming a send.
+        if (modern) {
+          const hint = await title.getAttribute('data-placeholder');
+          const range = hint?.match(/(\d+)\s*[-~至]\s*(\d+)\s*个字/);
+          if (range && ([...subject].length < Number(range[1]) || [...subject].length > Number(range[2]))) {
+            throw new Error('Tieba editor title limits changed');
+          }
+        }
         await title.fill(subject);
         setStage('正文填写');
         await editor.fill(content);
@@ -185,10 +205,12 @@ async function openForum({ profile, forum }, action) {
         setStage('草稿核对');
         if (!await draftMatches() || !await matchesForum()
             || page.url() !== url.href || !await send.isEnabled()) throw new Error('Tieba draft verification failed');
+        setStage('发布按钮检查');
+        await send.click({ trial: true });
       },
       async submit() {
         const [receipt] = await Promise.all([
-          page.waitForResponse(isThreadResponse), send.click(),
+          page.waitForResponse(isThreadResponse, { timeout: 30000 }), send.click(),
         ]);
         return threadReceipt(receipt);
       },
@@ -220,8 +242,8 @@ export async function publishTieba(row, content, { confirmedForum, beforeSend, p
       || row.account_key !== 'default' || !row.enabled || row.target_platform !== 'TIEBA') {
     throw new Error('Tieba requires an enabled, confirmed forum');
   }
-  const subject = String(row.title || '').trim();
-  if (!subject || /[\r\n]/.test(subject) || [...subject].length > 30 || !content.trim() || [...content].length > 2000) {
+  const subject = tiebaSubject(row);
+  if (!content.trim() || [...content].length > 2000) {
     throw new Error('Tieba title or body length invalid');
   }
   const release = acquireTiebaProfile();
