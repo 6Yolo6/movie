@@ -1,8 +1,8 @@
 import { publishTieba, tiebaHealth } from './tieba.mjs';
-import { checkDaily } from './publish-task.mjs';
+import { confirmTiebaNotPosted, tiebaPublicationGate } from './tieba-publication.mjs';
 import { preparePoster } from './poster.mjs';
 import http from 'node:http';
-import { createPublishTaskRunner, ownedWeiboMarker } from './publish-task.mjs';
+import { checkDaily, createPublishTaskRunner, ownedWeiboMarker } from './publish-task.mjs';
 import { publishQqPost } from './publish-qq.mjs';
 import { authenticated, validateConfiguration } from './security.mjs';
 import fs from 'node:fs/promises';
@@ -534,12 +534,7 @@ const publish = createPublishTaskRunner({
         published = await publishWeiboWeb(content, { posterPath, beforeSend });
       } else if (row.platform === 'TIEBA') {
         published = await publishTieba(row, content, { confirmedForum, beforeSend, prepareMedia,
-          async checkInterval() {
-            const [recent] = await pool.query(
-              "SELECT id FROM social_post_log WHERE platform='TIEBA' AND id<>? AND (status IN ('PREPARING','PUBLISHING','UNKNOWN') OR (status NOT IN ('PENDING','PREPARE_FAILED') AND updated_at >= NOW() - INTERVAL 1 HOUR)) LIMIT 1",
-              [logId]);
-            if (recent.length) throw new Error('Tieba cooldown or unresolved post');
-          },
+          checkInterval: () => tiebaPublicationGate(pool, logId),
         });
       } else {
         throw new Error(`Unsupported social platform ${row.platform}`);
@@ -580,6 +575,9 @@ async function health() {
   }
   result.weibo = weiboWebHealth();
   result.tieba = { ...await forumHealth(), loginStatus: tiebaLoginStatus().status };
+  if (result.tieba.configured) {
+    result.tieba.publication = await tiebaPublicationGate(pool).catch(() => ({ status: 'ERROR' }));
+  }
   return result;
 }
 
@@ -638,6 +636,15 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/accounts/tieba/login-status') {
       writeJson(res, 200, tiebaLoginStatus());
+      return;
+    }
+    const reviewMatch = url.pathname.match(/^\/posts\/(\d+)\/confirm-tieba-not-posted$/);
+    if (req.method === 'POST' && reviewMatch) {
+      const logId = Number(reviewMatch[1]);
+      const closed = await confirmTiebaNotPosted(pool, logId, await readJsonBody(req), process.env.TIEBA_FORUM?.trim());
+      writeJson(res, closed ? 200 : 409, closed
+        ? { ok: true, logId, status: 'FAILED', retryable: false }
+        : { ok: false, error: 'Review the forum, log and attempt before closing' });
       return;
     }
     const postMatch = url.pathname.match(/^\/posts\/(\d+)$/);

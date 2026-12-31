@@ -100,7 +100,7 @@ public class SocialPublishingService {
         }
     }
 
-    public void requireTiebaReady(SocialPublishTarget target, String forum) {
+    public Map<?, ?> requireTiebaReady(SocialPublishTarget target, String forum) {
         if (!"TIEBA".equals(target.getPlatform()) || !"default".equals(target.getAccountKey())
                 || forum == null || forum.isBlank() || !forum.equals(target.getTargetRef())
                 || !Integer.valueOf(1).equals(target.getPostsPerRun())
@@ -109,6 +109,7 @@ public class SocialPublishingService {
                 || !forum.equals(state.get("forum"))) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Tieba disabled, unconfirmed or unavailable");
         }
+        return state;
     }
 
     public synchronized Map<String, Object> confirmTieba(Long targetId, String forum) {
@@ -118,12 +119,21 @@ public class SocialPublishingService {
     }
 
     private void checkTiebaPost(SocialPublishTarget target, String forum) {
-        requireTiebaReady(target, forum);
-        if (logService.count(new QueryWrapper<SocialPostLog>().eq("platform", "TIEBA").and(q -> q
-                .in("status", "PREPARING", "PUBLISHING", "UNKNOWN").or()
-                .notIn("status", RETRYABLE_STATES).ge("updated_at", LocalDateTime.now().minusHours(1)))) > 0) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Tieba cooldown or unresolved post");
+        // The publisher checks the same live gate again after claiming the log.
+        Object gate = requireTiebaReady(target, forum).get("publication");
+        if (!(gate instanceof Map<?, ?> state) || !(state.get("status") instanceof String status)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "无法核对贴吧发布记录，请刷新后重试");
         }
+        if ("CLEAR".equals(status)) return;
+        String ref = state.get("logId") instanceof Number id ? " #" + id.longValue() : "";
+        String reason = switch (status) {
+            case "UNKNOWN" -> "贴吧记录" + ref + " 发布结果未确认，请核对账号贴子和审核通知，在核实前请勿重发";
+            case "PREPARING", "PUBLISHING" -> "贴吧记录" + ref + " 正在处理，请等待完成后刷新";
+            case "COOLDOWN" -> "贴吧处于一小时冷却期" + (state.get("retryAfterSeconds") instanceof Number seconds
+                    ? "，约 " + Math.max(1, (seconds.longValue() + 59) / 60) + " 分钟后可发布" : "");
+            default -> "无法核对贴吧发布记录，请刷新后重试";
+        };
+        throw new ResponseStatusException(HttpStatus.CONFLICT, reason);
     }
 
     boolean hasActiveQueue(Long targetId) {

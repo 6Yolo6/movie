@@ -73,6 +73,8 @@
 
 ### weibo-empty
 
+- **12月31日复发 · Tieba cooldown or unresolved post**　线上仅一条贴吧 UNKNOWN，已超过 15 小时，仍拦截其他影片。上次修正回执识别无法追溯旧请求，冷却与待核实共用提示，等待不会解除 UNKNOWN。用户明确核实第二次未发后，单条结案为不可重试的 FAILED，保留原时间及原因，线上从 UNKNOWN 转为 CLEAR，未重发。反例为已有回执、在途、版本变化或仍处冷却期的记录。回归见 [隔离 MySQL](../../social-publisher/publish-task.mysql.integration.mjs) 和 SocialPublishingServiceTest。
+
 - **12月30日晚贴吧再次 UNKNOWN**　首次经用户核实未发出，19:57 重新尝试后在指定吧、个人贴子列表均未见标题，无明确回执。页面新版使用 /c/c/thread/add_pc，原监听只认 /f/commit/thread/add，且提交前 Playwright 超时会误记 UNKNOWN。前次检查仅验证登录及空编辑器，无法追溯本次实际失败阶段。现按同源 POST、成功码及唯一有效主题 ID 判断，明确提交前准备超时为 PREPARE_FAILED。见 publish-task.test.mjs。第二次结果曾误设为可重试，已恢复 UNKNOWN，未第三次发送。
 
 - 12月30日微博 09:00 计划已触发，旧自动规则仅选 RESOURCE_HUB，经目标去重后为零。手动预览没有覆盖定时链路。新增两平台按已确认 GYING 发布事件优先、影片更新时间倒序补位，UNKNOWN 按目标阻断。隔离回归见 AutomationCenterMySqlTest.dailyPublishingPrioritizesVerifiedGyingUpdatesThenFallsBackToNewestMovie。

@@ -12,7 +12,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 COPY index.mjs security.mjs publish-task.mjs publish-qq.mjs ./
 COPY weibo-web.mjs ./
-COPY poster.mjs tieba.mjs ./
+COPY poster.mjs tieba.mjs tieba-publication.mjs ./
 COPY weibo-sso-login.mjs tieba-sso-login.mjs ./
 COPY service-activity.mjs ./
 

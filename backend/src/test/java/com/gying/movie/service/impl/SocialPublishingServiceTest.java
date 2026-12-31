@@ -461,9 +461,7 @@ class SocialPublishingServiceTest {
         service.runDueTargets();
         verify(targets, never()).updateById(any(SocialPublishTarget.class));
         verifyNoInteractions(logs);
-        when(publisher.health()).thenReturn(Map.of("tieba", Map.of("enabled", true, "ready", true, "forum", "电影")));
-        when(logs.count(any(Wrapper.class))).thenReturn(1L, 0L);
-        assertThrows(ResponseStatusException.class, () -> service.confirmTieba(7L, "电影"));
+        when(publisher.health()).thenReturn(tiebaHealth("CLEAR"));
         SocialPostLog pending = log("PENDING");
         pending.setPlatform("TIEBA");
         when(logs.list(any(Wrapper.class))).thenReturn(List.of(pending));
@@ -472,11 +470,32 @@ class SocialPublishingServiceTest {
         verify(publisher, never()).publish(anyLong());
     }
 
+    private Map<String, Object> tiebaHealth(String status) {
+        return Map.of("tieba", Map.of("enabled", true, "ready", true, "forum", "电影",
+                "publication", Map.of("status", status, "logId", 45, "retryAfterSeconds", 61)));
+    }
+
+    @Test void tiebaExplainsEachBlockBeforeQueueingAndFailsClosedWithAnOldPublisher() {
+        target.setPlatform("TIEBA"); target.setAccountKey("default"); target.setTargetRef("电影");
+        target.setPostsPerRun(1);
+        Map.of("UNKNOWN", "#45 发布结果未确认", "PREPARING", "#45 正在处理", "PUBLISHING", "#45 正在处理",
+                "COOLDOWN", "2 分钟", "ERROR", "无法核对").forEach((state, expected) -> {
+            when(publisher.health()).thenReturn(tiebaHealth(state));
+            var error = assertThrows(ResponseStatusException.class, () -> service.confirmTieba(7L, "电影"));
+            assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
+            assertTrue(error.getReason().contains(expected));
+        });
+        when(publisher.health()).thenReturn(Map.of("tieba", Map.of("enabled", true, "ready", true, "forum", "电影")));
+        assertThrows(ResponseStatusException.class, () -> service.confirmTieba(7L, "电影"));
+        verifyNoInteractions(logs, jdbc);
+        verify(publisher, never()).publishTieba(anyLong(), anyString());
+    }
+
     @Test void scheduledTiebaRechecksForumAndPublishesOneDailyChoice() {
         automaticTargetAlreadyRun();
         target.setPlatform("TIEBA"); target.setAccountKey("default"); target.setTargetRef("电影");
         target.setLastAutoRunAt(null); target.setScheduleTime("00:00"); target.setPostsPerRun(1);
-        when(publisher.health()).thenReturn(Map.of("tieba", Map.of("enabled", true, "ready", true, "forum", "电影")));
+        when(publisher.health()).thenReturn(tiebaHealth("CLEAR"));
         when(jdbc.queryForList(eq(SocialPublishingService.DAILY_SQL), eq(7L), any(LocalDateTime.class)))
                 .thenReturn(List.of(Map.of("resource_link_id", 19L, "movie_id", "m", "title", "film", "daily_sync", 1)));
         when(logs.save(any(SocialPostLog.class))).thenAnswer(invocation -> {

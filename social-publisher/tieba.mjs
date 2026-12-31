@@ -14,6 +14,19 @@ export function tiebaProfile(env) {
   return path.resolve(env.TIEBA_ACCOUNTS_ROOT || '/data/tieba-accounts', 'default');
 }
 export class TiebaUncertain extends Error {}
+class TiebaBlocked extends Error {}
+
+function requireClearGate(gate) {
+  if (gate?.status === 'CLEAR') return;
+  if (gate?.status === 'UNKNOWN') throw new TiebaBlocked('贴吧记录 #' + gate.logId + ' 发布结果未确认，请人工核实');
+  if (gate?.status === 'PREPARING' || gate?.status === 'PUBLISHING') {
+    throw new TiebaBlocked('贴吧记录 #' + gate.logId + ' 正在处理，请等待完成');
+  }
+  if (gate?.status === 'COOLDOWN') {
+    throw new TiebaBlocked('贴吧处于一小时冷却期，约 ' + Math.ceil(gate.retryAfterSeconds / 60) + ' 分钟后可发布');
+  }
+  throw new TiebaBlocked('无法核对贴吧发布记录，尚未提交帖子');
+}
 
 const modernPost = '/c/c/thread/add_pc';
 const legacyPost = '/f/commit/thread/add';
@@ -153,26 +166,32 @@ export async function publishTieba(row, content, { confirmedForum, beforeSend, p
   }
   const release = acquireTiebaProfile();
   if (!release) throw new Error('Tieba profile busy');
-  let preparing = true;
+  let stage = '发布记录核对';
   try {
-    await checkInterval();
+    requireClearGate(await checkInterval());
+    stage = '登录和吧页检查';
     return await open(cfg, async session => {
       if (!session.loggedIn || !session.allowed) throw new Error('Tieba login or posting permission required');
+      stage = '海报下载和转换';
       const poster = await prepareMedia();
+      stage = poster ? '编辑器填写和海报上传' : '编辑器填写';
       await session.prepare(subject, content, poster);
-      preparing = false;
+      stage = null;
       await beforeSend();
       const tid = await session.submit();
       if (!/^[1-9]\d{0,19}$/.test(String(tid))) throw new TiebaUncertain('Unconfirmed Tieba receipt');
       return { externalUrl: origin + '/p/' + tid };
     });
   } catch (error) {
-    if (preparing && error?.name === 'TimeoutError') {
-      throw new Error('贴吧登录检查、编辑器或海报准备超时，尚未提交帖子');
+    if (error instanceof TiebaBlocked) throw error;
+    if (stage && !(error instanceof TiebaUncertain)
+        && (error?.name === 'TimeoutError' || /net::ERR_/.test(error?.message))) {
+      throw new Error('贴吧' + stage + '超时或网络异常，尚未提交帖子');
     }
     if (error instanceof TiebaUncertain || /timeout|timed out|captcha|verification required|net::/i.test(error.message)) {
       throw new TiebaUncertain('Verify Tieba manually');
     }
-    throw new Error('Tieba preparation or submission failed. Check login, permission, media and cooldown.');
+    if (stage) throw new Error('贴吧' + stage + '失败，尚未提交帖子');
+    throw new TiebaUncertain('Unconfirmed Tieba submission');
   } finally { release(); }
 }

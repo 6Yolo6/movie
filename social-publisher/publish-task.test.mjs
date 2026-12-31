@@ -330,7 +330,7 @@ test('Tieba editor timeouts before the send boundary are safe preparation failur
   const run = createPublishTaskRunner({ db, work: (_, beforeSend) => publishTieba({
     title: 'subject', target_ref: 'test', account_key: 'default', enabled: 1, target_platform: 'TIEBA',
   }, 'body', { env: { TIEBA_ENABLED: 'true', TIEBA_FORUM: 'test' }, confirmedForum: 'test', beforeSend,
-    prepareMedia: async () => null, checkInterval: async () => {}, open: async (_, fn) => fn({
+    prepareMedia: async () => null, checkInterval: async () => ({ status: 'CLEAR' }), open: async (_, fn) => fn({
       loggedIn: true, allowed: true, prepare: async () => { throw Object.assign(new Error('timeout'), { name: 'TimeoutError' }); },
     }) }) });
   assert.equal((await run(1)).status, 'PREPARE_FAILED');
@@ -361,7 +361,7 @@ test('Tieba defaults off, read-only probe and manual single-forum controls', asy
     return action({ loggedIn: true, allowed: true,
       prepare: async (_, body, file) => calls.push([body, file]), submit: async () => { calls.push('send'); return '321'; } });
   };
-  const opts = { env, confirmedForum: '测试', checkInterval: async () => {}, prepareMedia: async () => 'poster.jpg',
+  const opts = { env, confirmedForum: '测试', checkInterval: async () => ({ status: 'CLEAR' }), prepareMedia: async () => 'poster.jpg',
     beforeSend: async () => calls.push('boundary'), open };
   assert.equal((await tiebaHealth({ env: {}, open })).status, 'DISABLED');
   for (const overrides of [{ env: {} }, { confirmedForum: '' }, { confirmedForum: '其他' },
@@ -385,6 +385,38 @@ test('Tieba defaults off, read-only probe and manual single-forum controls', asy
   assert.deepEqual(calls, ['probe', 'probe', ['body', 'poster.jpg'], 'boundary', 'send']);
 });
 
+test('Tieba rechecks the live gate after claim and never opens a blocked editor', async () => {
+  for (const [status, reason] of [['UNKNOWN', /#42 发布结果未确认/], ['PREPARING', /#42 正在处理/],
+    ['PUBLISHING', /#42 正在处理/], ['COOLDOWN', /2 分钟/], ['ERROR', /无法核对/]]) {
+    const db = database(); db.row.platform = 'TIEBA';
+    let opened = false;
+    const run = createPublishTaskRunner({ db, work: (_, beforeSend) => publishTieba({
+      title: 'subject', target_ref: 'test', account_key: 'default', enabled: 1, target_platform: 'TIEBA',
+    }, 'body', { env: { TIEBA_ENABLED: 'true', TIEBA_FORUM: 'test' }, confirmedForum: 'test', beforeSend,
+      checkInterval: async () => ({ status, logId: 42, retryAfterSeconds: 61 }),
+      open: async () => { opened = true; } }) });
+    assert.equal((await run(1)).status, 'PREPARE_FAILED');
+    assert.match(db.row.error_message, reason);
+    assert.equal(opened, false);
+  }
+});
+
+test('Tieba browser network errors before the click cannot strand an UNKNOWN, after it they must', async () => {
+  for (const sending of [false, true]) {
+    const db = database(); db.row.platform = 'TIEBA';
+    const fail = async () => { throw new Error('net::ERR_CONNECTION_RESET private-data'); };
+    const run = createPublishTaskRunner({ db, work: (_, beforeSend) => publishTieba({
+      title: 'subject', target_ref: 'test', account_key: 'default', enabled: 1, target_platform: 'TIEBA',
+    }, 'body', { env: { TIEBA_ENABLED: 'true', TIEBA_FORUM: 'test' }, confirmedForum: 'test', beforeSend,
+      checkInterval: async () => ({ status: 'CLEAR' }), prepareMedia: async () => null,
+      open: async (_, fn) => fn({ loggedIn: true, allowed: true, prepare: sending ? async () => {} : fail,
+        submit: fail }) }) });
+    assert.equal((await run(1)).status, sending ? 'UNKNOWN' : 'PREPARE_FAILED');
+    assert.doesNotMatch(db.row.error_message, /private-data/);
+    if (!sending) assert.match(db.row.error_message, /编辑器填写.*尚未提交/);
+  }
+});
+
 test('Tieba challenge, timeout and lost receipts block further attempts', async () => {
   for (const mode of ['challenge', 'timeout', 'lost', 'invalid']) {
     const db = database(); db.row.platform = 'TIEBA';
@@ -392,7 +424,7 @@ test('Tieba challenge, timeout and lost receipts block further attempts', async 
     const run = createPublishTaskRunner({ db, work: (_, beforeSend, confirmedForum) => publishTieba({
       title: 'subject', target_ref: 'test', account_key: 'default', enabled: 1, target_platform: 'TIEBA',
     }, 'body', { env: { TIEBA_ENABLED: 'true', TIEBA_FORUM: 'test' }, confirmedForum, beforeSend,
-      prepareMedia: async () => null, checkInterval: async () => {}, open: async (_, fn) => {
+      prepareMedia: async () => null, checkInterval: async () => ({ status: 'CLEAR' }), open: async (_, fn) => {
         attempts++;
         if (mode === 'challenge') throw new TiebaUncertain();
         if (mode === 'timeout') throw new Error('timeout');

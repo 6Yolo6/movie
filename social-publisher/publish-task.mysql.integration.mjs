@@ -1,6 +1,7 @@
 // Run only through tools/tests/social-publishing-mysql.ps1: synthetic, empty, network-isolated MySQL.
 import assert from 'node:assert/strict';
 import mysql from 'mysql2/promise';
+import { confirmTiebaNotPosted, tiebaPublicationGate } from './tieba-publication.mjs';
 import { createPublishTaskRunner, publicationSql } from './publish-task.mjs';
 import { WeiboAuthenticationError } from './weibo-web.mjs';
 
@@ -29,7 +30,7 @@ try {
   await db.query(`CREATE TABLE social_post_log (
     id BIGINT UNSIGNED NOT NULL PRIMARY KEY, platform VARCHAR(30) NOT NULL,
     status VARCHAR(30) NOT NULL DEFAULT 'PENDING', external_url VARCHAR(2000),
-    error_message TEXT, posted_at DATETIME, updated_at DATETIME
+    target_id BIGINT, error_message VARCHAR(1000), posted_at DATETIME, updated_at DATETIME
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
 
   await run('40 independent MySQL connections claim a log only once', async () => {
@@ -133,6 +134,57 @@ try {
     } })(31);
     assert.equal(sends, 0); assert.equal(response.status, 'UNKNOWN'); assert.equal(response.retryable, false);
     assert.equal((await read(31)).status, 'UNKNOWN');
+  });
+  await db.query(`CREATE TABLE social_publish_target (
+    id BIGINT PRIMARY KEY, platform VARCHAR(30), account_key VARCHAR(30), target_ref VARCHAR(60)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+  await db.query("INSERT INTO social_publish_target VALUES (7,'TIEBA','default','测试')");
+  const review = { targetId: 7, confirmedNotPosted: true, confirmedForum: '测试', expectedUpdatedAt: '2020-01-02 03:04:05' };
+  const close = (id, changes = {}) => confirmTiebaNotPosted(db, id, { ...review, ...changes }, '测试');
+  await run('only one verified Tieba review can close a stale UNKNOWN without replay or a fresh cooldown', async () => {
+    await db.query(`INSERT INTO social_post_log (id,target_id,platform,status,error_message,updated_at)
+      VALUES (41,7,'TIEBA','UNKNOWN','[DAILY_SYNC] unconfirmed',?)`, [review.expectedUpdatedAt]);
+    assert.deepEqual(await tiebaPublicationGate(db), { status: 'UNKNOWN', logId: 41 });
+    for (const mismatch of [{ confirmedNotPosted: false }, { confirmedNotPosted: 'true' }, { targetId: 8 },
+      { confirmedForum: '其他' }, { expectedUpdatedAt: '2020-01-02 03:04:04' }]) {
+      assert.equal(await close(41, mismatch), false);
+    }
+    assert.equal(await close(3), false);
+    assert.equal((await read(41)).status, 'UNKNOWN');
+    const attempts = await Promise.all([close(41), close(41)]);
+    assert.equal(attempts.filter(Boolean).length, 1);
+    const closed = await read(41);
+    assert.equal(closed.status, 'FAILED');
+    assert.match(closed.error_message, /^\[TIEBA_NOT_POSTED\].*2020-01-02 03:04:05.*unconfirmed/);
+    assert.deepEqual(await tiebaPublicationGate(db), { status: 'CLEAR' });
+    const result = await createPublishTaskRunner({ db, work: () => assert.fail('never retry') })(41);
+    assert.equal(result.status, 'FAILED'); assert.equal(result.retryable, false);
+  });
+
+  await run('Tieba keeps cooldown, in-flight attempts, other unknowns and external evidence protected', async () => {
+    await db.query(`INSERT INTO social_post_log (id,target_id,platform,status,updated_at) VALUES
+      (42,7,'TIEBA','POSTED',NOW() - INTERVAL 30 MINUTE),
+      (43,7,'TIEBA','PREPARE_FAILED',NOW()), (44,7,'TIEBA','PENDING',NOW())`);
+    const recent = await tiebaPublicationGate(db);
+    assert.equal(recent.status, 'COOLDOWN'); assert.equal(recent.logId, 42);
+    assert.ok(recent.retryAfterSeconds > 0 && recent.retryAfterSeconds <= 1800);
+    await db.query("UPDATE social_post_log SET updated_at=NOW()-INTERVAL 1 HOUR WHERE id=42");
+    assert.equal((await tiebaPublicationGate(db)).status, 'CLEAR');
+    await db.query("UPDATE social_post_log SET status='FAILED', updated_at=NOW() WHERE id=43");
+    assert.equal((await tiebaPublicationGate(db)).status, 'COOLDOWN');
+    for (const status of ['PREPARING', 'PUBLISHING']) {
+      await db.query("UPDATE social_post_log SET status=?, updated_at=? WHERE id=43", [status, review.expectedUpdatedAt]);
+      assert.equal(await close(43), false);
+      assert.deepEqual(await tiebaPublicationGate(db), { status, logId: 43 });
+      assert.equal((await tiebaPublicationGate(db, 43)).status, 'CLEAR');
+    }
+    await db.query("UPDATE social_post_log SET status='UNKNOWN', updated_at=?, external_url='https://example.invalid/p/1' WHERE id=44",
+      [review.expectedUpdatedAt]);
+    assert.equal(await close(44), false);
+    await db.query("UPDATE social_post_log SET posted_at=NOW(), external_url=NULL WHERE id=44");
+    assert.equal(await close(44), false);
+    assert.deepEqual(await tiebaPublicationGate(db), { status: 'UNKNOWN', logId: 44 });
+    assert.equal((await read(43)).status, 'PUBLISHING');
   });
   console.log(JSON.stringify({ suite: 'isolated-mysql-publication', passed: results.length, failed: 0 }));
 } finally {
