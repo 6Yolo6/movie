@@ -172,6 +172,144 @@ class GyingSourceWorkflowServiceTest {
         verifyNoMoreInteractions(gyingSourceClient);
     }
 
+    @Test void oneOffXunleiSyncChecksRemoteReceiptAndLeavesAutomaticPublishingOff() {
+        var movie = namingMovie();
+        var resource = namingResource(movie);
+        resource.setProvider("XUNLEI"); resource.setSource("RESOURCE_HUB");
+        resource.setUrl("https://pan.xunlei.com/s/example");
+        resource.setUpdatedAt(java.time.LocalDateTime.now());
+        var version = resource.getUpdatedAt() + "/mv/mapped-movie";
+        properties.getXunlei().setGyingPublishEnabled(false);
+        assertFalse(service.syncSelectedResource(resource, version, false));
+        assertFalse(service.syncSelectedResource(resource, version + "-stale", true));
+        verifyNoInteractions(gyingSourceClient);
+        var endpoint = "/movie/mv/mapped-movie";
+        when(gyingSourceClient.get(endpoint + "?strictResources=1")).thenReturn(Map.of("ownResources", List.of()));
+        when(gyingSourceClient.post(eq("/publish"), anyMap())).thenReturn(Map.of("sourceId", "receipt"));
+        when(gyingSourceClient.get(endpoint)).thenReturn(Map.of("ownResources",
+                List.of(Map.of("source_id", "receipt", "url", resource.getUrl()))));
+        assertTrue(service.syncSelectedResource(resource, version, true));
+        verify(gyingSourceClient).get(endpoint + "?strictResources=1");
+        verify(gyingSourceClient).post(eq("/publish"), anyMap());
+        verify(gyingSourceClient).get(endpoint);
+        assertFalse(properties.isDriveGyingPublishEnabled("XUNLEI"));
+        assertFalse(service.publishResourceToGying(resource));
+        verifyNoMoreInteractions(gyingSourceClient);
+    }
+
+    @Test void selectedExistingShareMustReadOwnerBeforeRenameAndNeverPublishAgain() {
+        var movie = namingMovie();
+        var resource = namingResource(movie);
+        resource.setSource("RESOURCE_HUB");
+        resource.setUpdatedAt(java.time.LocalDateTime.now());
+        var version = resource.getUpdatedAt() + "/mv/mapped-movie";
+        properties.getQuark().setGyingPublishEnabled(false);
+        String detail = "/movie/mv/mapped-movie";
+        when(gyingSourceClient.get(detail + "?strictResources=1")).thenReturn(
+                Map.of("ownResources", List.of(namingOwnItem(resource, "old"))));
+        when(gyingSourceClient.getOwnedResource("existing-source"))
+                .thenThrow(new org.springframework.web.client.ResourceAccessException("fixture timeout"))
+                .thenReturn(Map.of("items", List.of(Map.of("source_id", "existing-source", "type_code", "mv",
+                        "mid", "mapped-movie", "url", resource.getUrl(), "provider", "QUARK",
+                        "title", "old", "code", "fixture-code", "login_visible", 1, "bind_count", 1, "account_page", 4))));
+        assertThrows(org.springframework.web.client.ResourceAccessException.class,
+                () -> service.syncSelectedResource(resource, version, true));
+        verify(gyingSourceClient, never()).post(any(), any());
+        String expected = "【剧情科幻动作】雷霆特攻队* 4K 中文字幕 (2025)";
+        when(gyingSourceClient.get(detail)).thenReturn(Map.of("ownResources",
+                List.of(namingOwnItem(resource, expected))));
+        assertTrue(service.syncSelectedResource(resource, version, true));
+        verify(gyingSourceClient).post(eq("/update"), org.mockito.ArgumentMatchers.argThat(payload ->
+                "existing-source".equals(payload.get("sourceId")) && expected.equals(payload.get("title"))
+                && "fixture-code".equals(payload.get("panpw")) && Integer.valueOf(1).equals(payload.get("is"))));
+        verify(gyingSourceClient, never()).post(eq("/publish"), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"漫威合集66部", "电影 ６６ 部", "系列三部曲", "Movie Collection 4K", "经典全套"})
+    void protectsRemoteCollectionEvenWhenLocalNameLooksLikeOneMovie(String title) {
+        var resource = namingResource(namingMovie());
+        resource.setUpdatedAt(java.time.LocalDateTime.now());
+        var version = resource.getUpdatedAt() + "/mv/mapped-movie";
+        var item = namingOwnItem(resource, title);
+        var snapshot = Map.<String, Object>of("ownResources", List.of(item));
+        when(gyingSourceClient.get("/movie/mv/mapped-movie?strictResources=1")).thenReturn(snapshot);
+        when(gyingSourceClient.get("/movie/mv/mapped-movie")).thenReturn(snapshot);
+        assertTrue(service.publishResourceToGying(resource));
+        assertThrows(GyingSourceWorkflowService.SharedPublicationException.class,
+                () -> service.syncSelectedResource(resource, version, false));
+        assertEquals("SHARED_RESOURCE", service.synchronizeStoredResourceName(resource).get("gyingStatus"));
+        verify(gyingSourceClient, never()).post(any(), any());
+        verify(resourceLinkService, never()).update(any(Wrapper.class));
+    }
+
+    @ParameterizedTest @ValueSource(ints = {-1, 0, 2, 66})
+    void noEditWhenAccountCountMissingOrNotSingleEvenWithPlainMovieTitle(int count) {
+        var resource = namingResource(namingMovie());
+        resource.setUpdatedAt(java.time.LocalDateTime.now());
+        var version = resource.getUpdatedAt() + "/mv/mapped-movie";
+        var detail = Map.<String, Object>of("ownResources", List.of(namingOwnItem(resource, "plain title")));
+        var row = new java.util.LinkedHashMap<>(namingOwnItem(resource, "plain title"));
+        row.putAll(Map.of("type_code", "mv", "mid", "mapped-movie", "provider", "QUARK",
+                "login_visible", 1, "account_page", 3));
+        if (count >= 0) row.put("bind_count", count);
+        var account = Map.<String, Object>of("items", List.of(row));
+        when(gyingSourceClient.getOwnedResource("existing-source")).thenReturn(account);
+        when(gyingSourceClient.get(eq("/my-resources"), anyMap())).thenReturn(account);
+        when(gyingSourceClient.get("/movie/mv/mapped-movie")).thenReturn(detail);
+        when(gyingSourceClient.get("/movie/mv/mapped-movie?strictResources=1")).thenReturn(detail);
+        assertThrows(GyingSourceWorkflowService.SharedPublicationException.class,
+                () -> service.syncSelectedResource(resource, version, false));
+        assertThrows(GyingSourceWorkflowService.SharedPublicationException.class,
+                () -> service.updateSelectedPublication(resource));
+        assertEquals("SHARED_RESOURCE", service.synchronizeStoredResourceName(resource).get("gyingStatus"));
+        verify(resourceLinkService, never()).update(any(Wrapper.class));
+        verify(gyingSourceClient, never()).post(any(), any());
+    }
+
+    @Test void normalPublicationNeverEditsAnExistingRemoteTitle() {
+        var resource = namingResource(namingMovie());
+        when(gyingSourceClient.get("/movie/mv/mapped-movie?strictResources=1")).thenReturn(
+                Map.of("ownResources", List.of(namingOwnItem(resource, "original title"))));
+        assertTrue(service.publishResourceToGying(resource));
+        verify(gyingSourceClient, never()).post(any(), any());
+        verify(gyingSourceClient, never()).get(eq("/my-resources"), anyMap());
+    }
+
+    @Test void directEditRejectsSharedIdOrAccountOnlyCollectionBeforeWriting() {
+        var resource = namingResource(namingMovie());
+        when(resourceLinkService.count(any(Wrapper.class))).thenReturn(1L);
+        assertThrows(GyingSourceWorkflowService.SharedPublicationException.class,
+                () -> service.updateSelectedPublication(resource));
+        assertEquals("SHARED_RESOURCE", service.synchronizeStoredResourceName(resource).get("gyingStatus"));
+        verifyNoInteractions(gyingSourceClient);
+        when(resourceLinkService.count(any(Wrapper.class))).thenReturn(0L);
+        when(gyingSourceClient.get(eq("/my-resources"), anyMap())).thenReturn(Map.of("items", List.of(Map.of(
+                "source_id", "existing-source", "type_code", "mv", "mid", "mapped-movie", "url", resource.getUrl(),
+                "provider", "QUARK", "title", "漫威电影合集", "login_visible", 1, "bind_count", 1, "account_page", 5))));
+        assertThrows(GyingSourceWorkflowService.SharedPublicationException.class,
+                () -> service.updateSelectedPublication(resource));
+        verify(gyingSourceClient, never()).post(any(), any());
+    }
+
+    @Test void invalidCollectionIsSkippedBeforeAnyReshareOrSingleFilmReplacement() {
+        String url = "https://pan.quark.cn/s/fixture-collection";
+        var local = namingResource(namingMovie());
+        local.setUrl(url);
+        when(resourceLinkService.getOne(any(Wrapper.class), eq(false))).thenReturn(local);
+        when(gyingSourceClient.get("/my-resources?limit=10")).thenReturn(Map.of("items", List.of(Map.of(
+                "source_id", "existing-source", "type_code", "mv", "mid", "mapped-movie",
+                "url", url, "provider", "QUARK", "title", "漫威电影合集"))));
+        when(panSouClient.checkLinksByProvider(anyMap())).thenReturn(
+                Map.of(url, new PanSouClient.LinkCheckResult(url, true, false, "invalid")));
+        var result = service.repairPublishedResources(10);
+        assertEquals(0, result.get("repaired"));
+        assertEquals(1, result.get("skipped"));
+        verify(gyingSourceClient, never()).post(any(), any());
+        verify(transferTaskService, never()).updateById(any(QuarkTransferTask.class));
+        verifyNoInteractions(shareService);
+    }
+
     private MovieMetadata namingMovie() {
         MovieMetadata movie = movie("movie-thunder", "雷霆特攻队*", "mv", "AVAILABLE");
         movie.setYear(2025); movie.setSeason(1); movie.setTmdbType("movie");
@@ -205,7 +343,7 @@ class GyingSourceWorkflowServiceTest {
         when(gyingSourceClient.get(eq("/my-resources"), anyMap())).thenReturn(Map.of("items", List.of(Map.of(
                 "source_id", resource.getSourceRef(), "type_code", "mv", "mid", "mapped-movie",
                 "url", resource.getUrl(), "provider", "QUARK", "title", resource.getName(),
-                "code", "fixture-code", "login_visible", 1))));
+                "code", "fixture-code", "login_visible", 1, "bind_count", 1, "account_page", 2))));
     }
 
     @Test
@@ -225,6 +363,9 @@ class GyingSourceWorkflowServiceTest {
         assertFalse(((com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<?>) update.getValue()).getSqlSet().contains("url"));
         var payload = ArgumentCaptor.forClass(Map.class); verify(gyingSourceClient).post(eq("/update"), payload.capture());
         assertEquals(expected, payload.getValue().get("title"));
+        assertEquals(2, payload.getValue().get("accountPage"));
+        assertEquals(oldName, payload.getValue().get("expectedTitle"));
+        assertEquals(resource.getUrl(), payload.getValue().get("expectedUrl"));
         assertEquals(resource.getSourceRef(), payload.getValue().get("sourceId"));
         assertEquals(resource.getUrl(), payload.getValue().get("panurl"));
         assertEquals("fixture-code", payload.getValue().get("panpw")); assertEquals(1, payload.getValue().get("is"));
@@ -1738,6 +1879,9 @@ class GyingSourceWorkflowServiceTest {
         when(gyingSourceClient.get("/movie/mv/REPAIR")).thenReturn(
                 Map.of("title", movie.getTitleCn(), "ownResources", List.of(dead, good)),
                 Map.of("ownResources", List.of(ownedVideo(provider, "DEAD", "new"), good)));
+        when(gyingSourceClient.getOwnedResource("DEAD")).thenReturn(Map.of("items", List.of(Map.of(
+                "source_id", "DEAD", "provider", provider, "url", oldUrl, "title", "Original label",
+                "bind_count", 1, "account_page", 3, "type_code", "mv", "mid", "REPAIR", "login_visible", 1))));
         Map<String, Object> result = service.ensureMovieResource("mv", "REPAIR");
         assertEquals("PUBLISHED", result.get("status"), result.toString()); assertEquals(1, result.get("repaired"));
         assertEquals(1, result.get("reshared")); assertEquals(1, result.get("skipped"));
@@ -1746,7 +1890,9 @@ class GyingSourceWorkflowServiceTest {
         verify(resourceLinkService, never()).save(any());
         verify(transferRunnerService, never()).submitOne(any());
         verifyNoInteractions(publishService);
-        verify(gyingSourceClient).post(eq("/update"), any());
+        verify(gyingSourceClient).post(eq("/update"), org.mockito.ArgumentMatchers.argThat(data ->
+                "Original label".equals(data.get("title")) && oldUrl.equals(data.get("expectedUrl"))
+                && newUrl.equals(data.get("panurl")) && Integer.valueOf(1).equals(data.get("is"))));
         verify(gyingSourceClient, never()).post(eq("/publish"), any());
     }
 
@@ -2367,7 +2513,7 @@ class GyingSourceWorkflowServiceTest {
     }
 
     @Test
-    void repairPublishedResourcesCascadesUpdatedUrlToBoundChildLinks() {
+    void repairPublishedResourcesSkipsSharedParentWithoutUpdatingChildren() {
         String oldUrl = "https://pan.quark.cn/s/old-parent-share";
         String newUrl = "https://pan.quark.cn/s/new-parent-share";
         MovieMetadata movie = movie("tmdb_tv_parent", "指环王：力量之戒 第三季", "tv", "AVAILABLE");
@@ -2401,7 +2547,7 @@ class GyingSourceWorkflowServiceTest {
         task.setStatus("SUBMITTED");
 
         Map<String, Object> published = Map.of(
-                "source_id", "SRC-PARENT-1",
+                "source_id", "SRC-PARENT-1", "bind_count", 1, "account_page", 2,
                 "type_code", "tv",
                 "mid", "vBqx",
                 "provider", "QUARK",
@@ -2420,7 +2566,7 @@ class GyingSourceWorkflowServiceTest {
             return res;
         });
         when(resourceLinkService.getOne(any(Wrapper.class), eq(false))).thenReturn(parent);
-        when(resourceLinkService.list(any(Wrapper.class))).thenReturn(List.of(childBinding));
+        when(resourceLinkService.count(any(Wrapper.class))).thenReturn(1L);
         when(resourceLinkService.updateById(any(ResourceLink.class))).thenReturn(true);
         when(movieService.getById(movie.getId())).thenReturn(movie);
         when(transferTaskService.getOne(any(Wrapper.class), eq(false))).thenReturn(task);
@@ -2429,11 +2575,13 @@ class GyingSourceWorkflowServiceTest {
 
         Map<String, Object> result = service.repairPublishedResources(10);
 
-        assertEquals(1, result.get("repaired"));
-        assertEquals(newUrl, parent.getUrl());
-        assertEquals(newUrl, childBinding.getUrl());
-        assertEquals("NORMAL", childBinding.getLinkStatus());
-        verify(resourceLinkService).updateById(childBinding);
+        assertEquals(0, result.get("repaired"));
+        assertEquals(1, result.get("skipped"));
+        assertEquals(oldUrl, parent.getUrl());
+        assertEquals(oldUrl, childBinding.getUrl());
+        verify(resourceLinkService, never()).updateById(childBinding);
+        verify(gyingSourceClient, never()).post(any(), any());
+        verifyNoInteractions(shareService);
     }
 
 }

@@ -48,7 +48,8 @@ const overview = {
 async function run(browser, lang, width) {
     let disabled = false;
     const reviewed = { ...flow.actions[2], kind: 'REVIEW_TIEBA', logId: 35, version: 'review1' };
-    let sentToForum = false, checkedLink = false;
+    let sentToForum = false, checkedLink = false, synced = false, syncChecks = 0;
+    const one = { platform: 'GYING', kind: 'SYNC_ONCE', resourceId: 85, provider: 'XUNLEI', version: 'v2/mv/selected' };
     const recheck = { ...reviewed, kind: 'CHECK_TIEBA_LINK' };
     const f = await fixture(browser, {
         width, lang, theme: width < 600 ? 'dark' : 'light',
@@ -63,8 +64,21 @@ async function run(browser, lang, width) {
                 await reply(query === '我家有喜' ? [{ movieId: 'tmdb_new+7', title: '我家有喜', year: 2012 }] : []);
             } else if (url.pathname === '/api/admin/automation/health/check') {
                 await reply({ ...overview.health, manual: true, enabled: false });
+            } else if (url.pathname === '/api/admin/automation/gying-sync/selected-job') {
+                assert.equal(route.request().method(), 'GET');
+                synced = ++syncChecks === 2;
+                await reply({ status: synced ? 'SYNCED' : 'SYNCING' });
             } else if (url.pathname === '/api/admin/automation/action') {
                 const command = route.request().postDataJSON();
+                if (command.choice.platform === 'GYING') {
+                    assert.equal(command.movieId, 'tmdb_new+7');
+                    assert.deepEqual(command.choice, one);
+                    assert.equal(command.confirmedManualSync, true);
+                    assert.equal(command.confirmed, true);
+                    assert.equal(synced, false);
+                    await reply({ status: 'SYNCING', jobId: 'selected-job' });
+                    return true;
+                }
                 assert.equal(command.movieId, record.movieId);
                 assert.equal(command.confirmed, true);
                 if (command.choice.platform === 'TIEBA') {
@@ -92,8 +106,12 @@ async function run(browser, lang, width) {
                 if (movieId === record.movieId) await reply(sentToForum ? {
                     ...flow, actions: flow.actions.map(action => action.platform === 'TIEBA' ? (checkedLink ? reviewed : recheck) : action),
                 } : flow);
-                else if (movieId === discovery.movieId) await reply({ movieId, events: [discovery, missing] });
-                else await reply({ movieId, events: [{ ...record, movieId, platform: 'TIEBA', status: 'POSTED', failureCode: null }] });
+                else if (movieId === discovery.movieId) await reply({ movieId, events: [discovery, missing],
+                    actions: [{ platform: 'GYING', kind: 'BLOCKED', reason: 'SHARED_RESOURCE' }] });
+                else await reply({ movieId, title: '我家有喜', events: [{ ...record, movieId, platform: 'TIEBA', status: 'POSTED', failureCode: null }],
+                    actions: [one, { platform: 'WEIBO', kind: 'SEND', resourceId: 85, targetId: 3 },
+                        { platform: 'TIEBA', kind: 'BLOCKED', reason: 'ALREADY_SENT', targetId: 7 }],
+                    gyingReceipt: synced ? { resourceId: 85, provider: 'XUNLEI', verifiedAt: record.eventAt } : {} });
             } else if (url.pathname === '/api/admin/automation/events/RESOURCE_LINK/82') {
                 await reply({ record: owned, timeline: [owned, record] });
             } else if (url.pathname === '/api/admin/automation/events/RESOURCE_HUB_TASK/3') {
@@ -166,6 +184,21 @@ async function run(browser, lang, width) {
     await branch('TIEBA').getByText(t.qqAutomationStatus.POSTED, { exact: true }).waitFor();
     assert.ok(f.requests.some(r => r.path.endsWith('/automation/flow') && r.params.movieId === 'tmdb_new+7'));
     assert.ok(await branch('WEIBO').isDisabled());
+    const operation = key => page.locator('[data-channel="' + key + '"] [data-operation]');
+    for (const key of ['GYING','WEIBO','TIEBA','QQ_CHANNEL']) {
+        assert.ok(await operation(key).isVisible(), 'Missing film action for ' + key);
+        assert.equal(await operation(key).isEnabled(), ['GYING','WEIBO'].includes(key));
+    }
+    await branch('GYING').getByText(a.noEvidence).waitFor();
+    await operation('GYING').click();
+    await dialog.getByText(a.manualSyncConfirm).waitFor();
+    assert.ok(await dialog.getByRole('button', { name: a.confirmAction }).isDisabled());
+    await dialog.getByRole('button', { name: lang === 'zh' ? /取\s*消/ : t.cancel }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    await operation('WEIBO').click();
+    assert.ok((await dialog.innerText()).includes('tmdb_new+7'));
+    await dialog.getByRole('button', { name: lang === 'zh' ? /取\s*消/ : t.cancel }).click();
+    await dialog.waitFor({ state: 'hidden' });
     await overflow();
     await page.getByText(a.QUARK + ' #2', { exact: true }).waitFor();
     await page.getByText(a.invalid + ' 1', { exact: true }).waitFor();
@@ -188,6 +221,8 @@ async function run(browser, lang, width) {
     await review.waitFor({ state: 'hidden' });
     await page.waitForFunction(() => document.querySelectorAll('[data-platform]:disabled').length === 4);
     assert.ok(await branch('GYING').isDisabled(), 'A sourced GYING link cannot prove publication');
+    await page.getByText(a.SHARED_RESOURCE, { exact: true }).waitFor();
+    assert.ok(await operation('GYING').isDisabled());
     assert.equal(await page.locator('button[aria-pressed]').count(), 6);
     await page.locator('button[aria-pressed]').filter({ hasText: a.SOCIAL_POST }).click();
     await page.getByText('METADATA_SYNC', { exact: true }).waitFor({ state: 'hidden' });
@@ -208,7 +243,7 @@ async function run(browser, lang, width) {
     disabled = true;
     await page.getByRole('button', { name: t.refresh }).first().click();
     await page.getByText(a.disabled, { exact: true }).waitFor();
-    assert.equal(await page.getByRole('link', { name: a.gyingLink }).getAttribute('href'), '/admin/gying-source#health');
+    assert.equal(await page.locator('a[href="/admin/gying-source#health"]').filter({hasText:a.gyingLink}).getAttribute('href'), '/admin/gying-source#health');
     assert.ok(f.requests.filter(r => r.path.startsWith('/api/admin/')).every(r => r.method === 'GET' && r.path.startsWith('/api/admin/automation/')));
     assert.equal(await page.locator('[data-account]').count(), 9);
     await page.getByTestId('account-check').click();
@@ -261,6 +296,19 @@ async function run(browser, lang, width) {
     await dialog.waitFor({ state: 'hidden' });
     assert.deepEqual(f.requests.filter(r => r.method !== 'GET' && r.path.startsWith('/api/admin/automation/')).map(r => r.path),
         ['/api/admin/automation/health/check', ...Array(4).fill('/api/admin/automation/action')]);
+    await film.fill('我家有喜');
+    await page.locator('.ant-select-item-option-content').filter({ hasText: 'tmdb_new+7' }).click();
+    await page.locator('[data-operation="SYNC_ONCE"]').click();
+    await dialog.getByRole('checkbox').check();
+    await dialog.getByRole('button', { name: a.confirmAction }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    await page.getByText(a.syncProgress).waitFor();
+    assert.ok(await operation('GYING').isDisabled());
+    await branch('GYING').getByText(a.verifiedSync).waitFor();
+    assert.equal(syncChecks, 2);
+    assert.ok((await page.locator('[data-gying-receipt]').innerText()).includes('XUNLEI #85'));
+    assert.equal(f.requests.filter(r => r.path.endsWith('/automation/action')).length, 5);
+    await overflow();
     await f.done();
     console.log('PASS', lang, width);
 }

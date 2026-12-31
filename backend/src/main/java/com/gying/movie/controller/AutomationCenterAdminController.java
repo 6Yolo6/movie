@@ -52,7 +52,17 @@ public class AutomationCenterAdminController {
         authHelper.requireAdmin(token);
         var result = new java.util.LinkedHashMap<>(center.flow(movieId));
         result.put("actions", actions.options(movieId.trim()));
+        String jobId = actions.activeSync(movieId.trim());
+        if (jobId != null) result.put("gyingSyncId", jobId);
+        result.put("gyingReceipt", actions.latestGyingReceipt(movieId.trim()));
         return ApiResponse.ok(result);
+    }
+
+    @GetMapping("/gying-sync/{jobId}")
+    public ApiResponse<Map<String, String>> syncStatus(@PathVariable String jobId,
+            @RequestHeader(value = "Authorization", required = false) String token) {
+        authHelper.requireAdmin(token);
+        return ApiResponse.ok(Map.of("status", actions.syncStatus(jobId)));
     }
 
     @GetMapping("/movies")

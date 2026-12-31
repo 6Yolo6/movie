@@ -28,7 +28,7 @@ class AutomationActionServiceTest {
     final SocialPublishingService social = new SocialPublishingService(targets, logs, client, jdbc);
     final PanSouClient panSou = mock(PanSouClient.class);
     final AutomationActionService service = new AutomationActionService(
-            movies, links, targets, logs, channels, identities, config, gying, social, panSou);
+            movies, links, targets, logs, channels, identities, config, gying, social, panSou, jdbc);
     final ResourceLink link = new ResourceLink();
     final SocialPublishTarget target = new SocialPublishTarget();
     final SocialPostLog log = new SocialPostLog();
@@ -50,11 +50,20 @@ class AutomationActionServiceTest {
         when(client.publish(11L)).thenReturn(Map.of("status","POSTED","detail","private"));
     }
 
-    @AfterEach void close() { social.shutdown(); }
+    @AfterEach void close() { service.stopSyncs(); social.shutdown(); }
+
+    private String waitForSync(Map<String, Object> submitted) {
+        assertEquals("SYNCING", submitted.get("status"));
+        String id = (String) submitted.get("jobId");
+        assertNotNull(id);
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(3))
+                .until(() -> !"SYNCING".equals(service.syncStatus(id)));
+        return service.syncStatus(id);
+    }
 
     AutomationActionService.Confirmation confirm(int index) {
         var action = service.options("film").get(index);
-        return new AutomationActionService.Confirmation("film", action, true, action.forum(), false);
+        return new AutomationActionService.Confirmation("film", action, true, action.forum(), false, false);
     }
 
     @Test void sendsOnlyTheSelectedResourceWithoutAdvancingAnotherMovie() {
@@ -68,7 +77,7 @@ class AutomationActionServiceTest {
         var command = confirm(1);
         assertEquals("SEND", command.choice().kind());
         assertThrows(ResponseStatusException.class, () -> service.execute(
-                new AutomationActionService.Confirmation("film", command.choice(), false, null, false)));
+                new AutomationActionService.Confirmation("film", command.choice(), false, null, false, false)));
         assertEquals(Map.of("status", "POSTED"), service.execute(command));
         verify(client).publish(11L);
         verify(jdbc, never()).queryForList(anyString(), any(Object[].class));
@@ -99,11 +108,11 @@ class AutomationActionServiceTest {
         assertThrows(ResponseStatusException.class, () -> service.execute(command));
         target.setEnabled(true);
         assertThrows(ResponseStatusException.class, () -> service.execute(
-                new AutomationActionService.Confirmation("other", command.choice(), true, null, false)));
+                new AutomationActionService.Confirmation("other", command.choice(), true, null, false, false)));
         target.setPlatform("TIEBA"); target.setTargetRef("测试吧");
         var tieba = confirm(1);
         assertThrows(ResponseStatusException.class, () -> service.execute(
-                new AutomationActionService.Confirmation("film", tieba.choice(), true, "其他吧", false)));
+                new AutomationActionService.Confirmation("film", tieba.choice(), true, "其他吧", false, false)));
         target.setPlatform("QQ_CHANNEL");
         assertEquals("CHECK_LEGACY", confirm(1).choice().reason());
         verifyNoInteractions(client);
@@ -152,7 +161,7 @@ class AutomationActionServiceTest {
         var unconfirmed = confirm(1);
         assertEquals("REVIEW_TIEBA", unconfirmed.choice().kind());
         assertThrows(ResponseStatusException.class, () -> service.execute(unconfirmed));
-        var review = new AutomationActionService.Confirmation("film", unconfirmed.choice(), true, "电影", true);
+        var review = new AutomationActionService.Confirmation("film", unconfirmed.choice(), true, "电影", true, false);
         when(client.health()).thenReturn(Map.of("tieba", Map.of("ready", true, "enabled", true,
                 "forum", "电影", "publication", Map.of("status", "UNKNOWN", "logId", 11))));
         when(client.publishReviewedTieba(eq(11L), anyMap())).thenReturn(Map.of("status","POSTED"));
@@ -193,15 +202,96 @@ class AutomationActionServiceTest {
     }
 
     @Test void syncRequiresSingleMappingAndRechecksShare() {
-        assertEquals("SYNC_DISABLED", confirm(0).choice().reason());
+        assertEquals("CHECK_MAPPING", confirm(0).choice().reason());
         when(config.isDriveGyingPublishEnabled("QUARK")).thenReturn(true);
         assertEquals("CHECK_MAPPING", confirm(0).choice().reason());
-        when(identities.count(any(Wrapper.class))).thenReturn(1L);
+        mapped();
         var command = confirm(0);
-        when(gying.publishResourceToGying(link)).thenReturn(true);
-        assertEquals("SYNCED", service.execute(command).get("status"));
+        when(gying.syncSelectedResource(link, command.choice().version(), false)).thenReturn(true);
+        assertEquals("SYNCED", waitForSync(service.execute(command)));
         link.setUrl("https://example.org/s/test");
         assertThrows(ResponseStatusException.class, () -> service.execute(command));
-        verify(gying).publishResourceToGying(link);
+        verify(gying).syncSelectedResource(link, command.choice().version(), false);
+    }
+
+    @Test void syncRevalidatesWhenResourceBecomesSharedAndReportsRemoteProtection() {
+        mapped();
+        when(config.isDriveGyingPublishEnabled("QUARK")).thenReturn(true);
+        var command = confirm(0);
+        when(links.count(any(Wrapper.class))).thenReturn(1L);
+        assertEquals("SHARED_RESOURCE", confirm(0).choice().reason());
+        assertThrows(ResponseStatusException.class, () -> service.execute(command));
+        verifyNoInteractions(gying);
+        when(links.count(any(Wrapper.class))).thenReturn(0L);
+        when(gying.syncSelectedResource(link, command.choice().version(), false))
+                .thenThrow(new GyingSourceWorkflowService.SharedPublicationException());
+        assertEquals("SHARED_RESOURCE", waitForSync(service.execute(command)));
+    }
+
+    @Test void slowSyncIsSingleFlightAndStatusReadsNeverReplayIt() throws Exception {
+        mapped();
+        when(config.isDriveGyingPublishEnabled("QUARK")).thenReturn(true);
+        var command = confirm(0);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        when(gying.syncSelectedResource(link, command.choice().version(), false)).thenAnswer(call -> {
+            release.await(3, java.util.concurrent.TimeUnit.SECONDS);
+            throw new IllegalStateException("unconfirmed lookup");
+        });
+        var submitted = service.execute(command);
+        try {
+            assertEquals(submitted.get("jobId"), service.activeSync("film"));
+            assertNull(service.activeSync("other"));
+            assertEquals("SYNCING", service.syncStatus(service.activeSync("film")));
+            assertEquals("UNKNOWN", service.syncStatus("lost-job"));
+            assertThrows(ResponseStatusException.class, () -> service.execute(command));
+        } finally {
+            release.countDown();
+        }
+        assertEquals("UNCONFIRMED", waitForSync(submitted));
+        assertNull(service.activeSync("film"));
+        verify(gying).syncSelectedResource(link, command.choice().version(), false);
+        verifyNoInteractions(client);
+    }
+
+    @Test void sharedGyingLinkBlocksOnlyThatChannelAndInvalidatesPriorConfirmation() {
+        mapped();
+        when(config.isDriveGyingPublishEnabled("QUARK")).thenReturn(true);
+        var command = confirm(0);
+        when(links.count(any(Wrapper.class))).thenReturn(1L);
+        assertEquals("SHARED_RESOURCE", confirm(0).choice().reason());
+        assertThrows(ResponseStatusException.class, () -> service.execute(command));
+        when(links.count(any(Wrapper.class))).thenReturn(0L);
+        link.setName("漫威 66部");
+        assertEquals("SHARED_RESOURCE", confirm(0).choice().reason());
+        assertEquals("WEIBO", confirm(1).choice().platform());
+        verifyNoInteractions(gying);
+    }
+
+    private MovieSourceIdentity mapped() {
+        var identity = new MovieSourceIdentity();
+        identity.setSourceType("mv"); identity.setExternalId("mapped");
+        link.setUpdatedAt(java.time.LocalDateTime.now());
+        when(identities.list(any(Wrapper.class))).thenReturn(List.of(identity));
+        return identity;
+    }
+
+    @Test void disabledProviderAllowsOnlyAnExplicitSingleMovieAndMapping() {
+        var identity = mapped();
+        var normal = confirm(0);
+        var choice = normal.choice();
+        assertEquals("SYNC_ONCE", choice.kind());
+        assertThrows(ResponseStatusException.class, () -> service.execute(normal));
+        var approved = new AutomationActionService.Confirmation("film", choice, true, null, false, true);
+        when(gying.syncSelectedResource(link, choice.version(), true)).thenReturn(true);
+        assertEquals("SYNCED", waitForSync(service.execute(approved)));
+        identity.setExternalId("changed");
+        assertThrows(ResponseStatusException.class, () -> service.execute(approved));
+        when(identities.list(any(Wrapper.class))).thenReturn(List.of(identity, identity));
+        assertEquals("CHECK_MAPPING", confirm(0).choice().reason());
+        when(links.list(any(Wrapper.class))).thenReturn(List.of());
+        assertEquals("NO_SHARE", confirm(0).choice().reason());
+        verify(gying).syncSelectedResource(link, choice.version(), true);
+        verifyNoMoreInteractions(gying);
+        verifyNoInteractions(client);
     }
 }

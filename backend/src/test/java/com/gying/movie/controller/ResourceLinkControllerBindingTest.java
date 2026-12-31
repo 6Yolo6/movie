@@ -59,6 +59,14 @@ class ResourceLinkControllerBindingTest {
     }
     @AfterEach void close() throws Exception { controller.shutdownRepairInvalidExecutor(); mocks.close(); }
 
+    @Test void sharedResourceCannotBeRotatedBySingleLinkRepair() {
+        when(resourceLinkService.count(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class))).thenReturn(1L);
+        var result = controller.repairInvalidResource(existing.getId(), "owner");
+        assertEquals(409, result.getStatusCode().value());
+        assertEquals(false, ((Map<?, ?>) result.getBody()).get("reshared"));
+        verify(resourceLinkService, never()).updateById(any(ResourceLink.class));
+    }
+
     @Test void adminSubmissionSkipsUserTotalQuotaButStillChecksDuplicateUrl() {
         dto.setBindMovieIds(List.of());
         when(sysConfigService.getConfigValue("resource.audit.enabled", "true")).thenReturn("true");

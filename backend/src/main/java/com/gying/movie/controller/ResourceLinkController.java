@@ -7,6 +7,7 @@ import com.gying.movie.dto.ResourceAdminDTO;
 import com.gying.movie.dto.ResourceDiscoveryRequest;
 import com.gying.movie.dto.ResourceSubmissionDTO;
 import com.gying.movie.client.PanSouClient;
+import com.gying.movie.service.impl.GyingPublicationScope;
 import com.gying.movie.client.PanSouClient.LinkCheckResult;
 import com.gying.movie.client.QuarkShareClient;
 import com.gying.movie.utils.QqTransferMarker;
@@ -737,6 +738,10 @@ public class ResourceLinkController {
             return ResponseEntity.ok(Map.of("success", false, "resourceId", id,
                     "message", "Only cloud disk resources can be re-shared"));
         }
+        if (GyingPublicationScope.shared(resourceLinkService, resource)) {
+            return ResponseEntity.status(409).body(Map.of("success", false, "resourceId", id,
+                    "reshared", false, "gyingUpdated", false, "message", "合集或跨影片共享资源已保护"));
+        }
         String provider = resource.getProvider() == null ? "" : resource.getProvider().trim().toUpperCase();
         ResourceLink refreshed;
         try {
@@ -827,6 +832,11 @@ public class ResourceLinkController {
         List<ResourceLink> links = resourceLinkService.list(invalidRepairQuery(safeLimit));
         for (ResourceLink link : links) {
             job.checked++;
+            // Keep the check outside the rediscovery fallback. Lookup failures must not rotate the link.
+            if (GyingPublicationScope.shared(resourceLinkService, link)) {
+                job.skipped++;
+                continue;
+            }
             try {
                 if (!shouldForceRefresh(link)) {
                     LinkCheckResult current = panSouClient.checkLink(link.getUrl());

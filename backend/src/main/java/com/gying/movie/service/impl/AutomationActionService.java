@@ -8,7 +8,9 @@ import com.gying.movie.config.ResourceHubProperties;
 import com.gying.movie.entity.*;
 import com.gying.movie.service.*;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
+import com.gying.movie.utils.BoundedTtlCache;
+import java.time.Duration;
+import java.util.concurrent.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -28,12 +30,41 @@ public class AutomationActionService {
     private final GyingSourceWorkflowService gying;
     private final SocialPublishingService publisher;
     private final PanSouClient panSou;
-    private final Set<Long> syncing = ConcurrentHashMap.newKeySet();
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
+    // Never queue confirmed writes behind earlier work. Only the current process
+    // can report progress, and a lost job is never resubmitted on restart.
+    private final Map<String, String> syncing = new ConcurrentHashMap<>();
+    private final BoundedTtlCache<String, String> syncResults = new BoundedTtlCache<>(Duration.ofMinutes(15), 256);
+    private final ThreadPoolExecutor syncWorkers = new ThreadPoolExecutor(0, 2, 30, TimeUnit.SECONDS,
+            new SynchronousQueue<>(), runnable -> {
+                var thread = new Thread(runnable, "gying-film-sync");
+                thread.setDaemon(true);
+                return thread;
+            });
+
+    @jakarta.annotation.PreDestroy
+    void stopSyncs() {
+        syncWorkers.shutdown();
+        try {
+            syncWorkers.awaitTermination(20, TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    public String activeSync(String movieId) {
+        return syncing.get(movieId);
+    }
+
+    public String syncStatus(String jobId) {
+        if (syncing.containsValue(jobId)) return "SYNCING";
+        return Objects.toString(syncResults.get(jobId), "UNKNOWN");
+    }
 
     public record Choice(String platform, Long targetId, String targetName, String forum, String kind,
             Long resourceId, String provider, Long logId, String reason, String version) {}
     public record Confirmation(String movieId, Choice choice, boolean confirmed, String confirmedForum,
-            boolean confirmedNotPosted) {}
+            boolean confirmedNotPosted, boolean confirmedManualSync) {}
 
     private Choice choice(SocialPublishTarget target, ResourceLink link, Long logId, String kind, String reason) {
         String platform = target == null ? "GYING" : target.getPlatform();
@@ -70,7 +101,7 @@ public class AutomationActionService {
 
     public List<Choice> options(String movieId) {
         var resources = links.list(new QueryWrapper<ResourceLink>()
-                .select("id", "provider", "source", "source_ref", "url", "updated_at")
+                .select("id", "movie_id", "name", "version_note", "provider", "source", "source_ref", "url", "updated_at")
                 .eq("movie_id", movieId).eq("type", "DISK").eq("status", "ACTIVE").eq("link_status", "NORMAL")
                 .in("source", "RESOURCE_HUB", "GYING_PUBLISHED").eq("auto_collected", true)
                 .eq("audit_status", 1).isNull("deleted_at").isNotNull("validated_at")
@@ -93,13 +124,29 @@ public class AutomationActionService {
     private Choice gyingChoice(String movieId, List<ResourceLink> resources) {
         if (resources.isEmpty()) return blocked(null, "NO_SHARE");
         var link = resources.stream().filter(r -> config.isDriveGyingPublishEnabled(r.getProvider()))
-                .findFirst().orElse(null);
-        if (link == null) return blocked(null, "SYNC_DISABLED");
-        if (identities.count(new QueryWrapper<MovieSourceIdentity>().eq("movie_id", movieId)
-                .eq("source", "GYING").in("match_status", "AUTO", "CONFIRMED")) != 1) {
+                .findFirst().orElse(resources.get(0));
+        if (GyingPublicationScope.shared(links, link)) return blocked(null, "SHARED_RESOURCE");
+        var mapped = identities.list(new QueryWrapper<MovieSourceIdentity>().select("source_type", "external_id")
+                .eq("movie_id", movieId).eq("source", "GYING").in("match_status", "AUTO", "CONFIRMED").last("LIMIT 2"));
+        if (mapped.size() != 1 || mapped.get(0).getSourceType() == null || mapped.get(0).getSourceType().isBlank()
+                || mapped.get(0).getExternalId() == null || mapped.get(0).getExternalId().isBlank()) {
             return blocked(null, "CHECK_MAPPING");
         }
-        return choice(null, link, null, "SYNC", null);
+        String kind = config.isDriveGyingPublishEnabled(link.getProvider()) ? "SYNC" : "SYNC_ONCE";
+        return new Choice("GYING", null, null, null, kind, link.getId(), link.getProvider(), null, null,
+                GyingSourceWorkflowService.confirmationVersion(link, mapped.get(0)));
+    }
+
+    // A verified external write need not change the original RESOURCE_HUB link's source.
+    public Map<String, Object> latestGyingReceipt(String movieId) {
+        var receipts = jdbc.queryForList("""
+                SELECT resource_link_id AS resourceId, provider, created_at AS verifiedAt
+                FROM resource_operation_log
+                WHERE movie_id = ? AND BINARY movie_id = BINARY ? AND status = 'SUCCESS'
+                  AND operation_type IN ('GYING_PUBLISH', 'GYING_SYNC') AND resource_link_id IS NOT NULL
+                ORDER BY created_at DESC, id DESC LIMIT 1
+                """, movieId, movieId);
+        return receipts.isEmpty() ? Map.of() : receipts.get(0);
     }
 
     private Choice socialChoice(String movieId, SocialPublishTarget target, List<SocialPostLog> attempts,
@@ -198,27 +245,51 @@ public class AutomationActionService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A specific publication must be confirmed");
         }
         var choice = input.choice();
+        boolean once = "SYNC_ONCE".equals(choice.kind()) && "GYING".equals(choice.platform());
+        if (once != input.confirmedManualSync() || input.confirmedNotPosted() != "REVIEW_TIEBA".equals(choice.kind())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Confirm only the selected operation");
+        }
         if ("CHECK_TIEBA_LINK".equals(choice.kind())) return recheck(input);
         if ("GYING".equals(choice.platform())) {
-            if (!syncing.add(choice.resourceId())) throw new ResponseStatusException(HttpStatus.CONFLICT);
-            try {
-                var link = links.getById(choice.resourceId());
-                validate(input);
-                if (link == null || !input.movieId().equals(link.getMovieId()) ||
-                        !(link.getUpdatedAt() + "/").equals(choice.version()) || !allowedShare(link)
-                        || !gying.publishResourceToGying(link)) {
-                    throw new ResponseStatusException(HttpStatus.CONFLICT, "Unable to confirm GYING synchronization");
-                }
-                return Map.of("status", "SYNCED");
-            } finally {
-                syncing.remove(choice.resourceId());
+            validate(input);
+            String jobId = UUID.randomUUID().toString();
+            if (syncing.putIfAbsent(input.movieId(), jobId) != null) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Film synchronization already running");
             }
+            try {
+                syncWorkers.execute(() -> runSync(input, once, jobId));
+            } catch (RejectedExecutionException busy) {
+                syncing.remove(input.movieId(), jobId);
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Synchronization workers busy");
+            }
+            return Map.of("status", "SYNCING", "jobId", jobId);
         }
-        if (choice.targetId() == null || !Objects.equals(choice.forum(), input.confirmedForum())
-                || "REVIEW_TIEBA".equals(choice.kind()) != input.confirmedNotPosted()) {
+        if (choice.targetId() == null || !Objects.equals(choice.forum(), input.confirmedForum())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Confirm the selected destination");
         }
         var result = publisher.publishSelected(input, () -> validate(input));
         return Map.of("status", Objects.toString(result.get("status"), "UNKNOWN"));
+    }
+
+    private void runSync(Confirmation input, boolean once, String jobId) {
+        String result = "UNCONFIRMED";
+        try {
+            var choice = input.choice();
+            var link = links.getById(choice.resourceId());
+            validate(input);
+            if (link != null && input.movieId().equals(link.getMovieId())
+                    && Objects.equals(link.getProvider(), choice.provider()) && allowedShare(link)
+                    && gying.syncSelectedResource(link, choice.version(), once)) {
+                result = "SYNCED";
+            }
+        } catch (GyingSourceWorkflowService.SharedPublicationException shared) {
+            result = "SHARED_RESOURCE";
+        } catch (RuntimeException error) {
+            org.slf4j.LoggerFactory.getLogger(getClass()).warn("GYING sync unconfirmed for resource {} ({})",
+                    input.choice().resourceId(), error.getClass().getSimpleName());
+        } finally {
+            syncResults.put(jobId, result);
+            syncing.remove(input.movieId(), jobId);
+        }
     }
 }

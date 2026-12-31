@@ -6,6 +6,7 @@ import com.gying.movie.entity.ResourceLink;
 import com.gying.movie.service.IMovieMetadataService;
 import com.gying.movie.service.IResourceLinkService;
 import com.gying.movie.service.impl.GyingSourceWorkflowService;
+import com.gying.movie.service.impl.GyingPublicationScope;
 import com.gying.movie.utils.AuthHelper;
 import jakarta.annotation.PreDestroy;
 import java.time.LocalDateTime;
@@ -146,6 +147,9 @@ public class GyingSourceAdminController {
         ResourceLink resource = requireResource(resourceId);
         MovieMetadata movie = requireMovie(resource.getMovieId());
         Map<String, Object> payload = resourcePayload(resource, movie);
+        if (GyingPublicationScope.shared(resourceService, resource)) {
+            return ResponseEntity.status(409).body("合集或跨影片共享资源已保护");
+        }
         payload.put("resourceId", resourceId);
         return ResponseEntity.ok(gyingSourceClient.post("/publish", payload));
     }
@@ -159,10 +163,12 @@ public class GyingSourceAdminController {
         if (resource.getSourceRef() == null || resource.getSourceRef().isBlank()) {
             return ResponseEntity.badRequest().body("Resource has no Gying source id; publish it first");
         }
-        MovieMetadata movie = requireMovie(resource.getMovieId());
-        Map<String, Object> payload = resourcePayload(resource, movie);
-        payload.put("sourceId", resource.getSourceRef());
-        return ResponseEntity.ok(gyingSourceClient.post("/update", payload));
+        requireMovie(resource.getMovieId());
+        try {
+            return ResponseEntity.ok(workflowService.updateSelectedPublication(resource));
+        } catch (GyingSourceWorkflowService.SharedPublicationException protectedResource) {
+            return ResponseEntity.status(409).body(protectedResource.getMessage());
+        }
     }
 
     @GetMapping("/candidates/recent")

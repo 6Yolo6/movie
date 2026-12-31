@@ -1361,7 +1361,25 @@ def publish_pan_resource(type_code, mid, title, panurl, panpw="", login_visible=
     )
     return parse_site_action_response(resp)
 
-def update_pan_resource(source_id, title, panurl, panpw="", login_visible=0, type_code=None, mid=None):
+def update_pan_resource(source_id, title, panurl, panpw="", login_visible=0, type_code=None, mid=None,
+                        account_page=None, expected_title=None, expected_url=None):
+    # The ID is global across every bound movie. Recheck the exact account row immediately
+    # before POST, even if the caller has already checked it before a long repair.
+    if account_page is not None:
+        if type(account_page) is not int or not 1 <= account_page <= 100:
+            raise ValueError("Invalid account page")
+        rows = [row for row in fetch_user_content_page(account_page)["resources"]
+                if row["source_id"] == str(source_id)]
+    else:
+        rows = list_my_pan_resources(source_ids=[source_id], max_pages=100)
+    if len(rows) != 1 or not source_id:
+        raise ValueError("Cannot verify a unique owned resource")
+    row = rows[0]
+    if (row.get("bind_count") != 1 or not row.get("title")
+            or (type_code and row["type_code"] != type_code) or (mid and row["mid"] != mid)
+            or (expected_title is not None and row["title"] != expected_title)
+            or (expected_url is not None and row["url"] != expected_url)):
+        raise ValueError("Shared or changed GYING resource")
     endpoint = f"{BASE_URL}/res/pan/edit/{source_id}"
     referer = f"{BASE_URL}/{type_code}/{mid}" if type_code and mid else f"{BASE_URL}/user/content_list"
     payload = {
@@ -1682,7 +1700,10 @@ def fetch_user_content_page(page=1):
         if not resource_url:
             continue
         provider = detect_provider(raw_provider)
+        count = list_get(inlist.get("bindcount"), index, None)
         resources.append({
+            "bind_count": count if type(count) is int and count >= 0 else None,
+            "account_page": page,
             "source_id": str(list_get(inlist.get("id") or [], index)).strip(),
             "mid": str(list_get(inlist.get("id2") or [], index)).strip(),
             "type_code": str(list_get(inlist.get("dir") or [], index)).strip(),
@@ -2541,6 +2562,8 @@ class GyingSourceApiHandler(BaseHTTPRequestHandler):
                         )
                 result = {"action": "published", "sourceId": source_id, "site": result}
             elif self.path == "/update":
+                if not all(payload.get(k) for k in ("accountPage", "expectedTitle", "expectedUrl", "typeCode", "mid")):
+                    raise ValueError("Missing account context for edit")
                 result = update_pan_resource(
                     payload["sourceId"],
                     payload["title"],
@@ -2549,6 +2572,9 @@ class GyingSourceApiHandler(BaseHTTPRequestHandler):
                     payload.get("is", 0),
                     payload.get("typeCode"),
                     payload.get("mid"),
+                    payload["accountPage"],
+                    payload["expectedTitle"],
+                    payload["expectedUrl"],
                 )
                 result = {"action": "updated", "sourceId": payload["sourceId"], "site": result}
             else:

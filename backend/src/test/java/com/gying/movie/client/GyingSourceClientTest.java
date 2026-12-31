@@ -30,6 +30,22 @@ class GyingSourceClientTest {
         assertTrue(client.get("/search").containsKey("items"));
         server.verify();
     }
+    @Test void selectedOwnerLookupUsesLongClientWithoutBlockingRegularReadsOnTimeout() {
+        var fast = RestClient.builder().baseUrl("http://fixture");
+        var slow = RestClient.builder().baseUrl("http://fixture");
+        var ordinary = MockRestServiceServer.bindTo(fast).build();
+        var account = MockRestServiceServer.bindTo(slow).build();
+        var client = new GyingSourceClient(fast.build(), slow.build(), "fixture-internal", () -> 1L);
+        account.expect(requestTo("http://fixture/my-resources?sourceIds=original&limit=1000"))
+                .andExpect(header("X-Internal-Token", "fixture-internal"))
+                .andRespond(withException(new java.net.SocketTimeoutException()));
+        ordinary.expect(requestTo("http://fixture/search")).andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+        assertThrows(ResponseStatusException.class, () -> client.getOwnedResource("original"));
+        assertEquals(Map.of(), client.get("/search"));
+        account.verify();
+        ordinary.verify();
+    }
+
     @Test void missingMovieDoesNotDisableOtherReads() {
         RestClient.Builder builder = RestClient.builder().baseUrl("http://fixture");
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();

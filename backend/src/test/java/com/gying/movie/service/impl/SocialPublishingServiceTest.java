@@ -526,7 +526,17 @@ class SocialPublishingServiceTest {
                 Map.of("status", Long.valueOf(11L).equals(call.getArgument(0)) ? secondResult : "POSTED"));
         var callbacks = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
         var batch = spy(service);
-        doAnswer(call -> { callbacks.add(call.getArgument(0)); return null; }).when(batch).afterTiebaCooldown(any());
+        var active = (java.util.Set<?>) org.springframework.test.util.ReflectionTestUtils.getField(batch, "activeTargets");
+        doAnswer(call -> {
+            Runnable continuation = call.getArgument(0);
+            // The test skips an hour. Do not run the callback while the previous task still owns the target.
+            callbacks.add(() -> {
+                org.awaitility.Awaitility.await().atMost(2, java.util.concurrent.TimeUnit.SECONDS)
+                        .until(() -> !active.contains(target.getId()));
+                continuation.run();
+            });
+            return null;
+        }).when(batch).afterTiebaCooldown(any());
         batch.runDueTargets();
         return callbacks;
     }

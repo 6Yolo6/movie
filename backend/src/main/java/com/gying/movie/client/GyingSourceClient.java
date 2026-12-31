@@ -61,6 +61,14 @@ public class GyingSourceClient {
         return retrieve(request);
     }
 
+    // Finding a single account row may require many pages. Only targeted ownership checks
+    // uses the long timeout. A slow scan must not open the circuit for ordinary reads.
+    public Map<String, Object> getOwnedResource(String sourceId) {
+        var request = restClient.get().uri(builder -> builder.path("/my-resources")
+                .queryParam("sourceIds", sourceId).queryParam("limit", 1000).build());
+        return retrieve(request, false);
+    }
+
     public Map<String, Object> get(String path, Map<String, ?> query) {
         RestClient.RequestHeadersSpec<?> request = readClient.get().uri(uriBuilder -> {
             var builder = uriBuilder.path(path);
@@ -76,8 +84,12 @@ public class GyingSourceClient {
         return retrieve(request);
     }
 
-    @SuppressWarnings("unchecked")
     private Map<String, Object> retrieve(RestClient.RequestHeadersSpec<?> request) {
+        return retrieve(request, true);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> retrieve(RestClient.RequestHeadersSpec<?> request, boolean ordinaryRead) {
         if (clock.getAsLong() < unavailableUntil.get()) {
             throw unavailable();
         }
@@ -86,10 +98,10 @@ public class GyingSourceClient {
         }
         try {
             Map<String, Object> result = request.retrieve().body(Map.class);
-            unavailableUntil.set(0);
+            if (ordinaryRead) unavailableUntil.set(0);
             return result == null ? Map.of() : result;
         } catch (ResourceAccessException error) {
-            unavailableUntil.set(clock.getAsLong() + 30_000);
+            if (ordinaryRead) unavailableUntil.set(clock.getAsLong() + 30_000);
             throw unavailable();
         } catch (RestClientResponseException error) {
             int status = error.getStatusCode().value();

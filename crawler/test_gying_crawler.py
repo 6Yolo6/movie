@@ -8,6 +8,7 @@ from crawler.gying_crawler import (
     save_source_identity,
     ingest_movie,
     list_my_pan_resources,
+    update_pan_resource,
     gying_search_type,
     normalize_search_mode,
     normalize_search_items,
@@ -300,6 +301,36 @@ class GyingMovieSnapshotTest(unittest.TestCase):
 
 
 class GyingExplicitResourceSyncTest(unittest.TestCase):
+    @patch("crawler.gying_crawler.site_get")
+    def test_account_binding_count_is_per_row_and_never_defaults_to_one(self, get):
+        get.return_value.status_code = 200
+        get.return_value.json.return_value = {"inlist": {
+            "title": ["film"] * 6, "url": ["https://pan.quark.cn/s/example"] * 6,
+            "bindcount": [1, 66, 0, True, "1"],
+        }}
+        rows = list_my_pan_resources()
+        self.assertEqual([1, 66, 0, None, None, None], [r["bind_count"] for r in rows])
+        self.assertEqual(1, rows[0]["account_page"])
+
+    @patch("crawler.gying_crawler.parse_site_action_response", return_value={"ok": True})
+    @patch("crawler.gying_crawler.site_post")
+    @patch("crawler.gying_crawler.fetch_user_content_page")
+    def test_edit_rechecks_binding_and_original_row_on_last_known_page(self, fetch, post, parse):
+        row = dict(source_id="row", title="old", url="original", mid="film", type_code="mv", bind_count=1)
+        def edit():
+            return update_pan_resource("row", "new", "replacement", type_code="mv", mid="film",
+                                       account_page=4, expected_title="old", expected_url="original")
+        for changes in ({"bind_count": 66}, {"bind_count": None}, {"mid": "other"},
+                        {"title": "changed"}, {"url": "changed"}, {"source_id": "other"}):
+            fetch.return_value = {"resources": [dict(row, **changes)]}
+            with self.assertRaises(ValueError):
+                edit()
+        post.assert_not_called()
+        fetch.return_value = {"resources": [row]}
+        self.assertTrue(edit()["ok"])
+        fetch.assert_called_with(4)
+        post.assert_called_once()
+
     @patch("crawler.gying_crawler.fetch_user_content_page")
     def test_explicit_account_sync_still_supports_pagination(self, fetch_page):
         fetch_page.side_effect = [

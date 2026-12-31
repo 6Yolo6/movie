@@ -29,6 +29,14 @@
 - **12月29日 · 反馈与代码复现**　原中台将输入当影片 ID，空事件也显示发布流。未提供按目标操作，定时巡检关闭时看不出各账号状态。旧回归只覆盖已知影片和已有快照。
 - **修复与反例**　从有效片库选择，随意文本无匹配返回空，未知 ID 拒绝加载。独立手动检查按网盘和平台分组。确认后才执行指定目标，已发、结果未知、失效资源、错误吧名和版本变化均不发。见[查询测试](../../backend/src/test/java/com/gying/movie/service/impl/AutomationCenterMySqlTest.java)、[操作测试](../../backend/src/test/java/com/gying/movie/service/impl/AutomationActionServiceTest.java)及[页面回归](../../tools/tests/admin-automation-ui.cjs)。
 
+### gying-shared-publication
+
+- **2026-12-31 · 合集名称异常**　用户报告漫威合集变成单片名。线上回读时两条夸克分别绑定 66 和 11 部，另一条迅雷仅绑定 1 部但标题为合集。远端仍显示合集，本地有单片名，无法据此追溯当时的写入者。旧逻辑把单页地址匹配当作独占，采集时丢弃绑定数。
+- **防护与反例**　普通发布只复用。远端多绑定、未知、合集标题、本地跨片同址、同编号或子绑定均拒绝单片覆盖。独占且原记录未变时允许人工同步，换链保留原名。见 [采集回归](../../crawler/test_gying_crawler.py)、[工作流](../../backend/src/test/java/com/gying/movie/service/impl/GyingSourceWorkflowServiceTest.java) 与 [隔离库](../../backend/src/test/java/com/gying/movie/service/impl/AutomationCenterMySqlTest.java)。
+- **独立故障 · 单片同步 503**　账号列表读取超过 20 秒，写前失败。单片改后台执行并查询同一任务，保留普通读取超时。读取失败不写，结果未知不重提。见 [操作回归](../../backend/src/test/java/com/gying/movie/service/impl/AutomationActionServiceTest.java)。
+
+- **上线后只读观察**　12 月 31 日 19:14，宿主机和容器请求 GYING 首页均为 502，账号列表及严格详情也读取失败。普通详情空列表不足以证明资源缺失。保留原记录，恢复后先比对账号和原编号，禁止把查询失败当成缺失而补发。
+
 ### gying-weekly-source
 
 - **12月30日晚线上复验**　按原每类每来源 10 部提前执行一次并恢复次日原时间。19808/19809/19810 新增发布 2/2/6，10 条 GYING_PUBLISH 成功且 ACTIVE、NORMAL、已验证。另有 18 条已发布、10 条重复、5 条旧分享待修、9 条无可转存来源、5 条未启用，ZnR9Z、GnVK、okk3 报 IllegalStateException，具体原因未确认。单片未完成即令整个来源和批次 FAILED，不能据此认定零发布。回归见 GyingWeeklyTransferServiceTest。

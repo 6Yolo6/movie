@@ -26,6 +26,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 @EnabledIfEnvironmentVariable(named = "QUERY_BOUNDARY_MYSQL_FIXTURE", matches = "network-none-tmpfs")
 class AutomationCenterMySqlTest {
     private static AutomationCenterService center;
+    private static ResourceLinkServiceImpl links;
     private static JdbcTemplate fixture;
 
     @BeforeAll static void isolatedSchema() throws Exception {
@@ -62,10 +63,11 @@ class AutomationCenterMySqlTest {
                 ResourceLinkMapper.class, QqBotSearchLogMapper.class, QqChannelPostLogMapper.class,
                 SocialPostLogMapper.class, SocialPublishTargetMapper.class)) config.addMapper(mapper);
         var sql = new SqlSessionTemplate(new MybatisSqlSessionFactoryBuilder().build(config));
+        links = bind(new ResourceLinkServiceImpl(), sql.getMapper(ResourceLinkMapper.class));
         center = new AutomationCenterService(
                 bind(new ResourceHubTaskServiceImpl(), sql.getMapper(ResourceHubTaskMapper.class)),
                 bind(new ResourceDiscoveryResultServiceImpl(), sql.getMapper(ResourceDiscoveryResultMapper.class)),
-                bind(new ResourceLinkServiceImpl(), sql.getMapper(ResourceLinkMapper.class)),
+                links,
                 bind(new QqBotSearchLogServiceImpl(), sql.getMapper(QqBotSearchLogMapper.class)),
                 bind(new QqChannelPostLogServiceImpl(), sql.getMapper(QqChannelPostLogMapper.class)),
                 bind(new SocialPostLogServiceImpl(), sql.getMapper(SocialPostLogMapper.class)),
@@ -133,6 +135,28 @@ class AutomationCenterMySqlTest {
         jdbc.update("INSERT INTO social_post_log(target_id,movie_id,resource_link_id,platform,status) VALUES (7,'daily-a',101,'WEIBO','UNKNOWN')");
         assertEquals(102L, pick.apply(7L));
         assertEquals(101L, pick.apply(8L));
+    }
+
+    @Test void sharedPublicationMatchesHistoricalBindingsCaseSensitiveIdsAndUrlVariants() {
+        var link = new com.gying.movie.entity.ResourceLink();
+        link.setMovieId("scope"); link.setId(411L); link.setSource("GYING_PUBLISHED");
+        link.setSourceRef("MixedId"); link.setUrl("https://example.org/s/AbC?pwd=fixture");
+        var insert = "INSERT INTO resource_link (id,movie_id,url,source,source_ref) VALUES (?,?,?,?,?)";
+        try {
+            fixture.update(insert, 411, "scope", link.getUrl(), "GYING_PUBLISHED", "MixedId");
+            fixture.update(insert, 412, "other", "https://example.org/s/abc", "GYING_PUBLISHED", "mixedid");
+            assertFalse(GyingPublicationScope.shared(links, link));
+            fixture.update("UPDATE resource_link SET source_ref='MixedId' WHERE id=412");
+            assertTrue(GyingPublicationScope.shared(links, link));
+            fixture.update("UPDATE resource_link SET source_ref='other',url='https://example.org/s/AbC/#dir',deleted_at=NOW() WHERE id=412");
+            assertTrue(GyingPublicationScope.shared(links, link));
+            fixture.update("UPDATE resource_link SET source='RESOURCE_BINDING',source_ref='411',url='changed' WHERE id=412");
+            assertTrue(GyingPublicationScope.shared(links, link));
+            fixture.update("UPDATE resource_link SET source='USER' WHERE id=412");
+            assertFalse(GyingPublicationScope.shared(links, link));
+        } finally {
+            fixture.update("DELETE FROM resource_link WHERE id IN (411,412)");
+        }
     }
 
     @Test void movieFlowIsBoundedPerSourceAndExcludesOtherMoviesAndDeletedLinks() {

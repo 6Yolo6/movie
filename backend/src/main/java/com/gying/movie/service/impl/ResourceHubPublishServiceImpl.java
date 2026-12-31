@@ -423,6 +423,9 @@ public class ResourceHubPublishServiceImpl implements IResourceHubPublishService
         if (isTemporaryResource(link)) {
             throw new IllegalStateException("BAIDU_TEMPORARY_RESOURCE_NOT_PUBLISHABLE");
         }
+        if ("DISK".equals(type) && GyingPublicationScope.shared(resourceLinkService, link)) {
+            throw new IllegalStateException("合集或跨影片共享资源已保护，不能用单片覆盖");
+        }
         link.setMovieId(discovery.getMovieId());
         link.setName(trim(resourceTitle(movie, discovery), 255));
         link.setType(type);

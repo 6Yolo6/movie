@@ -26,7 +26,7 @@ class AutomationCenterAdminControllerTest {
     @Test void allEndpointsRequireAdminBeforeReadingAndDoNotAcceptWrites() throws Exception {
         when(auth.requireAdmin(null)).thenThrow(new ResponseStatusException(HttpStatus.UNAUTHORIZED));
         when(auth.requireAdmin("member")).thenThrow(new ResponseStatusException(HttpStatus.FORBIDDEN));
-        for (String path : List.of("/movies?q=m", "/overview", "/flow?movieId=m", "/events", "/events/SOCIAL_POST/5")) {
+        for (String path : List.of("/movies?q=m", "/overview", "/flow?movieId=m", "/gying-sync/job", "/events", "/events/SOCIAL_POST/5")) {
             mvc.perform(get(root + path)).andExpect(status().isUnauthorized());
             mvc.perform(get(root + path).header("Authorization", "member")).andExpect(status().isForbidden());
             mvc.perform(post(root + path)).andExpect(status().isMethodNotAllowed());

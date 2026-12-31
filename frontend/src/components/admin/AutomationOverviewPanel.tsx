@@ -69,6 +69,8 @@ export interface Overview {
 }
 
 interface Flow {
+    gyingSyncId?: string;
+    gyingReceipt?: { resourceId?: number; verifiedAt?: string; provider?: string };
     actions: ChannelAction[];
     movieId: string;
     title?: string;

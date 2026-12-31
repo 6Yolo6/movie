@@ -143,6 +143,7 @@ source 内部搜索 `/search`、目录 `/catalog`、BT `/bt/{btId}` 与认证 `/
 - `GET /api/admin/automation/movies?q=…` 搜索有效影片，支持精确 ID、片名、别名和系列名，最多 15 条。未命中返回空数组。读取发布流使用 `GET /api/admin/automation/flow?movieId=…`，返回影片 ID、可用片名与按时间倒序的事件及各目标操作或阻断原因。未知影片返回 404。每类最多 30 条，任一类超限时 `truncated=true`。无事件不能证明从未发布。
 - 自动化总览返回 `tiebaFollowUp`，最多 5 条最近的贴吧 PENDING、PREPARE_FAILED 或 UNKNOWN 记录。可执行操作以影片发布流重新计算的 `choice` 为准。
 - `POST /api/admin/automation/action` 需要 `movieId`、完整的 `choice`、`confirmed=true`。贴吧发帖还需 `confirmedForum`，`REVIEW_TIEBA` 另需人工核实未发且不在审核并传 `confirmedNotPosted=true`。执行前重查版本、资源、目标与历史，发生变化时刷新后再确认。只有 POSTED 表示发帖成功。
+- GYING 单次手动同步选项 `SYNC_ONCE` 另需 `confirmedManualSync=true`，不变更自动配置。接收后返回 `SYNCING` 与 `jobId`，用 `GET /api/admin/automation/gying-sync/{jobId}` 查询。同片同时只执行一项。`SYNCED` 表示已核验，`SHARED_RESOURCE` 表示保护原资源，`UNKNOWN` 或 `UNCONFIRMED` 先人工核对。发布流的 `gyingSyncId` 和 `gyingReceipt` 分别表示进行中的任务和历史核验回执。
 - `CHECK_TIEBA_LINK` 仅复检原链接，无需输入吧名，不建任务或发帖。返回 CHECKED 或 CHECK_FAILED，复检通过后另行确认发送。
 - `POST /api/admin/automation/health/check` 手动检查网盘及平台，30 秒内复用快照，不触发告警和链接维护。
 - `GET /api/admin/automation/events/{domain}/{id}` 返回所选事件和按时间排列的关联记录，优先按任务或资源 ID 关联，无共享强关联字段时按影片 ID 查找。超过 100 条保留所选事件与最近 99 条，`truncated=true`。重试资格仅提示，实际操作由服务端按目标重新校验。[账号巡检](social-publishing.md#账号巡检与告警)
