@@ -1,8 +1,11 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useRef, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
+import LibraryTable from '@/components/admin/LibraryTable';
+import MovieShortcuts, { readMovieId } from '@/components/admin/MovieShortcuts';
+import useAdminPage from '@/components/admin/useAdminPage';
 import {
     App,
     Button,
@@ -13,7 +16,7 @@ import {
     Popconfirm,
     Space,
     Switch,
-    Table,
+    Alert,
     Tag,
     Tooltip,
     Typography,
@@ -55,57 +58,45 @@ type WorkflowJob = {
 };
 
 export default function AdminMoviesPage() {
+    const params = useSearchParams();
+    const { t } = useTranslation();
+    const movieId = readMovieId(params);
+    if (movieId === null) return <Alert type="error" showIcon title={t('filmTools.invalid')}
+        action={<Link href="/admin/movies">{t('clearFilters')}</Link>} />;
+    return <LibraryPage key={movieId} movieId={movieId} />;
+}
+
+function LibraryPage({ movieId }: { movieId?: string }) {
     const { token } = useAuthStore();
     const router = useRouter();
     const { message } = App.useApp();
-    const { t, i18n } = useTranslation();
-    const [movies, setMovies] = useState<MovieMetadata[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [page, setPage] = useState(1);
-    const [total, setTotal] = useState(0);
-    const [keyword, setKeyword] = useState('');
-    const [includeDeleted, setIncludeDeleted] = useState(false);
+    const { t } = useTranslation();
+    const params = useSearchParams();
+    const keyword = params.get('q') || '';
+    const includeDeleted = params.get('deleted') === '1';
+    const page = Math.max(1, Number.parseInt(params.get('page') || '', 10) || 1);
+    const updateList = (q: string, deleted: boolean, nextPage = 1) => {
+        if (q !== keyword || deleted !== includeDeleted) setSelectedMovieIds([]);
+        const query = new URLSearchParams();
+        if (q) query.set('q', q);
+        if (deleted) query.set('deleted', '1');
+        if (nextPage > 1) query.set('page', String(nextPage));
+        window.history.replaceState(null, '', '/admin/movies' + (query.size ? '?' + query : ''));
+    };
     const [modalOpen, setModalOpen] = useState(false);
     const [editingMovie, setEditingMovie] = useState<MovieMetadata | null>(null);
     const [running, setRunning] = useState('');
     const [selectedMovieIds, setSelectedMovieIds] = useState<React.Key[]>([]);
 
-    const fetchMovies = useCallback(async () => {
-        if (!token) {
-            setLoading(false);
-            return;
-        }
-        setLoading(true);
-        try {
-            const query = new URLSearchParams({
-                page: String(page),
-                size: '20',
-                includeDeleted: String(includeDeleted),
-            });
-            if (keyword) query.set('keyword', keyword);
-            const res = await api(`/api/admin/movies?${query}`, {
-                headers: { Authorization: `Bearer ${token}` },
-            });
-            if (!res.ok) {
-                message.error(await readApiError(res, i18n.t('moviesLoadFailed')));
-                return;
-            }
-            const data = await res.json();
-            setMovies(data.records || []);
-            setTotal(data.total || 0);
-        } catch {
-            message.error(i18n.t('networkError'));
-        } finally {
-            setLoading(false);
-        }
-    }, [i18n, includeDeleted, keyword, message, page, token]);
-
-    useEffect(() => {
-        fetchMovies();
-    }, [fetchMovies]);
+    const query = new URLSearchParams({ page: String(page), size: '20', includeDeleted: String(includeDeleted) });
+    if (keyword) query.set('keyword', keyword);
+    const url = movieId ? '/api/admin/movies/' + encodeURIComponent(movieId) : '/api/admin/movies?' + query;
+    const { records: movies, total, loading, failed, refresh: fetchMovies } = useAdminPage<MovieMetadata>(url, token, !!movieId);
+    const jobLock = useRef(false);
 
     const runGyingJob = async (key: string, path: string, body?: unknown) => {
-        if (!token) return;
+        if (!token || jobLock.current) return;
+        jobLock.current = true;
         setRunning(key);
         try {
             const response = await api(path, {
@@ -139,24 +130,24 @@ export default function AdminMoviesPage() {
                             message.success(summary);
                         }
                         if (job.result.warnings?.length) message.warning(job.result.warnings.join('；'), 8);
-                        await fetchMovies();
+                        fetchMovies();
                         return;
                     }
                     if (job.result?.status === 'FAILED') {
                         message.error(job.result.reason || t('gyingSourceActionFailed'));
-                        await fetchMovies();
+                        fetchMovies();
                         return;
                     }
                     if (job.result?.status === 'SKIPPED') {
                         message.warning(job.result.reason || t('gyingSourceActionSkipped'));
-                        await fetchMovies();
+                        fetchMovies();
                         return;
                     }
                     if (job.result?.reason) {
                         message.warning(job.result.reason);
                     }
                     message.success(t('gyingSourceActionSucceeded'));
-                    await fetchMovies();
+                    fetchMovies();
                     return;
                 }
                 if (job.status === 'FAILED') {
@@ -169,6 +160,7 @@ export default function AdminMoviesPage() {
         } catch {
             message.error(t('networkError'));
         } finally {
+            jobLock.current = false;
             setRunning('');
         }
     };
@@ -183,6 +175,7 @@ export default function AdminMoviesPage() {
             message.error(await readApiError(res, t('movieDeleteFailed')));
             return;
         }
+        setSelectedMovieIds(keys => keys.filter(id => id !== movie.id));
         message.success(t('movieDeleted'));
         fetchMovies();
     };
@@ -195,24 +188,16 @@ export default function AdminMoviesPage() {
 
     const columns: ColumnsType<MovieMetadata> = [
         {
-            title: t('poster'),
-            dataIndex: 'posterUrl',
-            width: 78,
-            fixed: 'left',
-            render: (value?: string) => value ? (
-                <Image src={value} alt="" width={44} height={66} className="rounded object-cover" preview />
-            ) : <div className="h-[66px] w-11 rounded bg-gray-100 dark:bg-white/10" />,
-        },
-        {
             title: t('movieTitle'),
             dataIndex: 'titleCn',
-            width: 220,
+            width: 258,
             fixed: 'left',
             render: (_: string, record) => (
                 <div className="min-w-0">
-                    <Link href={`/movie/${record.id}`} className="block truncate font-medium text-blue-600 hover:underline">
+                    <Link href={`/movie/${encodeURIComponent(record.id)}`} className="block truncate font-medium text-blue-600 hover:underline">
                         {record.titleCn || record.id}
                     </Link>
+                    <MovieShortcuts movieId={record.id} from="movies" />
                     {record.titleEn && (
                         <Tooltip title={record.titleEn}>
                             <Text type="secondary" className="block truncate text-xs">{record.titleEn}</Text>
@@ -220,6 +205,15 @@ export default function AdminMoviesPage() {
                     )}
                 </div>
             ),
+        },
+        {
+            title: t('poster'),
+            dataIndex: 'posterUrl',
+            width: 78,
+            fixed: 'left',
+            render: (value?: string) => value ? (
+                <Image src={value} alt="" width={44} height={66} className="rounded object-cover" preview />
+            ) : <div className="h-[66px] w-11 rounded bg-gray-100 dark:bg-white/10" />,
         },
         { title: t('movieId'), dataIndex: 'id', width: 180, render: showText },
         {
@@ -231,6 +225,7 @@ export default function AdminMoviesPage() {
         { title: t('year'), dataIndex: 'year', width: 84, render: (value?: number) => value || '-' },
         {
             title: 'TMDB',
+            key: 'tmdb',
             width: 150,
             render: (_: unknown, record) => record.tmdbId ? `${record.tmdbType || '-'} / ${record.tmdbId}` : '-',
         },
@@ -288,7 +283,7 @@ export default function AdminMoviesPage() {
                             type="text"
                             icon={<EyeOutlined />}
                             aria-label={t('viewDetails')}
-                            onClick={() => router.push(`/movie/${record.id}`)}
+                            onClick={() => router.push(`/movie/${encodeURIComponent(record.id)}`)}
                         />
                     </Tooltip>
                     <Tooltip title={t('edit')}>
@@ -345,7 +340,7 @@ export default function AdminMoviesPage() {
                             okText={t('delete')}
                             cancelText={t('cancel')}
                             okType="danger"
-                            onConfirm={() => deleteMovie(record)}
+                            onConfirm={() => deleteMovie(record).catch(() => { message.error(t('networkError')); })}
                         >
                             <Tooltip title={t('delete')}>
                                 <Button type="text" danger icon={<DeleteOutlined />} aria-label={t('delete')} />
@@ -370,7 +365,7 @@ export default function AdminMoviesPage() {
                             <Button icon={<ReloadOutlined />} onClick={fetchMovies} loading={loading}>
                                 {t('refresh')}
                             </Button>
-                            <Button
+                            {!movieId && <Button
                                 icon={<PictureOutlined />}
                                 loading={running === 'repair-posters'}
                                 disabled={Boolean(running && running !== 'repair-posters')}
@@ -381,7 +376,7 @@ export default function AdminMoviesPage() {
                                 )}
                             >
                                 {selectedMovieIds.length ? t('movieRepairSelectedMissingPosters', { count: selectedMovieIds.length }) : t('movieRepairMissingPosters')}
-                            </Button>
+                            </Button>}
                             <Popconfirm title={t('movieRefreshSelectedPostersConfirm')}
                                 onConfirm={() => runGyingJob('refresh-posters', '/api/admin/gying-source/posters/repair',
                                     { movieIds: selectedMovieIds, refreshExisting: true })}
@@ -405,33 +400,35 @@ export default function AdminMoviesPage() {
                     </div>
 
                     <div className="mb-4 grid grid-cols-1 gap-3 sm:flex sm:flex-wrap sm:items-center">
+                        {movieId ? <><Tag>{t('movieId')} {movieId}</Tag>
+                            <Link href="/admin/movies">{t('filmTools.allFilms')}</Link></> : <>
                         <Input.Search
+                            key={keyword}
+                            defaultValue={keyword}
+                            aria-label={t('searchMovieMetadata')}
                             allowClear
                             enterButton
                             placeholder={t('searchMovieMetadata')}
                             className="w-full sm:!w-[340px]"
-                            onSearch={(value) => {
-                                setKeyword(value.trim());
-                                setPage(1);
-                            }}
+                            onSearch={value => updateList(value.trim(), includeDeleted)}
                         />
                         <Space>
                             <Switch
                                 checked={includeDeleted}
-                                onChange={(checked) => {
-                                    setIncludeDeleted(checked);
-                                    setPage(1);
-                                }}
+                                aria-label={t('includeDeleted')}
+                                onChange={checked => updateList(keyword, checked)}
                             />
                             <Text>{t('includeDeleted')}</Text>
-                        </Space>
+                        </Space></>}
                     </div>
 
                     {selectedMovieIds.length > 0 && <Space className="mb-3">
                         <Text>{t('movieSelectedCount', { count: selectedMovieIds.length })}</Text>
                         <Button type="link" onClick={() => setSelectedMovieIds([])} disabled={Boolean(running)}>{t('clearSelection')}</Button>
                     </Space>}
-                    <Table
+                    <LibraryTable<MovieMetadata>
+                        highlights={['titleCn', 'category', 'year', 'status']}
+                        error={failed ? t('moviesLoadFailed') : undefined} retry={fetchMovies}
                         columns={columns}
                         dataSource={movies}
                         rowKey="id"
@@ -445,13 +442,14 @@ export default function AdminMoviesPage() {
                         scroll={{ x: 2100 }}
                         locale={{ emptyText: <Empty description={t('noMoviesFound')} /> }}
                         onRow={(record) => ({
-                            onDoubleClick: () => router.push(`/movie/${record.id}`),
+                            onDoubleClick: event => { if (!(event.target as Element).closest("a, button, label, input")) router.push(`/movie/${encodeURIComponent(record.id)}`); },
                         })}
-                        pagination={{
+                        pagination={movieId ? false : {
                             current: page,
                             pageSize: 20,
                             total,
-                            onChange: setPage,
+                            showSizeChanger: false,
+                            onChange: next => updateList(keyword, includeDeleted, next),
                             showTotal: (count) => t('totalMovies', { count }),
                         }}
                     />

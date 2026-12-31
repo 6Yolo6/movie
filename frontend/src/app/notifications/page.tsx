@@ -9,7 +9,7 @@ import { api, readApiError } from '@/lib/api';
 import { UserNotification } from '@/types';
 import { useAuthStore } from '@/store/authStore';
 
-const { Title, Text, Paragraph } = Typography;
+const { Text, Paragraph } = Typography;
 const PAGE_SIZE = 20;
 const subscribeHydration = () => () => {};
 const clientHydration = () => true;
@@ -18,7 +18,7 @@ const serverHydration = () => false;
 export default function NotificationsPage() {
     const { token } = useAuthStore();
     const { message } = App.useApp();
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const tRef = useRef(t);
     useEffect(() => { tRef.current = t; }, [t]);
     const [page, setPage] = useState(1);
@@ -159,112 +159,103 @@ export default function NotificationsPage() {
     };
 
     if (!mounted) {
-        return <div className="min-h-screen bg-[#f5f7fa] dark:bg-black" />;
+        return <main className="min-h-[60svh]" aria-busy />;
     }
 
     if (!token) {
         return (
-            <div className="min-h-screen bg-[#f5f7fa] dark:bg-black flex items-center justify-center">
-                <div className="text-center">
-                    <BellOutlined className="text-5xl text-gray-300 dark:text-gray-600 mb-4" />
-                    <p className="text-gray-500 dark:text-gray-400 mb-4">{t('loginRequired')}</p>
-                    <Link href="/login">
-                        <Button type="primary">{t('signIn')}</Button>
-                    </Link>
-                </div>
-            </div>
+            <main className="page-frame grid min-h-[calc(100svh-150px)] content-center justify-items-center gap-4 text-center">
+                <BellOutlined aria-hidden className="text-[46px] text-[var(--accent)]" />
+                <h1 className="page-title">{t('notifications')}</h1>
+                <p className="text-[var(--muted)]">{t('loginRequired')}</p>
+                <Link href="/login?redirect=/notifications"
+                    className="inline-flex min-h-11 items-center rounded-full bg-[var(--accent)] px-7 font-semibold !text-[var(--surface)] hover:bg-[var(--foreground)]">
+                    {t('signIn')}
+                </Link>
+            </main>
         );
     }
 
     return (
-        <div className="min-h-screen bg-[#f5f7fa] dark:bg-black">
-            <div className="container mx-auto px-4 lg:px-8 py-8">
-                <Card>
-                    <div className="mb-6 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-                        <div className="flex items-center gap-3">
-                            <Badge dot={notifications.some(item => !item.readFlag)}>
-                                <BellOutlined className="text-3xl text-blue-500" />
-                            </Badge>
-                            <div>
-                                <Title level={2} className="!mb-1">{t('notifications')}</Title>
-                                <Text type="secondary">{t('notificationsHint')}</Text>
-                            </div>
-                        </div>
-                        <Space wrap>
-                            <Space>
-                                <Text>{t('unreadNotifications')}</Text>
-                                <Switch
-                                    checked={unreadOnly}
-                                    onChange={(checked) => {
-                                        setUnreadOnly(checked);
-                                        setPage(1);
-                                    }}
-                                    size="small"
-                                />
-                            </Space>
-                            <Button icon={<CheckOutlined />} onClick={markAllRead}>
-                                {t('markAllRead')}
-                            </Button>
-                        </Space>
-                    </div>
+        <main className="page-frame max-w-[960px] pt-[clamp(28px,4vw,64px)] pb-18 [overflow-wrap:anywhere]">
+            <header className="mb-[clamp(20px,3vw,32px)]">
+                <h1 className="page-title">{t('notifications')}</h1>
+                <p className="mt-2 text-[15px] leading-relaxed text-[var(--muted)]">{t('notificationsHint')}</p>
+            </header>
+            <Card className="!rounded-[22px] !border-[var(--line)] [&_.ant-card-body]:!p-4 sm:[&_.ant-card-body]:!p-7">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                    <label className="flex min-h-11 cursor-pointer items-center gap-3">
+                        <Switch
+                            aria-label={t('unreadNotifications')}
+                            checked={unreadOnly}
+                            onChange={(checked) => {
+                                setUnreadOnly(checked);
+                                setPage(1);
+                            }}
+                        />
+                        {t('unreadNotifications')}
+                    </label>
+                    <Button className="!min-h-11" icon={<CheckOutlined aria-hidden />} onClick={markAllRead}>
+                        {t('markAllRead')}
+                    </Button>
+                </div>
 
-                    {error && <Alert className="!mb-4" type="error" showIcon title={error}
-                        action={<Button onClick={() => setRefresh(value => value + 1)}>{t('retry')}</Button>} />}
-                    {(!error || notifications.length > 0) && <List<UserNotification>
-                        loading={loading}
-                        dataSource={notifications}
-                        locale={{ emptyText: <Empty description={t('noNotifications')} /> }}
-                        pagination={{
-                            current: page,
-                            pageSize: PAGE_SIZE,
-                            showSizeChanger: false,
-                            total,
-                            onChange: setPage,
-                            showTotal: (totalCount) => t('totalNotifications', { count: totalCount }),
-                        }}
-                        renderItem={(item) => (
-                            <List.Item
-                                className={!item.readFlag ? 'bg-blue-50/70 dark:bg-blue-950/20 px-4 rounded-md' : 'px-4'}
-                                actions={[
-                                    getTargetAction(item),
-                                    !item.readFlag ? (
-                                        <Button
-                                            key="read"
-                                            size="small"
-                                            type="text"
-                                            icon={<CheckOutlined />}
-                                            onClick={() => markRead(item.id)}
-                                        >
-                                            {t('markRead')}
-                                        </Button>
-                                    ) : null,
-                                ].filter(Boolean)}
-                            >
-                                <List.Item.Meta
-                                    avatar={item.targetType === 'COMMENT'
-                                        ? <CommentOutlined className="text-xl text-green-500 mt-1" />
-                                        : <CloudUploadOutlined className="text-xl text-blue-500 mt-1" />}
-                                    title={
-                                        <Space wrap>
-                                            {!item.readFlag && <Badge status="processing" />}
-                                            <span>{item.title}</span>
-                                            {getTypeTag(item.type)}
-                                        </Space>
-                                    }
-                                    description={
-                                        <div>
-                                            {item.content && <Paragraph className="!mb-1">{item.content}</Paragraph>}
-                                            <Text type="secondary">
-                                                {item.createdAt ? new Date(item.createdAt).toLocaleString() : '-'}
-                                            </Text>
-                                        </div>
-                                    }
-                                />
-                            </List.Item>
-                        )}
-                    />}
-                </Card>
-            </div>
-        </div>
+                {error && <Alert className="!mb-4" type="error" showIcon title={error}
+                    action={<Button onClick={() => setRefresh(value => value + 1)}>{t('retry')}</Button>} />}
+                {(!error || notifications.length > 0) && <List<UserNotification>
+                    loading={loading}
+                    dataSource={notifications}
+                    locale={{ emptyText: <Empty description={t('noNotifications')} /> }}
+                    pagination={{
+                        current: page,
+                        pageSize: PAGE_SIZE,
+                        showSizeChanger: false,
+                        total,
+                        onChange: setPage,
+                        showTotal: (totalCount) => t('totalNotifications', { count: totalCount }),
+                    }}
+                    renderItem={(item) => (
+                        <List.Item
+                            className="!items-start !py-5 max-sm:!flex-col max-sm:gap-3 max-sm:[&_.ant-list-item-meta]:w-full max-sm:[&_.ant-list-item-action]:!ml-0 [&_.ant-list-item-action]:!flex [&_.ant-list-item-action]:!flex-wrap"
+                            actions={[
+                                getTargetAction(item),
+                                !item.readFlag ? (
+                                    <Button
+                                        key="read"
+                                        className="!min-h-11"
+                                        type="text"
+                                        icon={<CheckOutlined aria-hidden />}
+                                        onClick={() => markRead(item.id)}
+                                    >
+                                        {t('markRead')}
+                                    </Button>
+                                ) : null,
+                            ].filter(Boolean)}
+                        >
+                            <List.Item.Meta
+                                avatar={item.targetType === 'COMMENT'
+                                    ? <CommentOutlined aria-hidden className="text-xl text-green-500 mt-1" />
+                                    : <CloudUploadOutlined aria-hidden className="text-xl text-blue-500 mt-1" />}
+                                title={
+                                    <Space wrap>
+                                        {!item.readFlag && <Badge color="blue" />}
+                                        <span>{item.title}</span>
+                                        {getTypeTag(item.type)}
+                                    </Space>
+                                }
+                                description={
+                                    <div>
+                                        {item.content && <Paragraph className="!mb-1">{item.content}</Paragraph>}
+                                        <Text type="secondary">
+                                            {item.createdAt ? new Date(item.createdAt).toLocaleString(i18n.language) : '-'}
+                                        </Text>
+                                    </div>
+                                }
+                            />
+                        </List.Item>
+                    )}
+                />}
+            </Card>
+        </main>
     );
 }

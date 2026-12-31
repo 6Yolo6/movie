@@ -101,7 +101,9 @@ async function driveSuite({ React, createRoot, loadPage, loadModule, readApiErro
             return call.promise;
         };
         const mocks = {
-            antd: { ...components, Form, App: { useApp: () => ({ message }) }, Typography: { Title: capture('Title'), Text: capture('Text'), Paragraph: capture('Paragraph') } },
+            '@/components/admin/LibraryTable': components.Table,
+            '@/components/admin/CopyableError': () => null,
+            antd: { ...components, Grid: { useBreakpoint: () => ({ lg: true, md: true }) }, Form, App: { useApp: () => ({ message }) }, Typography: { Title: capture('Title'), Text: capture('Text'), Paragraph: capture('Paragraph') } },
             '@ant-design/icons': icons,
             '@/lib/api': { api, readApiError },
             '@/store/authStore': { useAuthStore: () => ({ user, token: 'fixture-admin-token' }) },

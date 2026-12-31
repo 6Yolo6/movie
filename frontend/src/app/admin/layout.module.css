@@ -1,82 +1,299 @@
 .shell {
+    --admin-header: 69px;
     display: grid;
-    grid-template-columns: 214px minmax(0, 1fr);
+    grid-template-columns: 224px minmax(0, 1fr);
     align-items: start;
-    background: #f5f7fa;
-    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    min-height: calc(100dvh - var(--admin-header));
+    background-color: var(--soft);
+    color: var(--foreground);
 }
 
 .rail {
     position: sticky;
-    top: 64px;
-    height: calc(100dvh - 64px);
-    padding: 6px 12px 18px;
+    top: var(--admin-header);
+    height: calc(100dvh - var(--admin-header));
+    padding: 24px 12px max(16px, env(safe-area-inset-bottom));
     overflow-y: auto;
-    background: white;
-    border-inline-end: 1px solid #dfe5ee;
+    scrollbar-width: thin;
+    background-color: var(--surface);
+    border-inline-end: 1px solid var(--line);
 }
 
 .menu {
     display: grid;
-    gap: 4px;
+    gap: 24px;
 }
 
 .menu h2 {
-    font-size: 13px;
-    margin: 18px 14px 8px;
-    color: #596c82;
     font-weight: 600;
+    font-size: 13px;
+    line-height: 1.45;
+    margin: 0 12px 6px;
+    color: var(--muted);
 }
 
 .link {
     display: flex;
     align-items: center;
-    text-align: start;
     gap: 10px;
-    padding: 10px 12px;
-    color: #31475e;
-    line-height: 1.4;
-    font-size: 15px;
+    min-height: 44px;
+    padding: 8px 11px;
+    border-radius: 11px;
+    color: var(--foreground);
+    font-size: 14px;
     font-weight: 500;
-    border-radius: 9px;
+    line-height: 1.35;
+    text-align: start;
+    overflow-wrap: anywhere;
+    touch-action: manipulation;
     cursor: pointer;
-    min-height: 42px;
 }
 
-.link > span { font-size: 17px; }
-.link:hover { color: #1d63d6; background: #f5f7fa; }
-.link:focus-visible { outline: 2px solid #1d63d6; outline-offset: -2px; }
-.link[aria-current] { background: #e8f0ff; color: #164fb0; font-weight: 650; }
+.link > :global(.anticon) {
+    flex: none;
+    color: var(--accent);
+    font-size: 18px;
+}
+
+.link:hover {
+    background-color: var(--soft);
+    color: var(--accent);
+}
+
+.link[aria-current] {
+    color: white;
+    background-color: #0066cc;
+    font-weight: 600;
+}
+
+.link[aria-current] > :global(.anticon) {
+    color: inherit;
+}
+
+.link:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
 .shortcuts { display: none; }
 .workspace { min-width: 0; }
-.workspace :global(.container) { scroll-margin-top: 70px; }
+.workspace > :global(.min-h-screen) { background-color: transparent; }
+.workspace :global(.container) { scroll-margin-top: calc(var(--admin-header) + 10px); }
 
-:global(.dark) .shell { background: #080b11; }
-:global(.dark) .rail, :global(.dark) .shortcuts { background: #15191e; border-color: #303841; }
-:global(.dark) .menu h2 { color: #9eafc2; }
-:global(.dark) .link { color: #d1ddea; }
-:global(.dark) .link:hover { background: #232d37; }
-:global(.dark) .link[aria-current] { background: #22395a; color: #a2c9ff; }
+/* Keep wide columns inside the table so the navigation stays in view. */
+.workspace :global(.ant-table-content) {
+    overflow-x: auto;
+}
+
+.workspace :global(.ant-card-body) > :global(.ant-space),
+.workspace :global(.ant-card-body) > :global(.ant-space) > :global(.ant-space-item),
+.workspace :global(.ant-card-body) > :global(.ant-space) > :global(.ant-space-item) > :global(.ant-input-search) {
+    max-width: 100%;
+}
+
+@media (width >= 1120px) and (height < 760px) {
+    .rail { padding-block: 12px; }
+    .menu { gap: 12px; }
+}
 
 @media (width < 1120px) {
-    .shell { grid-template-columns: minmax(0, 1fr); }
+    .shell {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto 1fr;
+    }
     .rail { display: none; }
+
     .shortcuts {
         position: sticky;
-        top: 64px;
+        top: var(--admin-header);
         z-index: 40;
         display: flex;
-        gap: 4px;
-        padding: 5px 10px;
-        border-bottom: 1px solid #dfe5ee;
-        background: white;
-        overflow-x: auto;
-        scrollbar-width: thin;
+        gap: 12px;
+        align-items: center;
+        padding: 4px var(--gutter);
+        background-color: color-mix(in srgb, var(--surface) 92%, transparent);
+        border-bottom: 1px solid var(--line);
+        backdrop-filter: saturate(165%) blur(18px);
     }
-    .shortcuts .link { min-height: 38px; white-space: nowrap; padding: 7px 10px; gap: 6px; font-size: 14px; }
+
+    .shortcuts .link {
+        padding: 4px 12px;
+        gap: 7px;
+        text-align: center;
+        justify-content: center;
+    }
+
+    .shortcuts button {
+        flex: none;
+        color: var(--accent);
+    }
+
+    .segment {
+        display: flex;
+        align-items: stretch;
+        background-color: var(--soft);
+        padding: 2px;
+        border-radius: 12px;
+    }
+
+    .segment .link {
+        border-radius: 10px;
+    }
+
+    .segment .link[aria-current] {
+        background-color: var(--surface);
+        color: var(--foreground);
+        box-shadow: 0 1px 4px #0002, 0 0 0 1px var(--line);
+    }
+
+    .segment .link[aria-current] > :global(.anticon) {
+        color: var(--accent);
+    }
+
+    .workspace :is([id], :focus-visible, :global(.container)) {
+        scroll-margin-top: calc(var(--admin-header) + 68px);
+    }
 }
-@media (width < 480px) {
-    .shortcuts { justify-content: space-between; padding: 4px 6px; }
-    .shortcuts .link { padding: 7px 8px; font-size: 13px; }
-    .shortcuts a > span { display: none; }
+
+@media (width < 600px) {
+    .shortcuts {
+        gap: 4px;
+        padding-inline: 8px;
+    }
+
+    .shortcuts .link {
+        padding-inline: 8px;
+        font-size: 13px;
+        gap: 5px;
+    }
+
+    .segment { flex: 1; }
+    .segment .link { flex: 1 1 auto; overflow-wrap: normal; }
+    .segment .link > :global(.anticon) { display: none; }
+}
+
+.find {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 42px;
+    padding: 0 12px;
+    border-radius: 12px;
+    color: var(--muted);
+    background: var(--soft);
+}
+.find:focus-within { outline: 2px solid var(--accent); }
+.find input { min-width: 0; flex: 1; color: var(--foreground); font-size: 14px; }
+.find input:focus-visible { outline: none; }
+.find input::placeholder, .menu p { color: var(--muted); }
+.find kbd { font: inherit; font-size: 13px; }
+.result {
+    display: grid;
+    align-content: center;
+    min-height: 44px;
+    color: var(--foreground);
+    padding: 8px 12px;
+    font-size: 14px;
+    border-radius: 10px;
+}
+.result small { color: var(--muted); font-size: 12px; }
+.result:first-child, .result:hover, .result:focus-visible { background: var(--soft); color: var(--accent); }
+.shell { background: var(--background); }
+.rail { padding-block-start: 16px; }
+.menu { gap: 18px; }
+.menu .link[aria-current] { background: color-mix(in srgb, var(--accent) 11%, transparent); color: var(--accent); }
+.workspace > :global(.container),
+.workspace > div > :global(.container),
+.workspace[data-admin-page=automation] > div > div {
+    max-width: 1580px;
+    padding: clamp(16px, 2.2vw, 36px);
+    margin-inline: auto;
+}
+.workspace :global(h2.ant-typography), .workspace h1 {
+    font-size: clamp(24px, 2vw, 32px) !important;
+    letter-spacing: -.03em;
+    line-height: 1.25;
+    font-weight: 680;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+}
+.workspace :global(.ant-card) { border-color: var(--line); }
+.workspace :global(.ant-card-head) { border-bottom-color: var(--line); }
+.workspace :global(.ant-card-head-title) { white-space: normal; overflow-wrap: anywhere; }
+.workspace :global(.ant-table-thead) > tr > th { color: var(--muted); font-size: 13px; background: var(--background); }
+.workspace :global(.ant-table-cell) { overflow-wrap: anywhere; }
+.workspace :global(.ant-table-cell) :global(.ant-btn-text):hover:not(:disabled) { background: var(--soft); }
+.workspace :global(.ant-btn) { touch-action: manipulation; }
+.workspace :global(.ant-btn-primary):not(:disabled) { font-weight: 600; }
+.workspace :global(.ant-btn):focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.workspace :global(.ant-btn-link) { color: var(--accent); }
+.workspace :global(.ant-tabs.adminSections) > :global(.ant-tabs-nav) {
+    margin: 0 0 20px;
+    padding: 4px;
+    background: var(--soft);
+    border-radius: 14px;
+}
+.workspace :global(.adminSections) > :global(.ant-tabs-nav)::before,
+.workspace :global(.adminSections) > :global(.ant-tabs-nav) :global(.ant-tabs-ink-bar),
+.workspace :global(.adminSections) > :global(.ant-tabs-nav) :global(.ant-tabs-nav-operations),
+.workspace :global(.adminSections) > :global(.ant-tabs-nav) :global(.ant-tabs-nav-wrap)::before,
+.workspace :global(.adminSections) > :global(.ant-tabs-nav) :global(.ant-tabs-nav-wrap)::after { display: none; }
+.workspace :global(.adminSections) > :global(.ant-tabs-nav) :global(.ant-tabs-nav-list) {
+    transform: none !important;
+    display: flex;
+    flex-wrap: wrap;
+    width: 100%;
+    gap: 4px;
+}
+.workspace :global(.adminSections) > :global(.ant-tabs-nav) :global(.ant-tabs-tab) {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 44px;
+    justify-content: center;
+    color: var(--muted);
+    border-radius: 11px;
+    padding: 7px 13px;
+    margin: 0 !important;
+    text-align: center;
+    line-height: 1.35;
+    font-size: 14px;
+    font-weight: 550;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+.workspace :global(.adminSections) > :global(.ant-tabs-nav) :global(.ant-tabs-tab-active) {
+    background: var(--surface);
+    box-shadow: 0 1px 4px #17202e19, 0 0 0 1px #17202e06;
+}
+.workspace :global(.adminSections) > :global(.ant-tabs-nav) :global(.ant-tabs-tab-active .ant-tabs-tab-btn) {
+    color: var(--foreground);
+    text-shadow: none;
+}
+.workspace :global(.adminSections) > :global(.ant-tabs-nav) :global(.ant-tabs-tab:hover) { color: var(--accent); }
+.workspace[data-admin-page=gying-source] :global(.ant-form-inline) { gap: 10px; }
+.workspace[data-admin-page=gying-source] :global(.ant-form-inline .ant-form-item) { margin-inline-end: 0; }
+.workspace[data-admin-page=settings] section > div + div { border-color: var(--line); border-radius: 14px; }
+.workspace[data-admin-page=settings] section > div + div > div { border-color: var(--line); }
+.workspace[data-admin-page=settings] section > div + div > div:has(:global(.ant-btn-primary)) {
+    background: color-mix(in srgb, var(--accent) 5%, transparent);
+}
+@media (max-width: 767px) {
+    .workspace > :global(.container),
+    .workspace > div > :global(.container),
+    .workspace[data-admin-page=automation] > div > div { padding-inline: 12px; }
+    .workspace :global(.ant-card) > :global(.ant-card-body) { padding: 15px; }
+    .workspace :global(.ant-card-head) { padding: 12px 15px; }
+    .workspace :global(.ant-card-head-wrapper) { flex-wrap: wrap; gap: 8px; }
+    .workspace :global(.ant-card-extra), .workspace :global(.ant-space-item) { max-width: 100%; min-width: 0; }
+    .workspace :global(.ant-btn) { max-width: 100%; height: auto; min-height: 40px; white-space: normal; overflow-wrap: anywhere; }
+    .workspace :global(.ant-table-cell) :global(.ant-btn) { min-height: 44px; }
+    .workspace :global(.ant-input-search), .workspace :global(.ant-select) { max-width: 100%; }
+    .workspace :global(.adminSections) > :global(.ant-tabs-nav) :global(.ant-tabs-nav-list) {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 100px), 1fr));
+    }
+    .workspace :global(.adminSections) > :global(.ant-tabs-nav) :global(.ant-tabs-tab) { font-size: 13px; padding-inline: 6px; }
+    .workspace :global(.ant-table-content) :global(.ant-table-cell-fix-right),
+    .workspace :global(.ant-table-content) :global(.ant-table-cell-fix-left) { position: static !important; }
+    .find input { font-size: 16px; }
 }

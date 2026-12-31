@@ -1,11 +1,14 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { App, Avatar, Input, Button, Form, Spin, Typography, Popconfirm, Select } from 'antd';
 import { useAuthStore } from '@/store/authStore';
 import { api, readApiError } from '@/lib/api';
 import { formatRelativeTime } from '@/lib/formatters';
 import { useTranslation } from 'react-i18next';
+import translations from '../../i18n';
 import { DeleteOutlined, LikeFilled, LikeOutlined, MessageOutlined } from '@ant-design/icons';
 
 const { TextArea } = Input;
@@ -41,12 +44,14 @@ interface CommentSectionProps {
 }
 
 const CommentSection: React.FC<CommentSectionProps> = ({ relateId, commentType, allowTypeSelect = false }) => {
+    const pathname = usePathname();
     const [comments, setComments] = useState<CommentItem[]>([]);
     const [total, setTotal] = useState(0);
     const [loading, setLoading] = useState(true);
     const [submitting, setSubmitting] = useState(false);
     const [page, setPage] = useState(1);
     const [form] = Form.useForm();
+    const editor = useRef<React.ComponentRef<typeof TextArea>>(null);
     const { user, token } = useAuthStore();
     const { t, i18n } = useTranslation();
     const { message } = App.useApp();
@@ -65,15 +70,15 @@ const CommentSection: React.FC<CommentSectionProps> = ({ relateId, commentType, 
                 setTotal(data.total);
                 setPage(p);
             } else {
-                message.error(i18n.t('failedToFetchComments'));
+                message.error(translations.t('failedToFetchComments'));
             }
         } catch (error) {
             console.error('Error fetching comments:', error);
-            message.error(i18n.t('networkErrorFetchingComments'));
+            message.error(translations.t('networkErrorFetchingComments'));
         } finally {
             setLoading(false);
         }
-    }, [commentType, i18n, message, relateId, selectedType]);
+    }, [commentType, message, relateId, selectedType]);
 
     useEffect(() => {
         if (relateId) {
@@ -206,27 +211,31 @@ const CommentSection: React.FC<CommentSectionProps> = ({ relateId, commentType, 
     };
 
     const renderActions = (item: CommentItem) => (
-        <div className="flex items-center gap-0.5 sm:gap-2 shrink-0">
+        <div className="flex flex-wrap items-center self-end sm:self-start sm:shrink-0">
             <Button
                 type="text"
                 size="small"
+                aria-label={`${t('upvoteComment')} ${item.upvotes || 0}`}
                 icon={item.upvotes > 0 ? <LikeFilled /> : <LikeOutlined />}
                 onClick={() => handleUpvote(item.id)}
-                className="text-gray-500 hover:text-blue-500 !px-1 sm:!px-2"
+                className="min-h-11 min-w-11 !px-2 !text-[var(--muted)] hover:!text-[var(--accent)]"
             >
-                <span className="hidden sm:inline">{item.upvotes || 0}</span>
-                <span className="sm:hidden text-xs">{item.upvotes || 0}</span>
+                <span className="tabular-nums">{item.upvotes || 0}</span>
             </Button>
             <Button
                 type="text"
                 size="small"
+                aria-label={t('reply')}
                 icon={<MessageOutlined />}
                 onClick={() => {
+                    if (!user || !token) {
+                        message.info(t('loginRequired'));
+                        return;
+                    }
                     setReplyTo(item);
-                    form.setFieldValue('content', '');
-                    window.setTimeout(() => document.querySelector<HTMLTextAreaElement>('textarea.comment-editor')?.focus(), 0);
+                    editor.current?.focus();
                 }}
-                className="text-gray-500 hover:text-blue-500 !px-1 sm:!px-2"
+                className="min-h-11 min-w-11 !px-2 !text-[var(--muted)] hover:!text-[var(--accent)]"
             >
                 <span className="hidden sm:inline">{t('reply', { defaultValue: 'Reply' })}</span>
             </Button>
@@ -235,7 +244,7 @@ const CommentSection: React.FC<CommentSectionProps> = ({ relateId, commentType, 
                     title={t('confirmDelete', { defaultValue: 'Delete this comment?' })}
                     onConfirm={() => handleDelete(item.id)}
                 >
-                    <Button type="text" size="small" danger icon={<DeleteOutlined />} className="!px-1 sm:!px-2" />
+                    <Button type="text" size="small" danger aria-label={t('delete')} icon={<DeleteOutlined />} className="min-h-11 min-w-11 !px-2" />
                 </Popconfirm>
             ) : null}
         </div>
@@ -243,9 +252,9 @@ const CommentSection: React.FC<CommentSectionProps> = ({ relateId, commentType, 
 
     const renderComment = (item: CommentItem, isReply = false) => (
         <div className={`w-full ${isReply ? 'py-2' : 'py-1'}`}>
-            <div className="flex items-start justify-between gap-2">
-                <div className="flex items-start gap-3 min-w-0 flex-1">
-                    <Avatar size={isReply ? 28 : 36} className="shrink-0 mt-0.5">
+            <div className="flex flex-col items-start justify-between gap-1 sm:flex-row sm:gap-2">
+                <div className="flex items-start gap-3 min-w-0 max-w-full flex-1 [overflow-wrap:anywhere]">
+                    <Avatar size={isReply ? 28 : 36} className="shrink-0 mt-0.5 !bg-[var(--soft)] !text-[var(--accent)]">
                         {getDisplayUsername(item)[0]?.toUpperCase() || 'U'}
                     </Avatar>
                     <div className="min-w-0 flex-1">
@@ -273,13 +282,14 @@ const CommentSection: React.FC<CommentSectionProps> = ({ relateId, commentType, 
     );
 
     return (
-        <div id="comments" className="comment-section bg-white dark:bg-zinc-800 p-3 sm:p-4 rounded-lg shadow-md max-h-[640px] overflow-y-auto" onScroll={handleScroll}>
+        <div id="comments" className="comment-section max-h-[640px] overflow-y-auto overscroll-contain px-1 py-3 sm:pr-3" onScroll={handleScroll}>
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                <Text className="text-xl font-bold block text-gray-800 dark:text-gray-100">
+                <h3 className="text-lg font-semibold text-foreground" aria-live="polite">
                     {t('comments')} ({total})
-                </Text>
+                </h3>
                 {allowTypeSelect && (
                     <Select
+                        aria-label={t('messageType')}
                         value={selectedType}
                         onChange={(value) => { setSelectedType(value); setPage(1); }}
                         options={[
@@ -296,19 +306,19 @@ const CommentSection: React.FC<CommentSectionProps> = ({ relateId, commentType, 
             <Spin spinning={loading && comments.length === 0}>
                 <div className="flex flex-col gap-4">
                     {comments.length === 0 && (
-                        <div className="text-center py-8 text-gray-400 dark:text-gray-500">
+                        <div className="text-center py-6 text-[var(--muted)]">
                             {t('noComments', { defaultValue: 'No comments yet.' })}
                         </div>
                     )}
                     {comments.map(item => (
-                        <div key={item.id} className="border border-gray-100 dark:border-zinc-700 rounded-lg overflow-hidden">
+                        <div key={item.id} className="border-b border-[var(--line)]">
                             {/* Root comment */}
-                            <div className="px-4 py-3 bg-gray-50/50 dark:bg-zinc-800/80">
+                            <div className="py-2">
                                 {renderComment(item)}
                             </div>
                             {/* Replies section - uniformly indented */}
                             {!!item.replies?.length && (
-                                <div className="pl-6 sm:pl-8 pr-3 sm:pr-4 py-2 bg-white dark:bg-zinc-800/50 border-t border-gray-100 dark:border-zinc-700">
+                                <div className="mb-4 ml-4 border-l-2 border-[var(--line)] pl-4 sm:ml-11">
                                     {item.replies.map(reply => (
                                         <React.Fragment key={reply.id}>
                                             {renderComment(reply, true)}
@@ -324,27 +334,31 @@ const CommentSection: React.FC<CommentSectionProps> = ({ relateId, commentType, 
             {user ? (
                 <div className="mt-6">
                     {replyTo && (
-                        <Text className="text-sm text-blue-500 mb-2 block">
+                        <Text className="mb-2 block !text-sm !text-[var(--accent)] [overflow-wrap:anywhere]">
                             {t('replyingTo', { defaultValue: 'Replying to' })} {getDisplayUsername(replyTo)}
                             {' '}
-                            <Button type="text" size="small" onClick={() => setReplyTo(null)}>{t('cancel')}</Button>
+                            <Button type="text" className="min-h-11" onClick={() => setReplyTo(null)}>{t('cancel')}</Button>
                         </Text>
                     )}
                     <Text className="text-lg font-semibold mb-2 block text-gray-800 dark:text-gray-100">{t('postComment')}</Text>
                     <Form form={form} onFinish={handleSubmit}>
                         <Form.Item name="content" rules={[{ required: true, message: t('pleaseEnterYourComment') }]}>
-                            <TextArea className="comment-editor" rows={4} maxLength={5000} showCount placeholder={replyTo ? t('writeReply', { defaultValue: 'Write a reply...' }) : t('writeYourComment')} />
+                            <TextArea ref={editor} className="comment-editor" rows={4} maxLength={5000} showCount
+                                aria-label={replyTo ? t('reply') : t('postComment')}
+                                placeholder={t(replyTo ? 'writeReply' : 'writeYourComment').replace(/\.\.\.$/, '…')} />
                         </Form.Item>
                         <Form.Item>
-                            <Button type="primary" htmlType="submit" loading={submitting}>
+                            <Button type="primary" className="min-h-11" shape="round" htmlType="submit" loading={submitting}>
                                 {replyTo ? t('reply', { defaultValue: 'Reply' }) : t('addComment')}
                             </Button>
                         </Form.Item>
                     </Form>
                 </div>
             ) : (
-                <div className="mt-6 text-center text-gray-600 dark:text-gray-400">
-                    <Text>{t('loginToComment')}</Text>
+                <div className="text-center">
+                    <Link href={`/login?redirect=${encodeURIComponent(pathname)}`} className="inline-flex min-h-11 items-center !text-[var(--accent)] hover:underline">
+                        {t('loginToComment')}
+                    </Link>
                 </div>
             )}
         </div>

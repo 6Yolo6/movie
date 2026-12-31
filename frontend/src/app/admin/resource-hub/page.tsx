@@ -39,6 +39,7 @@ import type { ColumnsType } from 'antd/es/table';
 import { useTranslation } from 'react-i18next';
 import { api, readApiError } from '@/lib/api';
 import { useAuthStore } from '@/store/authStore';
+import LibraryTable from '@/components/admin/LibraryTable';
 import CopyableError from '@/components/admin/CopyableError';
 import MetadataCrawlRanges from '@/components/admin/MetadataCrawlRanges';
 import DriveWorkflowSettings from '@/components/admin/DriveWorkflowSettings';
@@ -412,6 +413,21 @@ export default function ResourceHubAdminPage() {
     const [pausingGyingSource, setPausingGyingSource] = useState<string | null>(null);
     const gyingPausePending = useRef(false);
     const [runningAction, setRunningAction] = useState<string | null>(null);
+    const actionPending = useRef(false);
+    // The worker, bulk commands and individual rows can target the same resources.
+    const beginAction = (key: string) => {
+        if (actionPending.current) {
+            message.info(t('filmTools.progress'));
+            return false;
+        }
+        actionPending.current = true;
+        setRunningAction(key);
+        return true;
+    };
+    const endAction = () => {
+        actionPending.current = false;
+        setRunningAction(null);
+    };
     const [tasks, setTasks] = useState<ResourceHubTask[]>([]);
     const [tasksLoading, setTasksLoading] = useState(false);
     const [taskPage, setTaskPage] = useState(1);
@@ -438,9 +454,16 @@ export default function ResourceHubAdminPage() {
     const [reviewFailed, setReviewFailed] = useState(false);
     const taskRequest = useRef(0);
     const discoveryRequest = useRef(0);
+    const missingRequest = useRef(0);
     useEffect(() => {
         const target = readReview();
         const params = new URLSearchParams(window.location.search);
+        const tab = params.get('tab');
+        if (!target && tab && ['dashboard', 'automation', 'manual', 'drive-workflows', 'discoveries', 'missing-resources'].includes(tab)) {
+            setActiveTab(tab);
+            setVisitedTabs(previous => ({ ...previous, [tab]: true }));
+            if (tab === 'discoveries') setDiscoveryMovieId((params.get('movieId') || '').trim().slice(0, 128));
+        }
         if (!target && params.get('tab') === 'duplicates') {
             setDuplicateMovieId((params.get('movieId') || '').trim());
             setActiveTab('duplicates');
@@ -468,7 +491,9 @@ export default function ResourceHubAdminPage() {
         const movieId = keepMovie && !review.invalid ? review.movieId : '';
         const url = new URL(window.location.href);
         for (const key of ['review', 'taskId', 'discoveryId', 'resourceLinkId', 'movieId']) url.searchParams.delete(key);
-        window.history.replaceState(window.history.state, '', url);
+        url.searchParams.set('tab', review.tab);
+        if (movieId) url.searchParams.set('movieId', movieId);
+        window.history.replaceState(null, '', url);
         setReview(null);
         setReviewLink(undefined);
         if (review.tab === 'tasks') {
@@ -483,6 +508,12 @@ export default function ResourceHubAdminPage() {
             setDiscoveryPage(1);
             setSelectedDiscoveryIds([]);
         }
+    };
+    const updateLocation = (tab: string, movieId?: string, status?: string) => {
+        const query = new URLSearchParams({ tab });
+        if (movieId?.trim()) query.set('movieId', movieId.trim());
+        if (tab === 'tasks' && status) query.set('status', status);
+        window.history.replaceState(null, '', window.location.pathname + '?' + query);
     };
     const taskReview = review?.tab === 'tasks' ? review : null;
     const discoveryReview = review?.tab === 'discoveries' ? review : null;
@@ -598,6 +629,7 @@ export default function ResourceHubAdminPage() {
             setTaskTotal(data.total || 0);
         } catch (error) {
             if (request !== taskRequest.current) return;
+            setTasks([]); setTaskTotal(0);
             if (taskReview) setReviewFailed(true);
             message.error(error instanceof Error ? error.message : tRef.current('resourceHubTasksLoadFailed'));
         } finally {
@@ -630,6 +662,7 @@ export default function ResourceHubAdminPage() {
             setDiscoveryTotal(data.total || 0);
         } catch (error) {
             if (request !== discoveryRequest.current) return;
+            setDiscoveries([]); setDiscoveryTotal(0); setSelectedDiscoveryIds([]);
             if (discoveryReview) setReviewFailed(true);
             message.error(error instanceof Error ? error.message : tRef.current('resourceHubDiscoveriesLoadFailed'));
         } finally {
@@ -639,6 +672,7 @@ export default function ResourceHubAdminPage() {
 
     const fetchMissingResources = useCallback(async () => {
         if (!token) return;
+        const request = ++missingRequest.current;
         setMissingLoading(true);
         try {
             const query = new URLSearchParams({
@@ -650,12 +684,17 @@ export default function ResourceHubAdminPage() {
             const data = await requestJson<PageResult<MissingResourceMovie>>(
                 `/api/admin/resource-hub/missing-resources?${query.toString()}`,
             );
+            if (request !== missingRequest.current) return;
             setMissingResources(data.records || []);
             setMissingTotal(data.total || 0);
         } catch (error) {
+            if (request !== missingRequest.current) return;
+            setMissingResources([]);
+            setMissingTotal(0);
+            setSelectedMissingIds([]);
             message.error(error instanceof Error ? error.message : tRef.current('operationFailed'));
         } finally {
-            setMissingLoading(false);
+            if (request === missingRequest.current) setMissingLoading(false);
         }
     }, [message, missingKeyword, missingPage, missingSortOrder, requestJson, token]);
 
@@ -678,12 +717,16 @@ export default function ResourceHubAdminPage() {
         fetchMissingResources();
     }, [fetchMissingResources, missingVisited]);
 
-    const refreshAll = async () => {
+    const refreshAll = useCallback(async () => {
         const requests: Promise<void>[] = [fetchOverview(), fetchTasks()];
         if (discoveriesVisited) requests.push(fetchDiscoveries());
         if (missingVisited) requests.push(fetchMissingResources());
         await Promise.all(requests);
-    };
+    }, [discoveriesVisited, fetchDiscoveries, fetchMissingResources, fetchOverview, fetchTasks, missingVisited]);
+
+    // Jobs may finish after the operator changes filters or opens another tab.
+    const refreshCurrent = useRef(refreshAll);
+    useEffect(() => { refreshCurrent.current = refreshAll; }, [refreshAll]);
 
     const saveConfig = async (values: ResourceHubConfigFormValues) => {
         if (gyingPausePending.current) return;
@@ -836,7 +879,7 @@ export default function ResourceHubAdminPage() {
     }, [requestJson]);
 
     const runAction = async (key: string, path: string) => {
-        setRunningAction(key);
+        if (!beginAction(key)) return;
         try {
             const data = await requestJson<Record<string, unknown>>(path, { method: 'POST' });
             if (key.startsWith('discovery-task-') && data.status !== 'SUCCEEDED') {
@@ -844,27 +887,27 @@ export default function ResourceHubAdminPage() {
             } else {
                 message.success(formatActionResult(key, data));
             }
-            await refreshAll();
+            await refreshCurrent.current();
         } catch (error) {
             message.error(error instanceof Error ? error.message : t('operationFailed'));
         } finally {
-            setRunningAction(null);
+            endAction();
         }
     };
 
     const runResultAction = async (key: string, path: string, successText: (data: Record<string, unknown>) => string) => {
-        setRunningAction(key);
+        if (!beginAction(key)) return;
         try {
             const data = await requestJson<Record<string, unknown>>(path, { method: 'POST' });
             if (key === 'retry-discovered' && Array.isArray(data.items)) {
                 setRetryDiscoveredItems(data.items.filter((item): item is Record<string, unknown> => !!item && typeof item === 'object'));
             }
             message.success(successText(data));
-            await refreshAll();
+            await refreshCurrent.current();
         } catch (error) {
             message.error(error instanceof Error ? error.message : t('operationFailed'));
         } finally {
-            setRunningAction(null);
+            endAction();
         }
     };
 
@@ -917,7 +960,7 @@ export default function ResourceHubAdminPage() {
     };
 
     const repairInvalidResources = async () => {
-        setRunningAction('repair-invalid');
+        if (!beginAction('repair-invalid')) return;
         try {
             let job = await requestJson<RepairInvalidJob>('/api/resources/admin/repair-invalid?limit=50', { method: 'POST' });
             if (!job.jobId) {
@@ -938,11 +981,11 @@ export default function ResourceHubAdminPage() {
                 rediscovered: job.rediscovered || 0,
                 invalid: job.invalid || 0,
             }));
-            await Promise.all([refreshAll(), fetchInvalidChecks()]);
+            await Promise.all([refreshCurrent.current(), fetchInvalidChecks()]);
         } catch (error) {
             message.error(error instanceof Error ? error.message : t('operationFailed'));
         } finally {
-            setRunningAction(null);
+            endAction();
         }
     };
 
@@ -972,7 +1015,7 @@ export default function ResourceHubAdminPage() {
     };
 
     const submitTmdbSync = async (values: TmdbFormValues) => {
-        setRunningAction('tmdb');
+        if (!beginAction('tmdb')) return;
         try {
             const data = await requestJson<TmdbSyncResult | ResourceHubTask>('/api/admin/resource-hub/tmdb/metadata-sync', {
                 method: 'POST',
@@ -991,11 +1034,11 @@ export default function ResourceHubAdminPage() {
             } else {
                 message.success(t('resourceHubTmdbTaskCreated'));
             }
-            await refreshAll();
+            await refreshCurrent.current();
         } catch (error) {
             message.error(error instanceof Error ? error.message : t('resourceHubTmdbTaskFailed'));
         } finally {
-            setRunningAction(null);
+            endAction();
         }
     };
 
@@ -1004,7 +1047,7 @@ export default function ResourceHubAdminPage() {
             message.warning(t('resourceHubSelectDiscoveries'));
             return;
         }
-        setRunningAction(key);
+        if (!beginAction(key)) return;
         try {
             const data = await requestJson<{ selected: number; succeeded: number; failed: number }>(path, {
                 method: 'POST',
@@ -1016,16 +1059,16 @@ export default function ResourceHubAdminPage() {
                 message.success(t('resourceHubBatchDone', data));
             }
             setSelectedDiscoveryIds([]);
-            await refreshAll();
+            await refreshCurrent.current();
         } catch (error) {
             message.error(error instanceof Error ? error.message : t('operationFailed'));
         } finally {
-            setRunningAction(null);
+            endAction();
         }
     };
 
     const postDiscoveryToQq = async (discoveryResultId: number) => {
-        setRunningAction(`qq-post-${discoveryResultId}`);
+        if (!beginAction(`qq-post-${discoveryResultId}`)) return;
         try {
             const data = await requestJson<{ status?: string; immediate?: boolean; error?: string }>(
                 `/api/admin/resource-hub/discoveries/${discoveryResultId}/qq-channel-post?runNow=true`,
@@ -1036,11 +1079,11 @@ export default function ResourceHubAdminPage() {
             } else {
                 message.warning(data.error || t('resourceHubQqQueuedFallback'));
             }
-            await refreshAll();
+            await refreshCurrent.current();
         } catch (error) {
             message.error(error instanceof Error ? error.message : t('operationFailed'));
         } finally {
-            setRunningAction(null);
+            endAction();
         }
     };
 
@@ -1056,7 +1099,7 @@ export default function ResourceHubAdminPage() {
 
     const resolveMissingResource = async (movieId: string, source: 'GYING' | 'PANSOU') => {
         const key = `missing-${source}-${movieId}`;
-        setRunningAction(key);
+        if (!beginAction(key)) return;
         try {
             const started = await requestJson<DiscoveryPipelineJob>(
                 `/api/admin/resource-hub/missing-resources/${encodeURIComponent(movieId)}/resolve?source=${source}`,
@@ -1070,11 +1113,11 @@ export default function ResourceHubAdminPage() {
                 ? `${source} -> ${job.result.fallbackSource}`
                 : source;
             message.success(t('resourceHubMissingResolved', { source: resolvedSource }));
-            await refreshAll();
+            await refreshCurrent.current();
         } catch (error) {
             message.error(error instanceof Error ? error.message : t('resourceHubMissingResolveFailed'));
         } finally {
-            setRunningAction(null);
+            endAction();
         }
     };
 
@@ -1090,7 +1133,7 @@ export default function ResourceHubAdminPage() {
             return;
         }
         const key = `missing-batch-${source}`;
-        setRunningAction(key);
+        if (!beginAction(key)) return;
         try {
             const started = await requestJson<DiscoveryPipelineJob>(
                 `/api/admin/resource-hub/missing-resources/batch/resolve?source=${source}`,
@@ -1115,16 +1158,16 @@ export default function ResourceHubAdminPage() {
                 message.success(t('resourceHubMissingBatchDone', counts));
             }
             setSelectedMissingIds([]);
-            await refreshAll();
+            await refreshCurrent.current();
         } catch (error) {
             message.error(error instanceof Error ? error.message : t('resourceHubMissingResolveFailed'));
         } finally {
-            setRunningAction(null);
+            endAction();
         }
     };
 
     const reconcileDiscoveries = async () => {
-        setRunningAction('reconcile-discoveries');
+        if (!beginAction('reconcile-discoveries')) return;
         try {
             type ReconcileResult = {
                 titleRestored: number;
@@ -1145,16 +1188,16 @@ export default function ResourceHubAdminPage() {
                 { method: 'POST' },
             );
             message.success(t('resourceHubReconcileDone', result));
-            await refreshAll();
+            await refreshCurrent.current();
         } catch (error) {
             message.error(error instanceof Error ? error.message : t('operationFailed'));
         } finally {
-            setRunningAction(null);
+            endAction();
         }
     };
 
     const submitDiscovery = async (values: DiscoveryFormValues) => {
-        setRunningAction('discover');
+        if (!beginAction('discover')) return;
         try {
             const data = await requestJson<DiscoveryPipelineJob>('/api/admin/resource-hub/discover', {
                 method: 'POST',
@@ -1185,11 +1228,11 @@ export default function ResourceHubAdminPage() {
             } else {
                 message.success(t('resourceHubDiscoveryTaskCreated'));
             }
-            await refreshAll();
+            await refreshCurrent.current();
         } catch (error) {
             message.error(error instanceof Error ? error.message : t('resourceHubDiscoveryTaskFailed'));
         } finally {
-            setRunningAction(null);
+            endAction();
         }
     };
 
@@ -1219,10 +1262,19 @@ export default function ResourceHubAdminPage() {
         return t('resourceHubMinutes', { count: Math.round(ms / 60000) });
     };
 
+    const movieLinks = (id?: string) => id ? (
+        <div className="break-all">
+            {id}
+            <div className="flex flex-wrap gap-x-4 text-sm text-[var(--accent)]">
+                <a className="inline-flex min-h-10 items-center" href={'/admin/audit?movieId=' + encodeURIComponent(id)}>{t('filmTools.resources')}</a>
+                <a className="inline-flex min-h-10 items-center" href={'/admin/automation?movieId=' + encodeURIComponent(id)}>{t('filmTools.workflow')}</a>
+            </div>
+        </div>
+    ) : '-';
     const taskColumns: ColumnsType<ResourceHubTask> = [
         { title: 'ID', dataIndex: 'id', width: 90 },
         { title: t('type'), dataIndex: 'taskType', width: 160, render: (value: string) => <Tag>{t(`resourceHubTaskType.${value}`, { defaultValue: value })}</Tag> },
-        { title: t('movieId'), dataIndex: 'movieId', width: 190, render: (value?: string) => value || '-' },
+        { title: t('movieId'), dataIndex: 'movieId', width: 190, render: movieLinks },
         { title: t('resourceHubKeyword'), dataIndex: 'keyword', width: 240, ellipsis: true, render: (value?: string) => value || '-' },
         { title: t('resourceHubSourceLabel'), dataIndex: 'source', width: 110, render: (value?: string) => value || '-' },
         { title: t('status'), dataIndex: 'status', width: 150, render: (value: string, record) => {
@@ -1248,6 +1300,7 @@ export default function ResourceHubAdminPage() {
                 <Button
                     size="small"
                     icon={<PlayCircleOutlined />}
+                    disabled={tasksLoading || !!runningAction}
                     loading={runningAction === (record.taskType === 'RESOURCE_DISCOVERY' ? 'discovery-task-' : 'task-') + record.id}
                     onClick={() => runAction((record.taskType === 'RESOURCE_DISCOVERY' ? 'discovery-task-' : 'task-') + record.id, record.taskType === 'RESOURCE_DISCOVERY'
                         ? `/api/admin/resource-hub/discover/${record.id}/run`
@@ -1261,7 +1314,7 @@ export default function ResourceHubAdminPage() {
 
     const discoveryColumns: ColumnsType<DiscoveryResult> = [
         { title: 'ID', dataIndex: 'id', width: 90 },
-        { title: t('movieId'), dataIndex: 'movieId', width: 190 },
+        { title: t('movieId'), dataIndex: 'movieId', width: 190, render: movieLinks },
         { title: t('movieTitle'), dataIndex: 'title', width: 280, ellipsis: true, render: (value?: string) => value || '-' },
         { title: t('resourceHubSourceLabel'), dataIndex: 'source', width: 110 },
         { title: t('provider'), dataIndex: 'provider', width: 100, render: (value?: string) => value || '-' },
@@ -1301,6 +1354,7 @@ export default function ResourceHubAdminPage() {
                         <Button
                             size="small"
                             icon={record.shareUrl ? <ShareAltOutlined /> : <CloudSyncOutlined />}
+                            disabled={discoveriesLoading || !!runningAction}
                             loading={runningAction === `publish-${record.id}`}
                             onClick={() => runAction(
                                 `publish-${record.id}`,
@@ -1316,6 +1370,7 @@ export default function ResourceHubAdminPage() {
                         <Button
                             size="small"
                             icon={<ShareAltOutlined />}
+                            disabled={discoveriesLoading || !!runningAction}
                             loading={runningAction === `qq-post-${record.id}`}
                             onClick={() => postDiscoveryToQq(record.id)}
                         >
@@ -1431,7 +1486,7 @@ export default function ResourceHubAdminPage() {
                             <Text type="secondary">{t('resourceHubHint')}</Text>
                         </div>
                     </div>
-                    <Button icon={<ReloadOutlined />} onClick={refreshAll} loading={loading}>
+                    <Button icon={<ReloadOutlined />} onClick={refreshAll} loading={loading || tasksLoading || discoveriesLoading || missingLoading}>
                         {t('resourceHubRefresh')}
                     </Button>
                 </div>
@@ -1446,10 +1501,13 @@ export default function ResourceHubAdminPage() {
                     />
                 )}
 
-                <Tabs
+                <Tabs className="adminSections"
                     activeKey={activeTab}
                     more={{ trigger: 'click' }}
                     onChange={(key) => {
+                        if (review) clearReview();
+                        updateLocation(key, key === 'tasks' && !taskReview ? taskMovieId : key === 'discoveries' && !discoveryReview
+                            ? discoveryMovieId : key === 'duplicates' ? duplicateMovieId : '', taskReview ? undefined : taskStatus);
                         setActiveTab(key);
                         setVisitedTabs((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
                     }}
@@ -1928,7 +1986,8 @@ export default function ResourceHubAdminPage() {
                                                 </Button>
                                                 <Text type="secondary">{t('resourceHubRepairInvalidHelp')}</Text>
                                                 {invalidChecks.length > 0 && (
-                                                    <Table
+                                                    <LibraryTable<InvalidResourceCheck>
+                                                        highlights={['movieTitle', 'id', 'status', 'linkStatus', 'folderState', 'nextAction', 'lastCheckError']}
                                                         size="small"
                                                         columns={invalidCheckColumns}
                                                         dataSource={invalidChecks}
@@ -2035,13 +2094,22 @@ export default function ResourceHubAdminPage() {
                                 <Card>
                                     {reviewPanel(taskReview)}
                                     <Space className="mb-4" wrap>
-                                        {taskMovieId && <Tag closable onClose={() => {
-                                            const url = new URL(window.location.href);
-                                            url.searchParams.delete('movieId');
-                                            window.history.replaceState(window.history.state, '', url);
-                                            setTaskMovieId('');
-                                            setTaskPage(1);
-                                        }}>{t('movieId')} · {taskMovieId}</Tag>}
+                                        {!taskReview && <Input.Search
+                                            key={taskMovieId} aria-label={t('movieId')}
+                                            placeholder={t('movieId')} defaultValue={taskMovieId}
+                                            maxLength={128} allowClear style={{ width: 240 }}
+                                            onSearch={value => {
+                                                setTaskMovieId(value.trim());
+                                                setTaskPage(1);
+                                                updateLocation('tasks', value, taskStatus);
+                                            }}
+                                        />}
+                                        {!taskReview && (taskMovieId || taskType || taskStatus) && (
+                                            <Button onClick={() => {
+                                                setTaskType(undefined); setTaskStatus(undefined);
+                                                setTaskMovieId(''); setTaskPage(1); updateLocation('tasks');
+                                            }}>{t('filmTools.clearTasks')}</Button>
+                                        )}
                                         <Select
                                             allowClear
                                             placeholder={t('resourceHubTaskTypeFilter')}
@@ -2062,13 +2130,15 @@ export default function ResourceHubAdminPage() {
                                             style={{ width: 160 }}
                                             onChange={(value) => {
                                                 if (taskReview) clearReview();
+                                                updateLocation('tasks', taskReview ? '' : taskMovieId, value);
                                                 setTaskStatus(value);
                                                 setTaskPage(1);
                                             }}
                                         />
-                                        <Button icon={<ReloadOutlined />} onClick={fetchTasks}>{t('resourceHubRefreshTasks')}</Button>
+                                        <Button icon={<ReloadOutlined />} loading={tasksLoading} onClick={fetchTasks}>{t('resourceHubRefreshTasks')}</Button>
                                     </Space>
-                                    <Table
+                                    <LibraryTable<ResourceHubTask>
+                                        highlights={['taskType', 'id', 'status', 'keyword', 'source', 'movieId', 'lastError']}
                                         columns={taskColumns}
                                         dataSource={tasks}
                                         rowKey="id"
@@ -2102,18 +2172,22 @@ export default function ResourceHubAdminPage() {
                                             onSearch={(value) => {
                                                 if (discoveryReview?.id || discoveryReview?.invalid) clearReview(true);
                                                 setDiscoveryKeyword(value);
+                                                setSelectedDiscoveryIds([]);
                                                 setDiscoveryPage(1);
                                             }}
                                         />
                                         <Input.Search
                                             placeholder={t('movieId')}
+                                            maxLength={128}
                                             key={discoveryMovieId}
                                             defaultValue={discoveryMovieId}
                                             allowClear
                                             style={{ width: 240 }}
                                             onSearch={(value) => {
                                                 if (discoveryReview) clearReview();
-                                                setDiscoveryMovieId(value);
+                                                updateLocation('discoveries', value);
+                                                setDiscoveryMovieId(value.trim());
+                                                setSelectedDiscoveryIds([]);
                                                 setDiscoveryPage(1);
                                             }}
                                         />
@@ -2126,6 +2200,7 @@ export default function ResourceHubAdminPage() {
                                             onChange={(value) => {
                                                 if (discoveryReview?.id || discoveryReview?.invalid) clearReview(true);
                                                 setDiscoveryStatus(value);
+                                                setSelectedDiscoveryIds([]);
                                                 setDiscoveryPage(1);
                                             }}
                                         />
@@ -2138,10 +2213,11 @@ export default function ResourceHubAdminPage() {
                                             ]}
                                             onChange={(value) => {
                                                 setDiscoverySortOrder(value);
+                                                setSelectedDiscoveryIds([]);
                                                 setDiscoveryPage(1);
                                             }}
                                         />
-                                        <Button icon={<ReloadOutlined />} onClick={fetchDiscoveries}>{t('resourceHubRefreshResults')}</Button>
+                                        <Button icon={<ReloadOutlined />} loading={discoveriesLoading} onClick={fetchDiscoveries}>{t('resourceHubRefreshResults')}</Button>
                                         <Button
                                             icon={<CloudSyncOutlined />}
                                             loading={runningAction === 'reconcile-discoveries'}
@@ -2154,9 +2230,12 @@ export default function ResourceHubAdminPage() {
                                         <Text type="secondary">
                                             {t('resourceHubSelectedCount', { count: selectedDiscoveryIds.length })}
                                         </Text>
+                                        {selectedDiscoveryIds.length > 0 && <Button onClick={() => setSelectedDiscoveryIds([])}>
+                                            {t('clearSelection')}
+                                        </Button>}
                                         <Button
                                             icon={<ShareAltOutlined />}
-                                            disabled={selectedDiscoveryIds.length === 0}
+                                            disabled={!selectedDiscoveryIds.length || discoveriesLoading || !!runningAction}
                                             loading={runningAction === 'batch-publish'}
                                             onClick={() => runDiscoveryBatch(
                                                 'batch-publish',
@@ -2167,7 +2246,7 @@ export default function ResourceHubAdminPage() {
                                         </Button>
                                         <Button
                                             icon={<CloudSyncOutlined />}
-                                            disabled={selectedDiscoveryIds.length === 0}
+                                            disabled={!selectedDiscoveryIds.length || discoveriesLoading || !!runningAction}
                                             loading={runningAction === 'batch-retry'}
                                             onClick={() => runDiscoveryBatch(
                                                 'batch-retry',
@@ -2197,7 +2276,7 @@ export default function ResourceHubAdminPage() {
                                         <Button
                                             type="primary"
                                             icon={<ShareAltOutlined />}
-                                            disabled={selectedDiscoveryIds.length === 0}
+                                            disabled={!selectedDiscoveryIds.length || discoveriesLoading || !!runningAction}
                                             loading={runningAction === 'batch-qq'}
                                             onClick={() => runDiscoveryBatch(
                                                 'batch-qq',
@@ -2207,7 +2286,8 @@ export default function ResourceHubAdminPage() {
                                             {t('resourceHubBatchQqPost')}
                                         </Button>
                                     </Space>
-                                    <Table
+                                    <LibraryTable<DiscoveryResult>
+                                        highlights={['title', 'id', 'status', 'provider', 'quality', 'movieId', 'failureReason']}
                                         columns={discoveryColumns}
                                         dataSource={discoveries}
                                         rowKey="id"
@@ -2255,6 +2335,7 @@ export default function ResourceHubAdminPage() {
                                             allowClear
                                             style={{ width: 320 }}
                                             onSearch={(value) => {
+                                                setSelectedMissingIds([]);
                                                 setMissingKeyword(value);
                                                 setMissingPage(1);
                                             }}
@@ -2267,11 +2348,12 @@ export default function ResourceHubAdminPage() {
                                                 { value: 'asc', label: t('resourceHubOldestFirst') },
                                             ]}
                                             onChange={(value) => {
+                                                setSelectedMissingIds([]);
                                                 setMissingSortOrder(value);
                                                 setMissingPage(1);
                                             }}
                                         />
-                                        <Button icon={<ReloadOutlined />} onClick={fetchMissingResources}>
+                                        <Button icon={<ReloadOutlined />} loading={missingLoading} onClick={fetchMissingResources}>
                                             {t('refresh')}
                                         </Button>
                                     </Space>
@@ -2279,9 +2361,12 @@ export default function ResourceHubAdminPage() {
                                         <Text type="secondary">
                                             {t('resourceHubSelectedCount', { count: selectedMissingIds.length })}
                                         </Text>
+                                        {selectedMissingIds.length > 0 && (
+                                            <Button onClick={() => setSelectedMissingIds([])}>{t('clearSelection')}</Button>
+                                        )}
                                         <Button
                                             icon={<CloudSyncOutlined />}
-                                            disabled={selectedMissingIds.length === 0}
+                                            disabled={!selectedMissingIds.length || missingLoading || !!runningAction}
                                             loading={runningAction === 'missing-batch-GYING'}
                                             onClick={() => resolveMissingResourcesBatch('GYING')}
                                         >
@@ -2290,14 +2375,15 @@ export default function ResourceHubAdminPage() {
                                         <Button
                                             type="primary"
                                             icon={<SearchOutlined />}
-                                            disabled={selectedMissingIds.length === 0}
+                                            disabled={!selectedMissingIds.length || missingLoading || !!runningAction}
                                             loading={runningAction === 'missing-batch-PANSOU'}
                                             onClick={() => resolveMissingResourcesBatch('PANSOU')}
                                         >
                                             {t('resourceHubBatchResolveFromPanSou')}
                                         </Button>
                                     </Space>
-                                    <Table
+                                    <LibraryTable<MissingResourceMovie>
+                                        highlights={['title', 'category', 'year', 'resourceStatus']}
                                         columns={missingResourceColumns}
                                         dataSource={missingResources}
                                         rowKey="id"

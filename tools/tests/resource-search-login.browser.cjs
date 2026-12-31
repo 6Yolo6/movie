@@ -8,12 +8,7 @@ const base = 'http://127.0.0.1:18086';
 const output = process.env.RESOURCE_SEARCH_OUTPUT_DIR;
 if (output) fs.mkdirSync(output, { recursive: true });
 const translations = lang => JSON.parse(fs.readFileSync(path.resolve(build, '../public/locales', lang, 'common.json'), 'utf8'));
-const mime = { '.js': 'application/javascript', '.css': 'text/css', '.html': 'text/html', '.rsc': 'text/x-component', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
-function safeFile(root, relative) {
-    const file = path.resolve(root, relative);
-    if (!file.startsWith(root + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return null;
-    return fs.realpathSync(file).startsWith(root + path.sep) ? file : null;
-}
+const serveBuild = require('./fixtures/next-build.cjs');
 async function fixture(browser, lang, width, theme) {
     const context = await browser.newContext({ viewport: { width, height: 900 }, locale: lang === 'zh' ? 'zh-CN' : 'en-US', serviceWorkers: 'block' });
     await context.addInitScript(({ lang, theme }) => { localStorage.setItem('i18nextLng', lang); localStorage.setItem('theme', theme); }, { lang, theme });
@@ -33,24 +28,16 @@ async function fixture(browser, lang, width, theme) {
             if (url.pathname === '/api/movies/list') body = { records: [], total: 0, pages: 0 };
             if (url.pathname === '/api/movies/filters') body = { genres: [], regions: [], languages: [], years: [] };
             if (url.pathname === '/api/movies/hot-searches') body = [];
-            if (url.pathname === '/api/resource-search/query') body = { jobId: 'fixture-job', status: 'DONE', reply: '测试搜索完成', links: [] };
-            if (url.pathname.startsWith('/api/resource-search/jobs/')) body = { jobId: 'fixture-job', status: 'DONE', reply: '测试搜索完成', links: [] };
+            if (url.pathname === '/api/resource-search/query') body = { jobId: 'fixture-job', status: 'SUCCEEDED', reply: '测试搜索完成', links: [] };
+            if (url.pathname.startsWith('/api/resource-search/jobs/')) body = { jobId: 'fixture-job', status: 'SUCCEEDED', reply: '测试搜索完成', links: [] };
             return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
         }
-        let file;
-        const pathname = decodeURIComponent(url.pathname);
-        if (pathname.startsWith('/_next/static/')) file = safeFile(path.join(build, 'static'), pathname.slice('/_next/static/'.length));
-        else {
-            file = safeFile(path.resolve(build, '../public'), pathname.slice(1));
-            if (!file) file = safeFile(path.join(build, 'server/app'), (pathname === '/' ? 'index' : pathname.slice(1).replace(/\/$/, '')) + (route.request().headers().rsc === '1' ? '.rsc' : '.html'));
-        }
-        if (!file) return route.fulfill({ status: 404, body: 'No generated fixture route' });
-        return route.fulfill({ status: 200, contentType: mime[path.extname(file)] || 'application/octet-stream', body: fs.readFileSync(file) });
+        return serveBuild(route, build, url);
     });
     return { page, context, requests, errors, t: translations(lang) };
 }
 (async () => {
-    const browser = await chromium.launch({ channel: 'msedge', headless: true, args: ['--disable-background-networking', '--no-first-run'] });
+    const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge', headless: true, args: ['--disable-background-networking', '--no-first-run'] });
     const results = [];
     try {
         for (const [lang, width, theme] of [['zh', 390, 'dark'], ['zh', 1440, 'light'], ['en', 390, 'light'], ['en', 1440, 'dark']]) {
@@ -75,13 +62,18 @@ async function fixture(browser, lang, width, theme) {
                 await login.click();
                 await f.page.getByPlaceholder(f.t.loginIdentifier, { exact: true }).fill('fixture-user');
                 await f.page.getByPlaceholder(f.t.password, { exact: true }).fill('fixture-only-password');
-                await f.page.locator('form button[type="submit"]').click();
+                await f.page.locator('main form button[type="submit"]').click();
                 await f.page.waitForURL(url => url.pathname === '/resource-search' && url.searchParams.get('q') === '测试');
                 await f.page.locator('input[aria-label="影片名或回复"]').waitFor();
                 await f.page.waitForFunction(() => document.querySelector('[data-testid="search-turn"]'));
                 assert.equal(await gate.count(), 0);
                 assert.equal(f.requests.filter(r => r.path === '/api/resource-search/query').length, 1);
                 assert.equal(f.requests.find(r => r.path === '/api/resource-search/query').body.keyword, '测试');
+                await f.page.getByText('测试搜索完成', { exact: true }).waitFor();
+                assert.equal(new URL(f.page.url()).searchParams.has('auto'), false);
+                await f.page.reload({ waitUntil: 'domcontentloaded' });
+                await f.page.getByText('测试搜索完成', { exact: true }).waitFor();
+                assert.equal(f.requests.filter(r => r.path === '/api/resource-search/query').length, 1);
                 assert.deepEqual(f.errors, []);
                 assert.equal(await f.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
                 if (output) { fs.mkdirSync(output, { recursive: true }); await f.page.screenshot({ path: path.join(output, `${lang}-${width}-${theme}.png`), fullPage: true }); }

@@ -1,7 +1,7 @@
 // Loopback only. No real credentials, drive access, repair, or publish requests.
 const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
-const { base, fixture, json, waitFor } = require('./fixtures/browser.cjs');
+const { base, fixture, json, waitFor, deferred } = require('./fixtures/browser.cjs');
 
 const movieId = 'tmdb_tv+7';
 const reason = 'quark-auto-save run failed: GYING_QQ_TRANSFER_ERROR code=QUARK_FILE_PLAN_DESTINATION\n'
@@ -18,6 +18,7 @@ const movie = '&movieId=' + encodeURIComponent(movieId);
 
 async function run(browser, lang, width) {
     let discoveryRunCount = 0;
+    const pending = deferred();
     const f = await fixture(browser, {
         width, lang, theme: width < 600 ? 'dark' : 'light',
         onApi: async (route, url) => {
@@ -33,6 +34,7 @@ async function run(browser, lang, width) {
             }
             else if (key === discoveryPath && route.request().method() === 'POST') {
                 discoveryRunCount++;
+                await pending.promise;
                 await json(route, { code: 'OK', data: { status: 'SUCCEEDED', discovered: 1, duplicate: 0, transferTasksCreated: 0 } });
                 return true;
             }
@@ -100,7 +102,7 @@ async function run(browser, lang, width) {
     await cell.getByText(reason, { exact: true }).waitFor();
     await panel.getByRole('button', { name: t.resourceHubReviewMovie }).click();
     await waitFor(() => queries('discoveries').length === 2);
-    assert.equal(new URL(page.url()).search, '');
+    assert.deepEqual(Object.fromEntries(new URL(page.url()).searchParams), { tab: 'discoveries', movieId });
     assert.deepEqual(queries('discoveries')[1], { page: '1', size: '20', movieId, sortOrder: 'desc' });
     await page.locator('.ant-table-row[data-row-key="72"]').waitFor();
     await open('discoveries&discoveryId=72' + movie);
@@ -141,7 +143,11 @@ async function run(browser, lang, width) {
     await page.locator('.ant-table-row[data-row-key="19648"]').waitFor();
     assert.deepEqual(queries('tasks').at(-1), { page: '1', size: '20', movieId: 'Yded', status: 'PENDING' });
     assert.equal(discoveryRunCount, 0);
-    await page.getByText(t.resourceHubRun, { exact: true }).last().click();
+    const run = page.locator('.ant-table-row[data-row-key="19648"] button').filter({ hasText: t.resourceHubRun });
+    await run.evaluate(button => { button.click(); button.click(); });
+    await waitFor(() => discoveryRunCount > 0);
+    assert.equal(await run.isDisabled(), true);
+    pending.resolve();
     await page.locator('.ant-table-row[data-row-key="19648"]').waitFor({ state: 'hidden' });
     assert.equal(discoveryRunCount, 1);
     assert.deepEqual(queries('cleanup/duplicate-tmdb'), [{ dryRun: 'true', limit: '100', page: '1', movieId: 'Yded' }]);

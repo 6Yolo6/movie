@@ -74,6 +74,11 @@ export default function MonitoringPage() {
                 </div>
             </div>
         </header>
+        <nav className="flex flex-wrap gap-x-5 border-y border-[var(--line)] text-sm font-medium text-[var(--accent)]" aria-label={t('filmTools.sections')}>
+            <a className="inline-flex min-h-11 items-center" href="#monitoring-resources">{t('resourceStatus')}</a>
+            <a className="inline-flex min-h-11 items-center" href="#monitoring-transfer-failures">{t('filmTools.failures')}</a>
+            <a className="inline-flex min-h-11 items-center" href="#monitoring-logs">{t('filmTools.logs')}</a>
+        </nav>
         {overview.error && <Alert type="error" showIcon title={t('monitoring.overviewError')} description={t(data ? 'monitoring.staleHint' : 'monitoring.loadHint')}
             action={<Button aria-label={t('monitoring.retry')} onClick={() => setOverviewRefresh(value => value + 1)}>{t('monitoring.retry')}</Button>} />}
         <section className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6" aria-label={t('monitoring.eyebrow')}>

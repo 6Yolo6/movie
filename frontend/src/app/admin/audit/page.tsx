@@ -1,19 +1,21 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useRef, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
+import LibraryTable from '@/components/admin/LibraryTable';
+import MovieShortcuts, { readMovieId } from '@/components/admin/MovieShortcuts';
+import useAdminPage from '@/components/admin/useAdminPage';
 import {
     App,
     Button,
     Card,
     Empty,
     Input,
-    Modal,
     Popconfirm,
     Select,
     Space,
-    Table,
+    Alert,
     Tag,
     Tooltip,
     Typography,
@@ -41,7 +43,6 @@ import AdminResourceModal from '@/components/admin/AdminResourceModal';
 const { Title, Text } = Typography;
 const { Option } = Select;
 const { Search } = Input;
-const { confirm } = Modal;
 
 type AdminResource = ResourceLink & {
     movieTitle?: string;
@@ -49,16 +50,20 @@ type AdminResource = ResourceLink & {
 };
 
 export default function ResourceManagementPage() {
+    const params = useSearchParams();
+    const { t } = useTranslation();
+    const movieId = readMovieId(params);
+    if (movieId === null) return <Alert type="error" showIcon title={t('filmTools.invalid')}
+        action={<Link href="/admin/audit">{t('clearFilters')}</Link>} />;
+    return <LibraryPage key={movieId} movieId={movieId} />;
+}
+
+function LibraryPage({ movieId }: { movieId?: string }) {
     const { token } = useAuthStore();
     const router = useRouter();
-    const { message } = App.useApp();
-    const { t, i18n } = useTranslation();
-    const [loading, setLoading] = useState(true);
-    const [mounted, setMounted] = useState(false);
-    useEffect(() => { setMounted(true); }, []);
-    const [resources, setResources] = useState<AdminResource[]>([]);
+    const { message, modal } = App.useApp();
+    const { t } = useTranslation();
     const [page, setPage] = useState(1);
-    const [total, setTotal] = useState(0);
     const [statusFilter, setStatusFilter] = useState<number | undefined>();
     const [linkStatusFilter, setLinkStatusFilter] = useState<string | undefined>();
     const [typeFilter, setTypeFilter] = useState<string | undefined>();
@@ -70,38 +75,27 @@ export default function ResourceManagementPage() {
     const [createdMovie, setCreatedMovie] = useState<MovieMetadata | null>(null);
     const [repairingResourceId, setRepairingResourceId] = useState<number | null>(null);
 
-    const fetchResources = useCallback(async () => {
-        if (!token) {
-            setLoading(false);
-            return;
-        }
-        setLoading(true);
-        try {
-            const query = new URLSearchParams({ page: String(page), size: '20' });
-            if (statusFilter !== undefined && statusFilter !== -1) query.set('status', String(statusFilter));
-            if (linkStatusFilter) query.set('linkStatus', linkStatusFilter);
-            if (typeFilter) query.set('type', typeFilter);
-            if (keyword) query.set('keyword', keyword);
-            const res = await api(`/api/resources/admin/all?${query}`, {
-                headers: { Authorization: `Bearer ${token}` },
-            });
-            if (!res.ok) {
-                message.error(await readApiError(res, i18n.t('resourcesLoadFailed')));
-                return;
-            }
-            const data = await res.json();
-            setResources(data.records || []);
-            setTotal(data.total || 0);
-        } catch {
-            message.error(i18n.t('networkError'));
-        } finally {
-            setLoading(false);
-        }
-    }, [i18n, keyword, linkStatusFilter, message, page, statusFilter, token, typeFilter]);
-
-    useEffect(() => {
-        fetchResources();
-    }, [fetchResources]);
+    const query = new URLSearchParams({ page: String(page), size: '20' });
+    if (movieId) query.set('movieId', movieId);
+    if (statusFilter !== undefined && statusFilter !== -1) query.set('status', String(statusFilter));
+    if (linkStatusFilter) query.set('linkStatus', linkStatusFilter);
+    if (typeFilter) query.set('type', typeFilter);
+    if (keyword) query.set('keyword', keyword);
+    const { records: resources, total, loading, failed, refresh: fetchResources } =
+        useAdminPage<AdminResource>('/api/resources/admin/all?' + query, token);
+    const resetPage = (next = 1) => { setSelectedRowKeys([]); setPage(next); };
+    const scopedMovie = useAdminPage<MovieMetadata>(movieId ? '/api/admin/movies/' + encodeURIComponent(movieId) : '',
+        movieId ? token : null, true);
+    const target = scopedMovie.records.find(movie => movie?.id === movieId && movie.status !== 'DELETED');
+    const operation = useRef(false);
+    const [saving, setSaving] = useState(false);
+    const perform = async (action: () => Promise<void>) => {
+        if (operation.current) return;
+        operation.current = true;
+        setSaving(true);
+        try { await action(); } catch { message.error(t('networkError')); }
+        finally { operation.current = false; setSaving(false); }
+    };
 
     const handleAudit = async (id: number, status: number) => {
         const res = await api(`/api/resources/${id}/audit?status=${status}`, {
@@ -112,6 +106,7 @@ export default function ResourceManagementPage() {
             message.error(await readApiError(res, t('operationFailed')));
             return;
         }
+        setSelectedRowKeys(keys => keys.filter(key => key !== id));
         message.success(status === 1 ? t('resourceApproved') : t('resourceRejected'));
         fetchResources();
     };
@@ -125,6 +120,7 @@ export default function ResourceManagementPage() {
             message.error(await readApiError(res, t('operationFailed')));
             return;
         }
+        setSelectedRowKeys(keys => keys.filter(key => key !== id));
         message.success(t('linkStatusUpdated'));
         fetchResources();
     };
@@ -138,6 +134,7 @@ export default function ResourceManagementPage() {
             message.error(await readApiError(res, t('resourceDeleteFailed')));
             return;
         }
+        setSelectedRowKeys(keys => keys.filter(key => key !== id));
         message.success(t('resourceDeleted'));
         fetchResources();
     };
@@ -171,11 +168,11 @@ export default function ResourceManagementPage() {
             return;
         }
         const actionText = status === 1 ? t('approve') : t('reject');
-        confirm({
+        modal.confirm({
             title: t('batchActionTitle', { action: actionText }),
             icon: <ExclamationCircleOutlined />,
             content: t('batchActionContent', { action: actionText, count: selectedRowKeys.length }),
-            onOk: async () => {
+            onOk: () => perform(async () => {
                 const res = await api('/api/resources/batch/audit', {
                     method: 'PUT',
                     headers: { Authorization: `Bearer ${token}` },
@@ -188,7 +185,7 @@ export default function ResourceManagementPage() {
                 message.success(await res.text());
                 setSelectedRowKeys([]);
                 fetchResources();
-            },
+            }),
         });
     };
 
@@ -197,13 +194,13 @@ export default function ResourceManagementPage() {
             message.warning(t('selectResourcesFirst'));
             return;
         }
-        confirm({
+        modal.confirm({
             title: t('batchDeleteTitle'),
             icon: <ExclamationCircleOutlined />,
             content: t('batchDeleteContent', { count: selectedRowKeys.length }),
             okText: t('delete'),
             okType: 'danger',
-            onOk: async () => {
+            onOk: () => perform(async () => {
                 const res = await api('/api/resources/admin/batch', {
                     method: 'DELETE',
                     headers: { Authorization: `Bearer ${token}` },
@@ -216,7 +213,7 @@ export default function ResourceManagementPage() {
                 message.success(await res.text());
                 setSelectedRowKeys([]);
                 fetchResources();
-            },
+            }),
         });
     };
 
@@ -247,11 +244,13 @@ export default function ResourceManagementPage() {
             width: 210,
             fixed: 'left',
             render: (_: string, record) => (
-                <Tooltip title={record.movieTitle || record.movieId}>
-                    <Link href={`/movie/${record.movieId}`} className="block truncate font-medium text-blue-600 hover:underline">
+                <div><Tooltip title={record.movieTitle || record.movieId}>
+                    <Link href={`/movie/${encodeURIComponent(record.movieId)}`} className="block truncate font-medium text-blue-600 hover:underline">
                         {record.movieTitle || record.movieId}
                     </Link>
                 </Tooltip>
+                    {!movieId && <MovieShortcuts movieId={record.movieId} from="audit" />}
+                </div>
             ),
         },
         {
@@ -260,7 +259,7 @@ export default function ResourceManagementPage() {
             width: 240,
             render: (value: string, record) => (
                 <Tooltip title={value || t('resource')}>
-                    <Link href={`/movie/${record.movieId}`} className="block truncate text-blue-600 hover:underline">
+                    <Link href={`/movie/${encodeURIComponent(record.movieId)}`} className="block truncate text-blue-600 hover:underline">
                         {value || t('resource')}
                     </Link>
                 </Tooltip>
@@ -312,7 +311,7 @@ export default function ResourceManagementPage() {
             render: (_: unknown, record) => (
                 <Space size={2}>
                     <Tooltip title={t('viewDetails')}>
-                        <Button type="text" icon={<EyeOutlined />} aria-label={t('viewDetails')} onClick={() => router.push(`/movie/${record.movieId}`)} />
+                        <Button type="text" icon={<EyeOutlined />} aria-label={t('viewDetails')} onClick={() => router.push(`/movie/${encodeURIComponent(record.movieId)}`)} />
                     </Tooltip>
                     <Tooltip title={t('editResource')}>
                         <Button
@@ -329,10 +328,10 @@ export default function ResourceManagementPage() {
                     {record.auditStatus === 0 && (
                         <>
                             <Tooltip title={t('approve')}>
-                                <Button type="text" icon={<CheckOutlined />} aria-label={t('approve')} onClick={() => handleAudit(record.id, 1)} />
+                                <Button type="text" icon={<CheckOutlined />} aria-label={t('approve')} onClick={() => perform(() => handleAudit(record.id, 1))} />
                             </Tooltip>
                             <Tooltip title={t('reject')}>
-                                <Button type="text" danger icon={<CloseOutlined />} aria-label={t('reject')} onClick={() => handleAudit(record.id, 2)} />
+                                <Button type="text" danger icon={<CloseOutlined />} aria-label={t('reject')} onClick={() => perform(() => handleAudit(record.id, 2))} />
                             </Tooltip>
                         </>
                     )}
@@ -340,8 +339,8 @@ export default function ResourceManagementPage() {
                         <Button
                             type="text"
                             icon={<CheckCircleOutlined />}
-                            aria-label={t('markNormal')}
-                            onClick={() => handleLinkStatus(record.id, 'NORMAL')}
+                            disabled={record.linkStatus === 'NORMAL'} aria-label={t('markNormal')}
+                            onClick={() => perform(() => handleLinkStatus(record.id, 'NORMAL'))}
                         />
                     </Tooltip>
                     <Tooltip title={t('markInvalid')}>
@@ -349,8 +348,8 @@ export default function ResourceManagementPage() {
                             type="text"
                             danger
                             icon={<StopOutlined />}
-                            aria-label={t('markInvalid')}
-                            onClick={() => handleLinkStatus(record.id, 'INVALID')}
+                            disabled={record.linkStatus === 'INVALID'} aria-label={t('markInvalid')}
+                            onClick={() => perform(() => handleLinkStatus(record.id, 'INVALID'))}
                         />
                     </Tooltip>
                     {(record.linkStatus === 'INVALID' || record.linkStatus === 'SUSPECTED_INVALID') && (
@@ -361,14 +360,14 @@ export default function ResourceManagementPage() {
                                 aria-label={t('repairInvalidResource')}
                                 loading={repairingResourceId === record.id}
                                 disabled={repairingResourceId !== null && repairingResourceId !== record.id}
-                                onClick={() => handleRepairInvalid(record.id)}
+                                onClick={() => perform(() => handleRepairInvalid(record.id))}
                             />
                         </Tooltip>
                     )}
                     <Popconfirm
                         title={t('deleteResourceTitle')}
                         description={t('deleteResourceDescription')}
-                        onConfirm={() => handleDelete(record.id)}
+                        onConfirm={() => perform(() => handleDelete(record.id))}
                         okText={t('delete')}
                         cancelText={t('cancel')}
                         okType="danger"
@@ -382,8 +381,6 @@ export default function ResourceManagementPage() {
         },
     ];
 
-    // Stored language/auth preferences are only available after hydration.
-    if (!mounted) return <main className="container mx-auto px-4 py-8" aria-busy="true">正在加载资源管理…</main>;
 
     return (
         <div className="min-h-screen bg-[#f5f7fa] dark:bg-black">
@@ -395,13 +392,14 @@ export default function ResourceManagementPage() {
                             <Text type="secondary">{t('resourceManagementHint')}</Text>
                         </div>
                         <Space wrap>
-                            <Button icon={<ReloadOutlined />} onClick={fetchResources} loading={loading}>{t('refresh')}</Button>
+                            <Button icon={<ReloadOutlined />} onClick={() => { fetchResources(); if (movieId) scopedMovie.refresh(); }} loading={loading}>{t('refresh')}</Button>
                             <Button
                                 type="primary"
                                 icon={<PlusOutlined />}
+                                disabled={!!movieId && !target}
                                 onClick={() => {
                                     setEditingResource(null);
-                                    setCreatedMovie(null);
+                                    setCreatedMovie(target ?? null);
                                     setResourceModalOpen(true);
                                 }}
                             >
@@ -410,6 +408,12 @@ export default function ResourceManagementPage() {
                         </Space>
                     </div>
 
+                    {movieId && <div className="mb-4 flex flex-wrap items-center gap-x-4 rounded-xl bg-[var(--soft)] px-3 py-2">
+                        <strong className="break-all">{target?.titleCn || target?.titleEn} · {movieId}</strong>
+                        <MovieShortcuts movieId={movieId} from="audit" />
+                        <Link className="text-sm text-[var(--accent)]" href="/admin/audit">{t('filmTools.allResources')}</Link>
+                        {!target && !scopedMovie.loading && <span role="alert">{t('filmTools.unavailable')}</span>}
+                    </div>}
                     <div className="mb-4 grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center">
                         <Select
                             placeholder={t('filterByStatus')}
@@ -418,7 +422,7 @@ export default function ResourceManagementPage() {
                             value={statusFilter}
                             onChange={(value) => {
                                 setStatusFilter(value);
-                                setPage(1);
+                                resetPage();
                             }}
                         >
                             <Option value={-1}>{t('all')}</Option>
@@ -433,7 +437,7 @@ export default function ResourceManagementPage() {
                             value={linkStatusFilter}
                             onChange={(value) => {
                                 setLinkStatusFilter(value);
-                                setPage(1);
+                                resetPage();
                             }}
                         >
                             <Option value="NORMAL">{t('normal')}</Option>
@@ -447,7 +451,7 @@ export default function ResourceManagementPage() {
                             value={typeFilter}
                             onChange={(value) => {
                                 setTypeFilter(value);
-                                setPage(1);
+                                resetPage();
                             }}
                         >
                             <Option value="DISK">{t('resourceTypeDisk')}</Option>
@@ -456,42 +460,54 @@ export default function ResourceManagementPage() {
                             <Option value="ONLINE">{t('resourceTypeOnline')}</Option>
                         </Select>
                         <Search
+                            key={keyword}
+                            defaultValue={keyword}
+                            aria-label={t('searchResources')}
                             placeholder={t('searchResources')}
                             onSearch={(value) => {
                                 setKeyword(value.trim());
-                                setPage(1);
+                                resetPage();
                             }}
                             className="w-full sm:!w-[360px]"
                             allowClear
                             enterButton
                         />
 
-                        {selectedRowKeys.length > 0 && (
+                        {(keyword || statusFilter !== undefined || typeFilter || linkStatusFilter) &&
+                            <Button onClick={() => {
+                                setKeyword(''); setTypeFilter(undefined); setStatusFilter(undefined);
+                                setLinkStatusFilter(undefined); resetPage();
+                            }}>{t('clearFilters')}</Button>}
+                        {selectedRowKeys.length > 0 && !loading && !failed && (
                             <>
                                 <Text type="secondary">{t('selectedCount', { count: selectedRowKeys.length })}</Text>
-                                <Button type="primary" onClick={() => handleBatchAudit(1)}>{t('batchApprove')}</Button>
-                                <Button onClick={() => handleBatchAudit(2)}>{t('batchReject')}</Button>
-                                <Button danger onClick={handleBatchDelete}>{t('batchDelete')}</Button>
+                                <Button onClick={() => setSelectedRowKeys([])}>{t('clearSelection')}</Button>
+                                <Button type="primary" disabled={saving} onClick={() => handleBatchAudit(1)}>{t('batchApprove')}</Button>
+                                <Button disabled={saving} onClick={() => handleBatchAudit(2)}>{t('batchReject')}</Button>
+                                <Button disabled={saving} danger onClick={handleBatchDelete}>{t('batchDelete')}</Button>
                             </>
                         )}
                     </div>
 
-                    <Table
+                    <LibraryTable<AdminResource>
+                        highlights={['movieTitle', 'name', 'provider', 'auditStatus', 'linkStatus']}
+                        error={failed ? t('resourcesLoadFailed') : undefined} retry={fetchResources}
                         rowSelection={{ selectedRowKeys, onChange: setSelectedRowKeys }}
                         columns={columns}
                         dataSource={resources}
                         rowKey="id"
-                        loading={loading}
+                        loading={loading || saving}
                         scroll={{ x: 2600 }}
                         locale={{ emptyText: <Empty description={t('noResources')} /> }}
                         onRow={(record) => ({
-                            onDoubleClick: () => router.push(`/movie/${record.movieId}`),
+                            onDoubleClick: event => { if (!(event.target as Element).closest("a, button, label, input")) router.push(`/movie/${encodeURIComponent(record.movieId)}`); },
                         })}
                         pagination={{
                             current: page,
                             pageSize: 20,
                             total,
-                            onChange: setPage,
+                            showSizeChanger: false,
+                            onChange: next => resetPage(next),
                             showTotal: (count) => t('totalResources', { count }),
                         }}
                     />

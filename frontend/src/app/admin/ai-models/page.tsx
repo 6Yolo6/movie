@@ -33,7 +33,10 @@ export default function AiModelsPage() {
     const { user, token } = useAuthStore();
     const { message } = App.useApp();
     const [settings, setSettings] = useState<Settings | null>(null);
-    const [role, setRole] = useState<Role>('directory');
+    const [role, setRole] = useState<Role>(() => {
+        const key = new URLSearchParams(window.location.search).get('role');
+        return roles.find(item => item.key === key)?.key ?? 'directory';
+    });
     const [saving, setSaving] = useState(false);
     const [testing, setTesting] = useState<string | null>(null);
     const [testConsent, setTestConsent] = useState(false);
@@ -165,8 +168,13 @@ export default function AiModelsPage() {
             <Link href="/admin/resource-hub">返回资源中心</Link>
         </Space>
         <Typography.Paragraph type="secondary">“已应用”仅表示配置同步，不代表模型请求正常；请使用下方逐站测试，或到影视助手验证实际查询。</Typography.Paragraph>
-        <Tabs activeKey={role} onChange={key => setRole(key as Role)} items={roles.map(item => ({ key: item.key, label: item.label, disabled: working }))} />
-        <Card title={selected.label}>
+        <Tabs className="adminSections" activeKey={role} onChange={key => {
+            const url = new URL(window.location.href);
+            url.searchParams.set('role', key);
+            window.history.replaceState(null, '', url);
+            setRole(key as Role);
+        }} items={roles.map(item => ({ key: item.key, label: item.label, disabled: working }))} />
+        <Card title={selected.label} extra={<a href="#model-tests">测试已保存配置</a>}>
             <Typography.Paragraph>{selected.description}</Typography.Paragraph>
             <Tag>{settings.profiles[role].overridden ? '网页覆盖配置' : '默认 / 启动配置'}</Tag>
             <Form form={form} key={`${role}-${settings.version}`} layout="vertical" initialValues={{ ...settings.profiles[role], apiKey: '', clearApiKey: false, externalConsent: false,
@@ -208,7 +216,7 @@ export default function AiModelsPage() {
             </Form>
         </Card>
         <Card title="测试已保存配置">
-            <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+            <Space id="model-tests" orientation="vertical" size="middle" style={{ width: '100%' }}>
                 <Alert type="info" showIcon title="逐站直连测试，不自动切换备用站点"
                     description="只使用当前已保存的地址、模型、请求格式和独立密钥；未保存的编辑不参与测试。发送固定合成内容，可能产生调用费用，不读取聊天记录，不转存、发布或重建向量索引。单站最多等待30秒。基础测试不替代影视助手的复杂查询和工具链路验证。" />
                 {!savedProfile.overridden && <Alert type="warning" title="本用途未被网页覆盖：测试后端显示的默认配置，不保证与助手私有启动配置相同" />}

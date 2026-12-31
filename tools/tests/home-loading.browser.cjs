@@ -5,6 +5,8 @@ const path = require('node:path');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const baseURL = process.env.HOME_LOADING_BASE_URL || 'http://127.0.0.1:18083';
 const outputDir = process.env.HOME_LOADING_OUTPUT_DIR;
+const serveBuild = require('./fixtures/next-build.cjs');
+const build = process.env.HOME_LOADING_BUILD_DIR && fs.realpathSync(process.env.HOME_LOADING_BUILD_DIR);
 const target = new URL(baseURL);
 if (!['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname) || target.username || target.password) {
     throw new Error('HOME_LOADING_BASE_URL must be a credential-free loopback test server');
@@ -47,6 +49,9 @@ async function fixture(browser, options = {}) {
     page.setDefaultTimeout(15000);
     const requests = [], failures = [], errors = [];
     page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => {
+        if (message.type() === 'error' && /hydration|Minified React/i.test(message.text())) errors.push(message.text());
+    });
     page.on('requestfailed', request => failures.push(request.url()));
     await context.route('**/*', async route => {
         const url = new URL(route.request().url());
@@ -54,7 +59,7 @@ async function fixture(browser, options = {}) {
         if (!url.pathname.startsWith('/api/')) {
             // Do not prefetch dynamic movie pages (and their server-side backend fetches).
             if (url.pathname.startsWith('/movie/')) return route.abort();
-            return route.continue();
+            return build ? serveBuild(route, build, url) : route.continue();
         }
         requests.push(url);
         if (url.pathname === '/api/movies/home') {
@@ -84,7 +89,7 @@ async function main() {
         console.log(`PASS ${name}`);
     }
     try {
-        await run('one home request renders all grids and the carousel without filter requests', async () => {
+        await run('one home request renders all three shelves and a single spotlight without filter requests', async () => {
             const f = await fixture(browser);
             try {
                 await f.page.goto(baseURL, { waitUntil: 'domcontentloaded' });
@@ -92,11 +97,85 @@ async function main() {
                 await movieLink(f.page, 'fixture-tv').waitFor();
                 await movieLink(f.page, 'fixture-ac').waitFor();
                 await movieLink(f.page, 'featured-fixture').first().waitFor();
+                assert.equal(await f.page.getByTestId('film-spotlight').getByRole('button').count(), 0);
                 assert.equal(f.requests.filter(url => url.pathname === '/api/movies/home').length, 1);
                 assert.equal(f.requests.filter(url => url.pathname === '/api/movies/list').length, 0);
                 assert.equal(f.requests.filter(url => url.pathname === '/api/movies/filters').length, 0);
             } finally { await f.close(); }
         });
+
+        for (const [lang, width] of [['en', 1440], ['zh', 390]]) {
+            await run('spotlight navigation and horizontal shelves at ' + width, async () => {
+                const selection = (prefix, count, size) => ({
+                    ...pageData(null, 1, count, size),
+                    records: Array.from({ length: count }, (_, i) => movie(prefix + i)),
+                });
+                const recentHot = selection('featured-', 3, 8);
+                const f = await fixture(browser, { lang, width, home: route => json(route, {
+                    ...homeData(), recentHot, mv: selection('movie-', 12, 30),
+                }) });
+                try {
+                    await f.page.goto(baseURL, { waitUntil: 'domcontentloaded' });
+                    const stage = f.page.getByTestId('film-spotlight');
+                    const next = stage.getByRole('button', { name: f.t.nextMovie, exact: true });
+                    const checkFilm = async id => {
+                        await stage.getByRole('heading', { name: id, exact: true }).waitFor();
+                        await stage.getByRole('link', { name: id, exact: true }).waitFor();
+                        assert.equal(await stage.getByRole('link', { name: f.t.viewDetails }).getAttribute('href'), '/movie/' + id);
+                    };
+                    await checkFilm('featured-0');
+                    await next.click();
+                    await checkFilm('featured-1');
+                    await next.press('ArrowLeft');
+                    await checkFilm('featured-0');
+                    await stage.getByRole('button', { name: f.t.prevMovie, exact: true }).click();
+                    await checkFilm('featured-2');
+                    await stage.getByRole('button', { name: /featured-0/ }).click();
+                    await checkFilm('featured-0');
+                    const shelf = f.page.getByRole('region', { name: f.t.movies, exact: true });
+                    const rail = shelf.getByRole('list');
+                    const previous = shelf.getByRole('button', { name: f.t.prevGroup });
+                    const forward = shelf.getByRole('button', { name: f.t.nextGroup });
+                    await forward.waitFor();
+                    assert.ok(await previous.isDisabled());
+                    await forward.click();
+                    await f.page.waitForFunction(node => node.scrollLeft > 1, await rail.elementHandle());
+                    await previous.click();
+                    await f.page.waitForFunction(node => node.scrollLeft <= 1, await rail.elementHandle());
+                    assert.ok(await f.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+                    const historySize = await f.page.evaluate(() => history.length);
+                    await next.click();
+                    await next.click();
+                    await checkFilm('featured-2');
+                    assert.equal(await f.page.evaluate(() => history.length), historySize);
+                    // Return to the same film even if the ranking changed while away.
+                    recentHot.records.push(recentHot.records.shift());
+                    await rail.evaluate(node => node.scrollTo({ left: node.scrollWidth, behavior: 'instant' }));
+                    await previous.waitFor();
+                    const left = await rail.evaluate(node => node.scrollLeft);
+                    assert.ok(left > 1);
+                    await shelf.getByRole('link', { name: f.t.viewAll }).click();
+                    await f.page.waitForURL(url => url.searchParams.get('category') === 'mv' && url.searchParams.get('sort') === 'featured');
+                    await f.page.locator('[data-sort="featured"][aria-pressed="true"]').waitFor();
+                    await f.page.locator('.film-grid a[href^="/movie/"]').first().waitFor();
+                    const list = f.requests.find(url => url.pathname === '/api/movies/list');
+                    assert.equal(list.searchParams.get('sort'), 'featured');
+                    await f.page.getByTestId('movie-filters-toggle').waitFor();
+                    await f.page.goBack();
+                    await checkFilm('featured-2');
+                    await rail.waitFor();
+                    assert.ok(Math.abs(await rail.evaluate(node => node.scrollLeft) - left) < 2, 'shelf position restored');
+                    assert.ok(await previous.isEnabled());
+                    assert.ok(await forward.isDisabled());
+                    // A fresh visit must not pick up another history entry's selection.
+                    await next.click();
+                    await checkFilm('featured-0');
+                    await f.page.goto(baseURL + '/?visit=new', { waitUntil: 'domcontentloaded' });
+                    await checkFilm('featured-1');
+                    assert.equal(await rail.evaluate(node => node.scrollLeft), 0);
+                } finally { await f.close(); }
+            });
+        }
 
         for (const invalidPayload of [false, true]) {
             await run(invalidPayload ? 'invalid home pagination is retryable' : 'home HTTP failures are retryable', async () => {

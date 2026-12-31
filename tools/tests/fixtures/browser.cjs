@@ -1,6 +1,8 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const serveBuild = require('./next-build.cjs');
+const build = process.env.WEB_TEST_BUILD_DIR && fs.realpathSync(process.env.WEB_TEST_BUILD_DIR);
 const { overview, logPage } = require('./monitoring-resources.cjs');
 const base = process.env.WEB_TEST_BASE_URL || 'http://127.0.0.1:18080';
 const origin = new URL(base);
@@ -22,7 +24,7 @@ async function fixture(browser, options = {}) {
     await context.route('**/*', async route => {
         const url = new URL(route.request().url());
         if (url.origin !== origin.origin) { external.push(url.origin); return route.abort(); }
-        if (!url.pathname.startsWith('/api/')) return route.continue();
+        if (!url.pathname.startsWith('/api/')) return build ? serveBuild(route, build, url) : route.continue();
         requests.push({ path: url.pathname, params: Object.fromEntries(url.searchParams), method: route.request().method() });
         if (options.onApi && await options.onApi(route, url, requests)) return;
         if (url.pathname === '/api/admin/monitoring/overview') return json(route, overview);

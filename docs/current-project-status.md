@@ -107,7 +107,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 | --- | --- | --- |
 | backend | sha256:bc3300e7c814dbeac210a6da60355aafe7677dbd031d9f367925428baaadafa5 | 12月31日 scope31-r1，四渠道按影片操作，GYING 后台同步与共享保护。 |
 | quark-auto-save | sha256:c64f53ac32959e4b7c704f7666cd39b7328470134ec0978009b4a60dfb500867 | 2026-12-14 18:48:41 启动，23:48 只读核对运行身份 |
-| frontend | sha256:986005a5c90c9633700c30a3ff81fad89a399ceb55b9ebbf4b949c8abd3982ba | 12月31日 scope31-r1，单片确认、同步进度、共享保护提示及回执。 |
+| frontend | sha256:46bf18c45c19a0904b3065101102633a552f070a0d94e328659c0065729c8c05 | 12月31日 23:00 cinema31-r4，片库、详情、账户与管理后台改版，返回恢复选片和片架位置。 |
 | gying-source | sha256:16b666da558cd916c6f150346e169c7051f98140844ac50ee5125732672edbef | 12月31日 scope31-r1，读取账号绑定数，编辑前复核原记录。 |
 | 本机Agent | JAR 8a055bff84a1181e169aa2179d5b77be0fda0906d40583d4c5d7a4852684e022 | 2026-12-08 21:58:12；Keep-Alive/长轮询；正常排空后独立受管PID25608 |
 | social-publisher | sha256:13e4ca655c253f13f39b7770335723ba5c155497f2ab86b578a00e92b7743de1 | 12月31日 13:41 forum31-r1，短标题补年份，按原记录和版本认领核实后的补发。 |
@@ -116,6 +116,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 | 回退对象 | 保留材料 |
 | --- | --- |
 | 中台操作、去重与采集 | 在 hub-flow 后追加 E:/gying-tools/releases/center-20261229/services-overlay.json。三服务均保留 rollback-center-20261229（backend f0a3f928580d、frontend dae0d02e4c3f、gying-source 5b1cf71b22a7）。确认无在途后撤该层，仅恢复上述三服务，同步百度宿主镜像、校验并重载 nginx。保留发布历史及清理状态。 |
+| 12月31日 前端改版 | scope31 后依次追加 E:/gying-tools/releases/ 下 cinema31-20261231、cinema31c-20261231、cinema31d-20261231 的 services-overlay.json。撤末层回到 cinema31-r3（rollback-cinema31d-20261231），仅替换 frontend，校验并重载 nginx。完整回退本轮改版可撤三层，原版保留 rollback-cinema31-20261231。 |
 | 12月31日 GYING 共享保护 | forum31 后依次追加 E:/gying-tools/releases/film31b-20261231 和 scope31-20261231 下的 services-overlay.json。回退前先确认无在途，暂停 GYING 编辑、修复和相关自动写入。撤末层，按 rollback-scope31-20261231 还原 backend、frontend、gying-source，核对百度宿主 pin 并校验重载 nginx。旧版缺少共享保护。 |
 | 12月31日贴吧补发 | 在 picture31-20261231 后追加 E:/gying-tools/releases/forum31-20261231/services-overlay.json。旧版仅支持每批 1 条。回退前先用当前后台停用该计划并保存为 1 条，核对无在途、未决及待续批次，保留已发记录。撤末层，仅重建 backend、frontend、social-publisher，三镜像保留 rollback-forum31-20261231 标签，同步百度宿主 pin 并检查重载 nginx。 |
 | 12月31日贴吧配图 | 在 tieba31-20261231 后追加 picture31-20261231/services-overlay.json。回退前确认没有在途，撤末层，仅重建 social-publisher，旧镜像保留为 rollback-picture31-20261231。 |

@@ -21,11 +21,11 @@ const RootLayout = ({ children }: React.PropsWithChildren) => (
       <AntdRegistry>
         <I18nProvider>
           <ThemeProvider>
-            <React.Suspense fallback={<div className="h-[64px] bg-[#141414] border-b border-[#1f1f1f]" />}>
+            <React.Suspense fallback={<div className="h-16 bg-background" />}>
               <Navbar />
               <SiteTelemetry />
             </React.Suspense>
-            <div className="min-w-0 flex-1">{children}</div>
+            <div id="page-content" tabIndex={-1} className="min-w-0 flex-1">{children}</div>
             <SiteFooter />
           </ThemeProvider>
         </I18nProvider>

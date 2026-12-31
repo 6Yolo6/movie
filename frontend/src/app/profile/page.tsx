@@ -1,10 +1,13 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, App, Button, Card, Form, Input, Space, Tag, Typography } from 'antd';
-import { MailOutlined, SafetyCertificateOutlined, SmileOutlined } from '@ant-design/icons';
+import { Alert, App, Button, Form, Input, Tag } from 'antd';
+import { DesktopOutlined, RightOutlined, MailOutlined, SafetyCertificateOutlined, SmileOutlined } from '@ant-design/icons';
 import { useAuthStore } from '@/store/authStore';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
+import { AccountPage, useAccountHydrated } from '@/components/AccountPage';
+import styles from '@/components/AccountPage.module.css';
 import { api, readApiError } from '@/lib/api';
 import { formatDateTime } from '@/lib/formatters';
 import { useTranslation } from 'react-i18next';
@@ -20,6 +23,7 @@ function isFormValidationError(error: unknown): boolean {
 export default function ProfilePage() {
     const { user, token, login } = useAuthStore();
     const router = useRouter();
+    const hydrated = useAccountHydrated();
     const { message } = App.useApp();
     const { t } = useTranslation();
     const [emailForm] = Form.useForm<ChangeEmailValues>();
@@ -35,8 +39,8 @@ export default function ProfilePage() {
     const emailChangeLockedUntil = user?.emailChangeAvailableAt || null;
 
     useEffect(() => {
-        if (!token) router.push('/login');
-    }, [token, router]);
+        if (hydrated && !token) router.replace('/login?redirect=/profile');
+    }, [hydrated, token, router]);
 
     const refreshProfile = useCallback(async () => {
         if (!token) return;
@@ -49,8 +53,8 @@ export default function ProfilePage() {
     useEffect(() => { void refreshProfile(); }, [refreshProfile]);
 
     useEffect(() => {
-        nicknameForm.setFieldsValue({ nickname: user?.nickname || user?.username || '' });
-    }, [nicknameForm, user?.nickname, user?.username]);
+        if (user) nicknameForm.setFieldsValue({ nickname: user.nickname || user.username || '' });
+    }, [nicknameForm, user]);
 
     const submitNickname = async (values: NicknameValues) => {
         if (!token || !user) return;
@@ -161,88 +165,93 @@ export default function ProfilePage() {
         ? [{ required: true, message: t('profileEmailCodeRequired') }]
         : [];
 
-    return (
-        <div className="container mx-auto p-8 max-w-4xl min-h-[80vh] flex flex-col gap-8">
-            <div className="flex items-center gap-6">
-                <div className="w-24 h-24 rounded-full bg-gradient-to-r from-blue-500 to-cyan-500 flex items-center justify-center text-4xl font-bold text-black shadow-lg">
-                    {(user.nickname || user.username).charAt(0).toUpperCase()}
-                </div>
-                <div>
-                    <h1 className="text-3xl font-bold mb-2">{user.nickname || user.username}</h1>
-                    <div className="flex gap-2 items-center flex-wrap">
-                        <Tag color="blue" className="!m-0">{user.role}</Tag>
-                        <Typography.Text type="secondary">{user.email || t('profileNoEmail')}</Typography.Text>
-                    </div>
-                </div>
-            </div>
+    const displayName = user.nickname || user.username;
 
-            <Card title={<span className="text-xl">{t('profileBasicInfo')}</span>} className="shadow-xl">
-                <div className="max-w-lg">
-                    <Form form={nicknameForm} onFinish={submitNickname} layout="vertical">
+    return (
+        <AccountPage
+            title={displayName}
+            leading={<span aria-hidden className={styles.avatar}>{Array.from(displayName)[0]?.toUpperCase()}</span>}
+            description={
+                <div className="flex flex-wrap items-center gap-2">
+                    <Tag className="!m-0">{user.role}</Tag>
+                    <span>{user.email || t('profileNoEmail')}</span>
+                </div>
+            }
+            action={
+                <Link href="/devices" className={styles.shortcut}>
+                    <DesktopOutlined aria-hidden /> {t('loginDevices')} <RightOutlined aria-hidden className="text-xs" />
+                </Link>
+            }
+        >
+            <div className={`${styles.panel} ${styles.settings}`}>
+                <section className={styles.setting}>
+                    <div>
+                        <h2>{t('profileBasicInfo')}</h2>
+                        <p>{t('profileUsernameImmutable', { username: user.username })}</p>
+                        <p>{t('profileLoginHint')}</p>
+                    </div>
+                    <Form form={nicknameForm} onFinish={submitNickname} layout="vertical" scrollToFirstError={{ focus: true }}>
                         <Form.Item
                             name="nickname"
                             label={t('nickname')}
                             rules={[{ required: true, whitespace: true, message: t('profileNicknameRequired') }, { max: 20, message: t('profileNicknameRule') }]}
                         >
-                            <Input prefix={<SmileOutlined />} maxLength={20} showCount autoComplete="nickname" />
+                            <Input name="nickname" prefix={<SmileOutlined aria-hidden />} maxLength={20} showCount autoComplete="nickname" />
                         </Form.Item>
-                        <Form.Item className="!mb-2">
-                            <Button type="primary" htmlType="submit" loading={savingNickname} className="bg-blue-600 hover:bg-blue-500">{t('profileNicknameSave')}</Button>
-                        </Form.Item>
+                        <Button type="primary" htmlType="submit" loading={savingNickname}>{t('profileNicknameSave')}</Button>
                     </Form>
-                    <Typography.Paragraph type="secondary" className="!mb-1">{t('profileUsernameImmutable', { username: user.username })}</Typography.Paragraph>
-                    <Typography.Paragraph type="secondary" className="!mb-0">{t('profileLoginHint')}</Typography.Paragraph>
-                </div>
-            </Card>
-
-            <Card title={<span className="text-xl">{t('profileEmailSettings')}</span>} className="shadow-xl">
-                <div className="max-w-lg">
-                    {emailChangeLockedUntil && (
-                        <Alert className="mb-4" type="info" showIcon message={t('profileEmailChangeLocked', { time: formatDateTime(emailChangeLockedUntil) })} />
-                    )}
-                    {!emailVerificationEnabled && (
-                        <Alert className="mb-4" type="warning" showIcon message={t('profileEmailVerificationOff')} />
-                    )}
-                    <Form form={emailForm} onFinish={submitEmail} layout="vertical" disabled={!!emailChangeLockedUntil}>
+                </section>
+                <section className={styles.setting}>
+                    <div>
+                        <h2>{t('profileEmailSettings')}</h2>
+                        {emailChangeLockedUntil && (
+                            <Alert className="!mt-4" type="info" showIcon title={t('profileEmailChangeLocked', { time: formatDateTime(emailChangeLockedUntil) })} />
+                        )}
+                        {!emailVerificationEnabled && (
+                            <Alert className="!mt-4" type="warning" showIcon title={t('profileEmailVerificationOff')} />
+                        )}
+                    </div>
+                    <Form form={emailForm} name="profile-email" onFinish={submitEmail} layout="vertical"
+                        disabled={!!emailChangeLockedUntil} scrollToFirstError={{ focus: true }}>
                         <Form.Item
                             name="email"
                             label={t('profileNewEmail')}
                             rules={[{ required: true, message: t('registerEmailRequired') }, { type: 'email', message: t('registerEmailInvalid') }]}
                         >
-                            <Input prefix={<MailOutlined />} placeholder={t('registerEmailPlaceholder')} autoComplete="email" />
+                            <Input name="email" type="email" prefix={<MailOutlined aria-hidden />} placeholder={t('registerEmailPlaceholder')}
+                                autoComplete="email" spellCheck={false} />
                         </Form.Item>
                         {emailVerificationEnabled && (
-                            <Form.Item label={t('profileEmailCode')}>
-                                <Space.Compact className="w-full">
+                            <Form.Item label={t('profileEmailCode')} htmlFor="profile-email_emailCode">
+                                <div className={styles.code}>
                                     <Form.Item name="emailCode" noStyle rules={codeRule}>
-                                        <Input prefix={<SafetyCertificateOutlined />} />
+                                        <Input name="emailCode" prefix={<SafetyCertificateOutlined aria-hidden />} autoComplete="one-time-code" spellCheck={false} />
                                     </Form.Item>
                                     <Button loading={sendingEmailCode} disabled={!!emailChangeLockedUntil} onClick={sendEmailCode}>{t('profileSendCode')}</Button>
-                                </Space.Compact>
+                                </div>
                             </Form.Item>
                         )}
-                        <Form.Item>
-                            <Button type="primary" htmlType="submit" loading={savingEmail} disabled={!!emailChangeLockedUntil} className="bg-blue-600 hover:bg-blue-500">
-                                {t('profileEmailChange')}
-                            </Button>
-                        </Form.Item>
+                        <Button type="primary" htmlType="submit" loading={savingEmail} disabled={!!emailChangeLockedUntil}>
+                            {t('profileEmailChange')}
+                        </Button>
                     </Form>
-                </div>
-            </Card>
-
-            <Card title={<span className="text-xl">{t('profileSecuritySettings')}</span>} className="shadow-xl">
-                <div className="max-w-lg">
-                    <h3 className="text-lg mb-4">{t('profileUpdatePassword')}</h3>
-                    {emailVerificationEnabled && user.email && (
-                        <Typography.Paragraph type="secondary">{t('profilePasswordCodeHint', { email: user.email })}</Typography.Paragraph>
-                    )}
-                    <Form form={passwordForm} onFinish={submitPassword} layout="vertical">
+                </section>
+                <section className={styles.setting}>
+                    <div>
+                        <h2>{t('profileSecuritySettings')}</h2>
+                        {emailVerificationEnabled && user.email && (
+                            <p>{t('profilePasswordCodeHint', { email: user.email })}</p>
+                        )}
+                        <p>{t('resetOwnPasswordWarning')}</p>
+                    </div>
+                    <Form form={passwordForm} name="profile-password" onFinish={submitPassword} layout="vertical" scrollToFirstError={{ focus: true }}>
                         <Form.Item
                             name="password"
                             label={t('profileNewPassword')}
+                            extra={t('registerPasswordRule')}
                             rules={[{ required: true }, { min: 12, message: t('registerPasswordRule') }, { validator: (_, v) => !v || new TextEncoder().encode(v).length <= 72 ? Promise.resolve() : Promise.reject(new Error(t('registerPasswordByteRule'))) }]}
                         >
-                            <Input.Password autoComplete="new-password" />
+                            <Input.Password name="password" autoComplete="new-password" />
                         </Form.Item>
                         <Form.Item
                             name="confirm"
@@ -250,26 +259,22 @@ export default function ProfilePage() {
                             dependencies={['password']}
                             rules={[{ required: true }, ({ getFieldValue }) => ({ validator(_, v) { return !v || v === getFieldValue('password') ? Promise.resolve() : Promise.reject(new Error(t('registerPasswordMismatch'))); } })]}
                         >
-                            <Input.Password autoComplete="new-password" />
+                            <Input.Password name="confirm" autoComplete="new-password" />
                         </Form.Item>
                         {emailVerificationEnabled && (
-                            <Form.Item label={t('profileEmailCode')}>
-                                <Space.Compact className="w-full">
+                            <Form.Item label={t('profileEmailCode')} htmlFor="profile-password_emailCode">
+                                <div className={styles.code}>
                                     <Form.Item name="emailCode" noStyle rules={codeRule}>
-                                        <Input prefix={<SafetyCertificateOutlined />} />
+                                        <Input name="emailCode" prefix={<SafetyCertificateOutlined aria-hidden />} autoComplete="one-time-code" spellCheck={false} />
                                     </Form.Item>
                                     <Button loading={sendingPasswordCode} onClick={sendPasswordCode}>{t('profileSendCode')}</Button>
-                                </Space.Compact>
+                                </div>
                             </Form.Item>
                         )}
-                        <Form.Item>
-                            <Button type="primary" htmlType="submit" loading={savingPassword} className="bg-blue-600 hover:bg-blue-500">
-                                {t('profileUpdatePassword')}
-                            </Button>
-                        </Form.Item>
+                        <Button type="primary" htmlType="submit" loading={savingPassword}>{t('profileUpdatePassword')}</Button>
                     </Form>
-                </div>
-            </Card>
-        </div>
+                </section>
+            </div>
+        </AccountPage>
     );
 }

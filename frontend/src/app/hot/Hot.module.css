@@ -1,0 +1,58 @@
+.switches {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 12px;
+    margin-block: 20px 24px;
+}
+
+.switches :global(.ant-segmented) {
+    padding: 3px;
+    background: var(--soft);
+    border-radius: 24px;
+}
+
+.switches :global(.ant-segmented-item),
+.switches :global(.ant-segmented-thumb) {
+    border-radius: 21px;
+}
+
+.switches :global(.ant-segmented.ant-segmented-lg .ant-segmented-item .ant-segmented-item-label) {
+    min-height: 40px;
+    line-height: 40px;
+    font-weight: 550;
+    font-size: 15px;
+}
+
+@media (max-width: 740px) {
+    .switches :global(.ant-segmented) { width: 100%; }
+    .switches :global(.ant-segmented-item) { flex: 1 1 auto; min-width: 0; }
+    .switches :global(.ant-segmented.ant-segmented-lg .ant-segmented-item .ant-segmented-item-label) {
+        padding-inline: 4px;
+        font-size: 13px;
+    }
+}
+
+.ranking { min-height: 13rem; }
+.rankingItem { position: relative; min-width: 0; }
+.rankBadge {
+    pointer-events: none;
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    z-index: 2;
+    display: grid;
+    min-width: 32px;
+    min-height: 32px;
+    place-items: center;
+    padding-inline: 6px;
+    border: 1px solid rgb(255 255 255 / 18%);
+    border-radius: 9px;
+    background: rgb(8 12 20 / 76%);
+    color: white;
+    font-size: 14px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    backdrop-filter: blur(12px);
+}

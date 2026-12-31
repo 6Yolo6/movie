@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Descriptions, Drawer, Empty, Flex, Grid, List, Select, Skeleton, Space, Tag, Timeline, Typography } from 'antd';
 import { ArrowRightOutlined, LinkOutlined } from '@ant-design/icons';
+import { useSearchParams } from 'next/navigation';
+import { readMovieId } from './MovieShortcuts';
 import { useTranslation } from 'react-i18next';
 import { formatDateTime } from '@/lib/formatters';
 import AutomationFlow, { type MovieOption, type ChannelAction } from './AutomationFlow';
@@ -158,10 +160,16 @@ export default function AutomationOverviewPanel({ request, revision: externalRev
     const filtered = useRead<EventRow[]>(request, domain || status ? base + '/events?' + filter : '', revision);
     const detail = useRead<Detail>(request, selected ? base + '/events/' + selected : '', revision);
     const data = overview?.data;
-    const [movie, setMovie] = useState<string>();
+    const movie = readMovieId(useSearchParams());
+    const setMovie = (id?: string) => {
+        if (!id || movie === id) return;
+        const url = new URL(window.location.href);
+        url.searchParams.set('movieId', id);
+        window.history.replaceState(null, '', url);
+    };
     const flowRef = useRef<HTMLDivElement>(null);
     const recent = data?.movies || [];
-    const movieId = movie || recent[0]?.movieId;
+    const movieId = movie === null ? undefined : movie || recent[0]?.movieId;
     const flow = useRead<Flow>(request, data && movieId ? base + '/flow?movieId=' + encodeURIComponent(movieId) : '', revision);
     if (overview?.failed) return <Alert type="error" showIcon title={label('loadError')} />;
     if (!data) return <Card><Skeleton active paragraph={{ rows: 8 }} /></Card>;
@@ -198,6 +206,7 @@ export default function AutomationOverviewPanel({ request, revision: externalRev
                         </Button>
                     ))}
                 </Flex>}
+                {movie === null && <Alert type="warning" showIcon title={t('filmTools.invalid')} />}
                 <AutomationFlow key={movieId} movieId={movieId} recent={recent}
                     data={flow?.data} failed={flow?.failed} choose={setMovie} request={request} openTab={openTab}
                     refresh={() => { setMovie(movieId); setUpdates(value => value + 1); }}

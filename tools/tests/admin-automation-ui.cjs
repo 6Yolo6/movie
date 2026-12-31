@@ -1,7 +1,7 @@
 // Local production build with API fixtures. Never submits a publishing or repair request.
 const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
-const { base, fixture, json } = require('./fixtures/browser.cjs');
+const { base, fixture, json, waitFor } = require('./fixtures/browser.cjs');
 
 const kinds = ['RESOURCE_HUB_TASK', 'RESOURCE_DISCOVERY', 'RESOURCE_LINK', 'QQ_BOT_SEARCH', 'QQ_CHANNEL_POST', 'SOCIAL_POST'];
 const record = {
@@ -226,14 +226,22 @@ async function run(browser, lang, width) {
     assert.equal(await page.locator('button[aria-pressed]').count(), 6);
     await page.locator('button[aria-pressed]').filter({ hasText: a.SOCIAL_POST }).click();
     await page.getByText('METADATA_SYNC', { exact: true }).waitFor({ state: 'hidden' });
-    await page.getByRole('combobox', { name: a.status, exact: true }).click();
-    await page.locator('.ant-select-item-option-content').filter({ hasText: a.UNKNOWN }).click();
-    await page.locator('[data-event="SOCIAL_POST/31"]').click();
+    // Changing the domain replaces the rows. Let the filtered list settle before
+    // opening the status popup, since its position depends on the list height.
+    const event = page.locator('[data-event="SOCIAL_POST/31"]');
+    await event.waitFor();
+    const status = page.getByRole('combobox', { name: a.status, exact: true });
+    await status.evaluate(node => node.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await status.click();
+    const unknown = page.locator('.ant-select-item-option-content').filter({ hasText: a.UNKNOWN });
+    await unknown.hover();
+    await unknown.click();
+    await waitFor(() => f.requests.some(r => r.params.domain === 'SOCIAL_POST' && r.params.status === 'UNKNOWN'), 'filtered events');
+    await event.click();
     await dialog.getByText(a.UNKNOWN_REQUIRES_REVIEW).waitFor();
     await dialog.getByText('METADATA_SYNC', { exact: true }).waitFor();
     assert.equal(await dialog.locator('a[target="_blank"]').getAttribute('href'), record.externalUrl);
     assert.equal(await dialog.locator('.ant-timeline-item').count(), 2);
-    assert.ok(f.requests.some(r => r.params.domain === 'SOCIAL_POST' && r.params.status === 'UNKNOWN'));
     await overflow();
     await dialog.getByText('METADATA_SYNC', { exact: true }).click();
     assert.equal(await dialog.getByRole('link', { name: a.hub }).getAttribute('href'),
@@ -255,7 +263,10 @@ async function run(browser, lang, width) {
             animations: 'disabled',
         });
     }
-    await page.getByRole('combobox', { name: a.flowSelect, exact: true }).click();
+    // The account screenshot scrolls to a different panel. Position the selector
+    // before opening its portal so the list has room on mobile screens.
+    await film.evaluate(node => node.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await film.click();
     await page.locator('.ant-select-item-option-content').filter({ hasText: record.movieId }).click();
     await page.locator('[data-operation="SYNC"]').click();
     await dialog.getByText(a.confirmSync).waitFor();

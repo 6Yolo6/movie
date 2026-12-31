@@ -3,57 +3,90 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  color-scheme: light;
+  --page-max: 1440px;
+  --gutter: clamp(16px, 4vw, 64px);
+  --background: #f7f8fa;
+  --foreground: #171a21;
+  --muted: #616775;
+  --surface: #fff;
+  --soft: #eaedf2;
+  --line: #dde1e8;
+  --accent: #0066cc;
+  --system: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
 }
 
-.dark {
-  --background: #0a0a0a;
-  --foreground: #ededed;
-}
-
-.light {
-  --background: #ffffff;
-  --foreground: #171717;
+:root.dark {
+  color-scheme: dark;
+  --background: #0d0f13;
+  --foreground: #f5f6fa;
+  --muted: #acb3c0;
+  --surface: #191c22;
+  --soft: #262a33;
+  --line: #343943;
+  --accent: #66b2ff;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: var(--system);
 }
 
+html { scroll-padding-top: 80px; }
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--system);
+  -webkit-font-smoothing: antialiased;
 }
+body .ant-app { color: var(--foreground); }
+:where(h1, h2, h3) { text-wrap: balance; }
+:where(a, button, input, select, textarea) {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: #007aff22;
+}
+:where(a, button, summary, input, textarea, select, [tabindex]):focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+:where(button:not(:disabled), summary) { cursor: pointer; }
+:where(.ant-drawer-body, .ant-modal-body) { overscroll-behavior: contain; }
 
-/* Carousel controls: readable on light and dark backgrounds. */
-.slick-prev,
-.slick-next {
-  color: rgba(24, 24, 27, 0.65) !important;
+.page-frame {
+  width: min(100% - 2 * var(--gutter), var(--page-max));
+  margin-inline: auto;
 }
-.dark .slick-prev,
-.dark .slick-next {
-  color: rgba(255, 255, 255, 0.8) !important;
+.page-title {
+  font-size: clamp(28px, 3vw, 40px);
+  letter-spacing: -.035em;
+  line-height: 1.2;
+  font-weight: 730;
+  overflow-wrap: anywhere;
 }
-.slick-dots li button {
-  background: rgba(24, 24, 27, 0.3) !important;
+.film-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 28px clamp(14px, 1.5vw, 24px);
 }
-.slick-dots li.slick-active button {
-  background: rgba(24, 24, 27, 0.8) !important;
+@media (max-width: 1120px) {
+  .film-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 }
-.dark .slick-dots li button {
-  background: rgba(255, 255, 255, 0.4) !important;
+@media (max-width: 899px) {
+  .film-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
-.dark .slick-dots li.slick-active button {
-  background: rgba(255, 255, 255, 0.95) !important;
+@media (max-width: 679px) {
+  .film-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px 10px; }
 }
-@media (max-width: 639px) {
-  .slick-prev,
-  .slick-next {
-    display: none !important;
+@media (max-width: 479px) {
+  .film-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    /* Even a tiny transition on inset breaks popup position measurements. */
+    transition-duration: 0s !important;
+    scroll-behavior: auto !important;
   }
 }

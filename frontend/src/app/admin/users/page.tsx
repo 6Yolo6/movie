@@ -1,7 +1,10 @@
 'use client';
 
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import { App, Button, Card, Form, Input, Modal, Select, Space, Table, Tag, Typography } from 'antd';
+import LibraryTable from '@/components/admin/LibraryTable';
+import useAdminPage from '@/components/admin/useAdminPage';
+
+import { useState, useSyncExternalStore } from 'react';
+import { App, Button, Card, Form, Input, Modal, Select, Space, Tag, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore } from '@/store/authStore';
@@ -30,15 +33,12 @@ interface User {
 export default function UserManagementPage() {
     const { user, token } = useAuthStore();
     const { message } = App.useApp();
-    const { t, i18n } = useTranslation();
-    const [loading, setLoading] = useState(true);
+    const { t } = useTranslation();
     const mounted = useSyncExternalStore(subscribeHydration, clientHydration, serverHydration);
     const [createOpen, setCreateOpen] = useState(false);
     const [creating, setCreating] = useState(false);
     const [createForm] = Form.useForm<CreateUserValues>();
-    const [users, setUsers] = useState<User[]>([]);
     const [page, setPage] = useState(1);
-    const [total, setTotal] = useState(0);
     const [updating, setUpdating] = useState<number | null>(null);
     const [keyword, setKeyword] = useState('');
     const [roleFilter, setRoleFilter] = useState<string | undefined>();
@@ -50,42 +50,16 @@ export default function UserManagementPage() {
     const [resettingPassword, setResettingPassword] = useState(false);
     const [resetForm] = Form.useForm<ResetPasswordValues>();
 
-    const fetchUsers = useCallback(async () => {
-        if (!token) return;
+    const query = new URLSearchParams({
+        page: String(page),
+        size: '20',
+    });
+    if (keyword) query.set('keyword', keyword);
+    if (roleFilter) query.set('role', roleFilter);
+    if (enabledFilter !== undefined) query.set('enabled', String(enabledFilter));
 
-        setLoading(true);
-        try {
-            const query = new URLSearchParams({
-                page: String(page),
-                size: '20',
-            });
-            if (keyword) query.set('keyword', keyword);
-            if (roleFilter) query.set('role', roleFilter);
-            if (enabledFilter !== undefined) query.set('enabled', String(enabledFilter));
-
-            const res = await api(`/api/admin/users?${query.toString()}`, {
-                headers: {
-                    Authorization: `Bearer ${token}`,
-                },
-            });
-
-            if (res.ok) {
-                const data = await res.json();
-                setUsers(data.records);
-                setTotal(data.total);
-            } else {
-                message.error(i18n.t('usersLoadFailed'));
-            }
-        } catch {
-            message.error(i18n.t('networkError'));
-        } finally {
-            setLoading(false);
-        }
-    }, [enabledFilter, i18n, keyword, message, page, roleFilter, token]);
-
-    useEffect(() => {
-        fetchUsers();
-    }, [fetchUsers]);
+    const { records: users, total, loading, failed, refresh: fetchUsers } = useAdminPage<User>(
+        '/api/admin/users?' + query, token);
 
     const handleRoleChange = async (userId: number, newRole: string) => {
         setUpdating(userId);
@@ -146,7 +120,7 @@ export default function UserManagementPage() {
             if (!response.ok) { message.error(await readApiError(response, '新建用户失败')); return; }
             message.success('用户已创建，请安全地向用户交付初始密码');
             createForm.resetFields(); setCreateOpen(false);
-            await fetchUsers();
+            fetchUsers();
         } catch { message.error('网络异常，请查询用户列表确认是否已创建，勿重复提交'); }
         finally { setCreating(false); }
     };
@@ -168,7 +142,7 @@ export default function UserManagementPage() {
             message.success(t('userUpdated'));
             editForm.resetFields();
             setEditTarget(null);
-            await fetchUsers();
+            fetchUsers();
         } catch { message.error(t('networkError')); }
         finally { setSavingEdit(false); }
     };
@@ -279,6 +253,8 @@ export default function UserManagementPage() {
                 <Space className="mb-4" wrap>
                     <Button type="primary" onClick={() => { createForm.resetFields(); setCreateOpen(true); }}>新建用户</Button>
                     <Search
+                        key={keyword}
+                        defaultValue={keyword}
                         placeholder={t('searchUsers')}
                         allowClear
                         onSearch={(value) => {
@@ -314,16 +290,23 @@ export default function UserManagementPage() {
                         <Option value={true}>{t('enabled')}</Option>
                         <Option value={false}>{t('disabled')}</Option>
                     </Select>
+                    <Button loading={loading} onClick={fetchUsers}>{t('refresh')}</Button>
+                    {(keyword || roleFilter || enabledFilter !== undefined) && <Button onClick={() => {
+                        setKeyword(''); setRoleFilter(undefined); setEnabledFilter(undefined); setPage(1);
+                    }}>{t('clearFilters')}</Button>}
                 </Space>
 
-                <Table
+                <LibraryTable<User>
+                    highlights={['username', 'nickname', 'role', 'enabled']}
+                    error={failed ? t('usersLoadFailed') : undefined} retry={fetchUsers}
+                    scroll={{ x: 1260 }}
                     columns={columns}
                     dataSource={users}
                     rowKey="id"
                     loading={loading}
                     pagination={{
                         current: page,
-                        pageSize: 20,
+                        pageSize: 20, showSizeChanger: false,
                         total,
                         onChange: setPage,
                         showTotal: (totalCount) => t('totalUsers', { count: totalCount }),

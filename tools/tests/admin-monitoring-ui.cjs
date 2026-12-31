@@ -91,7 +91,7 @@ async function loaded(f) {
             assert.ok((await f.page.locator('[data-metric-value]').allTextContents()).every(text => text === '—'));
             assert.equal(await f.page.locator('[data-overview-updated]').innerText(), f.t.monitoring.notUpdated);
             const before = f.requests.filter(r => r.path.endsWith('/logs')).length; failOverview = false;
-            await f.page.getByRole('button', { name: f.t.monitoring.retry, exact: true }).click();
+            await f.page.getByRole('alert').filter({ hasText: f.t.monitoring.overviewError }).getByRole('button', { name: f.t.monitoring.retry, exact: true }).click();
             await f.page.waitForFunction(() => document.querySelector('[data-metric-value]')?.textContent === '402');
             assert.equal(f.requests.filter(r => r.path.endsWith('/logs')).length, before);
             results.push('partial overview failure shows unknown metrics and retries independently'); await f.done();
@@ -142,7 +142,7 @@ async function loaded(f) {
                 const legacy = page.locator('.ant-table-tbody tr[data-row-key="access:89"]');
                 assert.equal(await legacy.locator('td').nth(3).innerText(), '—');
                 assert.equal(await legacy.locator('td').nth(7).innerText(), '—');
-                assert.ok((await page.locator('.ant-table-thead').innerText()).includes(f.t.monitoring.columns.client_ip));
+                assert.ok((await page.locator('#monitoring-logs .ant-table-thead').innerText()).includes(f.t.monitoring.columns.client_ip));
             }
             assert.equal(await page.locator('[data-log-stream="access"] img[src="x"]').count(), 0);
             assert.equal(await page.evaluate(() => globalThis.__uaInjected), undefined);

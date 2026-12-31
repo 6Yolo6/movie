@@ -1,0 +1,26 @@
+.row { min-width: 0; overflow-wrap: anywhere; padding-block: 4px; }
+.row .title { font-size: 16px; font-weight: 600; line-height: 1.45; }
+.row :global(.truncate) { white-space: normal; }
+.summary { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; color: var(--muted); }
+.summary > div { min-width: 0; max-width: 100%; }
+.summary :global(.ant-tag) { margin: 0; white-space: normal; }
+.summary :is([data-field="movieId"], [data-field="lastError"], [data-field="failureReason"], [data-field="errorMessage"]) {
+    flex-basis: 100%;
+}
+.summary > div:has([data-copy-error]) {
+    padding: 10px 12px 0;
+    background: var(--soft);
+    color: var(--foreground);
+    border-radius: 10px;
+}
+.label { font-size: 13px; }
+.actions { margin-top: 9px; padding-top: 6px; border-top: 1px solid var(--line); }
+.actions :global(.ant-space) { flex-wrap: wrap; max-width: 100%; }
+.actions :global(.ant-btn) { min-width: 44px; min-height: 44px; font-size: 14px; white-space: normal; height: auto; }
+.toggle { color: var(--accent); font-size: 13px; min-height: 44px; }
+.row dl { margin: 0; }
+.row dl > div { display: grid; grid-template-columns: minmax(0, 30%) minmax(0, 1fr); gap: 8px; padding-block: 6px; }
+.row dt { color: var(--muted); }
+.row dd { margin: 0; }
+
+.actions :global(.ant-btn-icon-only) { font-size: 17px; }

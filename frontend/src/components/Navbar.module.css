@@ -1,0 +1,156 @@
+.bar {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: color-mix(in srgb, var(--background) 82%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+  backdrop-filter: saturate(1.8) blur(24px);
+  color: var(--foreground);
+}
+.skip {
+  position: fixed;
+  left: var(--gutter);
+  top: 10px;
+  z-index: 60;
+  padding: 10px 16px;
+  border-radius: 8px;
+  background: var(--surface);
+  transform: translateY(-160%);
+}
+.skip:focus { transform: none; }
+.inner, .brand, .tools, .links, .search form, .inner :is(button, a), .icon {
+  display: flex;
+  align-items: center;
+}
+.inner {
+  width: min(100% - 2 * var(--gutter), var(--page-max));
+  height: 68px;
+  margin: auto;
+  gap: 8px;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 550;
+}
+.inner :is(a, button) {
+  justify-content: center;
+  color: inherit;
+  border-radius: 22px;
+  transition: background-color .16s, color .16s;
+}
+.inner :is(a, button):focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+.inner .brand {
+  gap: 9px;
+  font-size: 21px;
+  font-weight: 740;
+  letter-spacing: -.045em;
+  min-height: 44px;
+}
+.links { gap: clamp(1px, .4vw, 8px); margin-left: clamp(6px, 1.7vw, 28px); }
+.links a { min-height: 36px; padding: 0 clamp(8px, 1vw, 17px); color: var(--muted); }
+.links a[aria-current] { color: var(--foreground); background: var(--soft); font-weight: 650; }
+.tools { margin-left: auto; gap: 3px; }
+.inner .icon, .inner .phoneSearch, .bell, .admin, .user, .search button {
+  width: 40px;
+  height: 40px;
+  font-size: 18px;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.inner > .icon { margin-left: -10px; }
+.inner .menuToggle { display: inline-flex; }
+.inner .phoneSearch { display: none; }
+.inner :is(.icon, .phoneSearch, .admin, .user, .bell, .login):hover, .links a:hover {
+  background: var(--soft);
+  color: var(--accent);
+}
+.bell :global(.ant-badge) { font-size: 18px; color: inherit; }
+.user :global(.ant-avatar) { background: #066acb; }
+.inner .user, .inner .admin { width: auto; min-width: 40px; padding-inline: 5px; }
+.inner .admin { color: var(--accent); }
+.label, .nickname {
+  font-size: 14px;
+  margin-inline: 7px;
+  max-width: 90px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.nickname { max-width: 74px; }
+.login, .register { min-height: 36px; padding-inline: 14px; }
+.inner .register { background: #0066cc; color: white; padding-inline: 19px; }
+.inner .register:hover { background: #0059b5; }
+.search { position: relative; margin-right: 10px; }
+.search form {
+  width: clamp(202px, 18.5vw, 296px);
+  min-height: 38px;
+  border-radius: 24px;
+  color: var(--muted);
+  background: var(--soft);
+}
+.search form:focus-within { outline: 2px solid var(--accent); background: var(--surface); }
+.search input { font-size: 16px; width: 100%; min-width: 0; font-weight: 400; color: var(--foreground); }
+.search input::placeholder { color: var(--muted); }
+.search input:focus-visible { outline: none; }
+.search input::-webkit-search-cancel-button { appearance: none; }
+.search .clear { width: 32px; font-size: 15px; }
+.search input:placeholder-shown + .clear[data-applied="false"] { display: none; }
+.search .trending { color: #aa4512; }
+:global(.dark) .search .trending { color: #ffae73; }
+.search form button:hover { color: var(--accent); }
+.popover {
+  position: absolute;
+  top: calc(100% + 11px);
+  right: 0;
+  width: 320px;
+  padding: 16px;
+  white-space: normal;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 16px 50px #0619341a;
+  border-radius: 18px;
+}
+@media (max-width: 1380px) {
+  .nickname, .label { display: none; }
+}
+@media (max-width: 1130px) {
+  .links { display: none; }
+  .search form { width: clamp(200px, 28vw, 280px); }
+}
+@media (max-width: 767px) {
+  .search, .inner .bell, .inner .register { display: none; }
+  .inner .phoneSearch { display: flex; }
+  .inner .login { padding-inline: 9px; color: var(--accent); }
+  .inner .brand { gap: 7px; font-size: 19px; }
+  .brand img { width: 29px; height: 29px; }
+  .inner .login, .inner .phoneSearch, .inner .icon, .inner .user, .inner .admin { min-height: 44px; }
+  .tools { margin-right: -6px; gap: 0; }
+  .inner { gap: 4px; }
+}
+@media (max-width: 420px) {
+  .inner:has(.admin) .brand span { display: none; }
+}
+@media (max-width: 365px) {
+  .brand span { display: none; }
+  .tools :is(.icon, .phoneSearch, .admin, .user) { width: 38px; min-width: 38px; }
+}
+
+.drawerLinks { padding-inline: 12px; }
+.drawerLinks hr { border-color: var(--line); margin: 10px 12px; }
+.drawerLinks :is(a, button) {
+  display: flex;
+  width: 100%;
+  min-height: 46px;
+  padding: 9px 14px;
+  align-items: center;
+  gap: 14px;
+  color: var(--foreground);
+  font-size: 16px;
+  font-weight: 500;
+  border-radius: 12px;
+}
+.drawerLinks :global(.anticon) { color: var(--muted); font-size: 18px; }
+.drawerLinks :is(a, button):hover, .drawerLinks a[aria-current] {
+  background: var(--soft);
+  color: var(--accent);
+}
+.drawerLinks a[aria-current] :global(.anticon) { color: inherit; }
+.drawerLinks :global(.ant-badge) { margin-left: auto; }

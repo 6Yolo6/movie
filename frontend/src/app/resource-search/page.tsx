@@ -1,6 +1,6 @@
 'use client';
 
-import Link from 'next/link';
+import { AccountGate, AccountPage } from '@/components/AccountPage';
 import { useTranslation } from 'react-i18next';
 import { Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { App, Alert, Button, Card, Input, QRCode, Tag, Typography } from 'antd';
@@ -27,7 +27,7 @@ function ResourceLinks({ links }: { links: SearchLink[] }) {
             if (!items.length) return null;
             return <section key={group.type} data-testid={`resource-links-${group.type.toLowerCase()}`}>
                 <Typography.Title level={5}>{group.title}</Typography.Title>
-                {group.type === 'TORRENT' && <p className="text-xs text-slate-500">仅种子/磁力文件，不含视频；可通过对应客户端下载。</p>}
+                {group.type === 'TORRENT' && <p className="text-xs text-[var(--muted)]">仅种子/磁力文件，不含视频；可通过对应客户端下载。</p>}
                 <div className="grid gap-3 sm:grid-cols-2">
                     {items.map(link => {
                         const url = new URL(link.url);
@@ -40,13 +40,13 @@ function ResourceLinks({ links }: { links: SearchLink[] }) {
                                 : <Alert type="info" showIcon title="地址较长，请使用下方链接打开" />}
                             <p className="mb-0 mt-3 text-sm font-medium text-blue-600 dark:text-blue-400">{magnet ? '请使用支持磁力下载的客户端打开' : `可使用${app}扫一扫，或点击下方链接`}</p>
                             <a href={link.url} target="_blank" rel="noopener noreferrer" className="mt-3 flex min-h-11 items-center text-sm font-medium text-blue-600 underline dark:text-blue-400">{group.action}</a>
-                            <a href={link.url} target="_blank" rel="noopener noreferrer" className="mt-1 max-w-full break-all text-xs text-slate-500 underline dark:text-slate-400">{link.url}</a>
+                            <a href={link.url} target="_blank" rel="noopener noreferrer" className="mt-1 max-w-full break-all text-xs text-[var(--muted)] underline dark:text-slate-400">{link.url}</a>
                         </div>;
                     })}
                 </div>
             </section>;
         })}
-        {links.some(link => link.type === 'DISK') && <p className="text-xs text-slate-500">请及时转存到自己的网盘；临时资源会按回复中的期限清理，链接以实际访问结果为准。</p>}
+        {links.some(link => link.type === 'DISK') && <p className="text-xs text-[var(--muted)]">请及时转存到自己的网盘；临时资源会按回复中的期限清理，链接以实际访问结果为准。</p>}
     </div>;
 }
 
@@ -74,16 +74,16 @@ function SearchReply({ turn, active, busy, onAction }: {
             {reply.hasMoreResources && <Button data-command="资源" disabled={!active || busy} onClick={() => onAction('资源', reply.libraryFirst ? '搜索其他资源' : '查看其他资源')}>{reply.libraryFirst ? '搜索其他资源' : '查看其他资源'}</Button>}
             {reply.page && reply.page.total > 1 && <>
                 <Button size="small" data-command="上一页" icon={<ArrowLeftOutlined />} disabled={!active || busy || reply.page.current <= 1} onClick={() => onAction('上一页', '上一页资源')}>上一页</Button>
-                <span className="px-1 text-xs text-slate-500">第 {reply.page.current} / {reply.page.total} 页</span>
+                <span className="px-1 text-xs text-[var(--muted)]">第 {reply.page.current} / {reply.page.total} 页</span>
                 <Button size="small" data-command="下一页" icon={<ArrowRightOutlined />} disabled={!active || busy || reply.page.current >= reply.page.total} onClick={() => onAction('下一页', '下一页资源')}>下一页</Button>
             </>}
         </div>}
         {(reply.hasMoreResources || reply.parts.some(part => part.type === 'choice' && part.kind === 'resource')) && <div className="mt-3 flex flex-wrap items-center gap-2" aria-label="按网盘筛选资源">
-            <span className="text-xs text-slate-500">筛选网盘：</span>
+            <span className="text-xs text-[var(--muted)]">筛选网盘：</span>
             {['夸克', '迅雷', '百度'].map(provider => <Button key={provider} size="small" data-command={provider} disabled={!active || busy}
                 onClick={() => onAction(provider, `筛选${provider}资源`)}>{provider}</Button>)}
         </div>}
-        {(reply.hasChoices || reply.hasMoreResources) && <p className="mt-3 text-xs text-slate-500">{active ? '点击候选即可继续，也可以在下方输入序号或新片名。' : '历史候选仅供查看，请使用最新回复；刷新后可重新搜索片名。'}</p>}
+        {(reply.hasChoices || reply.hasMoreResources) && <p className="mt-3 text-xs text-[var(--muted)]">{active ? '点击候选即可继续，也可以在下方输入序号或新片名。' : '历史候选仅供查看，请使用最新回复；刷新后可重新搜索片名。'}</p>}
     </div>;
 }
 
@@ -225,48 +225,50 @@ function SearchConversation({ userId, entryKeyword = '', autoSearch = false }: {
 
     useEffect(() => {
         if (!ready || !autoSearch || autoSearchHandled.current) return;
-        autoSearchHandled.current = true;
-        const timer = setTimeout(() => { void submitRef.current(entryKeyword); }, 0);
+        const timer = setTimeout(() => {
+            autoSearchHandled.current = true;
+            // Consume this navigation once. Reloading must not submit another job.
+            const url = new URL(window.location.href);
+            url.searchParams.delete('auto');
+            window.history.replaceState(null, '', url);
+            if (!busy.current) void submitRef.current();
+        }, 0);
         return () => clearTimeout(timer);
     }, [ready, autoSearch, entryKeyword]);
 
     const latest = turns[turns.length - 1];
-    return <main className="mx-auto max-w-4xl px-3 py-5 sm:px-6 sm:py-8">
-        <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
-            <div><Typography.Title level={3} className="!mb-1">搜索影视与资料</Typography.Title><p className="text-sm text-slate-500">影视可直接输入片名。资料转存成功后，请在临时分享到期前保存。</p></div>
-            <Tag color="blue">网盘 / 磁力 / 种子</Tag>
-        </div>
-        <Card styles={{ body: { padding: 0 } }} className="overflow-hidden shadow-sm">
+    return <AccountPage title="搜索影视与资料" description="直接输入片名查找影视资源。资料转存成功后，请在临时分享到期前保存。">
+        <Card variant="borderless" styles={{ body: { padding: 0 } }} className="overflow-hidden !rounded-[20px]">
             <div ref={scrollRef} data-testid="search-conversation" className="space-y-6 overflow-y-auto overscroll-contain p-4 sm:p-6" style={{ minHeight: 260, maxHeight: 'min(65dvh, 760px)' }}>
                 {!turns.length && !loading && <div className="flex min-h-56 flex-col items-center justify-center gap-3 text-center">
                     <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-50 text-2xl text-blue-500 dark:bg-blue-950"><SearchOutlined /></div>
                     <Typography.Text strong>想找什么资源？</Typography.Text>
-                    <p className="max-w-sm text-sm leading-6 text-slate-500">影视可输入「星际穿越」，有多个候选时点击选择。<br />资料可输入「考公 行测」「考研 数学」「电子书 红楼梦」或「资料 Python」。</p>
+                    <p className="max-w-sm text-sm leading-6 text-[var(--muted)]">影视可输入「星际穿越」，有多个候选时点击选择。<br />资料可输入「考公 行测」「考研 数学」「电子书 红楼梦」或「资料 Python」。</p>
                 </div>}
                 {turns.map((turn, index) => <section key={turn.id} data-testid="search-turn" aria-label={`第 ${index + 1} 次请求`}>
                     <div className="mb-3 flex justify-end"><div className="max-w-[90%] break-words rounded-2xl rounded-tr-sm bg-blue-600 px-4 py-2.5 text-sm leading-6 text-white">{turn.label}</div></div>
-                    <div className="rounded-2xl rounded-tl-sm bg-slate-50 p-4 dark:bg-slate-800/60">
-                        <div className="mb-2 flex items-center gap-2 text-xs font-medium text-slate-500"><SearchOutlined />资源助手{turn.status === 'done' && turn.id === activeReplyId && <Tag color="green" className="!m-0">最新回复</Tag>}</div>
-                        {turn.status === 'pending' ? <div className="flex items-center gap-2 py-2 text-sm text-slate-500"><span className="h-2 w-2 animate-pulse rounded-full bg-blue-500" />{progress || '正在处理…'}</div>
+                    <div className="rounded-2xl rounded-tl-sm bg-[var(--background)] p-4">
+                        <div className="mb-2 flex items-center gap-2 text-xs font-medium text-[var(--muted)]"><SearchOutlined />资源助手{turn.status === 'done' && turn.id === activeReplyId && <Tag color="green" className="!m-0">最新回复</Tag>}</div>
+                        {turn.status === 'pending' ? <div className="flex items-center gap-2 py-2 text-sm text-[var(--muted)]"><span className="h-2 w-2 animate-pulse rounded-full bg-blue-500" />{progress || '正在处理…'}</div>
                             : turn.status === 'error' ? <Alert type="warning" showIcon title="这次请求未完成" description={stripSearchUrls(turn.reply)} />
                                 : <SearchReply turn={turn} active={turn.id === activeReplyId && turn.id === latest?.id} busy={loading} onAction={(command, label) => void submit(command, label)} />}
                     </div>
                 </section>)}
-                {loading && !turns.some(turn => turn.status === 'pending') && <p className="text-sm text-slate-500">{progress || '正在提交…'}</p>}
+                {loading && !turns.some(turn => turn.status === 'pending') && <p className="text-sm text-[var(--muted)]">{progress || '正在提交…'}</p>}
             </div>
-            <div className="border-t border-slate-100 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 sm:p-5">
+            <div className="border-t border-[var(--line)] p-4 sm:p-5">
                 {sendError && <Alert className="mb-3" type="warning" showIcon title={sendError} closable onClose={() => setSendError('')} />}
                 <div className="flex items-center gap-2">
                     <Input ref={inputRef} value={keyword} onChange={event => setKeyword(event.target.value)}
                         onPressEnter={event => { if (!event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); void submit(); } }}
-                        aria-label="影片名或回复" allowClear size="large" autoComplete="off" maxLength={80}
+                        aria-label="影片名或回复" name="query" allowClear size="large" autoComplete="off" maxLength={80}
                         placeholder={loading ? '可以先写下一条，当前任务完成后发送' : turns.length ? '回复序号，或输入片名、资料指令…' : '输入片名或资料指令…'} />
                     <Button type="primary" size="large" icon={<SendOutlined />} loading={loading} disabled={!ready || !keyword.trim()} onClick={() => void submit()} className="shrink-0">发送</Button>
                 </div>
-                <p role="status" aria-live="polite" className="mb-0 mt-2 text-xs leading-5 text-slate-500">{loading ? progress || '正在提交…' : '发送后自动清空输入框 · 按 Enter 发送 · 历史回复保留在当前标签页'}</p>
+                <p role="status" aria-live="polite" className="mb-0 mt-2 text-xs leading-5 text-[var(--muted)]">{loading ? progress || '正在提交…' : '发送后自动清空输入框 · 按 Enter 发送 · 历史回复保留在当前标签页'}</p>
             </div>
         </Card>
-    </main>;
+    </AccountPage>;
 }
 
 const subscribeHydration = () => () => {};
@@ -283,14 +285,9 @@ function ResourceSearchContent() {
     if (!mounted) return <main className="mx-auto max-w-4xl px-4 py-10" aria-busy="true">正在加载资源搜索…</main>;
     if (!user) {
         const returnPath = `/resource-search${searchParams.size ? `?${searchParams.toString()}` : ''}`;
-        return <main className="mx-auto max-w-4xl px-4 py-10">
-            <Card title={t('navSearchResources')} data-testid="resource-search-login">
-                <Alert type="info" showIcon title={t('resourceSearchLoginRequired')} className="mb-4" />
-                <Link href={`/login?redirect=${encodeURIComponent(returnPath)}`}>
-                    <Button type="primary" size="large">{t('loginSubmit')}</Button>
-                </Link>
-            </Card>
-        </main>;
+        return <AccountGate testId="resource-search-login" title={t('navSearchResources')}
+            description={t('resourceSearchLoginRequired')} leading={<SearchOutlined aria-hidden />}
+            href={'/login?redirect=' + encodeURIComponent(returnPath)} action={t('loginSubmit')} />;
     }
     return <SearchConversation key={`${user.id}:${entryKeyword}`} userId={user.id} entryKeyword={entryKeyword} autoSearch={autoSearch} />;
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     Alert,
     App,
@@ -38,6 +38,7 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { useTranslation } from 'react-i18next';
+import LibraryTable from '@/components/admin/LibraryTable';
 import CopyableError from '@/components/admin/CopyableError';
 import AutomationOverviewPanel from '@/components/admin/AutomationOverviewPanel';
 import { apiJson } from '@/lib/api';
@@ -248,7 +249,10 @@ function formatDate(value?: string) {
 export default function QqAutomationAdminPage() {
     const { token } = useAuthStore();
     const { message, modal } = App.useApp();
-    const { t, i18n } = useTranslation();
+    const { t } = useTranslation();
+    // Language changes should translate feedback without refetching data over edits.
+    const tRef = useRef(t);
+    useEffect(() => { tRef.current = t; }, [t]);
     const screens = Grid.useBreakpoint();
     const socialMobile = screens.md === false;
     const [form] = Form.useForm<AutomationConfig>();
@@ -278,9 +282,12 @@ export default function QqAutomationAdminPage() {
     const [socialBusyId, setSocialBusyId] = useState<number | 'all'>();
     const [socialLogs, setSocialLogs] = useState<SocialPostLog[]>([]);
     const [socialLogsLoading, setSocialLogsLoading] = useState(false);
-    const [activeTab, setActiveTab] = useState('center');
+    const [activeTab, setActiveTab] = useState(() => {
+        const key = new URLSearchParams(window.location.search).get('tab');
+        return key && ['settings', 'bot', 'channel', 'social'].includes(key) ? key : 'center';
+    });
     const [revision, setRevision] = useState(0);
-    const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>({ center: true });
+    const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>({ center: true, [activeTab]: true });
     const legacyVisited = Object.keys(visitedTabs).some(key => key !== 'center');
     const [socialLogPage, setSocialLogPage] = useState(1);
     const [socialLogTotal, setSocialLogTotal] = useState(0);
@@ -350,8 +357,8 @@ export default function QqAutomationAdminPage() {
                 ...authHeaders,
                 ...(options.headers as Record<string, string> | undefined),
             },
-        }, i18n.t('operationFailed'));
-    }, [authHeaders, i18n]);
+        }, tRef.current('operationFailed'));
+    }, [authHeaders]);
 
     // Language initialization must not cancel a pending read or start a second overview query.
     const readCenter = useCallback(<T,>(path: string, options: RequestInit = {}) =>
@@ -386,11 +393,11 @@ export default function QqAutomationAdminPage() {
             setOverview(data);
             form.setFieldsValue(data.config);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : i18n.t('qqAutomationLoadFailed'));
+            message.error(error instanceof Error ? error.message : tRef.current('qqAutomationLoadFailed'));
         } finally {
             setLoading(false);
         }
-    }, [form, i18n, message, requestJson, token]);
+    }, [form, message, requestJson, token]);
 
     const fetchBotLogs = useCallback(async () => {
         if (!token) return;
@@ -403,11 +410,11 @@ export default function QqAutomationAdminPage() {
             setBotLogs(data.records || []);
             setBotTotal(data.total || 0);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : i18n.t('qqAutomationBotLogsLoadFailed'));
+            message.error(error instanceof Error ? error.message : tRef.current('qqAutomationBotLogsLoadFailed'));
         } finally {
             setBotLoading(false);
         }
-    }, [botKeyword, botPage, botStatus, i18n, message, requestJson, token]);
+    }, [botKeyword, botPage, botStatus, message, requestJson, token]);
 
     const fetchPostLogs = useCallback(async () => {
         if (!token) return;
@@ -421,11 +428,11 @@ export default function QqAutomationAdminPage() {
             setPostLogs(data.records || []);
             setPostTotal(data.total || 0);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : i18n.t('qqAutomationPostLogsLoadFailed'));
+            message.error(error instanceof Error ? error.message : tRef.current('qqAutomationPostLogsLoadFailed'));
         } finally {
             setPostLoading(false);
         }
-    }, [i18n, message, postChannelType, postKeyword, postPage, postStatus, requestJson, token]);
+    }, [message, postChannelType, postKeyword, postPage, postStatus, requestJson, token]);
 
     const fetchSocialOverview = useCallback(async () => {
         if (!token) return;
@@ -433,11 +440,11 @@ export default function QqAutomationAdminPage() {
         try {
             setSocialOverview(await requestJson<SocialPublishingOverview>('/api/admin/social-publishing/overview'));
         } catch (error) {
-            message.error(error instanceof Error ? error.message : i18n.t('socialPublishingLoadFailed'));
+            message.error(error instanceof Error ? error.message : tRef.current('socialPublishingLoadFailed'));
         } finally {
             setSocialLoading(false);
         }
-    }, [i18n, message, requestJson, token]);
+    }, [message, requestJson, token]);
 
     const fetchSocialLogs = useCallback(async () => {
         if (!token) return;
@@ -455,12 +462,11 @@ export default function QqAutomationAdminPage() {
             setSocialLogs(data.records || []);
             setSocialLogTotal(data.total || 0);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : i18n.t('socialPublishingLogsLoadFailed'));
+            message.error(error instanceof Error ? error.message : tRef.current('socialPublishingLogsLoadFailed'));
         } finally {
             setSocialLogsLoading(false);
         }
     }, [
-        i18n,
         message,
         requestJson,
         socialLogPage,
@@ -494,6 +500,10 @@ export default function QqAutomationAdminPage() {
     }, [fetchSocialLogs, visitedTabs.social]);
 
     const openTab = (key: string) => {
+        const url = new URL(window.location.href);
+        if (key === 'center') url.searchParams.delete('tab');
+        else url.searchParams.set('tab', key);
+        window.history.replaceState(null, '', url);
         setActiveTab(key);
         setVisitedTabs(prev => prev[key] ? prev : { ...prev, [key]: true });
     };
@@ -746,7 +756,7 @@ export default function QqAutomationAdminPage() {
                 if (cancelled) return;
                 setTiebaLoginAttempt(status);
                 if (!['STARTING', 'WAITING'].includes(status.status)) {
-                    if (status.status === 'AUTHORIZED') message.success(i18n.t('socialPublishingTiebaAuthorized'));
+                    if (status.status === 'AUTHORIZED') message.success(tRef.current('socialPublishingTiebaAuthorized'));
                     await fetchSocialOverview();
                 }
             } catch {
@@ -756,7 +766,7 @@ export default function QqAutomationAdminPage() {
             }
         }, 3000);
         return () => { cancelled = true; window.clearInterval(timer); };
-    }, [fetchSocialOverview, i18n, message, requestJson, tiebaPolling]);
+    }, [fetchSocialOverview, message, requestJson, tiebaPolling]);
 
     useEffect(() => {
         if (!weiboPolling) return;
@@ -767,7 +777,7 @@ export default function QqAutomationAdminPage() {
                 if (cancelled) return;
                 setWeiboLoginAttempt(status);
                 if (status.status === 'AUTHORIZED') {
-                    message.success(i18n.t('socialPublishingWeiboAuthorized'));
+                    message.success(tRef.current('socialPublishingWeiboAuthorized'));
                     await fetchSocialOverview();
                 }
             } catch {
@@ -775,7 +785,7 @@ export default function QqAutomationAdminPage() {
             }
         }, 3000);
         return () => { cancelled = true; window.clearInterval(timer); };
-    }, [fetchSocialOverview, i18n, message, requestJson, weiboPolling]);
+    }, [fetchSocialOverview, message, requestJson, weiboPolling]);
 
     const removeQqAccount = (account: QqPublishingAccount) => {
         modal.confirm({
@@ -820,7 +830,7 @@ export default function QqAutomationAdminPage() {
                 if (cancelled) return;
                 setQqLoginAttempt(status);
                 if (status.status === 'AUTHORIZED') {
-                    message.success(i18n.t('socialPublishingQqAuthorized'));
+                    message.success(tRef.current('socialPublishingQqAuthorized'));
                     await fetchSocialOverview();
                 }
             } catch {
@@ -831,7 +841,7 @@ export default function QqAutomationAdminPage() {
             cancelled = true;
             window.clearInterval(timer);
         };
-    }, [fetchSocialOverview, i18n, message, qqPollingAccountKey, requestJson]);
+    }, [fetchSocialOverview, message, qqPollingAccountKey, requestJson]);
 
     const openCreateSocialTarget = () => {
         socialTargetForm.resetFields();
@@ -974,6 +984,7 @@ export default function QqAutomationAdminPage() {
         },
         {
             title: t('actions'),
+            key: 'actions',
             width: 100,
             fixed: 'right',
             render: (_, account) => (
@@ -982,6 +993,7 @@ export default function QqAutomationAdminPage() {
                         danger
                         type="text"
                         icon={<DeleteOutlined />}
+                        aria-label={t('delete')}
                         loading={qqAccountRemoving === account.accountKey}
                         onClick={() => removeQqAccount(account)}
                     />
@@ -1258,7 +1270,7 @@ export default function QqAutomationAdminPage() {
                     </Col>
                 </Row>}
 
-                <Tabs
+                <Tabs className="adminSections"
                     tabBarGutter={24}
                     activeKey={activeTab}
                     onChange={openTab}
@@ -1453,7 +1465,8 @@ export default function QqAutomationAdminPage() {
                                         />
                                         <Button icon={<ReloadOutlined />} onClick={fetchBotLogs}>{t('refresh')}</Button>
                                     </Space>
-                                    <Table
+                                    <LibraryTable<BotSearchLog>
+                                        highlights={['keyword', 'status', 'resourceCount', 'createdAt', 'failureReason']}
                                         rowKey="id"
                                         columns={botColumns}
                                         dataSource={botLogs}
@@ -1510,7 +1523,8 @@ export default function QqAutomationAdminPage() {
                                         />
                                         <Button icon={<ReloadOutlined />} onClick={fetchPostLogs}>{t('refresh')}</Button>
                                     </Space>
-                                    <Table
+                                    <LibraryTable<ChannelPostLog>
+                                        highlights={['title', 'channelType', 'status', 'createdAt', 'errorMessage']}
                                         rowKey="id"
                                         columns={postColumns}
                                         dataSource={postLogs}
@@ -1608,7 +1622,8 @@ export default function QqAutomationAdminPage() {
                                             </Button>
                                         )}
                                     >
-                                        <Table
+                                        <LibraryTable<QqPublishingAccount>
+                                            highlights={['accountKey', 'status', 'targetCount', 'error']}
                                             rowKey="accountKey"
                                             columns={qqAccountColumns}
                                             dataSource={qqAccounts}

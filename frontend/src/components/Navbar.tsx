@@ -3,11 +3,13 @@
 import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
+import Image from 'next/image';
+import styles from './Navbar.module.css';
 import { SITE_NAME } from '../lib/site';
-import { App, Avatar, Badge, Button, Dropdown, Input, MenuProps, Space, Switch, Tooltip } from 'antd';
+import { App, Avatar, Badge, Dropdown, MenuProps } from 'antd';
 import {
-    BellOutlined, CloudUploadOutlined, ControlOutlined, FireOutlined, HeartOutlined,
-    LoginOutlined, LogoutOutlined, MenuOutlined, MoonOutlined, SunOutlined, TranslationOutlined,
+    BellOutlined, CloseCircleFilled, CloudUploadOutlined, ControlOutlined, FireOutlined, HeartOutlined,
+    SearchOutlined, LogoutOutlined, MenuOutlined, MoonOutlined, SunOutlined, TranslationOutlined,
     SwapOutlined, UserOutlined,
 } from '@ant-design/icons';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -38,6 +40,19 @@ function NavbarDesktopSearch({
     const searchParams = useSearchParams();
     const keyword = searchParams.get('keyword') || '';
     const hotBoxRef = useRef<HTMLDivElement>(null);
+    const inputRef = useRef<HTMLInputElement>(null);
+    const trendingRef = useRef<HTMLButtonElement>(null);
+
+    const clearSearch = () => {
+        if (!inputRef.current) return;
+        inputRef.current.value = '';
+        if (keyword) {
+            onSearch('');
+        } else {
+            // Clearing an unsubmitted draft should keep the current page and filters.
+            inputRef.current.focus();
+        }
+    };
 
     useEffect(() => {
         if (!hotOpen) return;
@@ -49,32 +64,55 @@ function NavbarDesktopSearch({
     }, [hotOpen, setHotOpen]);
 
     return (
-        <div ref={hotBoxRef} className="relative hidden md:block">
-            <div className="flex items-center">
-                <Input.Search
-                    key={keyword}
-                    placeholder={t('searchMovies')}
-                    defaultValue={keyword}
-                    onSearch={onSearch}
-                    onFocus={() => { setHotOpen(true); void loadHotSearches(); }}
-                    style={{ width: 250 }}
-                    allowClear
-                />
-                <Tooltip title={t('recentHotSearches')}>
-                    <Button
-                        type="text"
-                        size="small"
-                        aria-label={t('recentHotSearches')}
-                        onClick={() => { setHotOpen((open) => !open); void loadHotSearches(); }}
-                        icon={<FireOutlined className="text-orange-500" />}
-                    />
-                </Tooltip>
-            </div>
-            {hotOpen && (
-                <div className="absolute right-0 top-full z-50 mt-2 rounded-xl border border-gray-200 bg-white p-3 shadow-lg dark:border-zinc-700 dark:bg-[#1f1f1f]">
-                    {hotSearchPanel}
-                </div>
-            )}
+        <div ref={hotBoxRef} className={styles.search} onKeyDown={event => {
+            if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+                // Keep the browser from clearing the field independently of the URL.
+                event.preventDefault();
+                if (event.target instanceof Element && event.target.closest('[data-hot-keyword]')) {
+                    trendingRef.current?.focus();
+                }
+                setHotOpen(false);
+            }
+        }} onBlur={event => {
+            // A pointer click inside the popover may blur the input without focusing a button.
+            if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setHotOpen(false);
+        }}>
+            <form role="search" onSubmit={event => {
+                event.preventDefault();
+                onSearch(String(new FormData(event.currentTarget).get('keyword') || ''));
+            }}>
+                <button type="submit" aria-label={t('searchMovies')}><SearchOutlined aria-hidden /></button>
+                <input ref={inputRef} key={keyword} type="search" name="keyword" autoComplete="off"
+                    aria-label={t('searchMovies')} placeholder={t('searchMovies')} defaultValue={keyword}
+                    onFocus={() => { setHotOpen(true); void loadHotSearches(); }} />
+                <button type="button" className={styles.clear} data-applied={!!keyword}
+                    aria-label={t('clearSearch')} onClick={clearSearch}>
+                    <CloseCircleFilled aria-hidden />
+                </button>
+                <button ref={trendingRef} type="button" className={styles.trending} aria-label={t('recentHotSearches')}
+                    title={t('recentHotSearches')} aria-expanded={hotOpen}
+                    onClick={() => { setHotOpen(open => !open); void loadHotSearches(); }}>
+                    <FireOutlined aria-hidden />
+                </button>
+            </form>
+            {hotOpen && <div className={styles.popover}>{hotSearchPanel}</div>}
+        </div>
+    );
+}
+
+function CatalogLinks({ pathname }: { pathname: string }) {
+    const params = useSearchParams();
+    const { t } = useTranslation();
+    const current = pathname === '/hot' ? '/hot' : pathname !== '/' || params.has('keyword') ? null
+        : params.has('category') ? '/?category=' + params.get('category') : '/';
+    return (
+        <div className={styles.links}>
+            {[
+                ['/', 'home'], ['/?category=mv', 'movies'], ['/?category=tv', 'tvShows'],
+                ['/?category=ac', 'anime'], ['/hot', 'hot'],
+            ].map(([href, key]) => (
+                <Link key={href} href={href} aria-current={current === href ? 'page' : undefined}>{t(key)}</Link>
+            ))}
         </div>
     );
 }
@@ -85,7 +123,9 @@ export default function Navbar() {
     const { t, i18n } = useTranslation();
     const { message } = App.useApp();
     const router = useRouter();
-    const inAdmin = usePathname().startsWith('/admin/');
+    const pathname = usePathname();
+    const inAdmin = pathname === '/admin' || pathname.startsWith('/admin/');
+    const [searchDrawer, setSearchDrawer] = useState(false);
     const [drawerOpen, setDrawerOpen] = useState(false);
     const [unreadCount, setUnreadCount] = useState(0);
     const [mounted, setMounted] = useState(false);
@@ -93,11 +133,11 @@ export default function Navbar() {
     const [hasAdminBackup, setHasAdminBackup] = useState(false);
     const [hotOpen, setHotOpen] = useState(false);
     const [hotKeywords, setHotKeywords] = useState<string[]>([]);
-    const [hotLoaded, setHotLoaded] = useState(false);
+    const [hotStatus, setHotStatus] = useState<'idle' | 'loading' | 'ready'>('idle');
 
     const loadHotSearches = useCallback(async () => {
-        if (hotLoaded) return;
-        setHotLoaded(true);
+        if (hotStatus !== 'idle') return;
+        setHotStatus('loading');
         try {
             const res = await api('/api/movies/hot-searches?days=7&limit=8');
             if (!res.ok) throw new Error(`hot search request failed: ${res.status}`);
@@ -107,8 +147,10 @@ export default function Navbar() {
                 .filter(Boolean));
         } catch {
             setHotKeywords([]);
+        } finally {
+            setHotStatus('ready');
         }
-    }, [hotLoaded]);
+    }, [hotStatus]);
 
     const fetchUnreadCount = useCallback(async () => {
         if (!user || !token) {
@@ -130,7 +172,7 @@ export default function Navbar() {
 
     useEffect(() => {
         setMounted(true);
-        setHasAdminBackup(Boolean(window.localStorage.getItem(ADMIN_BACKUP_KEY)));
+        try { setHasAdminBackup(Boolean(window.localStorage.getItem(ADMIN_BACKUP_KEY))); } catch { /* Storage unavailable. */ }
     }, []);
 
     useEffect(() => {
@@ -161,18 +203,25 @@ export default function Navbar() {
         router.refresh();
     };
 
-    const closeDrawer = () => setDrawerOpen(false);
+    const closeDrawer = () => {
+        setDrawerOpen(false);
+        setSearchDrawer(false);
+    };
+
+    const brand = (
+        <Link href="/" className={styles.brand} aria-label={mounted ? t('siteName') : SITE_NAME} translate="no">
+            <Image src="/yingwo.svg" alt="" width={32} height={32} unoptimized />
+            <span>{mounted ? t('siteName') : SITE_NAME}</span>
+        </Link>
+    );
 
     if (!mounted) {
         return (
-            <nav className="flex items-center justify-between px-4 sm:px-6 py-3 bg-white/90 text-gray-900 border-b border-gray-200 dark:bg-[#141414]/90 dark:text-white dark:border-[#1f1f1f] sticky top-0 z-50 backdrop-blur-md">
-                <div className="flex items-center gap-4 sm:gap-8">
-                    <Button type="text" icon={<MenuOutlined />} aria-label={t('menu')} className="!text-lg !text-gray-400" disabled />
-                    <Link href="/" className="flex shrink-0 items-baseline gap-1.5 whitespace-nowrap">
-                        <span className="text-xl sm:text-2xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-blue-500 to-teal-400">{SITE_NAME}</span>
-                    </Link>
+            <nav className={styles.bar}>
+                <div className={styles.inner}>
+                    <span className={styles.icon} aria-hidden><MenuOutlined /></span>
+                    {brand}
                 </div>
-                <div className="h-8 w-28 rounded bg-gray-100 dark:bg-white/10" />
             </nav>
         );
     }
@@ -210,7 +259,7 @@ export default function Navbar() {
         }] : []),
         {
             key: 'invitations',
-            label: <Link href="/invitations" onClick={closeDrawer}>邀请注册</Link>,
+            label: <Link href="/invitations" onClick={closeDrawer}>{t('invitationTitle')}</Link>,
             icon: <UserOutlined />,
         },
         ...(hasAdminBackup ? [{
@@ -234,19 +283,20 @@ export default function Navbar() {
     ];
 
     const onSearch = (value: string) => {
+        setHotOpen(false);
         const trimmed = value.trim();
         router.push(trimmed ? `/?keyword=${encodeURIComponent(trimmed)}` : '/');
     };
 
     const hotSearchPanel = (
-        <div data-testid="hot-searches" className="w-64">
-            <div className="mb-2 flex items-center gap-2 text-xs font-medium text-gray-500 dark:text-gray-400">
-                <FireOutlined className="text-orange-500" />
+        <div data-testid="hot-searches" className="w-full">
+            <div className="mb-2 flex items-center gap-2 text-sm font-medium text-[var(--muted)]">
+                <FireOutlined aria-hidden className="text-orange-500" />
                 {t('recentHotSearches')}
             </div>
             {hotKeywords.length === 0 ? (
-                <p className="mb-0 text-xs text-gray-400 dark:text-gray-500">
-                    {hotLoaded ? t('hotSearchEmpty') : t('loading')}
+                <p className="mb-0 text-sm text-[var(--muted)]">
+                    {hotStatus === 'ready' ? t('hotSearchEmpty') : t('loading')}
                 </p>
             ) : (
                 <div className="flex flex-wrap gap-2">
@@ -255,8 +305,8 @@ export default function Navbar() {
                             key={term}
                             type="button"
                             data-hot-keyword={term}
-                            onClick={() => { setHotOpen(false); onSearch(term); }}
-                            className="max-w-full cursor-pointer truncate rounded-full border border-gray-200 px-3 py-1 text-xs text-gray-600 transition-colors hover:border-orange-300 hover:text-orange-500 dark:border-zinc-700 dark:text-gray-300"
+                            onClick={() => { closeDrawer(); onSearch(term); }}
+                            className="min-h-10 max-w-full truncate rounded-full bg-[var(--soft)] px-3 py-1 text-sm text-foreground hover:text-[var(--accent)]"
                             title={term}
                         >
                             {index + 1}. {term}
@@ -264,131 +314,73 @@ export default function Navbar() {
                     ))}
                 </div>
             )}
-            <p className="mb-0 mt-2 text-[11px] text-gray-400 dark:text-gray-500">{t('hotSearchHint')}</p>
+            <p className="mb-0 mt-2 text-xs text-[var(--muted)]">{t('hotSearchHint')}</p>
         </div>
     );
 
     return (
         <>
-            <nav className="flex h-16 items-center justify-between px-3 sm:px-6 bg-white/90 text-gray-900 border-b border-gray-200 dark:bg-[#141414]/90 dark:text-white dark:border-[#1f1f1f] sticky top-0 z-50 backdrop-blur-md">
-                <div className="flex items-center gap-2 sm:gap-5">
-                    {/* Hamburger for mobile */}
-                    <Tooltip title={t('menu')}>
-                        <Button
-                            type="text"
-                            icon={<MenuOutlined />}
-                            aria-label={t('menu')}
-                            data-testid="drawer-trigger"
-                            className="!text-lg !text-gray-700 dark:!text-gray-200"
-                            onClick={() => setDrawerOpen(true)}
-                        />
-                    </Tooltip>
-                    <Link href="/" className="flex shrink-0 items-baseline gap-1.5 whitespace-nowrap">
-                        <span className="text-xl sm:text-2xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-blue-500 to-teal-400">{t('siteName')}</span>
-                    </Link>
-                    {user?.role === 'ADMIN' && (
-                        <Link href="/admin/automation" prefetch={false} aria-label={t('adminNav.title')}
-                            title={t('adminNav.title')} data-testid="admin-console"
-                            className="inline-flex items-center gap-2 text-sm font-semibold text-blue-700 bg-blue-50 px-2 py-2 rounded-lg dark:bg-blue-400/15 dark:text-blue-300 whitespace-nowrap">
-                            <ControlOutlined aria-hidden />
-                            <span className="hidden lg:inline">{t('adminNav.title')}</span>
-                        </Link>
-                    )}
-                    {/* Desktop nav links */}
-                    {!inAdmin && <div className="hidden xl:flex gap-5 2xl:gap-6 text-gray-600 dark:text-gray-400 font-medium whitespace-nowrap">
-                        <Link href="/" className="hover:text-blue-600 dark:hover:text-white transition-colors">{t('home')}</Link>
-                        <Link href="/?category=mv" className="hover:text-blue-600 dark:hover:text-white transition-colors">{t('movies')}</Link>
-                        <Link href="/?category=tv" className="hover:text-blue-600 dark:hover:text-white transition-colors">{t('tvShows')}</Link>
-                        <Link href="/?category=ac" className="hover:text-blue-600 dark:hover:text-white transition-colors">{t('anime')}</Link>
-                        <Link href="/hot" className="hover:text-orange-500 dark:hover:text-orange-400 transition-colors inline-flex items-center gap-1">
-                            <FireOutlined /> {t('hot')}
-                        </Link>
-                    </div>}
-                </div>
-
-                <div className="flex items-center gap-1 sm:gap-4">
-                    {/* Desktop search with recent hot searches */}
-                    <Suspense fallback={null}>
-                        <NavbarDesktopSearch
-                            onSearch={onSearch}
-                            hotOpen={hotOpen}
-                            setHotOpen={setHotOpen}
-                            loadHotSearches={loadHotSearches}
-                            hotSearchPanel={hotSearchPanel}
-                        />
-                    </Suspense>
-
-                    {/* Theme toggle: keep a compact, visible control on phones. */}
-                    <span className="hidden sm:inline-flex">
-                        <Switch
-                            checkedChildren={t('darkMode')}
-                            unCheckedChildren={t('lightMode')}
-                            checked={theme === 'dark'}
-                            onChange={toggleTheme}
-                            size="small"
-                        />
-                    </span>
-                    <Button
-                        type="text"
-                        className="sm:!hidden !px-1"
-                        aria-label={theme === 'dark' ? t('lightMode') : t('darkMode')}
-                        title={theme === 'dark' ? t('lightMode') : t('darkMode')}
-                        icon={theme === 'dark' ? <SunOutlined /> : <MoonOutlined />}
-                        onClick={toggleTheme}
-                    />
-
-                    {/* Language toggle: keep a compact, visible control on phones. */}
-                    <span className="hidden sm:inline-flex">
-                        <Switch
-                            checkedChildren="中"
-                            unCheckedChildren="En"
-                            checked={i18n.language === 'zh'}
-                            onChange={(checked) => i18n.changeLanguage(checked ? 'zh' : 'en')}
-                            size="small"
-                        />
-                    </span>
-                    <Button
-                        type="text"
-                        className="sm:!hidden !px-1"
-                        aria-label={t('language')}
-                        title={t('language')}
-                        icon={<TranslationOutlined />}
-                        onClick={() => i18n.changeLanguage(i18n.language === 'zh' ? 'en' : 'zh')}
-                    />
-
-                    {/* User area */}
-                    {user ? (
-                        <Space size={8}>
-                            <Link href="/notifications" aria-label={t('notifications')} className="hidden sm:inline-block">
-                                <Badge count={unreadCount} size="small">
-                                    <Button type="text" shape="circle" icon={<BellOutlined />} />
-                                </Badge>
+            <a className={styles.skip} href="#page-content">{t('skipToContent')}</a>
+            <nav className={styles.bar} aria-label={t('menu')}>
+                <div className={styles.inner}>
+                    <button type="button" aria-label={t('menu')} title={t('menu')} data-testid="drawer-trigger"
+                        aria-expanded={drawerOpen && !searchDrawer} aria-haspopup="dialog" className={`${styles.icon} ${styles.menuToggle}`} onClick={() => setDrawerOpen(true)}>
+                        <MenuOutlined aria-hidden />
+                    </button>
+                    {brand}
+                    {!inAdmin && <Suspense fallback={null}><CatalogLinks pathname={pathname} /></Suspense>}
+                    <div className={styles.tools}>
+                        <Suspense fallback={null}>
+                            <NavbarDesktopSearch onSearch={onSearch} hotOpen={hotOpen} setHotOpen={setHotOpen}
+                                loadHotSearches={loadHotSearches} hotSearchPanel={hotSearchPanel} />
+                        </Suspense>
+                        <button type="button" className={styles.phoneSearch} aria-label={t('searchMovies')}
+                            aria-haspopup="dialog" aria-expanded={drawerOpen && searchDrawer}
+                            onClick={() => { setSearchDrawer(true); setDrawerOpen(true); void loadHotSearches(); }}>
+                            <SearchOutlined aria-hidden />
+                        </button>
+                        <button type="button" className={styles.icon}
+                            aria-label={theme === 'dark' ? t('switchLight') : t('switchDark')}
+                            title={theme === 'dark' ? t('switchLight') : t('switchDark')} onClick={toggleTheme}>
+                            {theme === 'dark' ? <SunOutlined aria-hidden /> : <MoonOutlined aria-hidden />}
+                        </button>
+                        <button type="button" className={styles.icon} aria-label={t('switchLanguage')} title={t('switchLanguage')}
+                            onClick={() => i18n.changeLanguage(i18n.language === 'zh' ? 'en' : 'zh')}>
+                            <TranslationOutlined aria-hidden />
+                        </button>
+                        {user?.role === 'ADMIN' && (
+                            <Link href="/admin/automation" prefetch={false} aria-label={t('adminNav.title')}
+                                title={t('adminNav.title')} data-testid="admin-console" className={styles.admin}>
+                                <ControlOutlined aria-hidden />
+                                <span className={styles.label}>{t('adminNav.title')}</span>
                             </Link>
-                            <Dropdown menu={{ items: userMenuItems }} placement="bottomRight" arrow>
-                                <Space className="cursor-pointer hover:bg-gray-100 dark:hover:bg-white/10 p-1.5 sm:p-2 rounded-lg transition-colors">
-                                    <Avatar size={28} icon={<UserOutlined />} className="bg-gradient-to-r from-blue-600 to-teal-500" />
-                                    <span className={`text-gray-700 dark:text-gray-300 font-medium hidden lg:block max-w-28 truncate ${!inAdmin && user.role === 'ADMIN' ? 'xl:hidden 2xl:block' : ''}`}>
-                                        {user.nickname || user.username}
-                                    </span>
-                                </Space>
-                            </Dropdown>
-                        </Space>
-                    ) : (
-                        <Space size={4}>
-                            <Link href="/login">
-                                <Button type="text" size="small">{t('signIn')}</Button>
-                            </Link>
-                            <Link href="/register" className="hidden lg:inline">
-                                <Button type="primary" icon={<LoginOutlined />} size="small" className="bg-blue-600">{t('signUp')}</Button>
-                            </Link>
-                        </Space>
-                    )}
+                        )}
+                        {user ? (
+                            <>
+                                <Link href="/notifications" aria-label={t('notifications')} className={styles.bell}>
+                                    <Badge count={unreadCount} size="small"><BellOutlined aria-hidden /></Badge>
+                                </Link>
+                                <Dropdown menu={{ items: userMenuItems }} placement="bottomRight" trigger={['click']} arrow>
+                                    <button type="button" className={styles.user} aria-label={t('myProfile')} aria-haspopup="menu">
+                                        <Avatar size={30} icon={<UserOutlined />} />
+                                        <span className={styles.nickname} translate="no">{user.nickname || user.username}</span>
+                                    </button>
+                                </Dropdown>
+                            </>
+                        ) : (
+                            <>
+                                <Link href="/login" className={styles.login}>{t('signIn')}</Link>
+                                <Link href="/register" className={styles.register}>{t('signUp')}</Link>
+                            </>
+                        )}
+                    </div>
                 </div>
             </nav>
 
             {drawerOpen && (
                 <NavbarMobileDrawer
                     open={drawerOpen}
+                    focusSearch={searchDrawer}
                     onClose={closeDrawer}
                     onSearch={onSearch}
                     loadHotSearches={loadHotSearches}

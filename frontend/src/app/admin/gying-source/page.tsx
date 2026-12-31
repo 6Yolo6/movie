@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Key } from 'react';
 import {
     Alert,
@@ -15,7 +15,6 @@ import {
     Select,
     Space,
     Switch,
-    Table,
     Tabs,
     Tag,
     Typography,
@@ -28,6 +27,8 @@ import {
     SafetyCertificateOutlined,
     ToolOutlined,
 } from '@ant-design/icons';
+import LibraryTable from '@/components/admin/LibraryTable';
+import MovieShortcuts from '@/components/admin/MovieShortcuts';
 import type { ColumnsType } from 'antd/es/table';
 import { useTranslation } from 'react-i18next';
 import { apiJson } from '@/lib/api';
@@ -187,9 +188,21 @@ const resultFieldKeys: Record<string, string> = {
 export default function GyingSourcePage() {
     const { token } = useAuthStore();
     const { message } = App.useApp();
-    const { t, i18n } = useTranslation();
+    const { t } = useTranslation();
+    // Language changes should translate feedback without refetching data over edits.
+    const tRef = useRef(t);
+    useEffect(() => { tRef.current = t; }, [t]);
     const [accountForm] = Form.useForm<AccountFormValues>();
-    const [tab, setTab] = useState(() => typeof window !== 'undefined' && window.location.hash === '#health' ? 'health' : 'recent');
+    const [tab, setTab] = useState(() => {
+        const key = new URLSearchParams(window.location.search).get('tab');
+        return key && ['recent', 'catalog', 'metadata', 'trailers', 'health', 'account'].includes(key)
+            ? key : window.location.hash === '#health' ? 'health' : 'recent';
+    });
+    const [catalogRevision, setCatalogRevision] = useState(0);
+    const [catalogReady, setCatalogReady] = useState('');
+    const [catalogError, setCatalogError] = useState(false);
+    const candidatesRequest = useRef(0);
+    const jobLock = useRef(false);
     const [recent, setRecent] = useState<Candidate[]>([]);
     const [catalog, setCatalog] = useState<Candidate[]>([]);
     const [catalogType, setCatalogType] = useState('mv');
@@ -218,47 +231,55 @@ export default function GyingSourcePage() {
     };
 
     const requestJson = useCallback(async <T,>(path: string, options?: RequestInit): Promise<T> => {
-        if (!token) throw new Error(i18n.t('adminAccessRequired'));
+        if (!token) throw new Error(tRef.current('adminAccessRequired'));
         return apiJson<T>(path, {
             ...options,
             headers: {
                 Authorization: `Bearer ${token}`,
                 ...(options?.headers || {}),
             },
-        }, i18n.t('operationFailed'));
-    }, [i18n, token]);
+        }, tRef.current('operationFailed'));
+    }, [token]);
 
     const loadCandidates = useCallback(async () => {
         if (!token) return;
+        const request = ++candidatesRequest.current;
         setLoadingLists(true);
         try {
             const [recentRows, trailerRows] = await Promise.all([
                 requestJson<Candidate[]>('/api/admin/gying-source/candidates/recent?limit=36'),
                 requestJson<Candidate[]>('/api/admin/gying-source/candidates/trailers?limit=50'),
             ]);
+            if (request !== candidatesRequest.current) return;
+            const currentIds = new Set(recentRows.map(item => item.typeCode + '-' + item.mid));
+            setSelectedRecentKeys(keys => keys.filter(key => currentIds.has(String(key))));
             setRecent(recentRows);
             setTrailers(trailerRows);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : i18n.t('operationFailed'));
+            message.error(error instanceof Error ? error.message : tRef.current('operationFailed'));
         } finally {
-            setLoadingLists(false);
+            if (request === candidatesRequest.current) setLoadingLists(false);
         }
-    }, [i18n, message, requestJson, token]);
+    }, [message, requestJson, token]);
 
-    const loadCatalog = useCallback(async (typeCode = catalogType, page = catalogPage) => {
-        if (!token) return;
-        setLoadingLists(true);
-        try {
-            const rows = await requestJson<Candidate[]>(
-                `/api/admin/gying-source/candidates/catalog?typeCode=${typeCode}&sort=score&page=${page}&limit=30`,
-            );
-            setCatalog(rows);
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : i18n.t('operationFailed'));
-        } finally {
-            setLoadingLists(false);
-        }
-    }, [catalogPage, catalogType, i18n, message, requestJson, token]);
+    const catalogQuery = new URLSearchParams({ typeCode: catalogType, sort: 'score', page: String(catalogPage), limit: '30' }).toString();
+    const catalogKey = catalogQuery + ':' + catalogRevision;
+    const catalogLoading = catalogKey !== catalogReady;
+    const refreshCatalog = () => setCatalogRevision(value => value + 1);
+    useEffect(() => {
+        if (!token || tab !== 'catalog') return;
+        const controller = new AbortController();
+        requestJson<Candidate[]>('/api/admin/gying-source/candidates/catalog?' + catalogQuery, { signal: controller.signal })
+            .then(rows => {
+                if (controller.signal.aborted) return;
+                setCatalog(rows); setCatalogError(false); setCatalogReady(catalogKey);
+            }).catch(() => {
+                if (controller.signal.aborted) return;
+                setCatalog([]); setCatalogError(true); setCatalogReady(catalogKey);
+            });
+        return () => controller.abort();
+    }, [catalogKey, catalogQuery, requestJson, tab, token]);
+
     const loadAccount = useCallback(async () => {
         if (!token) return;
         try {
@@ -272,9 +293,9 @@ export default function GyingSourcePage() {
                 clearCookie: false,
             });
         } catch (error) {
-            message.error(error instanceof Error ? error.message : i18n.t('operationFailed'));
+            message.error(error instanceof Error ? error.message : tRef.current('operationFailed'));
         }
-    }, [accountForm, i18n, message, requestJson, token]);
+    }, [accountForm, message, requestJson, token]);
 
     useEffect(() => {
         if (!token) return;
@@ -282,10 +303,7 @@ export default function GyingSourcePage() {
         loadAccount();
     }, [loadAccount, loadCandidates, token]);
 
-    useEffect(() => {
-        if (!token) return;
-        loadCatalog();
-    }, [loadCatalog, token]);
+
 
     const saveAccount = async (values: AccountFormValues) => {
         setAccountLoading(true);
@@ -325,6 +343,8 @@ export default function GyingSourcePage() {
     };
 
     const startJob = async (key: string, path: string, options?: RequestInit) => {
+        if (jobLock.current || running) return null;
+        jobLock.current = true;
         setRunning(key);
         setResult(null);
         try {
@@ -340,12 +360,14 @@ export default function GyingSourcePage() {
             } else {
                 message.success(t('gyingSourceActionSucceeded'));
             }
+            refreshCatalog();
             await loadCandidates();
             return completed;
         } catch (error) {
             message.error(error instanceof Error ? error.message : t('operationFailed'));
             return null;
         } finally {
+            jobLock.current = false;
             setRunning('');
         }
     };
@@ -472,9 +494,11 @@ export default function GyingSourcePage() {
             title: t('movieTitle'),
             dataIndex: 'title',
             render: (value: string, record) => (
-                <a href={`https://www.xn--wcv59z.com/${record.typeCode}/${record.mid}`} target="_blank" rel="noreferrer">
+                <div><a href={`https://www.xn--wcv59z.com/${record.typeCode}/${record.mid}`} target="_blank" rel="noreferrer">
                     {value || record.mid}
                 </a>
+                {record.localMovieId && <MovieShortcuts from="source" movieId={record.localMovieId} />}
+                </div>
             ),
         },
         {
@@ -485,6 +509,7 @@ export default function GyingSourcePage() {
         },
         {
             title: t('resourceStatus'),
+            key: 'resourceStatus',
             width: 140,
             render: (_: unknown, record) => statusTag(record),
         },
@@ -496,12 +521,13 @@ export default function GyingSourcePage() {
         },
         {
             title: t('actions'),
-            width: 150,
+            key: 'actions',
+            width: 260,
             render: (_: unknown, record) => {
                 const key = `ensure-${record.typeCode}-${record.mid}`;
                 const seasonKey = `seasons-${record.localMovieId}`;
                 return (
-                    <Space size={4}>
+                    <Space wrap size={4}>
                         <Button
                             type="primary"
                             size="small"
@@ -619,16 +645,18 @@ export default function GyingSourcePage() {
                     type="primary"
                     icon={<CloudSyncOutlined />}
                     loading={running === 'ensure-recent-batch'}
-                    disabled={!selectedRecentKeys.length || Boolean(running && running !== 'ensure-recent-batch')}
+                    disabled={loadingLists || !selectedRecentKeys.length || Boolean(running && running !== 'ensure-recent-batch')}
                     onClick={ensureSelectedRecent}
                 >
                     {t('gyingSourceEnsureSelectedRecent')}
                 </Button>
+                {selectedRecentKeys.length > 0 && <Button disabled={!!running} onClick={() => setSelectedRecentKeys([])}>{t('clearSelection')}</Button>}
                 <Typography.Text type="secondary">
                     {t('selectedCount', { count: selectedRecentKeys.length })}
                 </Typography.Text>
             </Space>
-            <Table
+            <LibraryTable<Candidate>
+                highlights={['title', 'typeCode', 'resourceStatus', 'activeResourceCount']}
                 rowKey={(record) => `${record.typeCode}-${record.mid}`}
                 columns={candidateColumns}
                 dataSource={recent}
@@ -658,23 +686,24 @@ export default function GyingSourcePage() {
                     onChange={(value) => {
                         setCatalogType(value);
                         setCatalogPage(1);
-                        loadCatalog(value, 1);
                     }}
                 />
                 <InputNumber
                     min={1}
                     max={500}
+                    aria-label={t('filmTools.catalogPage')}
+                    precision={0}
                     value={catalogPage}
                     onChange={(value) => setCatalogPage(value || 1)}
                 />
-                <Button icon={<ReloadOutlined />} loading={loadingLists} onClick={() => loadCatalog()}>
+                <Button icon={<ReloadOutlined />} loading={catalogLoading} onClick={refreshCatalog}>
                     {t('refresh')}
                 </Button>
                 <Button
                     type="primary"
                     icon={<DatabaseOutlined />}
                     loading={running === 'ensure-catalog'}
-                    disabled={Boolean(running && running !== 'ensure-catalog')}
+                    disabled={catalogLoading || catalogError || !catalog.length || Boolean(running)}
                     onClick={() => startJob(
                         'ensure-catalog',
                         `/api/admin/gying-source/catalog/ensure?typeCode=${catalogType}&sort=score&page=${catalogPage}&limit=30`,
@@ -683,11 +712,14 @@ export default function GyingSourcePage() {
                     {t('gyingSourceIngestCatalogPage')}
                 </Button>
             </Space>
-            <Table
+            <LibraryTable<Candidate>
+                highlights={['title', 'typeCode', 'resourceStatus', 'activeResourceCount']}
                 rowKey={(record) => `${record.typeCode}-${record.mid}`}
                 columns={candidateColumns}
-                dataSource={catalog}
-                loading={loadingLists}
+                dataSource={catalogLoading ? [] : catalog}
+                loading={catalogLoading}
+                locale={catalogError && !catalogLoading ? { emptyText: <Alert type="error" showIcon title={t('moviesLoadFailed')}
+                    action={<Button onClick={refreshCatalog}>{t('retry')}</Button>} /> } : undefined}
                 pagination={false}
                 scroll={{ x: 900 }}
             />
@@ -758,7 +790,8 @@ export default function GyingSourcePage() {
                     {t('refresh')}
                 </Button>
             </Space>
-            <Table
+            <LibraryTable<Candidate>
+                highlights={['title', 'typeCode', 'resourceStatus', 'activeResourceCount']}
                 rowKey={(record) => `${record.typeCode}-${record.mid}`}
                 columns={candidateColumns}
                 dataSource={trailers}
@@ -840,7 +873,8 @@ export default function GyingSourcePage() {
                     <Tag color="orange">{t('unknown')}: {health.unclear}</Tag>
                 </Space>
             )}
-            <Table
+            <LibraryTable<PublishedResource>
+                highlights={['movie_title', 'title', 'provider', 'checkStatus', 'repairable']}
                 rowKey="source_id"
                 columns={healthColumns}
                 dataSource={health?.items || []}
@@ -894,9 +928,19 @@ export default function GyingSourcePage() {
             <div className="container mx-auto max-w-6xl px-4 py-8 lg:px-8">
                 <Card>
                     <Title level={2} className="!mb-6">{t('gyingSourceTitle')}</Title>
-                    <Tabs
+                    <div className="flex flex-wrap items-center gap-3" role="status">
+                        {running && <Tag color="processing">{t('filmTools.progress')}</Tag>}
+                        {result && <a className="mb-2 text-[var(--accent)]" href="#source-result">{t('filmTools.review')}</a>}
+                    </div>
+                    <Tabs className="adminSections"
                         activeKey={tab}
-                        onChange={setTab}
+                        onChange={key => {
+                            const url = new URL(window.location.href);
+                            url.hash = '';
+                            url.searchParams.set('tab', key);
+                            window.history.replaceState(null, '', url);
+                            setTab(key);
+                        }}
                         items={[
                             { key: 'recent', label: t('gyingSourceRecentTab'), children: recentTab },
                             { key: 'catalog', label: t('gyingSourceCatalogTab'), children: catalogTab },
@@ -907,7 +951,7 @@ export default function GyingSourcePage() {
                         ]}
                     />
                     {result && (
-                        <Alert
+                        <Alert id="source-result"
                             className="mt-6"
                             type={classifyResultOutcome(result)}
                             showIcon

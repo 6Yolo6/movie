@@ -28,15 +28,35 @@ async function main() {
             const page = await context.newPage();
             const errors = [];
             page.on('pageerror', error => errors.push(error.message));
+            page.on('console', message => {
+                if (message.type() === 'error' && /hydration|Minified React/i.test(message.text())) errors.push(message.text());
+            });
             const response = await page.goto(baseURL, { waitUntil: 'domcontentloaded' });
             assert.equal(response.status(), 200);
-            await page.locator('nav button').first().waitFor({ state: 'visible' });
-            await page.waitForFunction(() => !document.querySelector('nav button')?.disabled);
+            const menu = page.getByTestId('drawer-trigger');
+            await menu.waitFor({ state: 'visible' });
             const footer = page.getByRole('contentinfo');
             const trigger = footer.getByRole('button', { name: t.contactUs, exact: true });
             await trigger.waitFor({ state: 'visible' });
+            const nav = page.getByRole('navigation', { name: t.menu, exact: true });
+            const alternate = translations[lang === 'zh' ? 'en' : 'zh'];
+            await nav.getByRole('button', { name: t.switchLanguage }).click();
+            await footer.getByRole('button', { name: alternate.contactUs, exact: true }).waitFor();
+            await page.getByRole('button', { name: alternate.switchLanguage }).click();
+            await trigger.waitFor({ state: 'visible' });
+            const toggle = name => nav.getByRole('button', { name, exact: true }).click();
+            const waitForTheme = value => page.waitForFunction(value =>
+                getComputedStyle(document.documentElement).colorScheme === value && localStorage.getItem('theme') === value, value);
+            await waitForTheme(theme);
+            await toggle(theme === 'light' ? t.switchDark : t.switchLight);
+            await waitForTheme(theme === 'light' ? 'dark' : 'light');
+            await toggle(theme === 'light' ? t.switchLight : t.switchDark);
+            await waitForTheme(theme);
+            const skip = page.getByRole('link', { name: t.skipToContent, exact: true });
+            await skip.press('Enter');
+            await page.waitForFunction(() => document.activeElement?.id === 'page-content');
             assert.equal(await page.locator('nav a[href="/messages"]').count(), 0, 'No header message link');
-            await page.locator('nav button').first().click();
+            await menu.click();
             const drawer = page.locator('.ant-drawer').getByRole('dialog');
             await drawer.waitFor({ state: 'visible' });
             assert.equal(await drawer.locator('a[href="/messages"]').count(), 0, 'No drawer message link');

@@ -1,0 +1,21 @@
+.links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 14px;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.4;
+}
+.links a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+    color: var(--accent);
+    text-decoration: none;
+    overflow-wrap: anywhere;
+}
+.links a:hover { text-decoration: underline; text-underline-offset: 3px; }
+@media (max-width: 991px), (pointer: coarse) {
+    .links a { min-height: 44px; }
+}

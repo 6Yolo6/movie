@@ -3,13 +3,19 @@ import test from 'node:test';
 import { runOfflineReact } from './helpers/offline-react.mjs';
 
 async function suite({ React, createRoot, loadPage }) {
-    const capture = name => props => React.createElement('div', { 'data-fixture': name, ref: node => { if (node) node.fixtureProps = props; } }, props.children);
+    const capture = name => function Fixture(props) {
+        return React.createElement('div', {
+            'data-fixture': name, ref: node => { if (node) node.fixtureProps = props; },
+        }, props.children);
+    };
     const calls = [], notices = [], clears = [];
     const profile = { enabled: true, provider: 'OLLAMA', baseUrl: 'http://127.0.0.1:21434', model: 'fixture-model', structuredMode: 'JSON_SCHEMA', apiKeyConfigured: true, overridden: false };
     let current = { version: 0, persistent: true, agentAppliedVersion: 0, profiles: Object.fromEntries(['directory', 'chat', 'research', 'embedding'].map(role => [role, { ...profile }])) };
     const form = { resetFields() {}, setFieldsValue: values => clears.push(values), getFieldValue: () => 'backup-one' };
     const Form = capture('Form'); Form.useForm = () => [form]; Form.Item = capture('Item');
-    Form.List = props => React.createElement('div', { 'data-fixture': 'List' }, props.children([{ key: 0, name: 0 }], { add() {}, remove() {}, move() {} }));
+    Form.List = function FixtureList(props) {
+        return React.createElement('div', { 'data-fixture': 'List' }, props.children([{ key: 0, name: 0 }], { add() {}, remove() {}, move() {} }));
+    };
     const Input = capture('Input'); Input.Password = capture('Password');
     const notification = { error: value => notices.push(value), success: value => notices.push(value) };
     let role = 'ADMIN';

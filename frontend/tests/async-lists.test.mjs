@@ -52,6 +52,7 @@ async function regressionSuite({ React, createRoot, loadPage, readApiError }) {
             '@/lib/api': { api, readApiError },
             '@/store/authStore': { useAuthStore: () => ({ token }) },
             '@/components/MovieCard': capture('MovieCard'),
+            './Hot.module.css': {},
             'next/link': capture('Link'),
             'react-i18next': { useTranslation: () => ({ t }) },
         });

@@ -66,7 +66,7 @@ export default function AdminResourceModal({
     createdMovie,
 }: Props) {
     const { message } = App.useApp();
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const [form] = Form.useForm<FormValues>();
     const nameInputRef = useRef<InputRef>(null);
     const type = Form.useWatch('type', form) || 'DISK';
@@ -228,7 +228,9 @@ export default function AdminResourceModal({
         });
     };
 
+    const movieRead = useRef(0);
     const loadMovies = useCallback(async (keyword = '') => {
+        const request = ++movieRead.current;
         setMovieLoading(true);
         try {
             const query = new URLSearchParams({ page: '1', size: '30' });
@@ -238,11 +240,20 @@ export default function AdminResourceModal({
             });
             if (!res.ok) return;
             const data = await res.json();
-            setMovieOptions((data.records || []).map(movieOption));
+            if (movieRead.current !== request) return;
+            const results = (data.records || []).map(movieOption);
+            const id = form.getFieldValue('movieId');
+            setMovieOptions(previous => {
+                const current = previous.find(item => item.value === id);
+                return current && !results.some((item: { value: string }) => item.value === id)
+                    ? [current, ...results] : results;
+            });
+        } catch {
+            if (movieRead.current === request) message.error(i18n.t('moviesLoadFailed'));
         } finally {
-            setMovieLoading(false);
+            if (movieRead.current === request) setMovieLoading(false);
         }
-    }, [token]);
+    }, [form, token, message, i18n]);
 
     useEffect(() => {
         if (!open) return;
@@ -321,7 +332,8 @@ export default function AdminResourceModal({
         const option = movieOption(createdMovie);
         setMovieOptions((current) => [option, ...current.filter((item) => item.value !== option.value)]);
         form.setFieldValue('movieId', createdMovie.id);
-    }, [createdMovie, form, open]);
+        void loadBindCandidates();
+    }, [createdMovie, form, open, loadBindCandidates]);
 
     const urlRules = (): Rule[] => {
         if (type === 'MAGNET') {

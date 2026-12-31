@@ -3,9 +3,11 @@ import test from 'node:test';
 import { runOfflineReact } from './helpers/offline-react.mjs';
 
 async function suite({ React, createRoot, loadPage }) {
-    const capture = name => props => React.createElement('div', {
-        'data-fixture': name, ref: node => { if (node) node.fixtureProps = props; },
-    }, props.title, props.description, props.children);
+    const capture = name => function Fixture(props) {
+        return React.createElement('div', {
+            'data-fixture': name, ref: node => { if (node) node.fixtureProps = props; },
+        }, props.title, props.description, props.children);
+    };
     const calls = [], notices = [];
     const profile = { enabled: true, provider: 'OPENAI', baseUrl: 'https://primary.example/v1', model: 'primary-model',
         structuredMode: 'JSON_SCHEMA', apiFormat: 'RESPONSES', apiKeyConfigured: true, overridden: true,
@@ -17,7 +19,9 @@ async function suite({ React, createRoot, loadPage }) {
     const form = { resetFields() {}, setFieldsValue: values => { edited = { ...edited, ...values }; },
         getFieldValue: () => 'saved-backup' };
     const Form = capture('Form'); Form.useForm = () => [form]; Form.Item = capture('Item');
-    Form.List = props => React.createElement('div', null, props.children([{ key: 0, name: 0 }], { add() {}, remove() {}, move() {} }));
+    Form.List = function FixtureList(props) {
+        return React.createElement('div', null, props.children([{ key: 0, name: 0 }], { add() {}, remove() {}, move() {} }));
+    };
     const Input = capture('Input'); Input.Password = capture('Password');
     const notification = { error: value => notices.push(value), success: value => notices.push(value) };
     const mocks = {

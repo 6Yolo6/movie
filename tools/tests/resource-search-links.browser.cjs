@@ -18,7 +18,7 @@ const links = [
     {url:'javascript:alert(1)',name:'unsafe',type:'DISK'},
 ];
 (async () => {
-    const browser = await chromium.launch({channel:'msedge',headless:true});
+    const browser = await chromium.launch({channel:process.env.BROWSER_CHANNEL || 'msedge',headless:true});
     try {
         for (const scenario of [{lang:'zh',theme:'light',width:1440},{lang:'zh',theme:'dark',width:390},{lang:'en',theme:'light',width:390}]) {
             const context = await browser.newContext({viewport:{width:scenario.width,height:900},serviceWorkers:'block'});

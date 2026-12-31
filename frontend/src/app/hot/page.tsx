@@ -6,6 +6,7 @@ import { FireOutlined, HeartFilled } from '@ant-design/icons';
 import { api, readApiError } from '@/lib/api';
 import { HotItem } from '@/types';
 import MovieCard from '@/components/MovieCard';
+import styles from './Hot.module.css';
 import { useTranslation } from 'react-i18next';
 
 type Period = 'day' | 'week' | 'month' | 'all';
@@ -64,70 +65,37 @@ export default function HotPage() {
     ];
 
     const modeOptions = [
-        { label: t('hotByFavorites'), value: 'favorite', icon: <HeartFilled /> },
-        { label: t('hotByTmdb'), value: 'tmdb', icon: <FireOutlined /> },
+        { label: t('hotByFavorites'), value: 'favorite', icon: <HeartFilled aria-hidden /> },
+        { label: t('hotByTmdb'), value: 'tmdb', icon: <FireOutlined aria-hidden /> },
     ];
 
     return (
-        <div className="min-h-screen bg-[#f5f7fa] dark:bg-black">
-            <div className="container mx-auto px-4 lg:px-8 py-8">
-                {/* Header */}
-                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-8">
-                    <div className="flex items-center gap-3">
-                        <FireOutlined className="text-3xl text-orange-500" />
-                        <h1 className="text-3xl font-bold text-gray-900 dark:text-gray-100">{t('hotTitle')}</h1>
-                    </div>
-                    <div className="flex flex-col sm:flex-row gap-3">
-                        <Segmented
-                            options={modeOptions}
-                            value={mode}
-                            onChange={(val) => setMode(val as HotMode)}
-                            size="large"
-                            className="bg-gray-200/60 dark:bg-zinc-800"
-                        />
-                        {mode === 'favorite' && (
-                            <Segmented
-                                options={periodOptions}
-                                value={period}
-                                onChange={(val) => setPeriod(val as Period)}
-                                size="large"
-                                className="bg-gray-200/60 dark:bg-zinc-800"
-                            />
-                        )}
-                    </div>
-                </div>
-
-                {/* Content */}
-                {error && <Alert className="!mb-4" type="error" showIcon title={error}
-                    action={<Button onClick={() => setRefresh(value => value + 1)}>{t('retry')}</Button>} />}
-                <Spin spinning={loading}>
-                    {items.length === 0 && !loading && !error ? (
-                        <Empty
-                            className="py-20"
-                            description={t('hotEmpty')}
-                            image={Empty.PRESENTED_IMAGE_SIMPLE}
-                        />
-                    ) : (
-                        <div className="grid grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4 lg:gap-6">
-                            {items.map((item, idx) => (
-                                <div key={item.movie.id} className="relative">
-                                    {/* Rank Badge */}
-                                    {idx < 3 && (
-                                        <div className={`absolute -top-2 -left-2 z-10 w-8 h-8 rounded-full flex items-center justify-center text-white text-sm font-bold shadow-lg ${
-                                            idx === 0 ? 'bg-gradient-to-br from-yellow-400 to-orange-500' :
-                                            idx === 1 ? 'bg-gradient-to-br from-gray-300 to-gray-500' :
-                                            'bg-gradient-to-br from-orange-400 to-red-600'
-                                        }`}>
-                                            {idx + 1}
-                                        </div>
-                                    )}
-                                    <MovieCard movie={item.movie} offsetPopularityBadge={idx < 3} />
-                                </div>
-                            ))}
-                        </div>
-                    )}
-                </Spin>
+        <main className="page-frame py-6 sm:py-10">
+            <h1 className="page-title">{t('hotTitle')}</h1>
+            <div className={styles.switches}>
+                <Segmented options={modeOptions} value={mode} onChange={val => setMode(val as HotMode)} size="large" />
+                {mode === 'favorite' && (
+                    <Segmented options={periodOptions} value={period} onChange={val => setPeriod(val as Period)} size="large" />
+                )}
             </div>
-        </div>
+            {error && <Alert className="!mb-4" type="error" showIcon title={error}
+                action={<Button onClick={() => setRefresh(value => value + 1)}>{t('retry')}</Button>} />}
+            <Spin spinning={loading}>
+                {items.length === 0 && !loading && !error ? (
+                    <Empty className="py-20" description={t('hotEmpty')} image={Empty.PRESENTED_IMAGE_SIMPLE} />
+                ) : (
+                    <ol className={`${styles.ranking} film-grid`} aria-label={t('hotTitle')}>
+                        {items.map((item, idx) => (
+                            <li key={item.movie.id} className={styles.rankingItem}>
+                                <span className={styles.rankBadge} aria-label={`${t('rank')} ${idx + 1}`}>
+                                    {idx + 1}
+                                </span>
+                                <MovieCard movie={item.movie} priority={idx < 2} />
+                            </li>
+                        ))}
+                    </ol>
+                )}
+            </Spin>
+        </main>
     );
 }

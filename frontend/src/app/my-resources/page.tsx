@@ -2,15 +2,17 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { App, Button, Card, Divider, Empty, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography } from 'antd';
+import { App, Button, Divider, Empty, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag } from 'antd';
 import { CloudUploadOutlined, DeleteOutlined, EditOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { useTranslation } from 'react-i18next';
 import { api, readApiError } from '@/lib/api';
 import { ResourceLink } from '@/types';
+import { AccountGate, AccountPage } from '@/components/AccountPage';
+import styles from '@/components/AccountPage.module.css';
 import { useAuthStore } from '@/store/authStore';
 
-const { Title, Text } = Typography;
+
 const { Option } = Select;
 
 type MyResource = ResourceLink & {
@@ -197,7 +199,7 @@ export default function MyResourcesPage() {
             key: 'movieTitle',
             width: 180,
             render: (_: string, record) => (
-                <Link href={`/movie/${record.movieId}`} className="text-blue-500 hover:underline">
+                <Link href={`/movie/${record.movieId}`} className="!text-[var(--accent)] hover:underline">
                     {record.movieTitle || record.movieId}
                 </Link>
             ),
@@ -230,7 +232,7 @@ export default function MyResourcesPage() {
             key: 'url',
             ellipsis: true,
             render: (url: string) => (
-                <a href={url} target="_blank" rel="noopener noreferrer" className="text-blue-500">{url}</a>
+                <a href={url} target="_blank" rel="noopener noreferrer" className="!text-[var(--accent)] hover:underline">{url}</a>
             ),
         },
         {
@@ -282,7 +284,7 @@ export default function MyResourcesPage() {
             fixed: 'right',
             render: (_: unknown, record) => (
                 <Space>
-                    <Button icon={<EditOutlined />} size="small" onClick={() => openEditModal(record)} />
+                    <Button aria-label={t('editResource')} icon={<EditOutlined aria-hidden />} onClick={() => openEditModal(record)} />
                     <Popconfirm
                         title={t('deleteResourceTitle')}
                         description={t('deleteResourceDescription')}
@@ -291,7 +293,7 @@ export default function MyResourcesPage() {
                         cancelText={t('cancel')}
                         okType="danger"
                     >
-                        <Button danger icon={<DeleteOutlined />} size="small" />
+                        <Button danger aria-label={t('delete')} icon={<DeleteOutlined aria-hidden />} />
                     </Popconfirm>
                 </Space>
             ),
@@ -300,86 +302,68 @@ export default function MyResourcesPage() {
 
     if (!token) {
         return (
-            <div className="min-h-screen bg-[#f5f7fa] dark:bg-black flex items-center justify-center">
-                <div className="text-center">
-                    <CloudUploadOutlined className="text-5xl text-gray-300 dark:text-gray-600 mb-4" />
-                    <p className="text-gray-500 dark:text-gray-400 mb-4">{t('loginRequired')}</p>
-                    <Link href="/login">
-                        <Button type="primary">{t('signIn')}</Button>
-                    </Link>
-                </div>
-            </div>
+            <AccountGate title={t('myResources')} description={t('loginRequired')} leading={<CloudUploadOutlined aria-hidden />}
+                href="/login?redirect=/my-resources" action={t('signIn')} />
         );
     }
 
     return (
-        <div className="min-h-screen bg-[#f5f7fa] dark:bg-black">
-            <div className="container mx-auto px-4 lg:px-8 py-8">
-                <Card>
-                    <div className="mb-6 flex items-center gap-3">
-                        <CloudUploadOutlined className="text-3xl text-blue-500" />
-                        <div>
-                            <Title level={2} className="!mb-1">{t('myResources')}</Title>
-                            <Text type="secondary">{t('myResourcesHint')}</Text>
-                        </div>
-                    </div>
-
-                    <Space className="mb-4" wrap>
-                        <Select
-                            placeholder={t('filterByStatus')}
-                            style={{ width: 150 }}
-                            allowClear
-                            value={statusFilter}
-                            onChange={(value) => {
-                                setStatusFilter(value);
-                                setPage(1);
-                            }}
-                        >
-                            <Option value={-1}>{t('all')}</Option>
-                            <Option value={0}>{t('pending')}</Option>
-                            <Option value={1}>{t('approved')}</Option>
-                            <Option value={2}>{t('rejected')}</Option>
-                        </Select>
-                        <Select
-                            placeholder={t('linkStatus')}
-                            style={{ width: 180 }}
-                            allowClear
-                            value={linkStatusFilter}
-                            onChange={(value) => {
-                                setLinkStatusFilter(value);
-                                setPage(1);
-                            }}
-                        >
-                            <Option value="NORMAL">{t('normal')}</Option>
-                            <Option value="SUSPECTED_INVALID">{t('suspectedInvalid')}</Option>
-                            <Option value="INVALID">{t('invalid')}</Option>
-                        </Select>
-                    </Space>
-
-                    <Table
-                        columns={columns}
-                        dataSource={resources}
-                        rowKey="id"
-                        loading={loading}
-                        scroll={{ x: 1300 }}
-                        locale={{
-                            emptyText: (
-                                <Empty description={t('noMyResources')}>
-                                    <Link href="/">
-                                        <Button type="primary">{t('discoverMovies')}</Button>
-                                    </Link>
-                                </Empty>
-                            ),
+        <AccountPage wide title={t('myResources')} description={t('myResourcesHint')}>
+            <div className={styles.panel}>
+                <div className={styles.filters}>
+                    <Select
+                        aria-label={t('filterByStatus')}
+                        placeholder={t('filterByStatus')}
+                        allowClear
+                        value={statusFilter}
+                        onChange={(value) => {
+                            setStatusFilter(value);
+                            setPage(1);
                         }}
-                        pagination={{
-                            current: page,
-                            pageSize: 20,
-                            total,
-                            onChange: setPage,
-                            showTotal: (totalCount) => t('totalResources', { count: totalCount }),
+                    >
+                        <Option value={-1}>{t('all')}</Option>
+                        <Option value={0}>{t('pending')}</Option>
+                        <Option value={1}>{t('approved')}</Option>
+                        <Option value={2}>{t('rejected')}</Option>
+                    </Select>
+                    <Select
+                        aria-label={t('linkStatus')}
+                        placeholder={t('linkStatus')}
+                        allowClear
+                        value={linkStatusFilter}
+                        onChange={(value) => {
+                            setLinkStatusFilter(value);
+                            setPage(1);
                         }}
-                    />
-                </Card>
+                    >
+                        <Option value="NORMAL">{t('normal')}</Option>
+                        <Option value="SUSPECTED_INVALID">{t('suspectedInvalid')}</Option>
+                        <Option value="INVALID">{t('invalid')}</Option>
+                    </Select>
+                </div>
+
+                <Table
+                    columns={columns}
+                    dataSource={resources}
+                    rowKey="id"
+                    loading={loading}
+                    scroll={{ x: 1680 }}
+                    locale={{
+                        emptyText: (
+                            <Empty description={t('noMyResources')}>
+                                <Link href="/" className={styles.discover}>{t('discoverMovies')}</Link>
+                            </Empty>
+                        ),
+                    }}
+                    pagination={{
+                        current: page,
+                        pageSize: 20,
+                        showSizeChanger: false,
+                        total,
+                        onChange: setPage,
+                        showTotal: (totalCount) => t('totalResources', { count: totalCount }),
+                    }}
+                />
             </div>
             <Modal
                 title={t('editResource')}
@@ -419,7 +403,7 @@ export default function MyResourcesPage() {
                             </Form.Item>
                         </>
                     )}
-                    <Space className="w-full" size="middle">
+                    <div className="grid grid-cols-1 gap-x-3 sm:grid-cols-3">
                         <Form.Item name="quality" label={t('quality')} className="flex-1">
                             <Input placeholder="4K / 1080P" />
                         </Form.Item>
@@ -429,7 +413,7 @@ export default function MyResourcesPage() {
                         <Form.Item name="fileSize" label={t('fileSize')} className="flex-1">
                             <Input placeholder="8.5GB" />
                         </Form.Item>
-                    </Space>
+                    </div>
                     <Form.Item name="versionNote" label={t('versionNote')}>
                         <Input placeholder={t('versionNotePlaceholder')} />
                     </Form.Item>
@@ -442,6 +426,6 @@ export default function MyResourcesPage() {
                     </div>
                 </Form>
             </Modal>
-        </div>
+        </AccountPage>
     );
 }

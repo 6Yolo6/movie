@@ -1,10 +1,12 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
-import { Spin, Empty, Button, App } from 'antd';
-import { HeartOutlined, HeartFilled } from '@ant-design/icons';
+import { useState, useEffect, useCallback } from 'react';
+import { Spin, Empty, Button, Alert } from 'antd';
+import { HeartOutlined } from '@ant-design/icons';
 import { api } from '@/lib/api';
 import { FavoriteItem } from '@/types';
+import { AccountGate, AccountPage } from '@/components/AccountPage';
+import styles from '@/components/AccountPage.module.css';
 import { useAuthStore } from '@/store/authStore';
 import MovieCard from '@/components/MovieCard';
 import { useTranslation } from 'react-i18next';
@@ -12,16 +14,17 @@ import Link from 'next/link';
 
 export default function FavoritesPage() {
     const { token } = useAuthStore();
-    const { message } = App.useApp();
-    const { t, i18n } = useTranslation();
+    const { t } = useTranslation();
+    const [failed, setFailed] = useState(false);
     const [items, setItems] = useState<FavoriteItem[]>([]);
     const [loading, setLoading] = useState(true);
     const [total, setTotal] = useState(0);
-    const [page, setPage] = useState(1);
+    const [page, setPage] = useState(0);
 
     const fetchFavorites = useCallback(async (p: number) => {
         if (!token) return;
         setLoading(true);
+        setFailed(false);
         try {
             const res = await api(`/api/favorites/mine?page=${p}&size=30`, {
                 headers: { Authorization: `Bearer ${token}` },
@@ -31,96 +34,55 @@ export default function FavoritesPage() {
                 setItems(prev => p === 1 ? data.records : [...prev, ...data.records]);
                 setTotal(data.total);
                 setPage(p);
+            } else {
+                setFailed(true);
             }
         } catch {
-            message.error(i18n.t('networkError'));
+            setFailed(true);
         } finally {
             setLoading(false);
         }
-    }, [i18n, token, message]);
+    }, [token]);
 
     useEffect(() => {
         if (token) fetchFavorites(1);
         else setLoading(false);
     }, [token, fetchFavorites]);
 
-    const handleRemove = async (movieId: string) => {
-        if (!token) return;
-        try {
-            const res = await api(`/api/favorites/toggle?movieId=${movieId}`, {
-                method: 'POST',
-                headers: { Authorization: `Bearer ${token}` },
-            });
-            if (res.ok) {
-                setItems(prev => prev.filter(i => i.movie.id !== movieId));
-                setTotal(prev => prev - 1);
-                message.success(t('favoriteRemoved'));
-            }
-        } catch {
-            message.error(t('networkError'));
-        }
-    };
-
     if (!token) {
         return (
-            <div className="min-h-screen bg-[#f5f7fa] dark:bg-black flex items-center justify-center">
-                <div className="text-center">
-                    <HeartOutlined className="text-5xl text-gray-300 dark:text-gray-600 mb-4" />
-                    <p className="text-gray-500 dark:text-gray-400 mb-4">{t('loginToViewFavorites')}</p>
-                    <Link href="/login">
-                        <Button type="primary">{t('signIn')}</Button>
-                    </Link>
-                </div>
-            </div>
+            <AccountGate title={t('myFavorites')} leading={<HeartOutlined aria-hidden />}
+                description={t('loginToViewFavorites')} href="/login?redirect=/favorites" action={t('signIn')} />
         );
     }
 
     return (
-        <div className="min-h-screen bg-[#f5f7fa] dark:bg-black">
-            <div className="container mx-auto px-4 lg:px-8 py-8">
-                {/* Header */}
-                <div className="flex items-center gap-3 mb-8">
-                    <HeartFilled className="text-3xl text-red-500" />
-                    <h1 className="text-3xl font-bold text-gray-900 dark:text-gray-100">{t('myFavorites')}</h1>
-                    <span className="text-gray-400 text-lg">({total})</span>
+        <AccountPage wide title={
+            <>{t('myFavorites')}{page > 0 && <span className={styles.count}>{total.toLocaleString()}</span>}</>
+        }>
+            <Spin spinning={loading && items.length === 0}>
+                {items.length === 0 && !loading && !failed && (
+                    <Empty className="py-20" description={t('noFavorites')} image={Empty.PRESENTED_IMAGE_SIMPLE}>
+                        <Link className={styles.discover} href="/">{t('discoverMovies')}</Link>
+                    </Empty>
+                )}
+                <div className="film-grid" aria-busy={loading}>
+                    {items.map((item, index) => (
+                        <MovieCard key={item.movie.id} movie={item.movie} priority={index < 2} />
+                    ))}
                 </div>
-
-                {/* Content */}
-                <Spin spinning={loading && items.length === 0}>
-                    {items.length === 0 && !loading ? (
-                        <Empty
-                            className="py-20"
-                            description={t('noFavorites')}
-                            image={Empty.PRESENTED_IMAGE_SIMPLE}
-                        >
-                            <Link href="/">
-                                <Button type="primary">{t('discoverMovies')}</Button>
-                            </Link>
-                        </Empty>
-                    ) : (
-                        <>
-                            <div className="grid grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4 lg:gap-6">
-                                {items.map(item => (
-                                    <MovieCard key={item.movie.id} movie={item.movie} />
-                                ))}
-                            </div>
-
-                            {/* Load More */}
-                            {page * 30 < total && (
-                                <div className="text-center mt-8">
-                                    <Button
-                                        onClick={() => fetchFavorites(page + 1)}
-                                        loading={loading}
-                                        size="large"
-                                    >
-                                        {t('loadMore')}
-                                    </Button>
-                                </div>
-                            )}
-                        </>
-                    )}
-                </Spin>
-            </div>
-        </div>
+                {failed && (
+                    <Alert className="!mt-6" type="error" showIcon title={t('moviesLoadFailed')}
+                        action={<Button onClick={() => fetchFavorites(page + 1)}>{t('retry')}</Button>} />
+                )}
+                {!failed && page * 30 < total && (
+                    <div className="text-center mt-8">
+                        <Button onClick={() => fetchFavorites(page + 1)} loading={loading} size="large">
+                            {t('loadMore')}
+                        </Button>
+                    </div>
+                )}
+            </Spin>
+        </AccountPage>
     );
 }

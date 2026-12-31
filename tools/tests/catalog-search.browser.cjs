@@ -6,7 +6,7 @@ const out=process.env.CATALOG_OUTPUT_DIR||path.join(process.cwd(),'tmp/catalog-b
 assert(build,'CATALOG_BUILD_DIR must point to an isolated production build');
 assert.equal(new URL(base).hostname,'127.0.0.1');fs.mkdirSync(out,{recursive:true});
 (async()=>{
- const browser=await chromium.launch({channel:'msedge',headless:true});const results=[];
+ const browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||'msedge',headless:true});const results=[];
  try {
   for(const options of [{lang:'zh',theme:'light',width:1440},{lang:'zh',theme:'dark',width:390},{lang:'en',theme:'light',width:390},{lang:'en',theme:'dark',width:1440}]) {
    const context=await browser.newContext({viewport:{width:options.width,height:900},serviceWorkers:'block'});

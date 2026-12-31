@@ -1,7 +1,10 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
-import { App, Button, Card, Input, Select, Space, Table, Tag, Typography } from 'antd';
+import LibraryTable from '@/components/admin/LibraryTable';
+import useAdminPage from '@/components/admin/useAdminPage';
+
+import { useState } from 'react';
+import { App, Button, Card, Input, Select, Space, Tag, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore } from '@/store/authStore';
@@ -26,50 +29,23 @@ interface AdminComment {
 export default function CommentManagementPage() {
     const { token } = useAuthStore();
     const { message } = App.useApp();
-    const { t, i18n } = useTranslation();
-    const [loading, setLoading] = useState(true);
-    const [comments, setComments] = useState<AdminComment[]>([]);
+    const { t } = useTranslation();
     const [page, setPage] = useState(1);
-    const [total, setTotal] = useState(0);
     const [statusFilter, setStatusFilter] = useState<number | undefined>();
     const [typeFilter, setTypeFilter] = useState<string | undefined>();
     const [relateId, setRelateId] = useState('');
     const [keyword, setKeyword] = useState('');
 
-    const fetchComments = useCallback(async () => {
-        if (!token) return;
-        setLoading(true);
-        try {
-            const query = new URLSearchParams({
-                page: String(page),
-                size: '20',
-            });
-            if (statusFilter !== undefined) query.set('status', String(statusFilter));
-            if (typeFilter) query.set('type', typeFilter);
-            if (relateId) query.set('relateId', relateId);
-            if (keyword) query.set('keyword', keyword);
-            const res = await api(`/api/admin/comments?${query.toString()}`, {
-                headers: {
-                    Authorization: `Bearer ${token}`,
-                },
-            });
-            if (res.ok) {
-                const data = await res.json();
-                setComments(data.records);
-                setTotal(data.total);
-            } else {
-                message.error(i18n.t('commentsLoadFailed'));
-            }
-        } catch {
-            message.error(i18n.t('networkError'));
-        } finally {
-            setLoading(false);
-        }
-    }, [i18n, keyword, message, page, relateId, statusFilter, token, typeFilter]);
-
-    useEffect(() => {
-        fetchComments();
-    }, [fetchComments]);
+    const query = new URLSearchParams({
+        page: String(page),
+        size: '20',
+    });
+    if (statusFilter !== undefined) query.set('status', String(statusFilter));
+    if (typeFilter) query.set('type', typeFilter);
+    if (relateId) query.set('relateId', relateId);
+    if (keyword) query.set('keyword', keyword);
+    const { records: comments, total, loading, failed, refresh: fetchComments } = useAdminPage<AdminComment>(
+        '/api/admin/comments?' + query, token);
 
     const updateStatus = async (id: number, status: number) => {
         try {
@@ -180,6 +156,8 @@ export default function CommentManagementPage() {
                         <Option value="GENERAL">{t('messageTypeGeneral')}</Option>
                     </Select>
                     <Search
+                        key={'id-' + relateId}
+                        defaultValue={relateId}
                         placeholder={t('filterByRelateId')}
                         allowClear
                         onSearch={(value) => {
@@ -189,6 +167,8 @@ export default function CommentManagementPage() {
                         style={{ width: 220 }}
                     />
                     <Search
+                        key={keyword}
+                        defaultValue={keyword}
                         placeholder={t('searchComments')}
                         allowClear
                         onSearch={(value) => {
@@ -197,15 +177,22 @@ export default function CommentManagementPage() {
                         }}
                         style={{ width: 260 }}
                     />
+                    <Button loading={loading} onClick={fetchComments}>{t('refresh')}</Button>
+                    {(keyword || relateId || typeFilter || statusFilter !== undefined) && <Button onClick={() => {
+                        setKeyword(''); setRelateId(''); setTypeFilter(undefined); setStatusFilter(undefined); setPage(1);
+                    }}>{t('clearFilters')}</Button>}
                 </Space>
-                <Table
+                <LibraryTable<AdminComment>
+                    highlights={['content', 'nickname', 'relateId', 'status']}
+                    error={failed ? t('commentsLoadFailed') : undefined} retry={fetchComments}
+                    scroll={{ x: 1260 }}
                     columns={columns}
                     dataSource={comments}
                     rowKey="id"
                     loading={loading}
                     pagination={{
                         current: page,
-                        pageSize: 20,
+                        pageSize: 20, showSizeChanger: false,
                         total,
                         onChange: setPage,
                     }}

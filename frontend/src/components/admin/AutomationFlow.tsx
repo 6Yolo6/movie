@@ -9,6 +9,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { formatDateTime } from '@/lib/formatters';
 import type { EventRow, Read } from './AutomationOverviewPanel';
+import MovieShortcuts from './MovieShortcuts';
 import styles from './AutomationFlow.module.css';
 
 const platforms = [
@@ -191,7 +192,8 @@ export default function AutomationFlow({ recent, movieId, data, failed, choose, 
                     showSearch={{ filterOption: false, onSearch: setSearch }} onOpenChange={active => { if (!active) setSearch(''); }}
                     onChange={id => { if (choices.some(row => row.movieId === id)) choose(id); }} />
             </header>
-            {failed || (data && data.movieId !== movieId) ? <Alert showIcon type="error" title={label('loadError')} />
+            {failed || (data && data.movieId !== movieId) ? <Alert showIcon type="error" title={label('loadError')}
+                action={<button type="button" onClick={refresh}>{t('retry')}</button>} />
                 : !movieId ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={label('noMovies')} />
                 : !data ? <Skeleton active paragraph={{ rows: 5 }} />
                 : <>
@@ -200,6 +202,7 @@ export default function AutomationFlow({ recent, movieId, data, failed, choose, 
                             <div className={styles.filmLabel}><PlaySquareOutlined /> {label('movie')}</div>
                             <h4>{title || movieId}</h4>
                             {title && <div className={styles.id}>{movieId}</div>}
+                            <MovieShortcuts movieId={movieId} from="automation" />
                             <button type="button" disabled={!rows.length} aria-expanded={expanded === 'all'}
                                 onClick={() => open('all')}>
                                 {label('flowRecords')} <b>{rows.length}</b> {rows.length > 0 && toggle('all')}

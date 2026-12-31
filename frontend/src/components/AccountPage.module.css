@@ -1,0 +1,360 @@
+.page {
+    width: min(calc(100% - 2 * var(--gutter)), 960px);
+    margin: 0 auto;
+    padding: clamp(28px, 4vw, 64px) 0 72px;
+    color: var(--foreground);
+    overflow-wrap: anywhere;
+}
+
+.wide {
+    width: min(calc(100% - 2 * var(--gutter)), var(--page-max));
+}
+
+.header {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 16px;
+    margin-bottom: clamp(20px, 3vw, 32px);
+}
+
+.summary {
+    flex: 1 1 240px;
+    min-width: 0;
+}
+
+.header h1, .brand h1, .gate h1 {
+    margin: 0;
+    font-weight: 700;
+    font-size: clamp(26px, 3vw, 36px);
+    letter-spacing: -.035em;
+    line-height: 1.24;
+    text-wrap: balance;
+}
+
+.description {
+    margin-top: 8px;
+    font-size: 15px;
+    color: var(--muted);
+    line-height: 1.6;
+}
+
+.panel {
+    border: 1px solid var(--line);
+    background: var(--surface);
+    border-radius: 22px;
+    padding: clamp(16px, 3vw, 32px);
+}
+
+.page :global(.ant-btn),
+.access :global(.ant-btn) {
+    min-height: 44px;
+    max-width: 100%;
+    white-space: normal;
+    height: auto;
+    font-weight: 550;
+}
+
+.page :global(.ant-btn-icon-only) {
+    min-width: 44px;
+}
+
+.access, .gate {
+    min-height: calc(100svh - 150px);
+    width: min(calc(100% - 2 * var(--gutter)), var(--page-max));
+    display: grid;
+    place-content: center;
+    grid-template-columns: 100%;
+    justify-items: center;
+    margin: 0 auto;
+    padding: clamp(24px, 5vh, 60px) 0;
+    color: var(--foreground);
+}
+
+.gate {
+    text-align: center;
+    gap: 14px;
+}
+
+.gate > :global(.anticon) {
+    color: var(--accent);
+    font-size: 46px;
+}
+
+.gate p {
+    color: var(--muted);
+    margin: 0 0 6px;
+}
+
+.gate a, .discover {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 8px 28px;
+    border-radius: 30px;
+    background: var(--accent);
+    color: var(--surface);
+    font-weight: 600;
+}
+
+.gate a:hover, .discover:hover {
+    background: var(--foreground);
+    color: var(--background);
+}
+
+.ticket {
+    --inset: clamp(20px, 4.5vw, 40px);
+    width: min(100%, 452px);
+    padding: 34px var(--inset) 0;
+    background: var(--surface);
+    border-radius: 22px;
+    border: 1px solid var(--line);
+    box-shadow: 0 16px 54px rgb(16 34 59 / 7%);
+}
+
+.register {
+    width: min(100%, 580px);
+    padding-top: 26px;
+}
+
+.brand {
+    display: grid;
+    justify-items: center;
+    gap: 18px;
+    margin-bottom: 30px;
+    text-align: center;
+}
+
+.brand h1, .gate h1 {
+    font-size: clamp(25px, 3vw, 30px);
+}
+
+.register .brand {
+    display: flex;
+    gap: 12px;
+    justify-content: center;
+    margin-bottom: 24px;
+}
+
+.register .brand img {
+    width: 42px;
+    height: 42px;
+}
+
+.ticket :global(.ant-form-item) {
+    margin-bottom: 20px;
+}
+
+.ticket :global(.ant-input-affix-wrapper),
+.settings :global(.ant-input-affix-wrapper) {
+    min-height: 46px;
+}
+
+.ticket :global(.ant-form-item-label) > label,
+.settings :global(.ant-form-item-label) > label {
+    font-size: 14px;
+    font-weight: 550;
+}
+
+.ticket :global(.ant-form-item-extra), .settings :global(.ant-form-item-extra) {
+    margin-top: 6px;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--muted);
+    min-height: 0;
+}
+
+.ticket :global(.ant-input-prefix), .settings :global(.ant-input-prefix) {
+    color: var(--muted);
+    margin-inline-end: 10px;
+}
+
+.ticket :global(.ant-alert), .settings :global(.ant-alert) {
+    margin-bottom: 18px;
+}
+
+.ticket button[type='submit'] {
+    border-radius: 14px;
+    min-height: 48px;
+    margin-top: 4px;
+}
+
+.stub {
+    margin: 28px calc(-1 * var(--inset)) 0;
+    padding: 10px var(--inset);
+    position: relative;
+    text-align: center;
+    font-size: 14px;
+    color: var(--muted);
+    border-top: 1px dashed var(--line);
+}
+
+/* The ticket separates the current action from the link to switch modes. */
+.stub::before, .stub::after {
+    content: '';
+    position: absolute;
+    width: 11px;
+    height: 22px;
+    top: -11px;
+    background: var(--background);
+    border: 1px solid var(--line);
+}
+
+.stub::before {
+    left: -1px;
+    border-radius: 0 11px 11px 0;
+    border-left: 0;
+}
+
+.stub::after {
+    right: -1px;
+    border-radius: 11px 0 0 11px;
+    border-right: 0;
+}
+
+.stub a, .shortcut {
+    display: inline-flex;
+    gap: 6px;
+    min-height: 44px;
+    align-items: center;
+    color: var(--accent);
+    font-weight: 550;
+}
+
+.stub a:hover, .shortcut:hover {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 4px;
+}
+
+.code {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+}
+
+.passwordPair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.avatar {
+    width: clamp(56px, 8vw, 78px);
+    aspect-ratio: 1;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+    font-size: 28px;
+    font-weight: 600;
+}
+
+.settings {
+    padding-block: 0;
+}
+
+.setting {
+    display: grid;
+    grid-template-columns: minmax(0, .9fr) minmax(0, 1.35fr);
+    gap: clamp(20px, 5vw, 64px);
+    padding: clamp(24px, 3vw, 36px) 0;
+}
+
+.setting + .setting {
+    border-top: 1px solid var(--line);
+}
+
+.setting h2 {
+    font-size: 20px;
+    font-weight: 650;
+    line-height: 1.4;
+    margin: 0;
+}
+
+.setting p {
+    margin: 8px 0 0;
+    font-size: 14px;
+    line-height: 1.65;
+    color: var(--muted);
+}
+
+.setting :global(.ant-form-item) {
+    margin-bottom: 18px;
+}
+
+.setting button[type='submit'] {
+    display: block;
+    margin-left: auto;
+}
+
+.filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 20px;
+}
+
+.filters > :global(.ant-select) {
+    min-width: 0;
+    flex: 1 1 170px;
+    max-width: 240px;
+    min-height: 44px;
+}
+
+.count {
+    color: var(--muted);
+    font-size: .68em;
+    vertical-align: .09em;
+    margin-left: 12px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 639px) {
+    .ticket {
+        padding-top: 24px;
+    }
+
+    .setting, .passwordPair {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .passwordPair {
+        gap: 0;
+    }
+
+    .setting button[type='submit'], .filters > :global(.ant-select) {
+        width: 100%;
+        max-width: none;
+    }
+
+    .header {
+        gap: 10px;
+    }
+
+    .summary {
+        flex-basis: calc(100% - 78px);
+    }
+
+    .shortcut {
+        font-size: 14px;
+    }
+
+    .list :global(.ant-list-item) {
+        align-items: flex-start;
+        flex-direction: column;
+        gap: 8px;
+    }
+
+    .list :global(.ant-list-item-meta) {
+        width: 100%;
+    }
+
+    .list :global(.ant-list-item-action) {
+        margin: 0;
+        align-self: flex-end;
+    }
+}

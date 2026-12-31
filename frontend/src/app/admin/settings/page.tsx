@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     App,
     Button,
@@ -135,11 +135,18 @@ const isMultilineConfig = (config: ConfigItem) => (
 export default function SystemSettingsPage() {
     const { token } = useAuthStore();
     const { message } = App.useApp();
-    const { t, i18n } = useTranslation();
+    const { t } = useTranslation();
+    // Language changes should translate feedback without refetching data over edits.
+    const tRef = useRef(t);
+    useEffect(() => { tRef.current = t; }, [t]);
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState<string>();
     const [configs, setConfigs] = useState<ConfigItem[]>([]);
     const [draftValues, setDraftValues] = useState<Record<string, string>>({});
+    const [onlyChanged, setOnlyChanged] = useState(false);
+    const dirty = useMemo(() => new Set(configs.filter(config =>
+        !isSensitiveConfig(config) && (draftValues[config.configKey] ?? '') !== config.configValue
+    ).map(config => config.configKey)), [configs, draftValues]);
     const [keyword, setKeyword] = useState('');
     const [quickParamDraft, setQuickParamDraft] = useState('');
 
@@ -152,7 +159,7 @@ export default function SystemSettingsPage() {
                 headers: { Authorization: `Bearer ${token}` },
             });
             if (!response.ok) {
-                message.error(i18n.t('configurationLoadFailed'));
+                message.error(tRef.current('configurationLoadFailed'));
                 return;
             }
 
@@ -161,11 +168,11 @@ export default function SystemSettingsPage() {
             setConfigs(sorted);
             setDraftValues(Object.fromEntries(sorted.map(item => [item.configKey, item.configValue])));
         } catch {
-            message.error(i18n.t('networkError'));
+            message.error(tRef.current('networkError'));
         } finally {
             setLoading(false);
         }
-    }, [i18n, message, token]);
+    }, [message, token]);
 
     useEffect(() => {
         fetchConfig();
@@ -180,12 +187,13 @@ export default function SystemSettingsPage() {
             ))
             : configs;
 
-        return filtered.reduce<Record<string, ConfigItem[]>>((groups, config) => {
+        const visible = onlyChanged ? filtered.filter(config => dirty.has(config.configKey)) : filtered;
+        return visible.reduce<Record<string, ConfigItem[]>>((groups, config) => {
             const group = config.configKey.split('.')[0] || 'other';
             groups[group] = [...(groups[group] || []), config];
             return groups;
         }, {});
-    }, [configs, keyword]);
+    }, [configs, keyword, onlyChanged, dirty]);
 
     const updateDraft = (key: string, value: string) => {
         setDraftValues(current => ({ ...current, [key]: value }));
@@ -317,21 +325,28 @@ export default function SystemSettingsPage() {
                     </div>
                     <Space wrap>
                         <Tag color="blue">{t('systemConfigCount', { count: configs.length })}</Tag>
-                        <Button icon={<ReloadOutlined />} onClick={fetchConfig}>
+                        <Button icon={<ReloadOutlined />} disabled={!!saving} onClick={() => {
+                            if ((dirty.size || quickParamDraft) && !window.confirm(t('filmTools.confirmRefresh'))) return;
+                            setOnlyChanged(false); setQuickParamDraft(''); void fetchConfig();
+                        }}>
                             {t('refresh')}
                         </Button>
                     </Space>
                 </div>
 
+                <div className="my-5 flex flex-wrap items-center gap-3">
                 <Input
                     allowClear
-                    className="my-6"
+                    className="min-w-0 flex-1 basis-64"
                     prefix={<SearchOutlined />}
                     placeholder={t('systemConfigSearchPlaceholder')}
                     value={keyword}
                     onChange={event => setKeyword(event.target.value)}
                 />
 
+                <Button type={onlyChanged ? 'primary' : 'default'} aria-pressed={onlyChanged}
+                    onClick={() => setOnlyChanged(value => !value)}>{t('filmTools.pending')} ({dirty.size})</Button>
+                </div>
                 {Object.keys(groupedConfigs).length === 0 ? (
                     <Empty description={t('systemConfigEmpty')} />
                 ) : (
@@ -353,6 +368,10 @@ export default function SystemSettingsPage() {
                                             >
                                                 <div className="min-w-0">
                                                     <Text code className="break-all">{config.configKey}</Text>
+                                                    {changed && <Button size="small" type="link" disabled={!!saving}
+                                                        onClick={() => updateDraft(config.configKey, config.configValue)}>
+                                                        {t('filmTools.discard')}
+                                                    </Button>}
                                                     <div className="mt-1">
                                                         <Text type="secondary">
                                                             {configDescription(config)}
@@ -364,7 +383,7 @@ export default function SystemSettingsPage() {
                                                     aria-label={t('save')}
                                                     type={changed ? 'primary' : 'default'}
                                                     icon={<SaveOutlined />}
-                                                    disabled={sensitive || !changed}
+                                                    disabled={sensitive || !changed || !!saving}
                                                     loading={saving === config.configKey}
                                                     onClick={() => updateConfig(config)}
                                                 />

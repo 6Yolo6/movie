@@ -16,6 +16,31 @@ async function open(f, id, waitForNetwork = true) {
     if (waitForNetwork) await f.page.waitForLoadState('networkidle');
     await f.page.evaluate(() => document.fonts.ready);
     await f.page.waitForFunction(() => document.documentElement.lang === (localStorage.getItem('i18nextLng') === 'zh' ? 'zh-CN' : 'en'));
+    // The locale event updates <html lang> before React commits the translated controls.
+    await f.page.getByRole('region', { name: f.t.downloadResources, exact: true }).waitFor();
+}
+async function checkOverview(f, width) {
+    const director = f.page.getByRole('link', { name: 'Fixture director' });
+    const toggle = f.page.getByRole('button', { name: f.t.movieInfo, exact: true });
+    if (width < 1000) {
+        assert.equal(await director.isVisible(), false);
+        await toggle.click();
+        assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+    }
+    await director.waitFor();
+    assert.equal(await director.getAttribute('href'), '/?keyword=Fixture%20director');
+    if (width < 1000) {
+        await toggle.click();
+        assert.equal(await director.isVisible(), false);
+    }
+    const jump = f.page.locator('a[href="#movie-resources"]');
+    assert.equal((await jump.innerText()).trim(), f.t.downloadResources);
+    await jump.click();
+    await f.page.waitForURL(url => url.hash === '#movie-resources');
+    await f.page.waitForFunction(() => {
+        const header = document.querySelector('#resource-heading').getBoundingClientRect();
+        return header.top >= document.querySelector('nav').getBoundingClientRect().bottom && header.bottom <= innerHeight;
+    });
 }
 (async () => {
     if (out) fs.mkdirSync(out, { recursive: true });
@@ -27,6 +52,7 @@ async function open(f, id, waitForNetwork = true) {
             assert.equal(n['provider-QUARK'], 2); assert.equal(n['provider-XUNLEI'], 1); assert.equal(n['provider-ALL'], 3);
             const diskText = await f.page.locator('[data-resource-tab="disk"]').innerText(); assert.ok(diskText.includes(f.t.cloudDisk) && diskText.includes('3'));
             const p2pText = await f.page.locator('[data-resource-tab="p2p"]').innerText(); assert.ok(p2pText.includes(f.t.magnetTorrent) && p2pText.includes('4'));
+            await checkOverview(f, options.width);
             await f.page.locator('[data-resource-tab="p2p"]').click();
             await f.page.locator('[data-resource-tab="magnet"]').waitFor();
             let sub = await counts(f.page); assert.equal(sub.magnet, 1); assert.equal(sub.torrent, 3);
@@ -62,6 +88,24 @@ async function open(f, id, waitForNetwork = true) {
             await f.page.waitForFunction(() => document.querySelector('[data-resource-tab="p2p"]')?.dataset.resourceCount === '5');
             assert.equal((await counts(f.page)).disk, 3, 'Own public rows are deduplicated and other-movie rows ignored');
             results.push('private resource merge updates counts without duplicates or cross-movie contamination'); await f.done();
+        }
+        {
+            const f = await fixture(browser, { anonymous: true, width: 320, lang: 'en', theme: 'dark',
+                onApi: async (route, url) => {
+                    if (!url.pathname.startsWith('/api/comments/')) return false;
+                    await json(route, { total: 1, records: [{ id: 1, username: 'Fixture', userId: 1,
+                        content: 'Example comment', createdAt: '2026-12-31T00:00:00' }] });
+                    return true;
+                } });
+            await open(f, 'fixture-mixed');
+            const tab = f.page.getByRole('tab', { name: f.t.comments }).first();
+            await tab.press('Enter');
+            const comments = f.page.locator('#comments');
+            await comments.getByRole('button', { name: f.t.reply, exact: true }).first().click();
+            await f.page.getByText(f.t.loginRequired, { exact: true }).waitFor();
+            assert.equal(await comments.locator('textarea').count(), 0);
+            await f.overflow();
+            results.push('guest replies show the sign-in requirement at 320px'); await f.done();
         }
         console.log(JSON.stringify({ ok: true, scenarios: results.length, results }, null, 2));
         if (out) fs.writeFileSync(path.join(out, 'resource-count-results.json'), JSON.stringify({ ok: true, scenarios: results.length, results }, null, 2));

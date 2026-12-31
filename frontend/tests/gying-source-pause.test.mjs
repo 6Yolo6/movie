@@ -88,7 +88,9 @@ async function pauseSuite({ React, createRoot, loadPage, loadModule, readApiErro
             return call.promise;
         };
         const mocks = {
-            antd: { ...components, Form, App: { useApp: () => ({ message }) }, Typography: { Title: capture('Title'), Text: capture('Text'), Paragraph: capture('Paragraph') } },
+            '@/components/admin/LibraryTable': components.Table,
+            '@/components/admin/CopyableError': () => null,
+            antd: { ...components, Grid: { useBreakpoint: () => ({ lg: true, md: true }) }, Form, App: { useApp: () => ({ message }) }, Typography: { Title: capture('Title'), Text: capture('Text'), Paragraph: capture('Paragraph') } },
             '@ant-design/icons': icons,
             '@/lib/api': { api, readApiError },
             '@/store/authStore': { useAuthStore: () => ({ user, token: 'fixture-admin-token' }) },
@@ -112,6 +114,15 @@ async function pauseSuite({ React, createRoot, loadPage, loadModule, readApiErro
             metadataCrawlProgress: config.metadataCrawlProgress.map(row => ({ ...row, status: paused ? 'PAUSED' : 'PENDING' })) });
         await act(() => root.render(React.createElement(Page)));
         await reply(calls.find(call => call.url.endsWith('/overview')), overview);
+        if (scenario.tasks) {
+            await act(() => all('Tabs')[0].onChange('tasks'));
+            await act(async () => {
+                const request = calls.find(call => call.url.includes('/tasks?'));
+                if (!request) throw new Error('Task list was not requested');
+                await request.promise;
+                await new Promise(resolve => setTimeout(resolve, 0));
+            });
+        }
         return { calls, errors, successes, warnings, forms, config, translations, all, button, last, act, reply, pause, refreshed,
             cell: async (table, columnKey, row) => {
                 const column = table.columns.find(column => (column.key || column.dataIndex) === columnKey);

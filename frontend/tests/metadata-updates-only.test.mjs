@@ -81,8 +81,10 @@ async function fixture(patch = {}, language = 'en') {
         return { ok: true, json: async () => ({ data }) };
     };
     const mocks = {
+            '@/components/admin/LibraryTable': components.Table,
+            '@/components/admin/CopyableError': () => null,
         react: React, 'react/jsx-runtime': jsx,
-        antd: { ...components, Form, App: { useApp: () => ({ message: { error: value => errors.push(value), success() {}, warning() {} } }) },
+        antd: { ...components, Grid: { useBreakpoint: () => ({ lg: true, md: true }) }, Form, App: { useApp: () => ({ message: { error: value => errors.push(value), success() {}, warning() {} } }) },
             Typography: { Title: component('Title'), Text: component('Text'), Paragraph: component('Paragraph') } },
         '@ant-design/icons': new Proxy({}, { get: () => component('Icon') }),
         '@/lib/api': { api, readApiError: async () => 'fixture request failed' },
@@ -96,7 +98,7 @@ async function fixture(patch = {}, language = 'en') {
     };
     function load(code) {
         const record = { exports: {} };
-        new Function('module', 'exports', 'require', code)(record, record.exports, name => {
+        new Function('window', 'module', 'exports', 'require', code)({ location: { search: '' } }, record, record.exports, name => {
             if (!(name in mocks)) throw new Error('Unexpected fixture dependency: ' + name);
             return mocks[name];
         });

@@ -1,0 +1,53 @@
+.shelf { margin-top: clamp(24px, 2.6vw, 40px); }
+.heading, .more, .controls { display: flex; align-items: center; }
+.heading h2 { margin: 0 auto 0 0; font-size: clamp(23px, 2vw, 30px); font-weight: 720; letter-spacing: -.035em; }
+.heading h2 a { color: var(--foreground); }
+.heading a:hover { color: var(--accent); }
+.heading .more { font-size: 14px; font-weight: 500; color: var(--accent); min-height: 44px; gap: 3px; }
+.heading .more:hover { text-decoration: underline; text-underline-offset: 4px; }
+.more :global(.anticon) { font-size: 11px; }
+.controls { margin-right: -5px; margin-left: 14px; }
+.controls button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  position: relative;
+  font-size: 15px;
+}
+.controls button::before {
+  position: absolute;
+  content: "";
+  inset: 5px;
+  border-radius: inherit;
+  background: var(--soft);
+}
+.controls button > span { position: relative; }
+.controls button:disabled { opacity: .4; }
+.controls button:enabled:hover { color: var(--accent); }
+.controls button:enabled:hover::before { background: var(--line); }
+.rail {
+  --visible: 6;
+  --gap: clamp(14px, 1.5vw, 24px);
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: calc((100% + var(--gap)) / var(--visible) - var(--gap));
+  gap: var(--gap);
+  scroll-snap-type: x mandatory;
+  scroll-behavior: smooth;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  padding: 12px 6px 8px;
+  margin: 0 -6px;
+  scroll-padding: 0 6px;
+}
+.rail li { min-width: 0; scroll-snap-align: start; }
+@media (max-width: 1120px) { .rail { --visible: 5; } }
+@media (max-width: 899px) { .rail { --visible: 4; } }
+@media (max-width: 679px) {
+  .rail { --visible: 3.2; --gap: 12px; padding-top: 7px; }
+  .controls { margin-left: 6px; }
+}
+@media (max-width: 479px) { .rail { --visible: 2.32; } }

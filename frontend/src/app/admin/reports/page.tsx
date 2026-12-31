@@ -1,8 +1,12 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import MovieShortcuts from '@/components/admin/MovieShortcuts';
+import LibraryTable from '@/components/admin/LibraryTable';
+import useAdminPage from '@/components/admin/useAdminPage';
+
+import { useState } from 'react';
 import Link from 'next/link';
-import { App, Button, Card, Empty, Input, Select, Space, Table, Tag, Typography } from 'antd';
+import { App, Button, Card, Empty, Input, Select, Space, Tag, Typography } from 'antd';
 import { CheckCircleOutlined, CloseCircleOutlined, ExclamationCircleOutlined, ToolOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { useTranslation } from 'react-i18next';
@@ -16,47 +20,19 @@ const { Option } = Select;
 export default function ResourceReportsPage() {
     const { token } = useAuthStore();
     const { message } = App.useApp();
-    const { t, i18n } = useTranslation();
-    const [reports, setReports] = useState<ResourceReport[]>([]);
-    const [loading, setLoading] = useState(true);
+    const { t } = useTranslation();
     const [savingId, setSavingId] = useState<number | null>(null);
     const [page, setPage] = useState(1);
-    const [total, setTotal] = useState(0);
     const [keyword, setKeyword] = useState('');
     const [status, setStatus] = useState<string | undefined>('PENDING');
     const [linkStatus, setLinkStatus] = useState<string | undefined>();
 
-    const fetchReports = useCallback(async () => {
-        if (!token) {
-            setLoading(false);
-            return;
-        }
-        setLoading(true);
-        try {
-            const query = new URLSearchParams({ page: String(page), size: '20' });
-            if (keyword.trim()) query.set('keyword', keyword.trim());
-            if (status) query.set('status', status);
-            if (linkStatus) query.set('linkStatus', linkStatus);
-            const res = await api(`/api/admin/resource-reports?${query.toString()}`, {
-                headers: { Authorization: `Bearer ${token}` },
-            });
-            if (!res.ok) {
-                message.error(await readApiError(res, i18n.t('reportsLoadFailed')));
-                return;
-            }
-            const data = await res.json();
-            setReports(data.records || []);
-            setTotal(data.total || 0);
-        } catch {
-            message.error(i18n.t('networkError'));
-        } finally {
-            setLoading(false);
-        }
-    }, [i18n, keyword, linkStatus, message, page, status, token]);
-
-    useEffect(() => {
-        fetchReports();
-    }, [fetchReports]);
+    const query = new URLSearchParams({ page: String(page), size: '20' });
+    if (keyword.trim()) query.set('keyword', keyword.trim());
+    if (status) query.set('status', status);
+    if (linkStatus) query.set('linkStatus', linkStatus);
+    const { records: reports, total, loading, failed, refresh: fetchReports } = useAdminPage<ResourceReport>(
+        '/api/admin/resource-reports?' + query, token);
 
     const updateStatus = async (id: number, nextStatus: string) => {
         if (!token) return;
@@ -104,9 +80,9 @@ export default function ResourceReportsPage() {
             key: 'movieTitle',
             width: 180,
             render: (_: string, record) => record.movieId ? (
-                <Link href={`/movie/${record.movieId}`} className="text-blue-500 hover:underline">
+                <div><Link href={`/movie/${record.movieId}`} className="text-blue-500 hover:underline">
                     {record.movieTitle || record.movieId}
-                </Link>
+                </Link><MovieShortcuts movieId={record.movieId} from="source" /></div>
             ) : '-',
         },
         {
@@ -176,13 +152,13 @@ export default function ResourceReportsPage() {
             fixed: 'right',
             render: (_: unknown, record) => (
                 <Space wrap>
-                    <Button size="small" icon={<CheckCircleOutlined />} loading={savingId === record.id} onClick={() => updateStatus(record.id, 'HANDLED')}>
+                    <Button size="small" icon={<CheckCircleOutlined />} disabled={savingId !== null} loading={savingId === record.id} onClick={() => updateStatus(record.id, 'HANDLED')}>
                         {t('handled')}
                     </Button>
-                    <Button size="small" icon={<CloseCircleOutlined />} loading={savingId === record.id} onClick={() => updateStatus(record.id, 'FALSE_REPORT')}>
+                    <Button size="small" icon={<CloseCircleOutlined />} disabled={savingId !== null} loading={savingId === record.id} onClick={() => updateStatus(record.id, 'FALSE_REPORT')}>
                         {t('falseReport')}
                     </Button>
-                    <Button danger size="small" icon={<ExclamationCircleOutlined />} loading={savingId === record.id} onClick={() => updateStatus(record.id, 'INVALID')}>
+                    <Button danger size="small" icon={<ExclamationCircleOutlined />} disabled={savingId !== null} loading={savingId === record.id} onClick={() => updateStatus(record.id, 'INVALID')}>
                         {t('markInvalid')}
                     </Button>
                 </Space>
@@ -204,6 +180,8 @@ export default function ResourceReportsPage() {
 
                     <Space className="mb-4" wrap>
                         <Input.Search
+                            key={keyword}
+                            defaultValue={keyword}
                             placeholder={t('searchReports')}
                             allowClear
                             enterButton
@@ -241,9 +219,15 @@ export default function ResourceReportsPage() {
                             <Option value="SUSPECTED_INVALID">{t('suspectedInvalid')}</Option>
                             <Option value="INVALID">{t('invalid')}</Option>
                         </Select>
-                    </Space>
+                        <Button loading={loading} onClick={fetchReports}>{t('refresh')}</Button>
+                    {(keyword || status || linkStatus) && <Button onClick={() => {
+                        setKeyword(''); setStatus(undefined); setLinkStatus(undefined); setPage(1);
+                    }}>{t('clearFilters')}</Button>}
+                </Space>
 
-                    <Table
+                    <LibraryTable<ResourceReport>
+                    highlights={['movieTitle', 'resourceName', 'reason', 'linkStatus', 'status']}
+                    error={failed ? t('reportsLoadFailed') : undefined} retry={fetchReports}
                         columns={columns}
                         dataSource={reports}
                         rowKey="id"
@@ -252,7 +236,7 @@ export default function ResourceReportsPage() {
                         locale={{ emptyText: <Empty description={t('noReports')} /> }}
                         pagination={{
                             current: page,
-                            pageSize: 20,
+                            pageSize: 20, showSizeChanger: false,
                             total,
                             onChange: setPage,
                             showTotal: (count) => t('totalReports', { count }),

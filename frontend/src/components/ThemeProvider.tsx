@@ -56,7 +56,12 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
           algorithm: theme === 'dark' ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
           token: {
             fontSize: 16,
-            colorPrimary: '#1890ff',
+            colorPrimary: theme === 'dark' ? '#398bff' : '#0066cc',
+            colorBgContainer: theme === 'dark' ? '#191c22' : '#ffffff',
+            colorBgLayout: theme === 'dark' ? '#0d0f13' : '#f7f8fa',
+            fontFamily: 'var(--system)',
+            borderRadius: 10,
+            borderRadiusLG: 16,
           },
         }}
       >

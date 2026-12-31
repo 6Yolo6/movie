@@ -1,0 +1,58 @@
+.card { display: block; min-width: 0; border-radius: 14px; }
+.poster {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 2/3;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--soft);
+  box-shadow: 0 3px 10px #0d183012;
+}
+.poster::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid #80808026;
+  border-radius: inherit;
+  pointer-events: none;
+}
+.poster img { width: 100%; height: 100%; object-fit: cover; transition: transform .32s ease; }
+.card:is(:hover,:focus-visible) img { transform: scale(1.045); }
+.card:is(:hover,:focus-visible) .title { color: var(--accent); }
+.score, .heat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  position: absolute;
+  bottom: 9px;
+  padding: 4px 7px;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  line-height: 1.25;
+  font-weight: 600;
+  white-space: nowrap;
+  border-radius: 7px;
+  background: #080c14bd;
+  color: white;
+  backdrop-filter: blur(12px);
+}
+.score { right: 9px; }
+.score :global(.anticon) { color: #ffda82; font-size: 11px; }
+.heat { left: 9px; opacity: 0; transition: opacity .18s; }
+.heat :global(.anticon) { color: #ffb881; }
+.card:is(:hover, :focus-visible) .heat { opacity: 1; }
+.title, .info {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  line-height: 1.45;
+}
+.title { font-size: 16px; font-weight: 630; margin-top: 11px; color: var(--foreground); }
+.info { margin-top: 3px; font-size: 13px; color: var(--muted); }
+@media (max-width: 740px) {
+  .poster { border-radius: 11px; }
+  .title { font-size: 15px; margin-top: 9px; }
+  .info { font-size: 12px; }
+  .heat { display: none; }
+  .score { bottom: 7px; right: 7px; }
+}
