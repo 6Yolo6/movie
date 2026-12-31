@@ -299,17 +299,16 @@ export default function Navbar() {
                     {hotStatus === 'ready' ? t('hotSearchEmpty') : t('loading')}
                 </p>
             ) : (
-                <div className="flex flex-wrap gap-2">
+                <div className={styles.hotTerms}>
                     {hotKeywords.map((term, index) => (
                         <button
                             key={term}
                             type="button"
                             data-hot-keyword={term}
                             onClick={() => { closeDrawer(); onSearch(term); }}
-                            className="min-h-10 max-w-full truncate rounded-full bg-[var(--soft)] px-3 py-1 text-sm text-foreground hover:text-[var(--accent)]"
                             title={term}
                         >
-                            {index + 1}. {term}
+                            <span>{index + 1}. </span><span>{term}</span>
                         </button>
                     ))}
                 </div>

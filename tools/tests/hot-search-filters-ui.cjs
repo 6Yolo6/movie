@@ -10,7 +10,42 @@ const hotSearches = [
     { keyword: '沙丘 2', count: 31 },
     { keyword: '繁花', count: 12 },
     { keyword: '庆余年', count: 9 },
+    { keyword: '流浪地球', count: 8 },
+    { keyword: '名侦探柯南：独眼的残像（普通话与原声双语特别放映版）', count: 7 },
+    { keyword: 'Arrival', count: 6 },
+    { keyword: '星际穿越', count: 5 },
+    { keyword: 'LongUnbrokenMovieTitleForNarrowScreenWrapping', count: 4 },
 ];
+const expectedTerms = hotSearches.map(({ keyword }, i) => `${i + 1}. ${keyword}`);
+
+async function checkHotTerms(page, parent) {
+    const panel = parent + ' [data-testid="hot-searches"]';
+    await page.waitForSelector(panel + ' [data-hot-keyword]', { visible: true, timeout: 15000 });
+    const sizes = await page.$eval(panel, root => [...root.querySelectorAll('[data-hot-keyword]')].map(button => {
+        const range = document.createRange();
+        range.selectNodeContents(button);
+        const box = button.getBoundingClientRect();
+        return {
+            text: button.textContent.trim(),
+            font: getComputedStyle(button).fontSize,
+            width: button.clientWidth, height: button.clientHeight,
+            fits: button.scrollWidth <= button.clientWidth + 1 && button.scrollHeight <= button.clientHeight + 1
+                && button.clientWidth <= root.clientWidth
+                && [...range.getClientRects()].every(rect =>
+                    rect.left >= box.left - 1 && rect.right <= box.right + 1 &&
+                    rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1),
+        };
+    }));
+    assert.deepEqual(sizes.map(item => item.text), expectedTerms);
+    for (const item of sizes) {
+        assert.ok(item.fits, '热词文字不能被裁剪 ' + JSON.stringify(item));
+        assert.equal(item.font, '14px');
+        assert.ok(item.height >= 40);
+    }
+    assert.ok(sizes.at(-1).height > sizes[1].height, '连续长词应换行并撑高按钮');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    return sizes.map(item => item.text);
+}
 const filters = {
     genres: ['剧情', '动作'],
     regions: ['中国大陆', '美国'],
@@ -56,11 +91,17 @@ const filters = {
         await page.waitForSelector('[aria-label="最近热门搜索"]', { timeout: 30000 });
         assert.equal(await page.$('[data-testid="movie-filters"]'), null, '首页落地页不应显示筛选面板');
         await page.click('[aria-label="最近热门搜索"]');
-        await page.waitForSelector('[data-testid="hot-searches"] [data-hot-keyword]', { timeout: 15000 });
-        const hotTerms = await page.$$eval('[data-testid="hot-searches"] [data-hot-keyword]', nodes => nodes.map(node => node.textContent.trim()));
-        assert.deepEqual(hotTerms, ['1. 沙丘 2', '2. 繁花', '3. 庆余年'], '热词应展示 3 个候选，实际：' + JSON.stringify(hotTerms));
+        const hotTerms = await checkHotTerms(page, 'nav');
         assert.ok(requested.some(item => item.startsWith('hot:7/8')), '顶部热词应请求近 7 天 8 条，实际：' + JSON.stringify(requested));
         await page.screenshot({ path: path.join(outDir, 'hot-search-panel-desktop.png'), fullPage: false });
+        await page.setViewport({ width: 768, height: 320 });
+        await checkHotTerms(page, 'nav');
+        await page.focus('[data-hot-keyword="' + hotSearches.at(-1).keyword + '"]');
+        await page.waitForFunction(() => {
+            const last = document.activeElement.getBoundingClientRect();
+            return last.top >= 0 && last.bottom <= innerHeight && last.right <= innerWidth && last.left >= 0;
+        }, { timeout: 3000 });
+        await page.setViewport({ width: 1440, height: 1000 });
 
         await page.focus('[data-hot-keyword="繁花"]');
         await page.keyboard.press('Escape');
@@ -132,12 +173,13 @@ const filters = {
         await page.click('nav button[data-testid="drawer-trigger"][aria-label="菜单"]');
         const drawerInput = '.ant-drawer input[name="keyword"]';
         await page.locator(drawerInput).setTimeout(15000).click();
-        await page.waitForSelector('.ant-drawer [data-testid="hot-searches"] [data-hot-keyword]', { timeout: 15000 });
-        const mobileTerms = await page.$$eval('.ant-drawer [data-hot-keyword]', nodes => nodes.map(node => node.textContent.trim()));
-        assert.deepEqual(mobileTerms, ['1. 沙丘 2', '2. 繁花', '3. 庆余年'], '移动端抽屉应展示热词，实际：' + JSON.stringify(mobileTerms));
+        await checkHotTerms(page, '.ant-drawer');
         await page.screenshot({ path: path.join(outDir, 'hot-search-mobile-drawer.png'), fullPage: false });
-        await page.click('.ant-drawer [data-hot-keyword="繁花"]');
-        await page.waitForFunction(() => new URLSearchParams(location.search).get('keyword') === '繁花');
+        await page.setViewport({ width: 320, height: 568 });
+        await checkHotTerms(page, '.ant-drawer');
+        const longTerm = hotSearches[4].keyword;
+        await page.click('.ant-drawer [data-hot-keyword="' + longTerm + '"]');
+        await page.waitForFunction(term => new URLSearchParams(location.search).get('keyword') === term, {}, longTerm);
         await page.waitForSelector(drawerInput, { hidden: true });
 
         // 6) 移动端独立搜索入口应直接聚焦，提交后关闭抽屉并保留完整关键词
