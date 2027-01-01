@@ -36,7 +36,7 @@ const navigate = (page, query) => page.evaluate(query => window.history.pushStat
 async function fixture(browser, options = {}) {
     const lang = options.lang || 'en';
     const context = await browser.newContext({ viewport: { width: options.width || 1280, height: 900 },
-        locale: lang === 'zh' ? 'zh-CN' : 'en-US', serviceWorkers: 'block' });
+        locale: lang === 'zh' ? 'zh-CN' : 'en-US', hasTouch: Boolean(options.hasTouch), serviceWorkers: 'block' });
     await context.addInitScript(({ lang, ignoreAbort }) => {
         localStorage.setItem('i18nextLng', lang);
         if (ignoreAbort) {
@@ -80,6 +80,25 @@ async function fixture(browser, options = {}) {
         async close() { await context.close(); assert.deepEqual(errors, [], 'No runtime/hydration errors'); } };
 }
 
+async function checkSpotlightPoster(link, mobile) {
+    const poster = await link.evaluate(async anchor => {
+        const image = anchor.querySelector('img');
+        await image.decode();
+        const rect = image.getBoundingClientRect();
+        const scale = Math.min(rect.width / image.naturalWidth, rect.height / image.naturalHeight);
+        // Sample both edges and the centre, including the area formerly covered by the thumbnail strip.
+        const points = [0.1, 0.5, 0.9];
+        const inView = rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight;
+        const unobstructed = inView && points.every(x => points.every(y => anchor.contains(
+            document.elementFromPoint(rect.left + x * rect.width, rect.top + y * rect.height))));
+        return { fit: getComputedStyle(image).objectFit, width: image.naturalWidth * scale, unobstructed };
+    });
+    assert.equal(poster.fit, 'contain', 'The entire portrait must fit without cropping');
+    assert.ok(poster.width >= (mobile ? 110 : 180) && poster.width <= (mobile ? 220 : 320),
+        'Readable poster width without excessive enlargement: ' + poster.width);
+    assert.ok(poster.unobstructed, 'Poster edges and centre should remain in view and clickable');
+}
+
 async function main() {
     const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge', headless: true });
     const results = [];
@@ -110,27 +129,48 @@ async function main() {
                     ...pageData(null, 1, count, size),
                     records: Array.from({ length: count }, (_, i) => movie(prefix + i)),
                 });
-                const recentHot = selection('featured-', 3, 8);
-                const f = await fixture(browser, { lang, width, home: route => json(route, {
+                const recentHot = selection('featured-', 8, 8);
+                recentHot.records[0].titleEn = 'A second title';
+                const f = await fixture(browser, { lang, width, hasTouch: width < 740, home: route => json(route, {
                     ...homeData(), recentHot, mv: selection('movie-', 12, 30),
                 }) });
                 try {
+                    await f.page.emulateMedia({ reducedMotion: 'reduce' });
                     await f.page.goto(baseURL, { waitUntil: 'domcontentloaded' });
                     const stage = f.page.getByTestId('film-spotlight');
                     const next = stage.getByRole('button', { name: f.t.nextMovie, exact: true });
                     const checkFilm = async id => {
                         await stage.getByRole('heading', { name: id, exact: true }).waitFor();
                         await stage.getByRole('link', { name: id, exact: true }).waitFor();
+                        assert.equal(await stage.getByRole('link', { name: f.t.library.resources }).getAttribute('href'),
+                            '/movie/' + id + '#movie-resources');
                         assert.equal(await stage.getByRole('link', { name: f.t.viewDetails }).getAttribute('href'), '/movie/' + id);
                     };
                     await checkFilm('featured-0');
+                    await checkSpotlightPoster(stage.getByRole('link', { name: 'featured-0', exact: true }), width < 740);
+                    const indicators = stage.locator('button[aria-pressed]');
+                    assert.equal(await indicators.count(), recentHot.records.length);
+                    assert.equal(await indicators.locator('img').count(), 0);
+                    await stage.locator('a[href="/hot"]').click({ trial: true });
+                    const details = stage.getByRole('link', { name: f.t.viewDetails });
+                    const initialPosition = await details.boundingBox();
                     await next.click();
                     await checkFilm('featured-1');
+                    const position = await details.boundingBox();
+                    assert.ok(Math.abs(position.y - initialPosition.y) < 2, 'No jump for a missing second title');
                     await next.press('ArrowLeft');
                     await checkFilm('featured-0');
                     await stage.getByRole('button', { name: f.t.prevMovie, exact: true }).click();
-                    await checkFilm('featured-2');
-                    await stage.getByRole('button', { name: /featured-0/ }).click();
+                    await checkFilm('featured-7');
+                    if (width < 740) {
+                        await stage.evaluate(node => {
+                            const touch = clientX => new Touch({ target: node, identifier: 1, clientX, clientY: 160 });
+                            node.dispatchEvent(new TouchEvent('touchstart', { touches: [touch(90)], bubbles: true }));
+                            node.dispatchEvent(new TouchEvent('touchend', { changedTouches: [touch(220)], bubbles: true }));
+                        });
+                        await checkFilm('featured-6');
+                    }
+                    await stage.getByRole('button', { name: /featured-0/, pressed: false }).click();
                     await checkFilm('featured-0');
                     const shelf = f.page.getByRole('region', { name: f.t.movies, exact: true });
                     const rail = shelf.getByRole('list');
@@ -170,7 +210,7 @@ async function main() {
                     assert.ok(await forward.isDisabled());
                     // A fresh visit must not pick up another history entry's selection.
                     await next.click();
-                    await checkFilm('featured-0');
+                    await checkFilm('featured-3');
                     await f.page.goto(baseURL + '/?visit=new', { waitUntil: 'domcontentloaded' });
                     await checkFilm('featured-1');
                     assert.equal(await rail.evaluate(node => node.scrollLeft), 0);

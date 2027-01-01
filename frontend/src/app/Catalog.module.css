@@ -2,13 +2,12 @@
   position: relative;
   isolation: isolate;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 48fr 52fr;
   align-items: center;
-  gap: 8%;
   overflow: hidden;
-  min-height: clamp(394px, 33vw, 498px);
-  padding: clamp(28px, 4vw, 64px);
-  border-radius: 24px;
+  min-height: 384px;
+  padding: 28px clamp(36px, 4.4vw, 68px) 52px;
+  border-radius: 22px;
   background: linear-gradient(110deg, #0b1729, #243855);
 }
 .stagePlaceholder::after {
@@ -31,7 +30,7 @@
 .placeholderCopy i:nth-child(3) { width: 76%; height: 14px; }
 .placeholderPoster {
   justify-self: center;
-  width: min(38%, 220px);
+  width: clamp(160px, 19vw, 264px);
   aspect-ratio: 2 / 3;
   border-radius: 16px;
   background: rgb(255 255 255 / 8%);
@@ -125,8 +124,25 @@
     cursor: pointer;
   }
 }
+@media (max-width: 1000px) {
+  .stagePlaceholder { min-height: 352px; }
+}
 @media (max-width: 740px) {
-  .stagePlaceholder { min-height: calc(clamp(160px, 49vw, 255px) + 226px); }
+  .stagePlaceholder {
+    display: flex;
+    flex-direction: column-reverse;
+    gap: 36px;
+    padding: 20px 30px 22px;
+    border-radius: 17px;
+  }
+  .placeholderPoster { width: min(56%, 195px); }
+  .placeholderCopy {
+    justify-items: center;
+    align-content: center;
+    width: 100%;
+    height: calc(1.18em + 115px);
+    font-size: clamp(22px, 6.2vw, 32px);
+  }
   .filters { margin-block: 14px 20px; font-size: 13px; }
   .filters button { padding-inline: 9px; gap: 5px; }
   .options { padding: 4px 10px; }

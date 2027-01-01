@@ -9,6 +9,10 @@ import type { MovieHeroData } from '@/types';
 import { homePosition, rememberHome } from './homePosition';
 import styles from './FilmSpotlight.module.css';
 
+function filmTitle(movie: MovieHeroData) {
+  return movie.titleCn?.trim() || movie.titleEn?.trim() || movie.id;
+}
+
 export default function FilmSpotlight({ movies }: { movies: MovieHeroData[] }) {
   const { t } = useTranslation();
   const [index, setIndex] = useState(() => {
@@ -22,8 +26,7 @@ export default function FilmSpotlight({ movies }: { movies: MovieHeroData[] }) {
   const movie = movies[active];
   const previous = (active + count - 1) % count;
   const next = (active + 1) % count;
-  const poster = movie.posterUrl;
-  const title = movie.titleCn?.trim() || movie.titleEn?.trim() || movie.id;
+  const title = filmTitle(movie);
   const subtitle = movie.titleEn?.trim();
   const score = movie.doubanScore > 0 ? movie.doubanScore : movie.imdbScore > 0 ? movie.imdbScore : movie.tmdbVoteAverage || 0;
   const source = score === movie.doubanScore ? t('doubanRating') : score === movie.imdbScore ? 'IMDb' : 'TMDB';
@@ -34,6 +37,17 @@ export default function FilmSpotlight({ movies }: { movies: MovieHeroData[] }) {
     rememberHome({ spotlight: movies[slot].id, shelf: undefined });
   };
   const rememberFilm = () => rememberHome({ spotlight: movie.id, shelf: undefined });
+  const neighbor = (slot: number, side: 'left' | 'right') => {
+    const item = movies[slot];
+    return (
+      <button type="button" className={styles[side]} title={filmTitle(item)} onClick={() => select(slot)}
+        aria-label={t(side === 'left' ? 'prevMovie' : 'nextMovie')}>
+        {count > 2 && <PosterImage src={item.posterUrl} alt="" width={256} height={384} />}
+        <span className={styles.arrow} aria-hidden>{side === 'left' ? <LeftOutlined /> : <RightOutlined />}</span>
+      </button>
+    );
+  };
+
   return (
     <section className={styles.stage} tabIndex={0} aria-label={t('recentHot')} data-testid="film-spotlight"
       onKeyDown={event => {
@@ -55,15 +69,14 @@ export default function FilmSpotlight({ movies }: { movies: MovieHeroData[] }) {
         touch.current = null;
         if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.5) select(dx < 0 ? next : previous);
       }}>
-      <Link prefetch={false} href={href} onNavigate={rememberFilm} aria-label={title} className={styles.artwork}>
-        <PosterImage src={poster} alt="" fill fetchPriority="high" loading="eager" />
-      </Link>
       <div className={styles.copy}>
         <Link href="/hot" className={styles.trend} title={t('recentHotHint')}>
-          <FireFilled aria-hidden /> {t('recentHotBadge')} <RightOutlined aria-hidden />
+          <FireFilled aria-hidden />
+          <span className={styles.trendLabel}>{t('recentHotBadge')} <RightOutlined aria-hidden /></span>
+          <span className={styles.trendShort}>{t('hot')}</span>
           <span className="sr-only">{t('viewHot')}</span>
         </Link>
-        <div aria-live="polite" aria-atomic="true">
+        <div className={styles.info} aria-live="polite" aria-atomic="true">
           <h2 title={title}>{title}</h2>
           {subtitle && title !== subtitle && <p className={styles.subtitle}>{subtitle}</p>}
           <div className={styles.meta}>
@@ -83,27 +96,25 @@ export default function FilmSpotlight({ movies }: { movies: MovieHeroData[] }) {
           </Link>
         </div>
       </div>
-      {count > 1 && (
-        <div className={styles.controls}>
-          <button type="button" className={styles.arrow} onClick={() => select(previous)} aria-label={t('prevMovie')}>
-            <LeftOutlined aria-hidden />
-          </button>
-          <div className={styles.strip}>
-            {movies.map((item, slot) => {
-              const label = item.titleCn?.trim() || item.titleEn?.trim() || item.id;
-              return (
-                <button key={item.id} type="button" aria-pressed={active === slot} title={label}
-                  aria-label={t('showFilm', { title: label })} onClick={() => select(slot)}>
-                  <PosterImage src={item.posterUrl} alt="" width={56} height={84} loading="lazy" />
-                </button>
-              );
-            })}
-          </div>
-          <button type="button" className={styles.arrow} onClick={() => select(next)} aria-label={t('nextMovie')}>
-            <RightOutlined aria-hidden />
-          </button>
+      <div className={styles.gallery}>
+        <div className={styles.posters}>
+          {count > 1 && neighbor(previous, 'left')}
+          <Link prefetch={false} href={href} onNavigate={rememberFilm} aria-label={title} className={styles.artwork}>
+            <PosterImage key={movie.id} src={movie.posterUrl} width={384} height={576} alt=""
+              fetchPriority="high" loading="eager" />
+          </Link>
+          {count > 1 && neighbor(next, 'right')}
+          <PosterImage src={movie.posterUrl} alt="" width={384} height={576} loading="eager" className={styles.glow} />
         </div>
-      )}
+        {count > 1 && (
+          <div className={styles.steps}>
+            {movies.map((item, slot) => (
+              <button key={item.id} type="button" aria-pressed={active === slot} title={filmTitle(item)}
+                aria-label={t('showFilm', { title: filmTitle(item) })} onClick={() => select(slot)} />
+            ))}
+          </div>
+        )}
+      </div>
     </section>
   );
 }
