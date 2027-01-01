@@ -101,7 +101,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 12月8日网页模型测试已上线：`/admin/ai-models` 按用途、主站/备用站独立测试已保存配置，显示HTTP、耗时和安全结果；模型测试总预算30秒，专用网关45秒，其他API限时保持。配置版本18同步及加密原字节保持，本次不更新Agent、不重建索引或转存发布。
 
 21:14 只读回读模型配置为版本 21，Agent 已应用：目录/聊天/研究均为 chatflow / gpt-6.1-sol / Responses，当前三个用途均无备用站点，向量仍本地 BGE-M3。本轮发布没有修改模型配置；版本18和星驰备用属于此前观测。每日视频计划、主备账号与本地索引未由本轮重建。
-12月26日恢复 `/admin/ai-models` 私有存储：backend 已挂载既有只读 `gying-movie_ai-state-key` 卷并配置 `/app/data/ai-state/queue.bin`；保留 AI 队列，旧模型密文移存 `queue.bin.models.pre-rebuild-20261226`，仓库外密文备份见 `E:\gying-tools\backups\ai-model-config-pre-rebuild-20261226-123522`。加密模型配置为空白版本，四用途及备用站点需重新填写；Compose 覆盖与回退入口见 `E:\gying-tools\releases\ai-model-private-storage-20261226-123522\services-overlay.json`。
+12月26日恢复 `/admin/ai-models` 私有存储：backend 已挂载既有只读 `gying-movie_ai-state-key` 卷并配置 `/app/data/ai-state/queue.bin`；保留 AI 队列，旧模型密文移存 `queue.bin.models.pre-rebuild-20261226`，仓库外密文备份见 `E:\gying-tools\backups\ai-model-config-pre-rebuild-20261226-123522`。当时重置为空白配置。1月1日已观测到 Agent 加载聊天与影视研究模型，其他用途和备用站点未逐项核对；Compose 覆盖与回退入口见 `E:\gying-tools\releases\ai-model-private-storage-20261226-123522\services-overlay.json`。
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
@@ -109,7 +109,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 | quark-auto-save | sha256:c64f53ac32959e4b7c704f7666cd39b7328470134ec0978009b4a60dfb500867 | 2026-12-14 18:48:41 启动，23:48 只读核对运行身份 |
 | frontend | sha256:3f36c1f052b3f33bc5c5c290fabf54c9ddd26563912ff2728e87fab13d9e4c52 | 1月1日 filters01-r1，电影、电视剧、动漫默认显示四行常用筛选，支持逐行搜索与展开。 |
 | gying-source | sha256:16b666da558cd916c6f150346e169c7051f98140844ac50ee5125732672edbef | 12月31日 scope31-r1，读取账号绑定数，编辑前复核原记录。 |
-| 本机Agent | JAR 8a055bff84a1181e169aa2179d5b77be0fda0906d40583d4c5d7a4852684e022 | 2026-12-08 21:58:12；Keep-Alive/长轮询；正常排空后独立受管PID25608 |
+| 本机Agent | JAR 888a847f41d6f6f6f08f0146d8c6ac51b87d12fee4b06514edb6741f2ba211c2 | 2027-01-01 14:10 恢复既有 Agent 与 Ollama。受管检查、模型状态及本机影视问答通过。[故障记录](history/issues.md#ai-agent-offline) |
 | social-publisher | sha256:faed35d242242890eb789edbe25fd0de36497055624da1940dacf7a130403875 | 1月1日 groups01-r1，单账号多吧检查，共享冷却和提交前复核。 |
 | 模型/索引 | 12月12日13:50只读配置27/Agent27同步，向量为本地OLLAMA/bge-m3、无备用；目录/影视/聊天的21版观测见上文，未由本次刷新。BGE-M3索引11,272条/1024维保持，未重建 | 本次完整文件SHA仍为f74cb9c6afd7c5b029305a3c0a141a3d1348eb5116285fb7de43bcdbc9b43eb4；公开文本指纹逐项验证，模型digest兼容。配置非本轮修改；[S2证据范围](performance-execution.md#s2bge-m3-运行时实验) |
 
