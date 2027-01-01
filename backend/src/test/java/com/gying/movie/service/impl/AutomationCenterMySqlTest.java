@@ -8,6 +8,8 @@ import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
 import com.baomidou.mybatisplus.core.incrementer.DefaultIdentifierGenerator;
 import com.baomidou.mybatisplus.core.toolkit.GlobalConfigUtils;
 import com.gying.movie.mapper.*;
+import com.gying.movie.service.ISocialPostLogService;
+import org.springframework.web.server.ResponseStatusException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -27,6 +29,9 @@ import org.springframework.test.util.ReflectionTestUtils;
 class AutomationCenterMySqlTest {
     private static AutomationCenterService center;
     private static ResourceLinkServiceImpl links;
+    private static ResourceDiscoveryResultServiceImpl discoveries;
+    private static SocialPublishTargetServiceImpl targets;
+    private static SocialPostLogServiceImpl logs;
     private static JdbcTemplate fixture;
 
     @BeforeAll static void isolatedSchema() throws Exception {
@@ -64,14 +69,16 @@ class AutomationCenterMySqlTest {
                 SocialPostLogMapper.class, SocialPublishTargetMapper.class)) config.addMapper(mapper);
         var sql = new SqlSessionTemplate(new MybatisSqlSessionFactoryBuilder().build(config));
         links = bind(new ResourceLinkServiceImpl(), sql.getMapper(ResourceLinkMapper.class));
+        targets = bind(new SocialPublishTargetServiceImpl(), sql.getMapper(SocialPublishTargetMapper.class));
+        logs = bind(new SocialPostLogServiceImpl(), sql.getMapper(SocialPostLogMapper.class));
+        discoveries = bind(new ResourceDiscoveryResultServiceImpl(), sql.getMapper(ResourceDiscoveryResultMapper.class));
         center = new AutomationCenterService(
                 bind(new ResourceHubTaskServiceImpl(), sql.getMapper(ResourceHubTaskMapper.class)),
-                bind(new ResourceDiscoveryResultServiceImpl(), sql.getMapper(ResourceDiscoveryResultMapper.class)),
+                discoveries,
                 links,
                 bind(new QqBotSearchLogServiceImpl(), sql.getMapper(QqBotSearchLogMapper.class)),
                 bind(new QqChannelPostLogServiceImpl(), sql.getMapper(QqChannelPostLogMapper.class)),
-                bind(new SocialPostLogServiceImpl(), sql.getMapper(SocialPostLogMapper.class)),
-                bind(new SocialPublishTargetServiceImpl(), sql.getMapper(SocialPublishTargetMapper.class)),
+                logs, targets,
                 bind(new MovieMetadataServiceImpl(), sql.getMapper(MovieMetadataMapper.class)));
     }
 
@@ -135,6 +142,120 @@ class AutomationCenterMySqlTest {
         jdbc.update("INSERT INTO social_post_log(target_id,movie_id,resource_link_id,platform,status) VALUES (7,'daily-a',101,'WEIBO','UNKNOWN')");
         assertEquals(102L, pick.apply(7L));
         assertEquals(101L, pick.apply(8L));
+    }
+
+    @Test void manualDiscoveryStaysOutOfTheWorkerAndOnlyAVerifiedCopySatisfiesTheShareRequirement() {
+        var manager = new org.springframework.jdbc.datasource.DataSourceTransactionManager(fixture.getDataSource());
+        new org.springframework.transaction.support.TransactionTemplate(manager).executeWithoutResult(status -> {
+            status.setRollbackOnly();
+            String movie = "local";
+            String origin = "https://pan.quark.cn/s/Orig";
+            fixture.update("INSERT INTO movie_metadata(id,title_cn,status) VALUES ('local','样片','ACTIVE')");
+            fixture.update("""
+                INSERT INTO resource_link(id,movie_id,url,provider,source,audit_status,report_count) VALUES
+                (821,'local',?,'QUARK','ADMIN_MANUAL',1,0),
+                (822,'local','https://pan.quark.cn/s/pending','QUARK','ADMIN_MANUAL',0,0),
+                (823,'local','https://pan.quark.cn/s/reported','QUARK','ADMIN_MANUAL',1,1),
+                (824,'local','https://example.org/s/rejected','QUARK','ADMIN_MANUAL',1,0)
+                """, origin);
+            assertEquals(821L, links.getOne(ResourceDiscoveryServiceImpl.manualOrigins(movie)).getId());
+            assertEquals(0, links.count(ResourceDiscoveryServiceImpl.savedSelection(movie, "a", origin)));
+            fixture.update("""
+                INSERT INTO resource_hub_task(id,movie_id,task_type,source,payload) VALUES
+                (831,'local','RESOURCE_DISCOVERY','ADMIN_MANUAL', JSON_OBJECT('deferTransfer',TRUE)),
+                (832,'local','RESOURCE_DISCOVERY','GYING', JSON_OBJECT('deferTransfer',TRUE)),
+                (833,'local','RESOURCE_DISCOVERY','AUTO', JSON_OBJECT('deferTransfer',FALSE)),
+                (834,'local','RESOURCE_DISCOVERY','PANSOU', NULL)
+                """);
+            fixture.update("""
+                INSERT INTO resource_discovery_result(id,movie_id,source,task_id) VALUES
+                (841,'local','ADMIN_MANUAL',831),(842,'local','GYING',832),(843,'local','GYING',833),(844,'local','PANSOU',834)
+                """);
+            assertThat(discoveries.list(ResourceDiscoveryServiceImpl.automaticDiscoveries().eq("movie_id", movie)))
+                    .extracting("id").containsExactlyInAnyOrder(843L, 844L);
+            assertEquals(List.of(843L, 844L), fixture.queryForList("""
+                SELECT discovery_result_id FROM (SELECT id AS discovery_result_id FROM resource_discovery_result
+                WHERE movie_id = 'local') transfer WHERE NOT EXISTS (
+                """ + ResourceHubWorkerServiceImpl.SELECTED_TRANSFER + ") ORDER BY discovery_result_id", Long.class));
+            // Write through the same MyBatis session as the preceding count so its query cache is invalidated.
+            var owned = new com.gying.movie.entity.ResourceLink();
+            owned.setMovieId(movie);
+            owned.setUrl("https://pan.quark.cn/s/own");
+            owned.setProvider("QUARK");
+            owned.setSource("RESOURCE_HUB");
+            owned.setSourceUrl(origin);
+            owned.setAuditStatus(1);
+            owned.setAutoCollected(true);
+            owned.setValidatedAt(java.time.LocalDateTime.now());
+            assertTrue(links.save(owned));
+            assertEquals(1, links.count(ResourceDiscoveryServiceImpl.savedSelection(movie, "a", origin)));
+            assertEquals(0, links.count(ResourceDiscoveryServiceImpl.savedSelection(movie, "b", origin.toLowerCase())));
+        });
+    }
+
+    @Test void discardOnlyTheConfirmedUnsubmittedDraftAndPreserveMovieHistory() {
+        var manager = new org.springframework.jdbc.datasource.DataSourceTransactionManager(fixture.getDataSource());
+        new org.springframework.transaction.support.TransactionTemplate(manager).executeWithoutResult(status -> {
+            status.setRollbackOnly();
+            var publisher = new SocialPublishingService(targets, logs, null, fixture);
+            var actions = new AutomationActionService(null, links, targets, logs, null, null, null, null, publisher, null, fixture);
+            try {
+                verifyTiebaQueue(fixture, actions, publisher);
+            } finally {
+                actions.stopSyncs();
+                publisher.shutdown();
+            }
+        });
+    }
+
+    private void verifyTiebaQueue(JdbcTemplate jdbc, AutomationActionService actions, SocialPublishingService publisher) {
+        jdbc.update("INSERT INTO movie_metadata(id,title_cn) VALUES ('draft','原片'),('manual','手工片')");
+        jdbc.update("""
+            INSERT INTO resource_link(id,movie_id,url,provider,source,audit_status,auto_collected,validated_at) VALUES
+            (801,'draft','https://pan.quark.cn/s/Draft','QUARK','RESOURCE_HUB',1,1,NOW()),
+            (802,'manual','https://pan.quark.cn/s/Manual','QUARK','ADMIN_MANUAL',1,0,NULL)
+            """);
+        jdbc.update("INSERT INTO social_publish_target(id,platform,account_key,name,target_ref) VALUES (803,'TIEBA','default','电影吧','电影')");
+        String error = "[DAILY_SYNC] Failed before publication: 贴吧草稿核对失败，尚未提交帖子";
+        jdbc.update("""
+            INSERT INTO social_post_log(id,movie_id,title,target_id,resource_link_id,platform,status,error_message,updated_at)
+            VALUES (804,'draft','原片',803,801,'TIEBA','PREPARE_FAILED',?,'2020-01-02 03:04:05')
+            """, error);
+        var options = actions.options("manual");
+        assertTrue(options.stream().allMatch(choice -> "BLOCKED".equals(choice.kind())));
+        var blocked = options.stream().filter(choice -> "TIEBA".equals(choice.platform())).findFirst().orElseThrow();
+        assertEquals("QUEUE_BUSY", blocked.reason());
+        assertEquals("MANUAL_SHARE_ONLY", blocked.shareReason());
+        var item = blocked.queue();
+        assertTrue(item.discardable());
+        assertEquals("draft", item.movieId());
+        var request = new SocialPublishingService.DiscardTiebaDraft(803L, "draft", 801L, "电影", item.version(), true);
+
+        // Simulate a publisher winning the claim after the read but before the conditional UPDATE.
+        var stale = org.mockito.Mockito.mock(ISocialPostLogService.class);
+        org.mockito.Mockito.when(stale.getById(804L)).thenReturn(logs.getById(804L));
+        var concurrent = new SocialPublishingService(targets, stale, null, jdbc);
+        try {
+            jdbc.update("UPDATE social_post_log SET status='PREPARING',updated_at=updated_at WHERE id=804");
+            assertEquals(409, assertThrows(ResponseStatusException.class,
+                    () -> concurrent.discardTiebaDraft(804L, request)).getStatusCode().value());
+            assertEquals("PREPARING", jdbc.queryForObject("SELECT status FROM social_post_log WHERE id=804", String.class));
+        } finally {
+            concurrent.shutdown();
+        }
+        jdbc.update("UPDATE social_post_log SET status='PREPARE_FAILED',updated_at=updated_at WHERE id=804");
+        assertEquals(Map.of("status", "FAILED", "logId", 804L), publisher.discardTiebaDraft(804L, request));
+        var row = jdbc.queryForMap("SELECT * FROM social_post_log WHERE id=804");
+        assertEquals("FAILED", row.get("status"));
+        assertNull(row.get("posted_at"));
+        assertNull(row.get("external_url"));
+        assertThat((String) row.get("error_message")).startsWith("[TIEBA_NOT_POSTED] ")
+                .contains("管理员放弃", "2020-01-02 03:04:05", error);
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM social_post_log WHERE target_id=803 AND status IN ('PENDING','PREPARE_FAILED','PREPARING','PUBLISHING')", Integer.class));
+        assertEquals(409, assertThrows(ResponseStatusException.class,
+                () -> publisher.discardTiebaDraft(804L, request)).getStatusCode().value());
+        assertThat(jdbc.queryForList(SocialPublishingService.DAILY_SQL, 803L, java.time.LocalDateTime.now()))
+                .noneMatch(candidate -> "draft".equals(candidate.get("movie_id")));
     }
 
     @Test void gyingDigestOnlyUsesVerifiedEventsWithAnIndependentDurableClaimPerGroup() {

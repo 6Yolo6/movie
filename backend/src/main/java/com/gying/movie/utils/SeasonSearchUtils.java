@@ -10,11 +10,13 @@ import java.util.regex.Pattern;
 public final class SeasonSearchUtils {
 
     private static final String NUMBER_TOKEN = "[0-9〇零一二两三四五六七八九十]+";
+    // Accept attached S02 and standalone S 2, but keep the final s in titles like Cars 2.
+    private static final String ENGLISH_SEASON = "(?:season\\s*|(?<![a-z0-9'’])s\\s+|s)";
     private static final Pattern SEASON_SUFFIX = Pattern.compile(
-            "^(.*?)(?:第\\s*(" + NUMBER_TOKEN + ")\\s*季|(?:season|s)\\s*0*([0-9]{1,2}))\\s*$",
+            "^(.*?)(?:第\\s*(" + NUMBER_TOKEN + ")\\s*季|" + ENGLISH_SEASON + "0*([0-9]{1,2}))\\s*$",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern EXPLICIT_SEASON = Pattern.compile(
-            "第\\s*(" + NUMBER_TOKEN + ")\\s*季|(?:season|s)\\s*0*([0-9]{1,2})(?![0-9])"
+            "第\\s*(" + NUMBER_TOKEN + ")\\s*季|" + ENGLISH_SEASON + "0*([0-9]{1,2})(?![0-9])"
                     + "(?:e\\s*0*[0-9]{1,3}(?![0-9]))?(?![a-z0-9])",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern VIDEO_EPISODE_SEASON = Pattern.compile(
@@ -292,7 +294,7 @@ public final class SeasonSearchUtils {
         }
         String number = String.valueOf(season);
         String chinese = chineseNumber(season);
-        return "(?i)(?:^|[^0-9])(?:s(?:eason)?\\s*0*" + number
+        return "(?i)(?:^|[^0-9])(?:" + ENGLISH_SEASON + "0*" + number
                 + "|\u7b2c\\s*(?:" + number + "|" + chinese + ")\\s*\u5b63)(?:[^0-9]|$)";
     }
 

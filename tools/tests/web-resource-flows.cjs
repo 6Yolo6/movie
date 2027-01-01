@@ -3,6 +3,8 @@
 const assert = require('node:assert/strict');
 const puppeteer = require(process.env.PUPPETEER_MODULE_PATH || 'puppeteer-core');
 const base = process.env.WEB_TEST_BASE_URL || 'http://127.0.0.1:3008';
+const admin = { id: 1, username: 'fixture', role: 'ADMIN' };
+const bindingVersion = 'a'.repeat(64);
 const fixture = { id: 10, movieId: 'first', movieTitle: '测试影片', name: '测试资源',
   url: 'https://pan.quark.cn/s/fixture', type: 'DISK', provider: 'QUARK', status: 'ACTIVE', auditStatus: 1 };
 (async () => {
@@ -10,6 +12,7 @@ const fixture = { id: 10, movieId: 'first', movieTitle: '测试影片', name: '�
     headless: true, args: ['--no-first-run', '--disable-background-networking'] });
   try {
     const page = await browser.newPage();
+    await page.evaluateOnNewDocument(() => localStorage.setItem('i18nextLng', 'zh'));
     const pageErrors = [];
     page.on('pageerror', error => pageErrors.push({url:page.url(),message:error.message}));
     let registration, emailRequest, update, searches = 0, polls = 0;
@@ -20,6 +23,7 @@ const fixture = { id: 10, movieId: 'first', movieTitle: '测试影片', name: '�
       if (!url.pathname.startsWith('/api/')) return void request.continue();
       const path = url.pathname;
       let body = {};
+      if (path === '/api/auth/me') body = admin;
       if (path === '/api/auth/registration-policy') body = {
         publicRegistrationEnabled: false, invitationEnabled: true,
         inviteValid: url.searchParams.get('invite') === 'fixture-invite',
@@ -40,8 +44,12 @@ const fixture = { id: 10, movieId: 'first', movieTitle: '测试影片', name: '�
       if (path === '/api/admin/movies') body = {records:[{id:'first',titleCn:'测试影片'}],total:1};
       if (path === '/api/resources/bind-candidates') body = [{id:'second',titleCn:'测试第二季',season:2}];
       if (path === '/api/resources/form-config') body = {quickParams:['1080P']};
+      if (path === '/api/resources/10/bindings' && request.method() === 'GET') {
+        body = { resource: fixture, bindings: [], bindMovieIds: [], bindingVersion };
+      }
       if (path === '/api/resources/10' && request.method() === 'PUT') {
-        update = JSON.parse(request.postData()); body = {message:'updated',boundCount:1};
+        update = JSON.parse(request.postData());
+        body = { message: 'Resource updated', updatedBindings: 0, boundCount: 1 };
       }
       if (path === '/api/notifications/unread-count') body = {count:0};
       void request.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
@@ -52,35 +60,37 @@ const fixture = { id: 10, movieId: 'first', movieTitle: '测试影片', name: '�
     };
     const clickText = async text => {
       const clicked = await page.evaluate(text => {
-        const button = [...document.querySelectorAll('button')].find(el => el.textContent.replace(/\s+/g, '') === text);
+        const button = [...document.querySelectorAll('main form button')].find(el => el.textContent.replace(/\s+/g, '') === text);
         if (!button) return false; button.click(); return true;
       }, text);
       assert.ok(clicked, `Missing button: ${text}`);
     };
     await page.goto(`${base}/register`);
-    await page.waitForSelector('#inviteCode');
-    await page.type('#inviteCode', 'fixture-invite');
+    const register = 'main form button[type="submit"]:enabled';
+    await page.waitForSelector('main form #inviteCode');
+    await page.type('main form #inviteCode', 'fixture-invite');
     await clickText('校验');
-    await page.waitForFunction(() => !document.querySelector('button[type="submit"]').disabled);
-    await page.type('#username','fixture-user');
-    await page.type('#email','fixture@example.com');
-    await page.type('#password','fixture-password-123');
-    await page.type('#confirm','fixture-password-123');
-    await page.type('#emailCode','123456');
+    await page.waitForSelector(register, { visible: true });
+    await page.type('main form #username','fixture-user');
+    await page.type('main form #email','fixture@example.com');
+    await page.type('main form #password','fixture-password-123');
+    await page.type('main form #confirm','fixture-password-123');
     await clickText('发送验证码');
     await waitFor(()=>emailRequest);
     assert.equal(emailRequest.inviteCode,'fixture-invite');
-    await page.click('button[type="submit"]');
+    await page.type('main form #emailCode','123456');
+    await page.click(register);
     await waitFor(()=>registration);
     assert.equal(registration.inviteCode,'fixture-invite');
     assert.equal(registration.emailCode,'123456');
     console.log('PASS invitation and email fields submit actual input values');
 
-    await page.evaluate(() => localStorage.setItem('auth-storage',JSON.stringify({state:{
-      token:'fixture-session-only',user:{id:1,username:'fixture',role:'ADMIN'}},version:0})));
+    await page.waitForFunction(() => window.location.pathname === '/login');
+    await page.evaluate(user => localStorage.setItem('auth-storage', JSON.stringify({ state: {
+      token:'fixture-session-only',user }, version: 0 })), admin);
     await page.goto(`${base}/resource-search`);
-    await page.waitForSelector('input[maxlength="80"]');
-    await page.type('input[maxlength="80"]','测试影片');
+    await page.waitForSelector('main input[name="query"]');
+    await page.type('main input[name="query"]','测试影片');
     await page.keyboard.press('Enter');
     await waitFor(()=>polls>0);
     await page.keyboard.press('Enter');
@@ -91,15 +101,27 @@ const fixture = { id: 10, movieId: 'first', movieTitle: '测试影片', name: '�
     console.log('PASS asynchronous polling, reload recovery and duplicate-submit guard');
 
     await page.goto(`${base}/admin/audit`);
-    await page.waitForSelector('button .anticon-edit');
-    await page.evaluate(() => document.querySelector('button .anticon-edit').closest('button').click());
-    await page.waitForSelector('.ant-modal #bindMovieIds', {visible:true});
-    await new Promise(r=>setTimeout(r,300));
-    await page.click('.ant-modal #bindMovieIds');
-    await page.waitForSelector('.ant-select-item-option[title*="测试第二季"]');
-    await page.click('.ant-select-item-option[title*="测试第二季"]');
-    await page.click('.ant-modal button[type="submit"]');
+    const edit = 'main button[aria-label="编辑资源"]';
+    const bindings = '[role="dialog"] .ant-select:has(input#bindMovieIds:enabled)';
+    const candidate = '.ant-select-item-option[title*="测试第二季"]';
+    const save = '[role="dialog"] form button[type="submit"]:enabled';
+    await page.waitForSelector(edit, { visible: true });
+    await page.click(edit);
+    await page.waitForFunction(version => {
+      const dialog = document.querySelector('[role="dialog"]');
+      return dialog?.contains(document.activeElement) && dialog.querySelector('#bindingVersion')?.value === version;
+    }, {}, bindingVersion);
+    await page.waitForSelector(bindings, { visible: true });
+    await page.click(bindings);
+    await page.waitForSelector(candidate, { visible: true });
+    await page.click(candidate);
+    await page.waitForFunction(selector => document.querySelector(selector)?.innerText.includes('测试第二季'), {}, bindings);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector(save, { visible: true });
+    await page.click(save);
     await waitFor(()=>update);
+    await page.waitForSelector('[role="dialog"]:has(#bindingVersion)', { hidden: true });
+    assert.equal(update.bindingVersion, bindingVersion);
     assert.deepEqual(update.bindMovieIds,['second']);
     assert.equal(update.movieId,'first');
     assert.equal(update.url,fixture.url);

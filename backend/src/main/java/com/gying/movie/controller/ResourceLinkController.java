@@ -1,9 +1,7 @@
 package com.gying.movie.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
-import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.gying.movie.dto.AuthUser;
-import com.gying.movie.dto.ResourceAdminDTO;
 import com.gying.movie.dto.ResourceDiscoveryRequest;
 import com.gying.movie.dto.ResourceSubmissionDTO;
 import com.gying.movie.client.PanSouClient;
@@ -18,7 +16,6 @@ import com.gying.movie.entity.ResourceDiscoveryResult;
 import com.gying.movie.entity.ResourceHubTask;
 import com.gying.movie.entity.ResourceLink;
 import com.gying.movie.entity.ResourceReport;
-import com.gying.movie.entity.SysUser;
 import com.gying.movie.service.IMovieMetadataService;
 import com.gying.movie.service.IQuarkShareService;
 import com.gying.movie.service.IQuarkTransferTaskService;
@@ -29,11 +26,11 @@ import com.gying.movie.service.IResourceHubPublishService;
 import com.gying.movie.service.IResourceLinkService;
 import com.gying.movie.service.IResourceReportService;
 import com.gying.movie.service.ISysConfigService;
-import com.gying.movie.service.ISysUserService;
 import com.gying.movie.service.IUserNotificationService;
 import com.gying.movie.service.IXunleiTransferRunnerService;
 import com.gying.movie.service.IXunleiTransferTaskService;
 import com.gying.movie.entity.XunleiTransferTask;
+import com.gying.movie.service.ResourceListFilter;
 import com.gying.movie.service.impl.GyingSourceWorkflowService;
 import com.gying.movie.service.impl.ResourceBindingResolver;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
@@ -79,7 +76,6 @@ public class ResourceLinkController {
     private final QuarkShareClient quarkShareClient;
     private final PanSouClient panSouClient;
     private final IResourceReportService resourceReportService;
-    private final ISysUserService sysUserService;
     private final ISysConfigService sysConfigService;
     private final IMovieMetadataService movieService;
     private final IUserNotificationService notificationService;
@@ -116,7 +112,6 @@ public class ResourceLinkController {
             QuarkShareClient quarkShareClient,
             PanSouClient panSouClient,
             IResourceReportService resourceReportService,
-            ISysUserService sysUserService,
             ISysConfigService sysConfigService,
             IMovieMetadataService movieService,
             IUserNotificationService notificationService,
@@ -135,7 +130,6 @@ public class ResourceLinkController {
         this.quarkShareClient = quarkShareClient;
         this.panSouClient = panSouClient;
         this.resourceReportService = resourceReportService;
-        this.sysUserService = sysUserService;
         this.sysConfigService = sysConfigService;
         this.movieService = movieService;
         this.notificationService = notificationService;
@@ -400,29 +394,14 @@ public class ResourceLinkController {
             @RequestParam(required = false) Integer status,
             @RequestParam(required = false) String linkStatus,
             @RequestParam(required = false) String movieId,
+            @RequestParam(required = false) String keyword,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int size,
             @RequestHeader(value = "Authorization", required = false) String token) {
         AuthUser authUser = authHelper.requireUser(token);
 
-        QueryWrapper<ResourceLink> query = new QueryWrapper<>();
-        query.eq("uploader_id", authUser.getId())
-                .eq("status", "ACTIVE");
-        if (status != null) {
-            query.eq("audit_status", status);
-        }
-        if (linkStatus != null && !linkStatus.isBlank()) {
-            query.eq("link_status", linkStatus);
-        }
-        if (movieId != null && !movieId.isBlank()) {
-            query.eq("movie_id", movieId);
-        }
-        query.orderByDesc("created_at");
-
-        Page<ResourceLink> result = resourceLinkService.page(
-                new Page<>(Math.max(page, 1), Math.min(Math.max(size, 1), 100)),
-                query);
-        return ResponseEntity.ok(toAdminPage(result));
+        var filters = new ResourceListFilter(linkStatus, null, keyword).mine(authUser.getId(), status, movieId);
+        return ResponseEntity.ok(resourceLinkService.pageWithLabels(page, size, filters));
     }
 
     @GetMapping("/{id}/bindings")
@@ -643,34 +622,13 @@ public class ResourceLinkController {
             @RequestHeader(value = "Authorization", required = false) String token) {
         authHelper.requireAdmin(token);
 
-        QueryWrapper<ResourceLink> query = new QueryWrapper<>();
-        if (!includeDeleted) {
-            query.eq("status", "ACTIVE");
+        String normalizedType = type == null ? "" : type.trim().toUpperCase(java.util.Locale.ROOT);
+        if (!normalizedType.isBlank() && !Set.of("DISK", "MAGNET", "TORRENT", "ONLINE").contains(normalizedType)) {
+            return ResponseEntity.badRequest().body("Invalid resource type");
         }
-        if (status != null) {
-            query.eq("audit_status", status);
-        }
-        if (movieId != null && !movieId.isBlank()) {
-            query.eq("movie_id", movieId);
-        }
-        if (provider != null && !provider.isBlank()) {
-            query.eq("provider", provider);
-        }
-        if (type != null && !type.isBlank()) {
-            String normalizedType = type.trim().toUpperCase(java.util.Locale.ROOT);
-            if (!Set.of("DISK", "MAGNET", "TORRENT", "ONLINE").contains(normalizedType)) {
-                return ResponseEntity.badRequest().body("Invalid resource type");
-            }
-            query.eq("type", normalizedType);
-        }
-        if (linkStatus != null && !linkStatus.isBlank()) {
-            query.eq("link_status", linkStatus);
-        }
-        applyKeywordFilters(query, keyword);
-
-        query.orderByDesc("created_at");
-        Page<ResourceLink> result = resourceLinkService.page(new Page<>(Math.max(page, 1), Math.min(Math.max(size, 1), 100)), query);
-        return ResponseEntity.ok(toAdminPage(result));
+        var filters = new ResourceListFilter(linkStatus, provider, keyword)
+                .resources(status, movieId, normalizedType, includeDeleted);
+        return ResponseEntity.ok(resourceLinkService.pageWithLabels(page, size, filters));
     }
 
     @PutMapping("/admin/{id}/link-status")
@@ -1177,36 +1135,6 @@ public class ResourceLinkController {
         return null;
     }
 
-    private void applyKeywordFilters(QueryWrapper<ResourceLink> query, String keyword) {
-        if (keyword == null || keyword.isBlank()) {
-            return;
-        }
-        String kw = keyword.trim();
-        List<String> movieIds = movieService.lambdaQuery()
-                .like(MovieMetadata::getTitleCn, kw)
-                .or()
-                .like(MovieMetadata::getTitleEn, kw)
-                .list()
-                .stream()
-                .map(MovieMetadata::getId)
-                .toList();
-        List<Long> userIds = sysUserService.lambdaQuery()
-                .like(SysUser::getUsername, kw)
-                .list()
-                .stream()
-                .map(SysUser::getId)
-                .toList();
-        query.and(w -> {
-            w.like("movie_id", kw).or().like("provider", kw).or().like("url", kw).or().like("name", kw);
-            if (!movieIds.isEmpty()) {
-                w.or().in("movie_id", movieIds);
-            }
-            if (!userIds.isEmpty()) {
-                w.or().in("uploader_id", userIds);
-            }
-        });
-    }
-
     private ResourceLink refreshShareLink(ResourceLink link) {
         QuarkTransferTask task = findTransferTask(link);
         if (task == null || task.getSavedPath() == null || task.getSavedPath().isBlank()) {
@@ -1361,43 +1289,6 @@ public class ResourceLinkController {
         link.setLastCheckError(cleanOptional(reason, 1000));
         link.setUpdatedAt(now);
         resourceLinkService.updateById(link);
-    }
-
-    private Page<ResourceAdminDTO> toAdminPage(Page<ResourceLink> source) {
-        List<String> movieIds = source.getRecords().stream()
-                .map(ResourceLink::getMovieId)
-                .filter(Objects::nonNull)
-                .distinct()
-                .toList();
-        List<Long> userIds = source.getRecords().stream()
-                .map(ResourceLink::getUploaderId)
-                .filter(Objects::nonNull)
-                .distinct()
-                .toList();
-
-        Map<String, MovieMetadata> movies = movieIds.isEmpty()
-                ? Collections.emptyMap()
-                : movieService.listByIds(movieIds).stream().collect(Collectors.toMap(MovieMetadata::getId, m -> m));
-        Map<Long, SysUser> users = userIds.isEmpty()
-                ? Collections.emptyMap()
-                : sysUserService.listByIds(userIds).stream().collect(Collectors.toMap(SysUser::getId, u -> u));
-
-        Page<ResourceAdminDTO> page = new Page<>(source.getCurrent(), source.getSize(), source.getTotal());
-        page.setPages(source.getPages());
-        page.setRecords(source.getRecords().stream().map(resource -> {
-            ResourceAdminDTO dto = new ResourceAdminDTO();
-            BeanUtils.copyProperties(resource, dto);
-            MovieMetadata movie = movies.get(resource.getMovieId());
-            if (movie != null) {
-                dto.setMovieTitle(movie.getTitleCn());
-            }
-            SysUser uploader = users.get(resource.getUploaderId());
-            if (uploader != null) {
-                dto.setUploaderName(uploader.displayName());
-            }
-            return dto;
-        }).toList());
-        return page;
     }
 
     private List<Long> toLongIds(Object rawIds) {

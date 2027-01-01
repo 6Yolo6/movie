@@ -12,16 +12,27 @@ const task = { movieId, id: 3, status: 'FAILED', taskType: 'METADATA_SYNC', last
 const pendingDiscoveryTask = { movieId: 'Yded', id: 19648, status: 'PENDING', taskType: 'RESOURCE_DISCOVERY', source: 'PANSOU', lastError: null };
 const link = { movieId, id: 82, name: 'Review resource', linkStatus: 'INVALID', lastCheckError: reason };
 const prefix = '/api/admin/resource-hub/';
+const saveJobPath = ['discover', 'jobs', 'save-1'].join('/');
+const selectedPath = ['discoveries', '91', 'save-selected'].join('/');
 const discoveryPath = ['discover', '19648', 'run'].join('/');
 const path = '/admin/resource-hub?review=';
 const movie = '&movieId=' + encodeURIComponent(movieId);
 
 async function run(browser, lang, width) {
     let discoveryRunCount = 0;
+    const manualOrigin = lang === 'zh';
+    const source = manualOrigin ? 'ADMIN_MANUAL' : 'AUTO';
+    const manualSearches = [];
+    const saves = [];
+    const candidate = { id: 91, taskId: 31, title: 'Feature (2026) 4K', status: 'DISCOVERED', movieId, provider: 'QUARK', source: manualOrigin ? source : 'GYING' };
     const pending = deferred();
     const f = await fixture(browser, {
         width, lang, theme: width < 600 ? 'dark' : 'light',
         onApi: async (route, url) => {
+            if (url.pathname === '/api/admin/movies/' + encodeURIComponent(movieId)) {
+                await json(route, { id: movieId, titleCn: 'Feature', status: 'ACTIVE', year: 2026 });
+                return true;
+            }
             if (!url.pathname.startsWith(prefix)) return false;
             const key = url.pathname.slice(prefix.length);
             const q = url.searchParams;
@@ -38,6 +49,20 @@ async function run(browser, lang, width) {
                 await json(route, { code: 'OK', data: { status: 'SUCCEEDED', discovered: 1, duplicate: 0, transferTasksCreated: 0 } });
                 return true;
             }
+            else if (key === 'discover' && route.request().method() === 'POST') {
+                manualSearches.push(route.request().postDataJSON());
+                data = { taskId: 31, jobId: 'job-1', status: 'SUCCEEDED', result: { discovery: { discovered: 1 } } };
+            }
+            else if (key === selectedPath && route.request().method() === 'POST') {
+                saves.push(route.request().postDataJSON());
+                data = { taskId: 31, jobId: 'save-1', status: 'RUNNING', result: { discoveryResultId: 91 } };
+            }
+            else if (key === saveJobPath && route.request().method() === 'GET') {
+                data = { taskId: 31, jobId: 'save-1', status: 'SUCCEEDED', result: {
+                    discoveryResultId: 91, requiresReview: !manualOrigin,
+                    published: { discoveryResultId: 91, published: 1, updated: 0, failed: 0 },
+                } };
+            }
             else if (key === 'links/82/review') data = link;
             else if (key === 'cleanup/duplicate-tmdb') {
                 const items = q.get('movieId') === 'Yded' ? [{ fromMovieId: 'tmdb_tv_224377', fromTitle: 'Series',
@@ -49,6 +74,8 @@ async function run(browser, lang, width) {
             }
             else if (key === 'discoveries') {
                 let rows = q.has('resourceLinkId') ? [] : [failed, recovered];
+                if (q.get('taskId') === '31') rows = saves.length ? [] : [candidate,
+                    { ...candidate, id: 92, taskId: 30 }, { ...candidate, id: 93, movieId: 'other' }];
                 if (q.has('discoveryId')) rows = rows.filter(row => String(row.id) === q.get('discoveryId'));
                 if (q.has('status')) rows = rows.filter(row => row.status === q.get('status'));
                 data = result(rows);
@@ -85,6 +112,48 @@ async function run(browser, lang, width) {
         assert.deepEqual(requests.filter(r => r.method !== 'GET' && r.path !== '/api/monitoring/page-view').map(r => r.path), []);
         await f.overflow();
     };
+    const manual = base + '/admin/resource-hub?tab=manual' + (manualOrigin ? '&source=ADMIN_MANUAL' : '') + movie;
+    await page.goto(manual + '&movieId=other', { waitUntil: 'domcontentloaded' });
+    await page.getByText(t.filmTools.invalid, { exact: true }).waitFor();
+    assert.equal(requests.filter(r => r.path.startsWith('/api/admin/movies/')).length, 0);
+    await page.goto(manual, { waitUntil: 'domcontentloaded' });
+    const selected = page.locator('[data-film-search]');
+    await selected.getByText('Feature (2026)', { exact: true }).waitFor();
+    assert.equal(await selected.getByLabel(t.movieId, { exact: true }).inputValue(), movieId);
+    assert.equal(await selected.getByLabel(t.movieId, { exact: true }).isEditable(), false);
+    assert.equal(await selected.getByRole('link', { name: t.resourceHubScopedFlow }).getAttribute('href'),
+        '/admin/automation?movieId=' + encodeURIComponent(movieId));
+    assert.deepEqual(requests.filter(r => r.method !== 'GET' && r.path !== '/api/monitoring/page-view'), []);
+    assert.deepEqual(manualSearches, []);
+    if (manualOrigin) {
+        await selected.getByText(t.resourceHubScopedManualHint).waitFor();
+        assert.equal(await selected.getByLabel(t.resourceHubKeyword, { exact: true }).count(), 0);
+    }
+    await selected.getByRole('button', { name: manualOrigin ? t.resourceHubScopedList : t.resourceHubScopedSearch }).click();
+    const choose = selected.getByRole('button', { name: t.resourceHubScopedSave });
+    await choose.waitFor();
+    assert.equal(await choose.count(), 1);
+    assert.deepEqual(manualSearches, [{ movieId, maxResults: 10, source, deferTransfer: true, runNow: true }]);
+    assert.deepEqual(queries('discoveries'), [{ page: '1', size: '100', movieId, taskId: '31', status: 'DISCOVERED', sortOrder: 'desc' }]);
+    await f.overflow();
+    await choose.click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByText(t.resourceHubScopedDetails).waitFor();
+    await dialog.getByRole('button', { name: lang === 'zh' ? /取\s*消/ : t.cancel }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    assert.deepEqual(saves, []);
+    await choose.click();
+    await dialog.getByRole('button', { name: t.resourceHubScopedSave }).click();
+    await selected.getByText(t.resourceHubScopedSaving, { exact: true }).waitFor();
+    assert.ok(await choose.isDisabled());
+    await selected.getByText(manualOrigin ? t.resourceHubScopedSaved : t.resourceHubScopedReview, { exact: true }).waitFor();
+    if (!manualOrigin) assert.equal(await selected.getByRole('link', { name: t.filmTools.resources }).getAttribute('href'),
+        '/admin/audit?movieId=' + encodeURIComponent(movieId));
+    assert.equal(queries(saveJobPath).length, 1);
+    assert.deepEqual(saves, [{ movieId, taskId: 31, provider: 'QUARK', confirmed: true }]);
+    assert.deepEqual(requests.filter(r => r.method !== 'GET' && r.path !== '/api/monitoring/page-view').map(r => r.path),
+        [prefix + 'discover', prefix + selectedPath]);
+    await f.overflow();
     await open('discoveries&discoveryId=71' + movie);
     await check(71);
     assert.deepEqual(queries('discoveries'), [{ page: '1', size: '20', discoveryId: '71', movieId, sortOrder: 'desc' }]);

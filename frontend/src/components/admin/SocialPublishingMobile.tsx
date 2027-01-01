@@ -4,7 +4,11 @@ import { Button, Card, Empty, Input, InputNumber, Pagination, Spin, Switch, Tag,
 import { DeleteOutlined, LinkOutlined, RedoOutlined, SaveOutlined, SendOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import CopyableError from './CopyableError';
-import { canRetrySocialPost, socialPostStatusColor, type SocialPostLog, type SocialPublishTarget } from '@/lib/socialPublishing';
+import { queueAdvice, TiebaDraftActions } from './PublishingQueue';
+import {
+    canRetrySocialPost, socialPostStatusColor, tiebaDraftForLog,
+    type PublishingControls, type SocialPostLog, type SocialPublishTarget,
+} from '@/lib/socialPublishing';
 
 export function SocialPostStatusTag({ status }: { status?: string }) {
     const { t } = useTranslation();
@@ -18,12 +22,30 @@ interface RetryProps {
     targetReady: boolean;
     loading: boolean;
     onRetry: (id: number) => void;
+    review: PublishingControls['review'];
     mobile?: boolean;
 }
 
-export function SocialPostRetryButton({ log, targetReady, loading, onRetry, mobile }: RetryProps) {
+export function SocialPostRetryButton({ log, targetReady, loading, onRetry, review, mobile }: RetryProps) {
     const { t } = useTranslation();
-    const stateAllowed = log.platform !== 'TIEBA' && canRetrySocialPost(log.status);
+    if (log.platform === 'TIEBA' && log.queue) {
+        if (log.status === 'FAILED' && log.errorMessage?.startsWith('[TIEBA_NOT_POSTED]')) {
+            return <Typography.Text type="secondary">{t('automation.draftDiscarded')}</Typography.Text>;
+        }
+        if (log.status === 'POSTED') return null;
+        const item = tiebaDraftForLog(log);
+        return <div data-queue-entry={log.id} className="grid gap-1 text-sm [overflow-wrap:anywhere]">
+            <Typography.Text type="secondary">{t('automation.' + (item ? queueAdvice(item) : 'queueReview'))}</Typography.Text>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 [&_button]:min-h-11 md:[&_button]:min-h-8">
+                {item && <TiebaDraftActions item={item} review={review} hideRetry={!targetReady} />}
+                {log.movieId && <Typography.Link target="_blank" rel="noreferrer"
+                    href={'/admin/automation?movieId=' + encodeURIComponent(log.movieId)}>
+                    {t('automation.openTiebaFlow')}
+                </Typography.Link>}
+            </div>
+        </div>;
+    }
+    const stateAllowed = log.platform !== 'TIEBA' && canRetrySocialPost(log.status) && !log.postedAt && !log.externalUrl;
     const reason = log.platform === 'TIEBA' ? t('socialPublishingTiebaHelp') : !stateAllowed ? t('socialPublishingRetryBlocked')
         : !targetReady ? t('socialPublishingTargetUnavailable') : undefined;
     return <Button icon={<RedoOutlined />} loading={loading} disabled={!stateAllowed || !targetReady}
@@ -143,17 +165,18 @@ interface LogProps {
     page: number;
     total: number;
     onRetry: (id: number) => void;
+    review: PublishingControls['review'];
     onPage: (page: number) => void;
     formatDate: (value?: string) => string;
 }
 
-export function SocialLogMobileCards({ logs, targets, loading, retryId, page, total, onRetry, onPage, formatDate }: LogProps) {
+export function SocialLogMobileCards({ logs, targets, loading, retryId, page, total, onRetry, review, onPage, formatDate }: LogProps) {
     const { t } = useTranslation();
     return <Spin spinning={loading}>
         <div className="grid min-w-0 gap-3" data-testid="social-log-mobile-list">
             {!logs.length && <Empty description={t('socialPublishingNoLogs')} />}
             {logs.map(log => {
-                const target = targets.find(item => item.id === log.targetId);
+                const target = targets.find(item => item.id === log.targetId && item.platform === log.platform);
                 const ready = Boolean(target?.enabled);
                 return <Card key={log.id} size="small" data-testid={`social-log-mobile-${log.id}`}>
                     <div className="min-w-0 space-y-3 [overflow-wrap:anywhere]">
@@ -171,8 +194,8 @@ export function SocialLogMobileCards({ logs, targets, loading, retryId, page, to
                         {log.externalUrl && <Typography.Link href={log.externalUrl} target="_blank" rel="noreferrer">
                             <LinkOutlined /> {t('socialPublishingViewPost')}
                         </Typography.Link>}
-                        <SocialPostRetryButton log={log} targetReady={ready} loading={retryId === log.id} onRetry={onRetry} mobile />
-                        {(!canRetrySocialPost(log.status) || !ready) && <p className="text-sm text-gray-500">
+                        <SocialPostRetryButton log={log} targetReady={ready} loading={retryId === log.id} onRetry={onRetry} review={review} mobile />
+                        {!(log.platform === 'TIEBA' && log.queue) && (!canRetrySocialPost(log.status) || !ready) && <p className="text-sm text-gray-500">
                             {t(!canRetrySocialPost(log.status) ? 'socialPublishingRetryBlocked' : 'socialPublishingTargetUnavailable')}
                         </p>}
                     </div>

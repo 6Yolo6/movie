@@ -86,7 +86,7 @@ function FilterRow({ field, value, common, all, loadAll, failed, retry, onChange
       )}
       <label className={styles.search}>
         <SearchOutlined aria-hidden />
-        <input type="search" placeholder={t('catalog.search')}
+        <input type="search" name={'filter-' + field} enterKeyHint="search" placeholder={t('catalog.search')}
           aria-label={t('catalog.find', { label })} value={input} autoComplete="off"
           onChange={event => {
             setInput(event.target.value);
@@ -175,6 +175,7 @@ export default function CatalogFilters({ category }: { category: string | null }
     (key === 'release' && (category === 'tv' || category === 'ac') ? 'premiere' : key));
   const active = fields.filter(field => params.get(field));
   const update = (key: string | null, value: string | null) => {
+    if (key === 'sort' && value === sort) return;
     const next = new URLSearchParams(params);
     if (key === null) fields.forEach(field => next.delete(field));
     else if (value) next.set(key, value);
@@ -206,7 +207,8 @@ export default function CatalogFilters({ category }: { category: string | null }
       {active.length > 0 && (
         <div data-testid="movie-filters-summary" className={styles.selection}>
           {active.map(field => (
-            <button key={field} type="button" onClick={() => update(field, null)}>
+            <button key={field} type="button" aria-label={t('library.removeFilter', { field: t(field), value: params.get(field) })}
+              onClick={() => update(field, null)}>
               {params.get(field)} <CloseOutlined aria-hidden />
             </button>
           ))}

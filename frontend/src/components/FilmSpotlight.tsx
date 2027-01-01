@@ -3,7 +3,7 @@
 import { useRef, useState } from 'react';
 import Link from 'next/link';
 import PosterImage from '@/components/PosterImage';
-import { LeftOutlined, RightOutlined, StarFilled, FireFilled } from '@ant-design/icons';
+import { CloudDownloadOutlined, LeftOutlined, RightOutlined, StarFilled, FireFilled } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { MovieHeroData } from '@/types';
 import { homePosition, rememberHome } from './homePosition';
@@ -34,13 +34,6 @@ export default function FilmSpotlight({ movies }: { movies: MovieHeroData[] }) {
     rememberHome({ spotlight: movies[slot].id, shelf: undefined });
   };
   const rememberFilm = () => rememberHome({ spotlight: movie.id, shelf: undefined });
-  const preview = (slot: number, position: string) => (
-    <button type="button" className={position} onClick={() => select(slot)}
-      aria-label={t('showFilm', { title: movies[slot].titleCn || movies[slot].titleEn || movies[slot].id })}>
-      <PosterImage src={movies[slot].posterUrl} alt="" width={320} height={480} />
-    </button>
-  );
-
   return (
     <section className={styles.stage} tabIndex={0} aria-label={t('recentHot')} data-testid="film-spotlight"
       onKeyDown={event => {
@@ -62,14 +55,17 @@ export default function FilmSpotlight({ movies }: { movies: MovieHeroData[] }) {
         touch.current = null;
         if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.5) select(dx < 0 ? next : previous);
       }}>
-      <PosterImage src={poster} alt="" fill className={styles.ambient} loading="eager" />
+      <Link prefetch={false} href={href} onNavigate={rememberFilm} aria-label={title} className={styles.artwork}>
+        <PosterImage src={poster} alt="" fill fetchPriority="high" loading="eager" />
+      </Link>
       <div className={styles.copy}>
-        <div className={styles.trend} title={t('recentHotHint')}>
-          <FireFilled aria-hidden /> {t('recentHotBadge')}
-        </div>
+        <Link href="/hot" className={styles.trend} title={t('recentHotHint')}>
+          <FireFilled aria-hidden /> {t('recentHotBadge')} <RightOutlined aria-hidden />
+          <span className="sr-only">{t('viewHot')}</span>
+        </Link>
         <div aria-live="polite" aria-atomic="true">
           <h2 title={title}>{title}</h2>
-          {subtitle && title.trim() !== subtitle && <p className={styles.subtitle}>{subtitle}</p>}
+          {subtitle && title !== subtitle && <p className={styles.subtitle}>{subtitle}</p>}
           <div className={styles.meta}>
             {score > 0 && <strong title={source}><StarFilled aria-hidden /> {score.toFixed(1)} <small>{source}</small></strong>}
             {movie.year > 0 && <span>{movie.year}</span>}
@@ -79,26 +75,35 @@ export default function FilmSpotlight({ movies }: { movies: MovieHeroData[] }) {
         </div>
         {movie.summary && <p className={styles.summary}>{movie.summary}</p>}
         <div className={styles.actions}>
-          <Link prefetch={false} href={href} onNavigate={rememberFilm} className={styles.details}>{t('viewDetails')} <RightOutlined aria-hidden /></Link>
-          <Link href="/hot" className={styles.rank}>{t('viewHot')} <RightOutlined aria-hidden /></Link>
-        </div>
-      </div>
-      <div className={styles.gallery}>
-        <div className={styles.stack}>
-          {count > 2 && preview(previous, styles.left)}
-          {count > 1 && preview(next, styles.right)}
-          <Link prefetch={false} href={href} onNavigate={rememberFilm} aria-label={title} className={styles.front}>
-            <PosterImage src={poster} width={384} height={576} alt="" fetchPriority="high" loading="eager" />
+          <Link prefetch={false} href={href} onNavigate={rememberFilm} className={styles.details}>
+            {t('viewDetails')} <RightOutlined aria-hidden />
+          </Link>
+          <Link prefetch={false} href={href + '#movie-resources'} onNavigate={rememberFilm} className={styles.resources}>
+            <CloudDownloadOutlined aria-hidden />{t('library.resources')}
           </Link>
         </div>
-        {count > 1 && (
-          <div className={styles.controls}>
-            <button type="button" onClick={() => select(previous)} aria-label={t('prevMovie')}><LeftOutlined aria-hidden /></button>
-            <span aria-hidden><b>{active + 1}</b> / {count}</span>
-            <button type="button" onClick={() => select(next)} aria-label={t('nextMovie')}><RightOutlined aria-hidden /></button>
-          </div>
-        )}
       </div>
+      {count > 1 && (
+        <div className={styles.controls}>
+          <button type="button" className={styles.arrow} onClick={() => select(previous)} aria-label={t('prevMovie')}>
+            <LeftOutlined aria-hidden />
+          </button>
+          <div className={styles.strip}>
+            {movies.map((item, slot) => {
+              const label = item.titleCn?.trim() || item.titleEn?.trim() || item.id;
+              return (
+                <button key={item.id} type="button" aria-pressed={active === slot} title={label}
+                  aria-label={t('showFilm', { title: label })} onClick={() => select(slot)}>
+                  <PosterImage src={item.posterUrl} alt="" width={56} height={84} loading="lazy" />
+                </button>
+              );
+            })}
+          </div>
+          <button type="button" className={styles.arrow} onClick={() => select(next)} aria-label={t('nextMovie')}>
+            <RightOutlined aria-hidden />
+          </button>
+        </div>
+      )}
     </section>
   );
 }

@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const { gyingSourceEnsureSeasons } = require('../../frontend/public/locales/zh/common.json');
 const baseURL = process.env.SITE_FOOTER_BASE_URL || 'http://127.0.0.1:18080';
 (async () => {
   const browser = await chromium.launch({channel: process.env.BROWSER_CHANNEL || 'msedge', headless:true});
@@ -24,7 +25,7 @@ const baseURL = process.env.SITE_FOOTER_BASE_URL || 'http://127.0.0.1:18080';
         await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(body)});
       });
       await page.goto(`${baseURL}/admin/movies`,{waitUntil:'domcontentloaded'});
-      const button=page.getByRole('button',{name:'补齐剩余季',exact:true});
+      const button=page.getByRole('button',{name:gyingSourceEnsureSeasons,exact:true});
       await button.waitFor({state:'visible'}); await button.click();
       const count=outcome==='SKIPPED'?0:5;
       await page.getByText(`新增 ${count} 季元数据，复用合集绑定 ${count} 条资源`,{exact:true}).waitFor();

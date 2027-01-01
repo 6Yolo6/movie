@@ -52,7 +52,7 @@ async function fixture(browser, lang, width, theme) {
                 await menu.click();
                 const gate = f.page.getByTestId('resource-search-login');
                 await gate.getByText(f.t.resourceSearchLoginRequired, { exact: true }).waitFor();
-                assert.equal(await f.page.locator('input[aria-label="影片名或回复"]').count(), 0);
+                assert.equal(await f.page.getByRole('textbox', { name: f.t.discovery.input, exact: true }).count(), 0);
                 assert.equal(f.requests.filter(r => r.path.startsWith('/api/resource-search/')).length, 0);
                 const returnPath = '/resource-search?q=%E6%B5%8B%E8%AF%95&auto=1';
                 await f.page.goto(base + returnPath, { waitUntil: 'domcontentloaded' });
@@ -60,11 +60,11 @@ async function fixture(browser, lang, width, theme) {
                 const login = gate.locator('a');
                 assert.equal(new URL(await login.getAttribute('href'), base).searchParams.get('redirect'), returnPath);
                 await login.click();
-                await f.page.getByPlaceholder(f.t.loginIdentifier, { exact: true }).fill('fixture-user');
-                await f.page.getByPlaceholder(f.t.password, { exact: true }).fill('fixture-only-password');
+                await f.page.getByLabel(f.t.loginIdentifier, { exact: true }).fill('fixture-user');
+                await f.page.getByLabel(f.t.password, { exact: true }).fill('fixture-only-password');
                 await f.page.locator('main form button[type="submit"]').click();
                 await f.page.waitForURL(url => url.pathname === '/resource-search' && url.searchParams.get('q') === '测试');
-                await f.page.locator('input[aria-label="影片名或回复"]').waitFor();
+                await f.page.getByRole('textbox', { name: f.t.discovery.input, exact: true }).waitFor();
                 await f.page.waitForFunction(() => document.querySelector('[data-testid="search-turn"]'));
                 assert.equal(await gate.count(), 0);
                 assert.equal(f.requests.filter(r => r.path === '/api/resource-search/query').length, 1);

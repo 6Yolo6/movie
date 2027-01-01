@@ -1,6 +1,10 @@
 import { useSyncExternalStore, type ReactNode } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
+import { useTranslation } from 'react-i18next';
+import { useAuthStore } from '@/store/authStore';
+import { accountLinks } from './accountLinks';
 import styles from './AccountPage.module.css';
 
 const subscribe = () => () => {};
@@ -17,11 +21,30 @@ interface PageProps {
     wide?: boolean;
     leading?: ReactNode;
     action?: ReactNode;
+    publicPage?: boolean;
 }
 
-export function AccountPage({ title, description, children, wide, leading, action }: PageProps) {
+function AccountNavigation() {
+    const { user } = useAuthStore();
+    const { t } = useTranslation();
+    const pathname = usePathname();
+    const hydrated = useAccountHydrated();
+    if (!hydrated || !user) return null;
+    return (
+        <nav className={styles.navigation} aria-label={t('library.accountNav')}>
+            {accountLinks(t, user.role).map(({ href, label, icon }) => (
+                <Link key={href} href={href} prefetch={false} aria-current={pathname === href ? 'page' : undefined}>
+                    <span aria-hidden>{icon}</span>{label}
+                </Link>
+            ))}
+        </nav>
+    );
+}
+
+export function AccountPage({ title, description, children, wide, leading, action, publicPage }: PageProps) {
     return (
         <main className={`${styles.page} ${wide ? styles.wide : ''}`}>
+            {!publicPage && <AccountNavigation />}
             <header className={styles.header}>
                 {leading}
                 <div className={styles.summary}>
@@ -47,14 +70,17 @@ interface AccessProps {
 export function AccountAccess({ title, children, prompt, action, href, register }: AccessProps) {
     return (
         <main className={styles.access}>
-            <div className={`${styles.ticket} ${register ? styles.register : ''}`}>
-                <header className={styles.brand}>
-                    <Image src="/yingwo.svg" alt="" width={60} height={60} unoptimized />
-                    <h1>{title}</h1>
-                </header>
-                {children}
-                <div className={styles.stub}>
-                    {prompt} <Link href={href}>{action}</Link>
+            <div className={`${styles.admission} ${register ? styles.register : ''}`}>
+                <div className={styles.cinema} aria-hidden="true" />
+                <div className={styles.ticket}>
+                    <header className={styles.brand}>
+                        <Image src="/yingwo.svg" alt="" width={48} height={48} unoptimized />
+                        <h1>{title}</h1>
+                    </header>
+                    {children}
+                    <div className={styles.stub}>
+                        {prompt} <Link href={href}>{action}</Link>
+                    </div>
                 </div>
             </div>
         </main>

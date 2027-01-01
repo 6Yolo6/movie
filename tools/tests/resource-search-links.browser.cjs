@@ -47,7 +47,8 @@ const links = [
                 return route.abort();
             });
             await page.goto(base+'/resource-search');
-            const input=page.locator('input[aria-label="影片名或回复"]');await input.fill('分类资源影片');await input.press('Enter');
+            const t = JSON.parse(fs.readFileSync(path.resolve(build, '../public/locales', scenario.lang, 'common.json'), 'utf8'));
+            const input=page.getByRole('textbox', { name: t.discovery.input, exact: true });await input.fill('分类资源影片');await input.press('Enter');
             const panel=page.getByTestId('search-conversation');
             const disk=page.getByTestId('resource-links-disk'),magnets=page.getByTestId('resource-links-magnet'),torrents=page.getByTestId('resource-links-torrent');
             await magnets.waitFor();
@@ -61,9 +62,9 @@ const links = [
                 assert.equal(await matching.getAttribute('href'),url);assert.equal(await matching.getAttribute('target'),'_blank');
                 assert((await matching.getAttribute('rel')).includes('noopener'));
             }
-            assert((await magnets.innerText()).includes('支持磁力下载'));
-            assert(!(await magnets.innerText()).includes('夸克 App'));
-            assert((await torrents.innerText()).includes('不含视频'));
+            assert((await magnets.innerText()).includes(t.discovery.magnet));
+            assert(!(await magnets.innerText()).includes(t.discovery.quarkApp));
+            assert((await torrents.innerText()).includes(t.discovery.torrent));
             assert.equal(requests.length,1);
             await page.reload();await magnets.waitFor();assert.equal(requests.length,1,'reload preserves history without repeating search');
             assert.equal(await magnets.locator('a').first().getAttribute('href'),magnet);

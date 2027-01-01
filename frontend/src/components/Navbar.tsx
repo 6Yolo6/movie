@@ -8,7 +8,7 @@ import styles from './Navbar.module.css';
 import { SITE_NAME } from '../lib/site';
 import { App, Avatar, Badge, Dropdown, MenuProps } from 'antd';
 import {
-    BellOutlined, CloseCircleFilled, CloudUploadOutlined, ControlOutlined, FireOutlined, HeartOutlined,
+    BellOutlined, CloseCircleFilled, ControlOutlined, FireOutlined,
     SearchOutlined, LogoutOutlined, MenuOutlined, MoonOutlined, SunOutlined, TranslationOutlined,
     SwapOutlined, UserOutlined,
 } from '@ant-design/icons';
@@ -16,7 +16,9 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { useTheme } from './ThemeProvider';
 import { useAuthStore } from '../store/authStore';
-import { api } from '../lib/api';
+import { api, isCurrentAuthToken } from '../lib/api';
+import { accountLinks } from './accountLinks';
+import SearchDestinations from './SearchDestinations';
 
 const ADMIN_BACKUP_KEY = 'admin-auth-backup';
 
@@ -38,7 +40,9 @@ function NavbarDesktopSearch({
 }) {
     const { t } = useTranslation();
     const searchParams = useSearchParams();
+    const inAdmin = usePathname().startsWith('/admin');
     const keyword = searchParams.get('keyword') || '';
+    const [draft, setDraft] = useState(keyword);
     const hotBoxRef = useRef<HTMLDivElement>(null);
     const inputRef = useRef<HTMLInputElement>(null);
     const trendingRef = useRef<HTMLButtonElement>(null);
@@ -46,6 +50,7 @@ function NavbarDesktopSearch({
     const clearSearch = () => {
         if (!inputRef.current) return;
         inputRef.current.value = '';
+        setDraft('');
         if (keyword) {
             onSearch('');
         } else {
@@ -53,6 +58,23 @@ function NavbarDesktopSearch({
             inputRef.current.focus();
         }
     };
+
+    useEffect(() => {
+        const shortcut = (event: KeyboardEvent) => {
+            if (event.key !== '/' || event.ctrlKey || event.altKey || event.metaKey || event.isComposing
+                || window.location.pathname.startsWith('/admin') || document.querySelector('[role="dialog"]')
+                || (event.target as Element)?.closest('input, textarea, select, [contenteditable]')) return;
+            event.preventDefault();
+            if (inputRef.current?.offsetWidth) {
+                inputRef.current.focus();
+                inputRef.current.select();
+            } else {
+                hotBoxRef.current?.parentElement?.querySelector<HTMLButtonElement>('[data-search-trigger]')?.click();
+            }
+        };
+        document.addEventListener('keydown', shortcut);
+        return () => document.removeEventListener('keydown', shortcut);
+    }, []);
 
     useEffect(() => {
         if (!hotOpen) return;
@@ -84,7 +106,8 @@ function NavbarDesktopSearch({
                 <button type="submit" aria-label={t('searchMovies')}><SearchOutlined aria-hidden /></button>
                 <input ref={inputRef} key={keyword} type="search" name="keyword" autoComplete="off"
                     aria-label={t('searchMovies')} placeholder={t('searchMovies')} defaultValue={keyword}
-                    onFocus={() => { setHotOpen(true); void loadHotSearches(); }} />
+                    enterKeyHint="search" aria-keyshortcuts={inAdmin ? undefined : '/'} onChange={event => setDraft(event.target.value)}
+                    onFocus={event => { setDraft(event.currentTarget.value); setHotOpen(true); void loadHotSearches(); }} />
                 <button type="button" className={styles.clear} data-applied={!!keyword}
                     aria-label={t('clearSearch')} onClick={clearSearch}>
                     <CloseCircleFilled aria-hidden />
@@ -95,7 +118,10 @@ function NavbarDesktopSearch({
                     <FireOutlined aria-hidden />
                 </button>
             </form>
-            {hotOpen && <div className={styles.popover}>{hotSearchPanel}</div>}
+            {hotOpen && <div className={styles.popover}>
+                <SearchDestinations keyword={draft} close={() => setHotOpen(false)} />
+                {hotSearchPanel}
+            </div>}
         </div>
     );
 }
@@ -103,15 +129,18 @@ function NavbarDesktopSearch({
 function CatalogLinks({ pathname }: { pathname: string }) {
     const params = useSearchParams();
     const { t } = useTranslation();
-    const current = pathname === '/hot' ? '/hot' : pathname !== '/' || params.has('keyword') ? null
+    const current = pathname !== '/' ? pathname : params.has('keyword') ? null
         : params.has('category') ? '/?category=' + params.get('category') : '/';
     return (
-        <div className={styles.links}>
+        <div className={styles.links} data-browse={pathname === '/' || pathname === '/hot'}>
             {[
                 ['/', 'home'], ['/?category=mv', 'movies'], ['/?category=tv', 'tvShows'],
                 ['/?category=ac', 'anime'], ['/hot', 'hot'],
+                ['/resource-search', 'library.resources'], ['/ai-assistant', 'library.assistant'],
             ].map(([href, key]) => (
-                <Link key={href} href={href} aria-current={current === href ? 'page' : undefined}>{t(key)}</Link>
+                <Link key={href} href={href} prefetch={false} aria-current={current === href ? 'page' : undefined}>
+                    {t(key)}
+                </Link>
             ))}
         </div>
     );
@@ -127,16 +156,19 @@ export default function Navbar() {
     const inAdmin = pathname === '/admin' || pathname.startsWith('/admin/');
     const [searchDrawer, setSearchDrawer] = useState(false);
     const [drawerOpen, setDrawerOpen] = useState(false);
-    const [unreadCount, setUnreadCount] = useState(0);
+    const [unread, setUnread] = useState<{ token: string; count: number }>();
+    const session = user ? token : null;
+    const unreadCount = unread && unread.token === session ? unread.count : 0;
     const [mounted, setMounted] = useState(false);
     const [switchModalOpen, setSwitchModalOpen] = useState(false);
     const [hasAdminBackup, setHasAdminBackup] = useState(false);
     const [hotOpen, setHotOpen] = useState(false);
     const [hotKeywords, setHotKeywords] = useState<string[]>([]);
-    const [hotStatus, setHotStatus] = useState<'idle' | 'loading' | 'ready'>('idle');
+    const [hotStatus, setHotStatus] = useState<'idle' | 'loading' | 'ready' | 'failed'>('idle');
+    const unreadRequest = useRef<AbortController | null>(null);
 
     const loadHotSearches = useCallback(async () => {
-        if (hotStatus !== 'idle') return;
+        if (hotStatus === 'ready' || hotStatus === 'loading') return;
         setHotStatus('loading');
         try {
             const res = await api('/api/movies/hot-searches?days=7&limit=8');
@@ -145,30 +177,34 @@ export default function Navbar() {
             setHotKeywords((Array.isArray(data) ? data : [])
                 .map((item) => String(item?.keyword || '').trim())
                 .filter(Boolean));
-        } catch {
-            setHotKeywords([]);
-        } finally {
             setHotStatus('ready');
+        } catch {
+            setHotStatus('failed');
         }
     }, [hotStatus]);
 
     const fetchUnreadCount = useCallback(async () => {
-        if (!user || !token) {
-            setUnreadCount(0);
+        unreadRequest.current?.abort();
+        if (!session) {
+            setUnread(undefined);
             return;
         }
+        const controller = new AbortController();
+        unreadRequest.current = controller;
         try {
             const res = await api('/api/notifications/unread-count', {
-                headers: { Authorization: `Bearer ${token}` },
+                signal: controller.signal,
+                headers: { Authorization: `Bearer ${session}` },
             });
-            if (res.ok) {
-                const data = await res.json();
-                setUnreadCount(Number(data.count || 0));
+            if (!res.ok) return;
+            const data = await res.json();
+            if (!controller.signal.aborted && isCurrentAuthToken(session)) {
+                setUnread({ token: session, count: Number(data.count || 0) });
             }
         } catch {
-            setUnreadCount(0);
+            if (!controller.signal.aborted) setUnread(undefined);
         }
-    }, [token, user]);
+    }, [session]);
 
     useEffect(() => {
         setMounted(true);
@@ -178,7 +214,10 @@ export default function Navbar() {
     useEffect(() => {
         fetchUnreadCount();
         window.addEventListener('notifications:refresh', fetchUnreadCount);
-        return () => window.removeEventListener('notifications:refresh', fetchUnreadCount);
+        return () => {
+            unreadRequest.current?.abort();
+            window.removeEventListener('notifications:refresh', fetchUnreadCount);
+        };
     }, [fetchUnreadCount]);
 
     const handleLogout = () => {
@@ -227,41 +266,16 @@ export default function Navbar() {
     }
 
     const userMenuItems: MenuProps['items'] = [
-        {
-            key: 'profile',
-            label: <Link href="/profile" onClick={closeDrawer}>{t('myProfile')}</Link>,
-            icon: <UserOutlined />,
-        },
-        {
-            key: 'devices',
-            label: <Link href="/devices" onClick={closeDrawer}>{t('loginDevices')}</Link>,
-            icon: <UserOutlined />,
-        },
-        {
-            key: 'notifications',
+        ...accountLinks(t, user?.role).map(({ href, label, icon }) => ({
+            key: href,
             label: (
-                <Link href="/notifications" onClick={closeDrawer} className="flex items-center gap-2">
-                    <span>{t('notifications')}</span>
-                    <Badge count={unreadCount} size="small" />
+                <Link href={href} prefetch={false} onClick={closeDrawer} className="flex items-center gap-2">
+                    <span>{label}</span>
+                    {href === '/notifications' && <Badge count={unreadCount} size="small" />}
                 </Link>
             ),
-            icon: <BellOutlined />,
-        },
-        {
-            key: 'favorites',
-            label: <Link href="/favorites" onClick={closeDrawer}>{t('myFavorites')}</Link>,
-            icon: <HeartOutlined />,
-        },
-        ...((user?.role === 'ADMIN' || user?.role === 'PUBLISHER') ? [{
-            key: 'myResources',
-            label: <Link href="/my-resources" onClick={closeDrawer}>{t('myResources')}</Link>,
-            icon: <CloudUploadOutlined />,
-        }] : []),
-        {
-            key: 'invitations',
-            label: <Link href="/invitations" onClick={closeDrawer}>{t('invitationTitle')}</Link>,
-            icon: <UserOutlined />,
-        },
+            icon,
+        })),
         ...(hasAdminBackup ? [{
             key: 'returnAdmin',
             label: t('returnToAdmin'),
@@ -294,7 +308,12 @@ export default function Navbar() {
                 <FireOutlined aria-hidden className="text-orange-500" />
                 {t('recentHotSearches')}
             </div>
-            {hotKeywords.length === 0 ? (
+            {hotStatus === 'failed' ? (
+                <div role="status" className="flex items-center justify-between gap-2 text-sm">
+                    {t('library.searchFailed')}
+                    <button type="button" className="min-h-11 px-2 !text-[var(--accent)]" onClick={loadHotSearches}>{t('retry')}</button>
+                </div>
+            ) : hotKeywords.length === 0 ? (
                 <p className="mb-0 text-sm text-[var(--muted)]">
                     {hotStatus === 'ready' ? t('hotSearchEmpty') : t('loading')}
                 </p>
@@ -333,7 +352,7 @@ export default function Navbar() {
                             <NavbarDesktopSearch onSearch={onSearch} hotOpen={hotOpen} setHotOpen={setHotOpen}
                                 loadHotSearches={loadHotSearches} hotSearchPanel={hotSearchPanel} />
                         </Suspense>
-                        <button type="button" className={styles.phoneSearch} aria-label={t('searchMovies')}
+                        <button type="button" className={styles.phoneSearch} data-search-trigger aria-keyshortcuts={inAdmin ? undefined : '/'} aria-label={t('searchMovies')}
                             aria-haspopup="dialog" aria-expanded={drawerOpen && searchDrawer}
                             onClick={() => { setSearchDrawer(true); setDrawerOpen(true); void loadHotSearches(); }}>
                             <SearchOutlined aria-hidden />
@@ -383,7 +402,7 @@ export default function Navbar() {
                     onClose={closeDrawer}
                     onSearch={onSearch}
                     loadHotSearches={loadHotSearches}
-                    hotKeywords={hotKeywords}
+                    showHot={hotStatus !== 'idle'}
                     hotSearchPanel={hotSearchPanel}
                     user={user}
                     unreadCount={unreadCount}

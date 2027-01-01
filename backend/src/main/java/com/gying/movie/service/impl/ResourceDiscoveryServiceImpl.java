@@ -56,6 +56,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
 
     private static final int DEFAULT_MAX_RESULTS = 10;
     private static final int MAX_RESULTS_LIMIT = 50;
+    public static final String MANUAL_SOURCE = "ADMIN_MANUAL";
     static final String ORIGINAL_LINK_SOURCE = "QQ_BOT_ORIGINAL_LINK";
 
     @Autowired
@@ -180,13 +181,16 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                                     && !com.gying.movie.utils.GuangyaShareLinks.valid(resource.getUrl())) {
                         continue;
                     }
-                    if (!ResourceTitleMatcher.isRelevant(movie, resource.getTitle(), payload.keyword())) {
+                    if (!ResourceTitleMatcher.isRelevant(movie, resource.getTitle(), payload.keyword())
+                            || (payload.deferTransfer() && !isInteractiveDiscovery(payload)
+                                    && !ResourceTitleMatcher.isRelevant(movie, resource.getTitle(), null))) {
                         result.setRejected(result.getRejected() + 1);
                         continue;
                     }
                     String urlHash = ResourceHubHashUtils.sha256(resource.getUrl());
-                    LinkCheckResult sourceCheck = isInteractiveDiscovery(payload)
-                            ? new LinkCheckResult(resource.getUrl(), false, false, "Original-link discovery does not inspect owned shares")
+                    // Local manual sources are checked by the account client only on explicit selection.
+                    LinkCheckResult sourceCheck = isInteractiveDiscovery(payload) || MANUAL_SOURCE.equals(payload.source())
+                            ? new LinkCheckResult(resource.getUrl(), false, false, "Link inspection deferred")
                             : checkSourceLink(resource);
                     // PanSou's Xunlei checker can report "bad" for links that the
                     // official Xunlei transfer API can still open and save. Treat
@@ -201,7 +205,9 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                         discoveryResultService.updateById(ignored);
                         continue;
                     }
-                    if (!isInteractiveDiscovery(payload) && isDuplicate(movie.getId(), urlHash, resource.getUrl())) {
+                    if (!isInteractiveDiscovery(payload) && (payload.deferTransfer()
+                            ? resourceLinkService.count(savedSelection(movie.getId(), urlHash, resource.getUrl())) > 0
+                            : isDuplicate(movie.getId(), urlHash, resource.getUrl()))) {
                         saveDiscovery(task, movie, resource, urlHash, "DUPLICATE", now, isOriginalLinkDiscovery(payload));
                         result.setDuplicate(result.getDuplicate() + 1);
                         continue;
@@ -216,7 +222,8 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                     addError(result, itemError.getMessage());
                 }
             }
-            boolean completeDiscovery = !isInteractiveDiscovery(payload) && DriveTransferPolicy.allowed(movie, "QUARK") && payload.providers().isEmpty() && fetched.complete() && resourceHubProperties.isDriveShareCollectionEnabled("QUARK")
+            boolean completeDiscovery = !payload.deferTransfer() && !isInteractiveDiscovery(payload)
+                    && DriveTransferPolicy.allowed(movie, "QUARK") && payload.providers().isEmpty() && fetched.complete() && resourceHubProperties.isDriveShareCollectionEnabled("QUARK")
                     && resourceHubProperties.isDriveShareCollectionEnabled("XUNLEI");
             if (completeDiscovery && result.getDiscovered() + result.getDuplicate() == 0 && result.getFailed() == 0) {
                 refreshResourceStatus(movie, now);
@@ -333,17 +340,46 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
         return quarkTransferTaskService.save(task);
     }
 
+    // Exclude manual and interactive searches before LIMIT so they cannot crowd out the legacy queue.
+    static QueryWrapper<ResourceDiscoveryResult> automaticDiscoveries() {
+        return new QueryWrapper<ResourceDiscoveryResult>()
+                .and(q -> q.isNull("source_ref").or().notLikeRight("source_ref", BaiduTemporaryScope.DISCOVERY_PREFIX))
+                .and(q -> q.isNull("source").or().ne("source", ORIGINAL_LINK_SOURCE).ne("source", "QQ_BOT").ne("source", MANUAL_SOURCE))
+                .notExists("""
+                        SELECT 1 FROM resource_hub_task origin WHERE origin.id = resource_discovery_result.task_id
+                        AND (origin.source IN ('QQ_BOT', 'QQ_BOT_ORIGINAL_LINK')
+                             OR JSON_EXTRACT(origin.payload, '$.deferTransfer') = TRUE)
+                        """)
+                .eq("status", "DISCOVERED").isNull("resource_link_id");
+    }
+
+    static boolean excludesAutomaticTransfer(ResourceHubTask origin, ObjectMapper mapper) {
+        if (origin == null) return false;
+        if (isOriginalLinkSource(origin.getSource()) || "QQ_BOT".equalsIgnoreCase(origin.getSource())) return true;
+        if (origin.getPayload() == null || origin.getPayload().isBlank()) return false;
+        try {
+            return mapper.readTree(origin.getPayload()).path("deferTransfer").booleanValue();
+        } catch (com.fasterxml.jackson.core.JsonProcessingException invalidTask) {
+            return true;
+        }
+    }
+
+    // Sharing a whole folder must not also expose an earlier candidate with an identical film/quality label.
+    static String selectionFolder(String base, ResourceDiscoveryResult row, IResourceHubTaskService tasks, ObjectMapper mapper) {
+        if (row == null || row.getTaskId() == null || row.getId() == null || tasks == null) return base;
+        ResourceHubTask search = tasks.getById(row.getTaskId());
+        if (search == null || !"RESOURCE_DISCOVERY".equals(search.getTaskType())
+                || "QQ_BOT".equals(search.getSource()) || isOriginalLinkSource(search.getSource())) return base;
+        return excludesAutomaticTransfer(search, mapper) ? base + "-" + row.getId() : base;
+    }
+
     @Override
     public int reconcileDiscoveredTransferTasks(int limit) {
         if (!resourceHubProperties.isEnabled()) {
             return 0;
         }
         int effectiveLimit = Math.min(Math.max(limit, 1), 200);
-        List<ResourceDiscoveryResult> candidates = discoveryResultService.list(new QueryWrapper<ResourceDiscoveryResult>()
-                .and(q -> q.isNull("source_ref").or().notLikeRight("source_ref", BaiduTemporaryScope.DISCOVERY_PREFIX))
-                .and(q -> q.isNull("source").or().ne("source", ORIGINAL_LINK_SOURCE))
-                .eq("status", "DISCOVERED")
-                .isNull("resource_link_id")
+        List<ResourceDiscoveryResult> candidates = discoveryResultService.list(automaticDiscoveries()
                 .in("provider", List.of("QUARK", "XUNLEI", "BAIDU"))
                 .orderByAsc("created_at")
                 .orderByAsc("id")
@@ -360,9 +396,8 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                 continue;
             }
             ResourceHubTask originTask = discovery.getTaskId() == null ? null : taskService.getById(discovery.getTaskId());
-            if (isOriginalLinkSource(discovery.getSource())
-                    || (originTask != null && ("QQ_BOT".equalsIgnoreCase(originTask.getSource())
-                            || isOriginalLinkSource(originTask.getSource())))) {
+            if (isOriginalLinkSource(discovery.getSource()) || "QQ_BOT".equalsIgnoreCase(discovery.getSource())
+                    || excludesAutomaticTransfer(originTask, objectMapper)) {
                 continue;
             }
             String provider = hasText(discovery.getProvider()) ? discovery.getProvider().trim().toUpperCase() : "";
@@ -421,8 +456,37 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                 .and(query -> query.isNull("link_status").or().ne("link_status", "INVALID"))) > 0;
     }
 
+    public static QueryWrapper<ResourceLink> manualOrigins(String movieId) {
+        return new QueryWrapper<ResourceLink>().eq("movie_id", movieId).eq("source", MANUAL_SOURCE)
+                .eq("type", "DISK").eq("provider", "QUARK").eq("link_status", "NORMAL")
+                .eq("status", "ACTIVE").isNull("deleted_at").eq("audit_status", 1)
+                .apply("COALESCE(report_count, 0) = 0 AND COALESCE(last_check_error, '') = ''")
+                .apply("REGEXP_LIKE(url, '^https://pan[.]quark[.]cn/s/[a-zA-Z0-9_-]+([?][^[:space:]#]*)?$', 'c')");
+    }
+
+    private DiscoveredResource manualCandidate(ResourceLink link) {
+        DiscoveredResource candidate = new DiscoveredResource();
+        candidate.setSource(MANUAL_SOURCE);
+        candidate.setSourceRef(link.getId().toString());
+        candidate.setProvider(link.getProvider());
+        candidate.setTitle(link.getName());
+        candidate.setUrl(link.getUrl());
+        candidate.setCode(link.getCode());
+        return candidate;
+    }
+
     private DiscoveryFetch discover(DiscoveryPayload payload, MovieMetadata movie) {
         String source = payload.source().toUpperCase();
+        if (MANUAL_SOURCE.equals(source)) {
+            if (!payload.deferTransfer() || !movie.getId().equals(payload.movieId())
+                    || !"ACTIVE".equals(movie.getStatus()) || movie.getDeletedAt() != null) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "请重新选择影片后查看手工链接");
+            }
+            var origins = resourceLinkService.list(manualOrigins(movie.getId())
+                    .orderByDesc("updated_at", "id").last("LIMIT " + payload.maxResults()));
+            return new DiscoveryFetch(origins.stream().filter(link -> movie.getId().equals(link.getMovieId()))
+                    .map(this::manualCandidate).toList(), false);
+        }
         if (payload.telegramOnly()) {
             if (!resourceHubProperties.getPansou().isTelegramFallbackEnabled()) return new DiscoveryFetch(List.of(), false);
             Set<String> providers = new LinkedHashSet<>();
@@ -730,6 +794,16 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
         }
     }
 
+    /** Previous searches are not saves. A usable local share of the same source is. */
+    public static QueryWrapper<ResourceLink> savedSelection(String movieId, String sourceHash, String sourceUrl) {
+        return new QueryWrapper<ResourceLink>()
+                .eq("movie_id", movieId)
+                .and(q -> q.eq("url_hash", sourceHash)
+                        .or().apply("BINARY url = BINARY {0}", sourceUrl)
+                        .or().apply("BINARY source_url = BINARY {0}", sourceUrl))
+                .exists("SELECT 1 " + SocialPublishingService.VERIFIED_RESOURCES + " AND rl.id = resource_link.id");
+    }
+
     private boolean isDuplicate(String movieId, String urlHash, String url) {
         long existingLinks = resourceLinkService.count(new QueryWrapper<ResourceLink>()
                 .and(q -> q.isNull("source").or().ne("source", BaiduTemporaryScope.RESOURCE_SOURCE))
@@ -774,7 +848,12 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
         }
         String movieId = resolveMovieId(request);
         String source = hasText(request.getSource()) ? request.getSource().trim().toUpperCase() : "AUTO";
-        if (!Set.of("AUTO", "QQ_BOT", "GYING", "PANSOU", ORIGINAL_LINK_SOURCE).contains(source)) {
+        if (MANUAL_SOURCE.equals(source)) {
+            if (!Boolean.TRUE.equals(request.getDeferTransfer()) || !movieId.equals(request.getMovieId())
+                    || hasText(request.getKeyword())) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请按影片编号查看手工链接并单独选择版本");
+            }
+        } else if (!Set.of("AUTO", "QQ_BOT", "GYING", "PANSOU", ORIGINAL_LINK_SOURCE).contains(source)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported discovery source");
         }
         int maxResults = Math.min(Math.max(request.getMaxResults() == null

@@ -1,10 +1,11 @@
 .row { min-width: 0; overflow-wrap: anywhere; padding-block: 4px; }
 .row .title { font-size: 16px; font-weight: 600; line-height: 1.45; }
-.row :global(.truncate) { white-space: normal; }
+.row :global(.truncate), .details :global(.truncate) { white-space: normal; overflow-wrap: anywhere; }
 .summary { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; color: var(--muted); }
+.summary:empty { display: none; }
 .summary > div { min-width: 0; max-width: 100%; }
 .summary :global(.ant-tag) { margin: 0; white-space: normal; }
-.summary :is([data-field="movieId"], [data-field="lastError"], [data-field="failureReason"], [data-field="errorMessage"]) {
+.summary :is([data-field="movieId"], [data-field="reason"], [data-field="resourceName"], [data-field="lastError"], [data-field="failureReason"], [data-field="errorMessage"]) {
     flex-basis: 100%;
 }
 .summary > div:has([data-copy-error]) {
@@ -18,9 +19,32 @@
 .actions :global(.ant-space) { flex-wrap: wrap; max-width: 100%; }
 .actions :global(.ant-btn) { min-width: 44px; min-height: 44px; font-size: 14px; white-space: normal; height: auto; }
 .toggle { color: var(--accent); font-size: 13px; min-height: 44px; }
-.row dl { margin: 0; }
-.row dl > div { display: grid; grid-template-columns: minmax(0, 30%) minmax(0, 1fr); gap: 8px; padding-block: 6px; }
-.row dt { color: var(--muted); }
-.row dd { margin: 0; }
-
 .actions :global(.ant-btn-icon-only) { font-size: 17px; }
+.details {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+    gap: 8px 24px;
+    margin: 0;
+    padding-block: 8px;
+    overflow-wrap: anywhere;
+}
+.details > div { display: grid; grid-template-columns: minmax(0, 30%) minmax(0, 1fr); gap: 8px; }
+.details dt { color: var(--muted); }
+.details dd { margin: 0; }
+.view {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 40px;
+    font-size: 14px;
+    color: var(--muted);
+}
+.view :global(.ant-checkbox-wrapper) { color: var(--muted); }
+.primary :global(.ant-table-cell) { padding-inline: clamp(6px, .75vw, 13px); }
+.primary :global(.ant-btn) { white-space: normal; height: auto; min-height: 32px; }
+.primary :global(.ant-btn-sm) { padding-inline: 6px; }
+.primary :global(.ant-space-item) { min-width: 0; max-width: 100%; }
+.primary :global(.ant-space) { max-width: 100%; flex-wrap: wrap; }
+.primary :global(.ant-table-row-expand-icon) { transform: scale(1.15); }
+.primary :global(.ant-table-cell-ellipsis) { white-space: normal; }

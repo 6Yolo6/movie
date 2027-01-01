@@ -1,7 +1,7 @@
 // Run with WEB_TEST_BUILD_DIR pointing to the isolated production .next directory.
 const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
-const { base, fixture, json, translations } = require('./fixtures/browser.cjs');
+const { base, fixture, json, translations, deferred, waitFor } = require('./fixtures/browser.cjs');
 
 (async () => {
     assert.ok(process.env.WEB_TEST_BUILD_DIR, 'Production build required for single-request checks');
@@ -40,6 +40,34 @@ const { base, fixture, json, translations } = require('./fixtures/browser.cjs');
             assert.ok(f.requests.every(r => !r.path.startsWith('/api/auth/') || r.method === 'GET'));
             await f.done();
             console.log('PASS invitation and language', lang, width);
+        }
+        for (const edit of [false, true]) {
+            const ready = deferred();
+            const f = await fixture(browser, { lang: 'zh', width: 390, onApi: async (route, url) => {
+                if (url.pathname !== '/api/auth/me') return false;
+                await ready.promise;
+                await json(route, { id: 1, username: 'fixture', nickname: '放映员', role: 'ADMIN' });
+                return true;
+            } });
+            try {
+                const { page, t } = f;
+                await page.goto(base + '/profile', { waitUntil: 'domcontentloaded' });
+                const nickname = page.locator('main input[name=nickname]');
+                await waitFor(() => f.requests.some(r => r.path === '/api/auth/me'));
+                await page.waitForFunction(() => document.querySelector('main input[name=nickname]')?.value === 'fixture');
+                if (edit) await nickname.fill('Edited draft');
+                ready.resolve();
+                await page.getByRole('heading', { name: '放映员', exact: true }).waitFor();
+                await page.getByRole('button', { name: t.switchLanguage, exact: true }).click();
+                await page.getByRole('heading', { name: translations.en.profileBasicInfo, exact: true }).waitFor();
+                assert.equal(await nickname.inputValue(), edit ? 'Edited draft' : '放映员');
+                assert.deepEqual(f.requests.filter(r => r.path.startsWith('/api/auth/')).map(r => r.method), ['GET']);
+                await f.overflow();
+            } finally {
+                ready.resolve();
+                await f.done();
+            }
+            console.log('PASS profile refresh', edit ? 'keeps the nickname draft' : 'fills the latest nickname');
         }
         const f = await fixture(browser, { lang: 'zh', width: 390, onApi: async (route, url) => {
             if (url.pathname !== '/api/comments/message-board') return false;

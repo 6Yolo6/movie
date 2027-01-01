@@ -12,10 +12,13 @@
 | `GET /api/movies/list?view=full\|card` | 默认 full 保持完整列表契约；card 仅返回卡片字段，不含简介/演员；未知 view 返回 400。featured/recent_hot 保留原业务排序，并在全部排序键并列时按数据库 ID 升序稳定分页 |
 | `GET /api/movies/list?sort=` | 先对全部匹配影片排序再分页。`time` 按入库时间，`updated` 按最近的公开资源更新时间（无值时用影片更新或入库时间），`release` 按首个上映或首播日期（缺失时用年份），`popular` 取站内和 TMDB 热度较大值，`rating` 优先豆瓣，`imdb` 按 IMDb，`featured` 沿用推荐。`disk`、`magnet` 分别按网盘、磁力条数降序，排除待审、失效、已删、百度临时资源及账号下载路径。 |
 | `GET /api/movies/filters?category=mv&compact=true` | 分类页默认显示类型、地区、语言和年份。每类最多返回 20 项，按可用宽度显示一行。标签优先中文，组内按本分类影片数排序，年份从当年往前排。首次搜索选项或展开时省略 `compact`，获取完整列表，保留外文标签及未来年份。 |
-| `GET /api/movies/home` | 公开返回 recentHot/mv/tv/ac 四个独立分页对象：轮播 8 条，三类各 30 条及完整总数；仅轮播保留完整简介。首页一次请求，筛选/加载更多继续走 card 列表；仍为 no-store |
+| `GET /api/movies/home` | 公开返回 recentHot/mv/tv/ac 四个独立分页对象：轮播 8 条，三类各 30 条及完整总数；仅轮播保留完整简介。首页一次请求，筛选/加载更多继续走 card 列表。缓存策略为 `public, max-age=30, stale-while-revalidate=60` |
+| `GET /api/movies/series?name=&view=seasons` | 按季号和影片 ID 返回 `id/season/titleCn/titleEn`，省略视图时返回完整资料。无筛选的分类推荐首屏可复用首页同类 30 张卡片。 |
 | `GET /api/movies/hot-searches` | 默认 days=7、limit=10；范围 1–30/1–20；返回 `[{keyword,count}]`，Redis 空/故障回退 SQL，与影片搜索共用限流 |
 | `GET /api/movies/{id}/recommendations` | 默认 8、范围 1–12；排除自身/停用/软删除；无候选空数组，非法 ID 400、不存在 404 |
-| `POST /api/favorites/toggle?movieId=`、`GET /api/favorites/hot?period=` | 收藏切换；热门 period=day/week/month/all；其他读接口见路由清单 |
+| `POST /api/favorites/toggle?movieId=` | 登录后可传 `favorited=true` 或 `false` 指定收藏状态，重复请求返回当前状态。省略时切换。 |
+| `POST /api/favorites/selected` | 登录后提交最多 100 个影片 ID 的数组，按原顺序返回本人已收藏的 ID 并去重。 |
+| `GET /api/favorites/hot`、`tmdb-hot`、`mine` | 支持 `view=card` 精简字段，默认 `full`。收藏榜 `period=day/week/month/all`，本人收藏按时间与 ID 倒序分页。 |
 | `GET /api/comments/{relateId}`、`POST /api/comments` | 评论/回复；提交默认 GENERAL，白名单清洗，默认 5 次/分钟 |
 | `POST /api/comments/{id}/upvote`、`DELETE /api/comments/{id}` | 点赞、隐藏；服务端校验所有权/权限 |
 | `GET /api/notifications`、`PUT /api/notifications/{id}/read`、`/read-all` | 本人通知、单条/全部已读 |
@@ -27,6 +30,7 @@
 - `GET /{id}/bindings`：本人资源或 ADMIN；返回绑定影片、资源 ID 与 `bindingVersion`。同系列/URL/类型/provider 且上传者相同或一侧空的历史组可合并；两个非空不同上传者不合并。
 - `PUT /{id}`：先读 bindings，再传 `bindingVersion`、最多 50 个 `bindMovieIds`。已有绑定原位更新，只新增新绑定，不删除取消勾选历史行；版本陈旧或目标冲突 409，成功 `{message,updatedBindings,boundCount}`。
 - 管理读取 `/admin/all`、`/admin/invalid-checks`；审核 `PUT /{id}/audit`、`/batch/audit`；健康 `PUT /admin/{id}/link-status`；检测 `POST /admin/invalid-checks/scan`。
+- 本人投稿 `GET /api/resources/mine` 支持 `keyword`。管理资源与举报同样在分页前按影片、链接和投稿者联查，举报还可匹配举报人。
 - 单条 `POST /admin/{id}/repair-invalid` 按 QUARK/XUNLEI 修复 INVALID/SUSPECTED_INVALID；批量 `POST /admin/repair-invalid` 返回 jobId，轮询 `GET /admin/repair-invalid/jobs/{jobId}`。自有新分享可访问、url_hash/link_status=NORMAL、任务与可选 GYING 同步分别核验。[修复规则](resource-hub.md#失效资源单条修复)。
 
 本节相对路径均基于 `/api/resources`；其余管理删除/表单/候选接口见静态清单。
@@ -35,13 +39,14 @@
 
 | 接口/约束 | 行为 |
 | --- | --- |
-| `POST /api/resource-search/query` | 登录用户 `{keyword}` 1–80 字符；202 `{jobId,status}`；不等待外部链路 |
+| `POST /api/resource-search/query` | 登录后提交 `{keyword, mode, previousJobId}`，关键词 1–80 字符。默认 `DISK` 网盘，`MAGNET` 查站内磁力。202 响应含任务 ID、模式和状态。 |
 | `GET /api/resource-search/jobs/{jobId}` | 仅本人；不存在/过期/重启丢失/他人均 404；QUEUED/RUNNING/SUCCEEDED/FAILED |
-| 容量与恢复 | 并发 2、等待 8、缓存 200；满载 429；完成保留 15 分钟，内存不跨重启；同用户在途复用 |
-| 前端 | 每 2 秒轮询；sessionStorage 续查；网络失败只重查、不重转存；成功清已发送草稿，失败保留；最近 20 轮候选仅最新可操作 |
+| 容量与恢复 | 并发 2、等待 8、缓存 200，满载 429。完成任务在内存保留 15 分钟。显式模式下仅复用本人相同模式、关键词和前序的在途请求，冲突返回 409。 |
+| 续查 | 网页选择和翻页携带 `previousJobId`，按本人、模式和最新成功回复核对。磁力候选有效 5 分钟，按片名、年份和季号筛选，每页 10 条。 |
+| 前端 | `/resource-search?mode=magnet` 直达磁力。模式切换保留输入，按模式显示和清除历史。标签页保留最近 20 轮，每种模式仅最新回复可操作。轮询失败可续查原任务。 |
 | 搜索频率 | `resource.search.rate_limit_per_minute` 默认 5、范围 1–60；资源选择/翻页不计，选影片/重新搜/其他资源计；网页与 QQ bucket 独立 |
 
-抽屉入口游客可见，游客提示登录且不调用 API；详情无资源时跳 `/resource-search?q=<片名>&auto=1`，q 截断 120 字符。GYING 超时 3/20 秒，连接/5xx/429/鉴权失败熔断 30 秒；AUTO/QQ 回退 PanSou，显式 GYING 管理任务如实失败。
+抽屉入口游客可见，游客提示登录且不调用 API；详情无资源时跳 `/resource-search?q=<片名>&auto=1`，q 截断 80 字符。GYING 超时 3/20 秒，连接/5xx/429/鉴权失败熔断 30 秒；AUTO/QQ 回退 PanSou，显式 GYING 管理任务如实失败。
 
 ### 资料检索与临时分享
 
@@ -51,11 +56,11 @@
 
 ### 网页搜索：库内资源优先与仅二维码
 
-精确片名先返回已审核/活动/未删除/NORMAL 的库内资源，包含人工资源；同名年份或类型冲突先确认。搜索中文片名时可省略间隔号。同一完整片名有电影和剧集时，即使短片名已有资源，也先列出各版本。快路径只读，不等待来源/验活/转存；明确要求其他资源才进入外部候选。网页只显示名称、提取码、二维码；地址过长不给明文回退。二维码可解码，不是防提取。QQ 待上映/TRAILER 也先检查有效库内资源。
+精确片名先返回已审核/活动/未删除/NORMAL 的库内资源，包含人工资源；同名年份或类型冲突先确认。搜索中文片名时可省略间隔号。同一完整片名有电影和剧集时，即使短片名已有资源，也先列出各版本。快路径只读，不等待来源/验活/转存；明确要求其他资源才进入外部候选。网盘链接可直接打开或复制，提供适用的提取码。磁力链接按版本展示，可复制或调用下载工具。地址不超过 1000 个 UTF-8 字节时可显示二维码。QQ 待上映/TRAILER 也先检查有效库内资源。
 
 ## Resource Hub
 
-管理员复核使用 `GET /api/admin/resource-hub/tasks`（taskId、movieId）或 `GET /api/admin/resource-hub/discoveries`（discoveryId、resourceLinkId、movieId）。参数可选，同时给出时在分页前取交集，保留临时记录隔离。`GET /api/admin/resource-hub/links/{id}/review` 可带 movieId，只读未删除链接的编号、影片、名称、链接状态及检查错误，未命中时 data 为空。
+管理员复核使用 `GET /api/admin/resource-hub/tasks`（taskId、movieId）或 `GET /api/admin/resource-hub/discoveries`（discoveryId、resourceLinkId、movieId、taskId）。参数可选，同时给出时在分页前取交集，保留临时记录隔离。`GET /api/admin/resource-hub/links/{id}/review` 可带 movieId，只读未删除链接的编号、影片、名称、链接状态及检查错误，未命中时 data 为空。
 
 基础 `/api/admin/resource-hub`，完整方法见[路由清单](security/api-inventory.md)。
 
@@ -77,7 +82,9 @@
 | 补资源 | GET missing-resources；POST missing-resources/{movieId}/resolve、missing-resources/batch/resolve；source=GYING/PANSOU，批量最多 20 部 |
 | 清理 | POST cleanup/duplicate-tmdb、cleanup/mismatched-resources；先 dryRun=true |
 
-发现筛选 `keyword/movieId/status/source/sortOrder/page/size`。内部 `/api/internal/resource-hub` 的定向 p2p sync、发现发布、双盘任务 run、ingest/health 需内部认证，公网拒绝；百度登录助手新增的两条内部回调使用专属一次性 ticket/nonce，见下文。高频 Worker 的元数据政策与独立队列见[资源中心](resource-hub.md)，不能由旧接口字段推断自动视频消费已启用。
+发现筛选 `keyword/movieId/taskId/status/source/sortOrder/page/size`。内部 `/api/internal/resource-hub` 的定向 p2p sync、发现发布、双盘任务 run、ingest/health 需内部认证，公网拒绝；百度登录助手新增的两条内部回调使用专属一次性 ticket/nonce，见下文。高频 Worker 的元数据政策与独立队列见[资源中心](resource-hub.md)，不能由旧接口字段推断自动视频消费已启用。
+
+单片手选使用 `discover`、`discoveries/{discoveryResultId}/save-selected` 和 `discover/jobs/{jobId}`。管理员放弃未发草稿用 `POST /api/admin/social-publishing/logs/{logId}/discard-tieba-draft`。详见[发布流与重新核对](social-publishing.md#影片发布流与错误复核)。
 
 ### 每日视频转存计划
 

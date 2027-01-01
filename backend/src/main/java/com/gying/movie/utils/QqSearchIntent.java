@@ -37,6 +37,10 @@ public final class QqSearchIntent {
                 && !text.matches("(?:搜|找|搜索|转存|执行|想看|我想|(?:请问|为什么|怎么|帮我|麻烦|能不能).*)");
     }
 
+    public static String command(String input) {
+        return input == null ? "" : input.replaceFirst("^(?:搜索|搜|找)[\\s　]+", "");
+    }
+
     public static boolean isCandidateSelection(String text) {
         return text != null && CANDIDATE_SELECTION.matcher(text.trim()).matches();
     }

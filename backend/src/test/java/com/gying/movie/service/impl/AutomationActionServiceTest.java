@@ -6,6 +6,7 @@ import com.gying.movie.client.PanSouClient;
 import com.gying.movie.config.ResourceHubProperties;
 import com.gying.movie.entity.*;
 import com.gying.movie.service.*;
+import com.gying.movie.service.impl.SocialPublishingService.DiscardTiebaDraft;
 import java.util.*;
 import org.junit.jupiter.api.*;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -64,6 +65,114 @@ class AutomationActionServiceTest {
     AutomationActionService.Confirmation confirm(int index) {
         var action = service.options("film").get(index);
         return new AutomationActionService.Confirmation("film", action, true, action.forum(), false, false);
+    }
+
+    private void tiebaDraft() {
+        target.setPlatform("TIEBA");
+        target.setAccountKey("default");
+        target.setTargetRef("电影");
+        target.setUpdatedAt(java.time.LocalDateTime.of(2027, 1, 1, 12, 0));
+        log.setTitle("测试片");
+        log.setPlatform("TIEBA");
+        log.setUpdatedAt(target.getUpdatedAt());
+        log.setErrorMessage("Failed before publication: 贴吧草稿核对失败，尚未提交帖子");
+    }
+
+    @Test void anUnrelatedQueueAndManualOnlyShareAreBothExplainedAndNeitherCanSend() {
+        tiebaDraft();
+        log.setMovieId("another-film");
+        link.setSource("ADMIN_MANUAL");
+        when(links.list(any(Wrapper.class))).thenReturn(List.of(), List.of(link), List.of(), List.of(link));
+        when(logs.getOne(any(Wrapper.class), eq(false))).thenReturn(log).thenReturn(null);
+        var options = service.options("film");
+        assertEquals("MANUAL_SHARE_ONLY", options.get(0).reason());
+        var blocked = options.get(1);
+        assertEquals("QUEUE_BUSY", blocked.reason());
+        assertEquals("MANUAL_SHARE_ONLY", blocked.shareReason());
+        assertEquals("another-film", blocked.queue().movieId());
+        assertEquals(11L, blocked.queue().logId());
+        assertEquals("电影", blocked.queue().forum());
+        assertTrue(blocked.queue().discardable());
+        assertFalse(blocked.queue().needsReview());
+        assertNotNull(blocked.queue().version());
+        assertFalse(blocked.toString().contains(log.getErrorMessage()));
+        assertThrows(ResponseStatusException.class, () -> service.execute(
+                new AutomationActionService.Confirmation("film", blocked, true, "电影", false, false)));
+        var manual = confirm(1);
+        assertEquals("MANUAL_SHARE_ONLY", manual.choice().reason());
+        assertNull(manual.choice().resourceId());
+        assertThrows(ResponseStatusException.class, () -> service.execute(manual));
+        verifyNoInteractions(jdbc, client);
+    }
+
+    @Test void tiebaRetryBindsTheSameQueueVersionAndRefusesChangedDrafts() {
+        tiebaDraft();
+        when(logs.list(any(Wrapper.class))).thenReturn(List.of(log));
+        var retry = confirm(1);
+        assertEquals("RETRY", retry.choice().kind());
+        assertEquals(SocialPublishingService.queueItem(log, target), retry.choice().queue());
+        log.setErrorMessage("Failed before publication: 编辑器填写失败，尚未提交帖子");
+        assertNotEquals(retry.choice().queue().version(), confirm(1).choice().queue().version());
+        assertThrows(ResponseStatusException.class, () -> service.execute(retry));
+        log.setErrorMessage("Failed before publication: 清理未确认");
+        assertEquals("CHECK_HISTORY", confirm(1).choice().reason());
+        verifyNoInteractions(jdbc, client);
+    }
+
+    @Test void discardRequiresBooleanConfirmationAndTheExactCurrentBinding() {
+        tiebaDraft();
+        var version = SocialPublishingService.queueItem(log, target).version();
+        for (var consent : List.of(false, "true", 1)) {
+            var invalid = new DiscardTiebaDraft(7L, "film", 9L, "电影", version, consent);
+            assertEquals(400, assertThrows(ResponseStatusException.class,
+                    () -> social.discardTiebaDraft(11L, invalid)).getStatusCode().value());
+        }
+        for (var input : List.of(new DiscardTiebaDraft(8L, "film", 9L, "电影", version, true),
+                new DiscardTiebaDraft(7L, "other", 9L, "电影", version, true),
+                new DiscardTiebaDraft(7L, "film", 10L, "电影", version, true),
+                new DiscardTiebaDraft(7L, "film", 9L, "另一个吧", version, true),
+                new DiscardTiebaDraft(7L, "film", 9L, "电影", "stale", true))) {
+            assertEquals(409, assertThrows(ResponseStatusException.class,
+                    () -> social.discardTiebaDraft(11L, input)).getStatusCode().value());
+        }
+        var request = new DiscardTiebaDraft(7L, "film", 9L, "电影", version, true);
+        assertThrows(ResponseStatusException.class, () -> social.discardTiebaDraft(12L, request));
+        target.setUpdatedAt(target.getUpdatedAt().plusSeconds(1));
+        assertThrows(ResponseStatusException.class, () -> social.discardTiebaDraft(11L, request));
+        verifyNoInteractions(jdbc, client);
+    }
+
+    @Test void discardRejectsInFlightUncertainHistoricalUnboundAndReceiptedRows() {
+        tiebaDraft();
+        var version = SocialPublishingService.queueItem(log, target).version();
+        var request = new DiscardTiebaDraft(7L, "film", 9L, "电影", version, true);
+        for (String status : List.of("PENDING", "PREPARING", "PUBLISHING", "UNKNOWN", "POSTED", "FAILED")) {
+            log.setStatus(status);
+            assertFalse(SocialPublishingService.queueItem(log, target).discardable());
+            assertThrows(ResponseStatusException.class, () -> social.discardTiebaDraft(11L, request));
+        }
+        log.setStatus("PREPARE_FAILED");
+        log.setErrorMessage("legacy error");
+        assertFalse(SocialPublishingService.queueItem(log, target).discardable());
+        for (String detail : List.of("CLEANUP", "清理未确认", "结果不明", "unconfirmed", "outcome unclear", "收到回执", "已提交")) {
+            log.setErrorMessage("Failed before publication: " + detail);
+            var row = SocialPublishingService.queueItem(log, target);
+            assertTrue(row.needsReview());
+            assertFalse(row.discardable());
+            assertThrows(ResponseStatusException.class, () -> social.discardTiebaDraft(11L, request));
+        }
+        tiebaDraft();
+        log.setExternalUrl("https://example.org/receipt");
+        assertThrows(ResponseStatusException.class, () -> social.discardTiebaDraft(11L, request));
+        log.setExternalUrl(null);
+        log.setPostedAt(log.getUpdatedAt());
+        assertThrows(ResponseStatusException.class, () -> social.discardTiebaDraft(11L, request));
+        log.setPostedAt(null);
+        target.setPlatform("WEIBO");
+        assertThrows(ResponseStatusException.class, () -> social.discardTiebaDraft(11L, request));
+        log.setPlatform("WEIBO");
+        assertFalse(SocialPublishingService.queueItem(log, target).discardable());
+        verifyNoInteractions(jdbc, client);
     }
 
     @Test void sendsOnlyTheSelectedResourceWithoutAdvancingAnotherMovie() {
@@ -186,6 +295,8 @@ class AutomationActionServiceTest {
         link.setUpdatedAt(java.time.LocalDateTime.now()); link.setValidatedAt(link.getUpdatedAt());
         var check = confirm(1);
         assertEquals("CHECK_TIEBA_LINK", check.choice().kind());
+        assertEquals(11L, check.choice().queue().logId());
+        assertFalse(check.choice().queue().discardable());
         verifyNoInteractions(panSou);
         var url = link.getUrl();
         when(panSou.checkLinksByProvider(Map.of(url, "XUNLEI"))).thenReturn(

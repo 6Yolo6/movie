@@ -28,6 +28,7 @@ import com.gying.movie.entity.MovieMetadata;
 import com.gying.movie.entity.QuarkTransferTask;
 import com.gying.movie.entity.ResourceDiscoveryResult;
 import com.gying.movie.entity.ResourceHubTask;
+import com.gying.movie.entity.ResourceLink;
 import com.gying.movie.entity.XunleiTransferTask;
 import com.gying.movie.service.IMovieMetadataService;
 import com.gying.movie.service.IQuarkTransferTaskService;
@@ -269,6 +270,110 @@ class ResourceDiscoveryServiceImplTest {
         verify(discoveryService).save(any(ResourceDiscoveryResult.class));
         verify(quarkTransferTaskService, never()).save(any());
         verify(xunleiTransferTaskService, never()).save(any());
+    }
+
+    @Test
+    void reviewedManualLinkIsOnlyAnOriginUntilASeparateSave() {
+        movie.setId("tmdb_movie_1003596");
+        movie.setTitleCn("复仇者联盟5");
+        movie.setTitleEn("Avengers: Doomsday");
+        movie.setYear(2026);
+        when(movieService.getById(movie.getId())).thenReturn(movie);
+        task.setMovieId(movie.getId());
+        task.setSource("ADMIN_MANUAL");
+        task.setPayload("""
+                {"movieId":"tmdb_movie_1003596","source":"ADMIN_MANUAL","deferTransfer":true}
+                """);
+        ResourceLink origin = new ResourceLink();
+        origin.setId(77L);
+        origin.setMovieId(movie.getId());
+        origin.setName("复仇者联盟5 1080P 4K/2160P 简体字幕");
+        origin.setProvider("QUARK");
+        origin.setUrl("https://pan.quark.cn/s/manual");
+        when(resourceLinkService.list(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class))).thenReturn(List.of(origin));
+        var result = service.runTask(1L);
+        assertEquals(1, result.getDiscovered());
+        var candidate = ArgumentCaptor.forClass(ResourceDiscoveryResult.class);
+        verify(discoveryService).save(candidate.capture());
+        assertEquals("ADMIN_MANUAL", candidate.getValue().getSource());
+        assertEquals("77", candidate.getValue().getSourceRef());
+        assertEquals(origin.getUrl(), candidate.getValue().getOriginalUrl());
+        assertNull(candidate.getValue().getShareUrl());
+        verifyNoInteractions(gyingWorkflow, panSouClient, quarkTransferTaskService, xunleiTransferTaskService);
+        var filter = ResourceDiscoveryServiceImpl.manualOrigins(movie.getId());
+        assertTrue(filter.getSqlSegment().contains("audit_status =") && filter.getSqlSegment().contains("report_count"));
+        assertTrue(filter.getParamNameValuePairs().values().containsAll(List.of("QUARK", "ADMIN_MANUAL", movie.getId())));
+    }
+
+    @Test
+    void manualOriginsRequireAnExactFilmAndADeferredSearch() {
+        ResourceDiscoveryRequest request = new ResourceDiscoveryRequest();
+        request.setSource("ADMIN_MANUAL");
+        request.setMovieId(movie.getId());
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> service.enqueue(request));
+        request.setDeferTransfer(true);
+        request.setKeyword("other");
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> service.enqueue(request));
+        verify(taskService, never()).enqueue(any());
+    }
+
+    @Test
+    void aManualSearchWithoutMatchingResourcesCannotChangeFilmAvailability() {
+        movie.setResourceStatus("AVAILABLE");
+        task.setSource("GYING");
+        task.setPayload("""
+                {"movieId":"tmdb_movie_278","source":"GYING","keyword":"另一部电影","deferTransfer":true}
+                """);
+        when(gyingWorkflow.discoverResources(movie, 10)).thenReturn(List.of(resource(
+                "另一部电影 4K", "https://pan.quark.cn/s/unrelated", "GYING")));
+
+        var result = service.runTask(1L);
+
+        assertEquals(0, result.getDiscovered());
+        assertEquals(1, result.getRejected());
+        assertEquals("AVAILABLE", movie.getResourceStatus());
+        verify(movieService, never()).updateById(any(MovieMetadata.class));
+        verifyNoInteractions(discoveryService, resourceLinkService, quarkTransferTaskService, xunleiTransferTaskService);
+    }
+
+    @Test
+    void manualSearchCanRediscoverAnUnsavedVersionButSkipsAVerifiedShareOfThatSource() {
+        task.setSource("GYING");
+        task.setPayload("""
+                {"movieId":"tmdb_movie_278","source":"GYING","deferTransfer":true}
+                """);
+        String source = "https://pan.quark.cn/s/candidate";
+        when(gyingWorkflow.discoverResources(movie, 10)).thenReturn(List.of(resource("肖申克的救赎", source, "GYING")));
+        when(resourceLinkService.count(any())).thenReturn(0L, 0L, 1L);
+
+        assertEquals(1, service.runTask(1L).getDiscovered());
+        assertEquals(1, service.runTask(1L).getDiscovered());
+        assertEquals(1, service.runTask(1L).getDuplicate());
+        var filter = ResourceDiscoveryServiceImpl.savedSelection(movie.getId(), "hash", source);
+        String sql = filter.getSqlSegment();
+        assertTrue(sql.contains("source_url =") && sql.contains("rl.id = resource_link.id"));
+        assertTrue(sql.contains("rl.auto_collected = 1") && sql.contains("rl.validated_at IS NOT NULL"));
+        assertTrue(filter.getParamNameValuePairs().containsValue(source));
+        verifyNoInteractions(quarkTransferTaskService, xunleiTransferTaskService);
+    }
+
+    @Test
+    void deferredCandidatesStayOutOfReconciliationButCanBeProcessedIndividually() {
+        task.setPayload("""
+                {"movieId":"tmdb_movie_278","source":"AUTO","deferTransfer":true}
+                """);
+        var row = discovery(202L, "XUNLEI", "https://pan.xunlei.com/s/candidate");
+        row.setTaskId(1L);
+        row.setSource("PANSOU");
+        row.setStatus("DISCOVERED");
+        when(discoveryService.list(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class))).thenReturn(List.of(row));
+        when(discoveryService.getById(row.getId())).thenReturn(row);
+        when(xunleiTransferTaskService.save(any(XunleiTransferTask.class))).thenReturn(true);
+
+        assertEquals(0, service.reconcileDiscoveredTransferTasks(10));
+        verifyNoInteractions(quarkTransferTaskService, xunleiTransferTaskService);
+        assertTrue(service.ensureTransferTask(row.getId()));
+        verify(xunleiTransferTaskService).save(any(XunleiTransferTask.class));
     }
 
     @Test

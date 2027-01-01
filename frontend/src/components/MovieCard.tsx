@@ -3,6 +3,7 @@
 import React from 'react';
 import { StarFilled, FireFilled } from '@ant-design/icons';
 import PosterImage from '@/components/PosterImage';
+import { SaveFilm } from './FilmFavorites';
 import { useTranslation } from 'react-i18next';
 import styles from './MovieCard.module.css';
 import Link from 'next/link';
@@ -14,6 +15,7 @@ interface MovieCardProps {
     priority?: boolean;
     sort?: string;
     onNavigate?: () => void;
+    note?: React.ReactNode;
 }
 
 const HighlightText: React.FC<{ text: string; keyword?: string }> = ({ text, keyword }) => {
@@ -33,7 +35,7 @@ const HighlightText: React.FC<{ text: string; keyword?: string }> = ({ text, key
     );
 };
 
-const MovieCard: React.FC<MovieCardProps> = ({ movie, highlightKeyword, sort, priority = false, onNavigate }) => {
+const MovieCard: React.FC<MovieCardProps> = ({ movie, highlightKeyword, sort, priority = false, onNavigate, note }) => {
     const { t, i18n } = useTranslation();
     const title = movie.titleCn || movie.titleEn || movie.id;
     const heat = Math.max(movie.popularity || 0, Number(movie.tmdbPopularity || 0));
@@ -46,6 +48,7 @@ const MovieCard: React.FC<MovieCardProps> = ({ movie, highlightKeyword, sort, pr
     const info = [movie.year || null, movie.regions?.[0], movie.genres?.slice(0, 2).join(' / ')].filter(Boolean).join('  /  ');
 
     return (
+        <div className={styles.item}>
         <Link href={'/movie/' + encodeURIComponent(movie.id)} prefetch={false} className={styles.card} onNavigate={onNavigate}>
             <div className={styles.poster}>
                 <PosterImage
@@ -67,11 +70,16 @@ const MovieCard: React.FC<MovieCardProps> = ({ movie, highlightKeyword, sort, pr
                     </span>
                 )}
             </div>
+            <div className={styles.caption}>
             <div className={styles.title} title={title}>
                 <HighlightText text={title} keyword={highlightKeyword} />
             </div>
             {info && <div className={styles.info} title={info}>{info}</div>}
+            {note && <div className={styles.note}>{note}</div>}
+            </div>
         </Link>
+        <SaveFilm id={movie.id} title={title} />
+        </div>
     );
 };
 

@@ -69,12 +69,13 @@ export interface MovieDetailDTO {
 }
 
 export interface HotItem {
-    movie: MovieMetadata;
+    movie: MovieCardData;
     favoriteCount: number;
     rankSource?: string;
 }
 
-export interface FavoriteItem extends HotItem {
+export interface FavoriteItem {
+    movie: MovieCardData;
     favoritedAt: string;
 }
 

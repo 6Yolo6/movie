@@ -13,7 +13,10 @@ import static org.mockito.Mockito.when;
 import com.gying.movie.client.SocialPublisherClient;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gying.movie.dto.ApiResponse;
+import com.gying.movie.entity.SocialPostLog;
 import com.gying.movie.entity.SocialPublishTarget;
 import com.gying.movie.service.ISocialPostLogService;
 import com.gying.movie.service.ISocialPublishTargetService;
@@ -55,6 +58,50 @@ class SocialPublishingAdminControllerTest {
         assertThrows(SecurityException.class, () -> controller.tiebaLoginStatus(null));
         assertThrows(SecurityException.class, () -> controller.previewOwnedWeibo(7L, null));
         assertThrows(SecurityException.class, () -> controller.publishOwnedWeibo(7L, 22L, null));
+        assertThrows(SecurityException.class, () -> controller.discardTiebaDraft(11L, null, null));
+        assertThrows(SecurityException.class, () -> controller.logs(null, null, 7L, 11L, true, 1, 20, null));
+        org.mockito.Mockito.verifyNoInteractions(publishing, publisherClient, logService, targetService);
+    }
+
+    @Test
+    void filteredLogsRetainFlatFieldsAndExposeTheSameDraftVersionAsTheFlow() {
+        var target = new SocialPublishTarget();
+        target.setId(7L);
+        target.setPlatform("TIEBA");
+        target.setTargetRef("电影");
+        target.setAccountKey("default");
+        target.setUpdatedAt(java.time.LocalDateTime.of(2027, 1, 1, 12, 0));
+        var log = new SocialPostLog();
+        log.setId(11L);
+        log.setTargetId(7L);
+        log.setPlatform("TIEBA");
+        log.setMovieId("film");
+        log.setResourceLinkId(9L);
+        log.setStatus("PREPARE_FAILED");
+        log.setUpdatedAt(target.getUpdatedAt());
+        log.setErrorMessage("Failed before publication: 贴吧草稿核对失败，尚未提交帖子");
+        var page = new Page<SocialPostLog>(1, 20, 1);
+        page.setRecords(List.of(log));
+        when(logService.page(any(Page.class), any(QueryWrapper.class))).thenReturn(page);
+        when(targetService.listByIds(List.of(7L))).thenReturn(List.of(target));
+
+        var result = controller.logs("prepare_failed", "tieba", 7L, 11L, true, 1, 20, "admin");
+        verify(authHelper).requireAdmin("admin");
+        var wrapper = ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(logService).page(any(Page.class), wrapper.capture());
+        var filter = wrapper.getValue();
+        String sql = filter.getSqlSegment();
+        assertTrue(sql.contains("target_id =") && sql.contains(" AND id =") && sql.contains("status IN"), sql);
+        assertTrue(filter.getParamNameValuePairs().values().containsAll(List.of("TIEBA", 7L, 11L)));
+        assertTrue(filter.getParamNameValuePairs().values().containsAll(SocialPublishingService.ACTIVE_QUEUE));
+        var data = new ObjectMapper().findAndRegisterModules().valueToTree(result).path("data");
+        assertEquals(1, data.path("total").asInt());
+        var row = data.path("records").path(0);
+        assertEquals(11L, row.path("id").asLong());
+        assertEquals("film", row.path("movieId").asText());
+        assertEquals(9L, row.path("resourceLinkId").asLong());
+        assertTrue(row.path("queue").path("discardable").asBoolean());
+        assertEquals(SocialPublishingService.queueItem(log, target).version(), row.path("queue").path("version").asText());
         org.mockito.Mockito.verifyNoInteractions(publishing, publisherClient);
     }
 

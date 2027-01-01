@@ -1,7 +1,9 @@
 package com.gying.movie.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.gying.movie.dto.ResourceAdminDTO;
 import com.gying.movie.entity.ResourceLink;
 import com.gying.movie.mapper.ResourceLinkMapper;
 import com.gying.movie.service.IResourceLinkService;
@@ -13,6 +15,12 @@ import java.util.List;
 @Service
 public class ResourceLinkServiceImpl extends ServiceImpl<ResourceLinkMapper, ResourceLink>
         implements IResourceLinkService {
+
+    @Override
+    public Page<ResourceAdminDTO> pageWithLabels(int page, int size, QueryWrapper<ResourceLink> filters) {
+        filters.orderByDesc("rl.created_at", "rl.id");
+        return baseMapper.selectWithLabels(new Page<>(Math.max(page, 1), Math.min(Math.max(size, 1), 100)), filters);
+    }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private MovieMergeAliasResolver mergeAliases;

@@ -34,8 +34,9 @@ async function fixture(browser, options = {}) {
             records: [], total: 0, page: 1, size: Number(url.searchParams.get('size')) || 20, pages: 0,
         });
         if (url.pathname === '/api/auth/me') return json(route, { id: 1, username: 'fixture', role: 'ADMIN' });
-        if (url.pathname === '/api/resources/mine') return json(route, { records: [] });
+        if (url.pathname === '/api/resources/mine') return json(route, { records: [], total: 0 });
         if (url.pathname === '/api/resources/form-config') return json(route, { quickParams: [] });
+        if (url.pathname === '/api/favorites/selected') return json(route, []);
         if (url.pathname.startsWith('/api/favorites/')) return json(route, { count: 0, favorited: false });
         if (url.pathname.endsWith('/unread-count')) return json(route, 0);
         return json(route, {});

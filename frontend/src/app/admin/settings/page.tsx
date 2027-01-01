@@ -1,7 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
+    Alert,
     App,
     Button,
     Card,
@@ -16,7 +17,7 @@ import {
 } from 'antd';
 import { ReloadOutlined, SaveOutlined, SearchOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import { useAuthStore } from '@/store/authStore';
+import { useAccountAction, useAccountQuery } from '@/hooks/useAccountQuery';
 import { api } from '@/lib/api';
 
 const { Title, Text } = Typography;
@@ -86,12 +87,15 @@ const CONFIG_DESCRIPTIONS_ZH: Record<string, string> = {
     'qq.channel.tv_channel_id': '剧集和动漫内容发布到的 QQ 频道子频道 ID。',
 };
 
-const GROUP_LABELS_ZH: Record<string, string> = {
-    auth: '注册与账号',
-    comment: '留言与评论',
-    resource: '资源与自动化',
-    qq: 'QQ 自动化',
+const GROUP_LABELS: Record<string, string> = {
+    auth: 'adminTools.settingsAuth',
+    comment: 'adminTools.settingsComment',
+    resource: 'adminTools.settingsResource',
+    qq: 'adminTools.settingsQQ',
 };
+
+const QUICK_PARAMS = 'resource.form.quick_params';
+const parseParams = (value: string) => Array.from(new Set(value.split(/[,，\n]+/).map(item => item.trim()).filter(Boolean)));
 
 const configDescription = (config: ConfigItem) => {
     if (config.configKey.startsWith('qq.bot.daily_recommendation.last_run.')) {
@@ -133,50 +137,31 @@ const isMultilineConfig = (config: ConfigItem) => (
 );
 
 export default function SystemSettingsPage() {
-    const { token } = useAuthStore();
     const { message } = App.useApp();
     const { t } = useTranslation();
-    // Language changes should translate feedback without refetching data over edits.
-    const tRef = useRef(t);
-    useEffect(() => { tRef.current = t; }, [t]);
-    const [loading, setLoading] = useState(true);
-    const [saving, setSaving] = useState<string>();
+    const { pending: saving, run } = useAccountAction<string>();
     const [configs, setConfigs] = useState<ConfigItem[]>([]);
     const [draftValues, setDraftValues] = useState<Record<string, string>>({});
     const [onlyChanged, setOnlyChanged] = useState(false);
-    const dirty = useMemo(() => new Set(configs.filter(config =>
-        !isSensitiveConfig(config) && (draftValues[config.configKey] ?? '') !== config.configValue
-    ).map(config => config.configKey)), [configs, draftValues]);
     const [keyword, setKeyword] = useState('');
     const [quickParamDraft, setQuickParamDraft] = useState('');
+    const { data, failed, refresh } = useAccountQuery<ConfigItem[]>('/api/admin/config', items => {
+        const sorted = items.map(item => ({ ...item, configValue: item.configValue ?? '' }))
+            .sort((left, right) => left.configKey.localeCompare(right.configKey));
+        setConfigs(sorted);
+        setDraftValues(Object.fromEntries(sorted.map(item => [item.configKey, item.configValue])));
+        setOnlyChanged(false);
+        setQuickParamDraft('');
+    });
 
-    const fetchConfig = useCallback(async () => {
-        if (!token) return;
+    const dirty = useMemo(() => new Set(configs.filter(config => !isSensitiveConfig(config) && (
+        draftValues[config.configKey] !== config.configValue || (config.configKey === QUICK_PARAMS && quickParamDraft.trim())
+    )).map(config => config.configKey)), [configs, draftValues, quickParamDraft]);
 
-        setLoading(true);
-        try {
-            const response = await api('/api/admin/config', {
-                headers: { Authorization: `Bearer ${token}` },
-            });
-            if (!response.ok) {
-                message.error(tRef.current('configurationLoadFailed'));
-                return;
-            }
-
-            const items: ConfigItem[] = await response.json();
-            const sorted = [...items].sort((left, right) => left.configKey.localeCompare(right.configKey));
-            setConfigs(sorted);
-            setDraftValues(Object.fromEntries(sorted.map(item => [item.configKey, item.configValue])));
-        } catch {
-            message.error(tRef.current('networkError'));
-        } finally {
-            setLoading(false);
-        }
-    }, [message, token]);
-
-    useEffect(() => {
-        fetchConfig();
-    }, [fetchConfig]);
+    const reload = () => {
+        if (saving || (dirty.size && !window.confirm(t('filmTools.confirmRefresh')))) return;
+        refresh();
+    };
 
     const groupedConfigs = useMemo(() => {
         const normalizedKeyword = keyword.trim().toLowerCase();
@@ -199,56 +184,56 @@ export default function SystemSettingsPage() {
         setDraftValues(current => ({ ...current, [key]: value }));
     };
 
-    const updateConfig = async (config: ConfigItem) => {
-        if (isSensitiveConfig(config)) {
-            message.warning('敏感配置只能通过受保护的环境变量或 Docker Secret 管理。');
-            return;
-        }
+    const validationMessage = (config: ConfigItem) => {
+        if (config.configKey === QUICK_PARAMS && quickParamDraft.trim()) return t('adminTools.finishParam');
         const value = draftValues[config.configKey] ?? '';
-        setSaving(config.configKey);
-        try {
-            const response = await api(`/api/admin/config/${encodeURIComponent(config.configKey)}`, {
+        if (value.length > 500) return t('adminTools.valueLength');
+        const [min, max] = numericRange(config.configKey);
+        if (min !== undefined && max !== undefined && (!/^\d+$/.test(value) || Number(value) < min || Number(value) > max)) {
+            return t('adminTools.wholeNumber', { min, max });
+        }
+        return '';
+    };
+
+    const updateConfig = (config: ConfigItem) => {
+        const key = config.configKey;
+        if (!dirty.has(key) || isSensitiveConfig(config) || validationMessage(config)) return;
+        const draft = draftValues[key];
+        const value = numericRange(key)[0] === undefined ? draft : String(Number(draft));
+        return run(key, async signal => {
+            const response = await api('/api/admin/config/' + encodeURIComponent(key), {
                 method: 'PUT',
-                headers: {
-                    Authorization: `Bearer ${token}`,
-                    'Content-Type': 'text/plain',
-                },
+                headers: { 'Content-Type': 'text/plain' },
                 body: value,
+                signal,
             });
+            if (signal.aborted) return;
             if (!response.ok) {
                 message.error(t('configurationUpdateFailed'));
                 return;
             }
-
             setConfigs(current => current.map(item => (
-                item.configKey === config.configKey ? { ...item, configValue: value } : item
+                item.configKey === key ? { ...item, configValue: value } : item
             )));
+            if (draft !== value) updateDraft(key, value);
             message.success(t('configurationUpdated'));
-        } catch {
-            message.error(t('networkError'));
-        } finally {
-            setSaving(undefined);
-        }
+        });
     };
 
-    const renderEditor = (config: ConfigItem) => {
+    const renderEditor = (config: ConfigItem, invalid: boolean) => {
         const value = draftValues[config.configKey] ?? '';
-        if (isSensitiveConfig(config)) {
-            return (
-                <Text type="secondary">
-                    由受保护的环境变量或 Docker Secret 管理，不在后台展示或修改。
-                </Text>
-            );
-        }
-        if (config.configKey === 'resource.form.quick_params') {
-            const params = value.split(/[,，\n]+/).map(item => item.trim()).filter(Boolean);
+        const disabled = saving === config.configKey;
+        const props = { disabled, 'aria-label': config.configKey, 'aria-invalid': invalid };
+        if (isSensitiveConfig(config)) return <Text type="secondary">{t('adminTools.protected')}</Text>;
+        if (config.configKey === QUICK_PARAMS) {
+            const params = parseParams(value);
             return (
                 <div className="space-y-2">
                     <Space wrap>
                         {params.map(param => (
                             <Tag
                                 key={param}
-                                closable
+                                closable={!disabled}
                                 onClose={() => updateDraft(config.configKey, params.filter(item => item !== param).join(','))}
                             >
                                 {param}
@@ -258,13 +243,14 @@ export default function SystemSettingsPage() {
                     <Input.Search
                         allowClear
                         value={quickParamDraft}
-                        placeholder="添加快速参数"
-                        enterButton="添加"
+                        disabled={disabled}
+                        aria-label={t('adminTools.addParam')}
+                        placeholder={t('adminTools.addParam')}
+                        enterButton={t('adminTools.add')}
                         onChange={event => setQuickParamDraft(event.target.value)}
                         onSearch={next => {
-                            const param = next.trim();
-                            if (!param || params.includes(param)) return;
-                            updateDraft(config.configKey, [...params, param].join(','));
+                            const additions = parseParams(next).filter(item => !params.includes(item));
+                            if (additions.length) updateDraft(config.configKey, [...params, ...additions].join(','));
                             setQuickParamDraft('');
                         }}
                     />
@@ -274,6 +260,7 @@ export default function SystemSettingsPage() {
         if (isBooleanValue(config.configValue)) {
             return (
                 <Switch
+                    {...props}
                     checked={value === 'true'}
                     checkedChildren="ON"
                     unCheckedChildren="OFF"
@@ -281,14 +268,14 @@ export default function SystemSettingsPage() {
                 />
             );
         }
+        if (numericRange(config.configKey)[0] !== undefined) {
+            return <Input {...props} inputMode="numeric" status={invalid ? 'error' : undefined} value={value}
+                onChange={event => updateDraft(config.configKey, event.target.value)} />;
+        }
         if (isNumericConfig(config)) {
-            const [min, max] = numericRange(config.configKey);
-            const integerOnly = min !== undefined;
             return (
                 <InputNumber
-                    min={min}
-                    max={max}
-                    precision={integerOnly ? 0 : undefined}
+                    {...props}
                     value={value === '' ? null : Number(value)}
                     onChange={next => updateDraft(config.configKey, next === null ? '' : String(next))}
                     style={{ width: '100%' }}
@@ -298,16 +285,17 @@ export default function SystemSettingsPage() {
         if (isMultilineConfig(config)) {
             return (
                 <Input.TextArea
+                    {...props}
                     autoSize={{ minRows: 2, maxRows: 8 }}
                     value={value}
                     onChange={event => updateDraft(config.configKey, event.target.value)}
                 />
             );
         }
-        return <Input value={value} onChange={event => updateDraft(config.configKey, event.target.value)} />;
+        return <Input {...props} value={value} onChange={event => updateDraft(config.configKey, event.target.value)} />;
     };
 
-    if (loading) {
+    if (!data && !failed) {
         return (
             <div className="container mx-auto flex justify-center px-4 py-8">
                 <Spin size="large" />
@@ -320,47 +308,54 @@ export default function SystemSettingsPage() {
             <Card>
                 <div className="flex flex-wrap items-start justify-between gap-4">
                     <div>
-                        <Title level={2} className="!mb-1">{t('systemSettings')}</Title>
+                        <Title level={1} className="!mb-1">{t('systemSettings')}</Title>
                         <Text type="secondary">{t('settingsDescription')}</Text>
                     </div>
                     <Space wrap>
-                        <Tag color="blue">{t('systemConfigCount', { count: configs.length })}</Tag>
-                        <Button icon={<ReloadOutlined />} disabled={!!saving} onClick={() => {
-                            if ((dirty.size || quickParamDraft) && !window.confirm(t('filmTools.confirmRefresh'))) return;
-                            setOnlyChanged(false); setQuickParamDraft(''); void fetchConfig();
-                        }}>
+                        {configs.length > 0 && <Tag color="blue">{t('systemConfigCount', { count: configs.length })}</Tag>}
+                        {!failed && <Button icon={<ReloadOutlined />} disabled={!!saving} onClick={reload}>
                             {t('refresh')}
-                        </Button>
+                        </Button>}
                     </Space>
                 </div>
-
-                <div className="my-5 flex flex-wrap items-center gap-3">
-                <Input
-                    allowClear
-                    className="min-w-0 flex-1 basis-64"
-                    prefix={<SearchOutlined />}
-                    placeholder={t('systemConfigSearchPlaceholder')}
-                    value={keyword}
-                    onChange={event => setKeyword(event.target.value)}
-                />
-
-                <Button type={onlyChanged ? 'primary' : 'default'} aria-pressed={onlyChanged}
-                    onClick={() => setOnlyChanged(value => !value)}>{t('filmTools.pending')} ({dirty.size})</Button>
-                </div>
+                {failed && (
+                    <Alert className="mt-4" type="error" showIcon title={t('configurationLoadFailed')}
+                        action={<Button disabled={!!saving} onClick={reload}>{t('retry')}</Button>} />
+                )}
+                {configs.length > 0 && (
+                    <div className="my-5 flex flex-wrap items-center gap-3">
+                        <Input
+                            allowClear
+                            className="min-w-0 flex-1 basis-64"
+                            prefix={<SearchOutlined />}
+                            aria-label={t('systemConfigSearchPlaceholder')}
+                            placeholder={t('systemConfigSearchPlaceholder')}
+                            value={keyword}
+                            onChange={event => setKeyword(event.target.value)}
+                        />
+                        <Button type={onlyChanged ? 'primary' : 'default'} aria-pressed={onlyChanged}
+                            onClick={() => setOnlyChanged(value => !value)}>{t('filmTools.pending')} ({dirty.size})</Button>
+                        {(keyword || onlyChanged) && (
+                            <Button onClick={() => { setKeyword(''); setOnlyChanged(false); }}>{t('clearFilters')}</Button>
+                        )}
+                    </div>
+                )}
                 {Object.keys(groupedConfigs).length === 0 ? (
-                    <Empty description={t('systemConfigEmpty')} />
+                    (!failed || configs.length > 0) && (
+                        <Empty description={t(onlyChanged && !dirty.size ? 'adminTools.noChanges' : 'systemConfigEmpty')} />
+                    )
                 ) : (
                     <div className="space-y-8">
                         {Object.entries(groupedConfigs).map(([group, items]) => (
                             <section key={group}>
                                 <div className="mb-3 flex items-center gap-2">
-                                    <Title level={4} className="!m-0">{GROUP_LABELS_ZH[group] || group.toUpperCase()}</Title>
+                                    <Title level={4} className="!m-0">{GROUP_LABELS[group] ? t(GROUP_LABELS[group]) : group.toUpperCase()}</Title>
                                     <Tag>{items.length}</Tag>
                                 </div>
                                 <div className="divide-y rounded-lg border">
                                     {items.map(config => {
-                                        const sensitive = isSensitiveConfig(config);
-                                        const changed = !sensitive && (draftValues[config.configKey] ?? '') !== config.configValue;
+                                        const changed = dirty.has(config.configKey);
+                                        const issue = changed && validationMessage(config);
                                         return (
                                             <div
                                                 key={config.configKey}
@@ -369,7 +364,10 @@ export default function SystemSettingsPage() {
                                                 <div className="min-w-0">
                                                     <Text code className="break-all">{config.configKey}</Text>
                                                     {changed && <Button size="small" type="link" disabled={!!saving}
-                                                        onClick={() => updateDraft(config.configKey, config.configValue)}>
+                                                        onClick={() => {
+                                                            updateDraft(config.configKey, config.configValue);
+                                                            if (config.configKey === QUICK_PARAMS) setQuickParamDraft('');
+                                                        }}>
                                                         {t('filmTools.discard')}
                                                     </Button>}
                                                     <div className="mt-1">
@@ -378,12 +376,15 @@ export default function SystemSettingsPage() {
                                                         </Text>
                                                     </div>
                                                 </div>
-                                                <div className="min-w-0">{renderEditor(config)}</div>
+                                                <div className="min-w-0">
+                                                    {renderEditor(config, !!issue)}
+                                                    {issue && <Text type="danger" role="status">{issue}</Text>}
+                                                </div>
                                                 <Button
-                                                    aria-label={t('save')}
+                                                    aria-label={t('save') + ' ' + config.configKey}
                                                     type={changed ? 'primary' : 'default'}
                                                     icon={<SaveOutlined />}
-                                                    disabled={sensitive || !changed || !!saving}
+                                                    disabled={!changed || !!issue || !!saving}
                                                     loading={saving === config.configKey}
                                                     onClick={() => updateConfig(config)}
                                                 />

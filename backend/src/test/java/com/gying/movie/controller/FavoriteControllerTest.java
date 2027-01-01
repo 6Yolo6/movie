@@ -1,6 +1,10 @@
 package com.gying.movie.controller;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.gying.movie.dto.MovieCardDTO;
+import com.gying.movie.mapper.MovieMetadataMapper;
+import com.gying.movie.service.impl.MovieMergeAliasResolver;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.gying.movie.dto.AuthUser;
 import com.gying.movie.entity.MovieMetadata;
@@ -21,6 +25,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -132,6 +137,63 @@ class FavoriteControllerTest {
         assertThrows(ResponseStatusException.class, () -> controller.mine("Bearer rejected", 1, 20));
 
         verifyNoInteractions(favorites, movies, mapper);
+    }
+
+    @Test
+    void shelfSkipsCountsWhileTheRankingKeepsThemAndSeparatesCacheEntries() {
+        new MybatisConfiguration().addMapper(MovieMetadataMapper.class);
+        Page<UserFavorite> page = new Page<>(1, 30, 1);
+        var favorite = favorite("film", 2);
+        page.setRecords(List.of(favorite));
+        MovieMetadata film = movie("film");
+        film.setSummary("Full only");
+        when(favorites.page(any(Page.class), any(Wrapper.class))).thenReturn(page);
+        when(movies.list(any(Wrapper.class))).thenReturn(List.of(film));
+        when(movies.listByIds(anyCollection())).thenReturn(List.of(film));
+        var item = controller.mine("Bearer fixture", 1, 30, "card").getRecords().get(0);
+        assertNull(assertInstanceOf(MovieCardDTO.class, item.get("movie")).summary());
+        assertEquals(favorite.getCreatedAt(), item.get("favoritedAt"));
+        assertFalse(item.containsKey("favoriteCount"));
+        verifyNoInteractions(mapper);
+        when(mapper.countByMovieAll(30)).thenReturn(List.of(Map.of("movie_id", "film", "cnt", 3)));
+        var ranks = controller.hot("all", 30, "card");
+        assertSame(ranks, controller.hot("ALL", 30, "card"));
+        assertEquals(3, ranks.get(0).get("favoriteCount"));
+        assertInstanceOf(MovieCardDTO.class, ranks.get(0).get("movie"));
+        assertSame(film, controller.hot("all", 30, "full").get(0).get("movie"));
+        verify(mapper, times(2)).countByMovieAll(30);
+        assertThrows(ResponseStatusException.class, () -> controller.tmdbHot(30, "invalid"));
+    }
+
+    @Test
+    void selectedIsScopedBoundedAndRecognizesMergedIds() {
+        var aliases = mock(MovieMergeAliasResolver.class);
+        when(aliases.resolve(anyString())).thenAnswer(call -> call.getArgument(0));
+        when(aliases.resolve("old")).thenReturn("film");
+        ReflectionTestUtils.setField(controller, "mergeAliases", aliases);
+        var ids = Set.of("film", "other", "FILM");
+        when(mapper.selectedMovieIds(7L, ids)).thenReturn(Set.of("film", "FILM"));
+        assertEquals(List.of("old", "FILM", "film"), controller.selected("Bearer fixture",
+                List.of("old", "other", "old", "FILM", "film")));
+        assertTrue(controller.selected("Bearer fixture", List.of()).isEmpty());
+        assertThrows(ResponseStatusException.class, () -> controller.selected("Bearer fixture", java.util.Collections.nCopies(101, "x")));
+        verify(mapper).selectedMovieIds(7L, ids);
+        verifyNoMoreInteractions(mapper);
+        when(mapper.favoriteState(7L, "film")).thenReturn(Map.of("cnt", 8L, "owned", 1L));
+        assertEquals(new IUserFavoriteService.FavoriteState(true, 8), controller.check("Bearer fixture", "old"));
+        verifyNoInteractions(movies, favorites);
+    }
+
+    @Test
+    void emptyRankingsAreCoalescedAndASaveInvalidatesTheCache() {
+        when(mapper.countByMovieAll(30)).thenReturn(List.of());
+        controller.hot("all", 30, "card");
+        controller.hot("all", 30, "card");
+        verify(mapper).countByMovieAll(30);
+        when(favorites.setFavorite(7L, "film", true)).thenReturn(new IUserFavoriteService.FavoriteState(true, 1));
+        assertTrue(controller.toggle("Bearer fixture", "film", true).favorited());
+        controller.hot("all", 30, "card");
+        verify(mapper, times(2)).countByMovieAll(30);
     }
 
     private UserFavorite favorite(String movieId, int hour) {

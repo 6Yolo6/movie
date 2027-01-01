@@ -242,11 +242,135 @@ class ResourceHubPublishServiceImplTest {
         org.mockito.Mockito.verifyNoInteractions(resources, movies, shares, transfers);
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void publishingASelectionLeavesManualSourcesAndOtherInvalidQuarkVersionsAlone(boolean manual) {
+        var properties = new ResourceHubProperties();
+        properties.setEnabled(true);
+        var discoveries = mock(IResourceDiscoveryResultService.class);
+        var resources = mock(IResourceLinkService.class);
+        var movies = mock(IMovieMetadataService.class);
+        var service = new ResourceHubPublishServiceImpl(properties, discoveries, resources,
+                mock(IQuarkTransferTaskService.class), mock(IQuarkShareService.class), movies);
+        var row = publishableDiscovery("XUNLEI");
+        row.setSource(manual ? "ADMIN_MANUAL" : "PANSOU");
+        row.setTaskId(8L);
+        if (manual) {
+            row.setProvider("QUARK");
+            row.setSourceRef("77");
+            row.setCode("abcd");
+            row.setOriginalUrl("https://pan.quark.cn/s/source");
+            row.setShareUrl("https://pan.quark.cn/s/owned");
+        }
+        var film = publishableMovie(); film.setStatus("ACTIVE");
+        when(discoveries.getById(row.getId())).thenReturn(row);
+        when(movies.getById(row.getMovieId())).thenReturn(film);
+        when(resources.getOne(any(QueryWrapper.class), eq(false))).thenAnswer(call -> {
+            QueryWrapper<?> query = call.getArgument(0);
+            String sql = query.getSqlSegment();
+            assertTrue(sql.contains("source_url =") && sql.contains("source =") && sql.contains("deleted_at IS NULL"));
+            assertTrue(query.getParamNameValuePairs().containsValue("RESOURCE_HUB"));
+            assertFalse(query.getParamNameValuePairs().containsValue("QUARK"));
+            return null;
+        });
+        var created = new AtomicReference<ResourceLink>();
+        when(resources.save(any(ResourceLink.class))).thenAnswer(call -> {
+            ResourceLink link = call.getArgument(0);
+            link.setId(41L);
+            created.set(link);
+            return true;
+        });
+
+        if (manual) {
+            assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> service.publishDiscovery(row.getId()));
+        }
+        var result = service.publishDiscovery(row.getId(), row);
+
+        assertEquals(1, result.getPublished());
+        assertEquals(41L, row.getResourceLinkId());
+        var link = created.get();
+        if (manual) {
+            assertNull(link.getCode());
+            assertNull(link.getSourceRef());
+            assertEquals("77", row.getSourceRef());
+        }
+        assertEquals("RESOURCE_HUB", link.getSource());
+        assertEquals(row.getMovieId(), link.getMovieId());
+        assertEquals(row.getOriginalUrl(), link.getSourceUrl());
+        assertEquals(row.getShareUrl(), link.getUrl());
+        assertEquals("NORMAL", link.getLinkStatus());
+        assertEquals(1, link.getAuditStatus());
+        assertTrue(link.getAutoCollected());
+        assertNotNull(link.getValidatedAt());
+        verify(resources, never()).updateById(any());
+    }
+
+    @Test
+    void publishingASelectionRejectsAChangedShareAndConflictingLinkOwnership() {
+        var properties = new ResourceHubProperties(); properties.setEnabled(true);
+        var discoveries = mock(IResourceDiscoveryResultService.class);
+        var resources = mock(IResourceLinkService.class);
+        var movies = mock(IMovieMetadataService.class);
+        var service = new ResourceHubPublishServiceImpl(properties, discoveries, resources,
+                mock(IQuarkTransferTaskService.class), mock(IQuarkShareService.class), movies);
+        var row = publishableDiscovery("XUNLEI");
+        var expected = publishableDiscovery("XUNLEI");
+        var film = publishableMovie(); film.setStatus("ACTIVE");
+        when(discoveries.getById(row.getId())).thenReturn(row);
+        row.setShareUrl("https://pan.xunlei.com/s/replaced");
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> service.publishDiscovery(row.getId(), expected));
+        org.mockito.Mockito.verifyNoInteractions(resources, movies);
+
+        var manual = new ResourceLink(); manual.setId(75L); manual.setSource("ADMIN_MANUAL");
+        when(movies.getById(row.getMovieId())).thenReturn(film);
+        when(resources.getOne(any(QueryWrapper.class))).thenReturn(manual);
+        assertEquals(1, service.publishDiscovery(row.getId(), row).getFailed());
+        assertEquals("ADMIN_MANUAL", manual.getSource());
+        verify(resources, never()).save(any());
+        verify(resources, never()).updateById(any());
+    }
+
+    @Test
+    void ordinaryDiscoveryCannotRecoverASelectedQuarkTransferWithTheSameSource() {
+        var properties = new ResourceHubProperties();
+        properties.setEnabled(true);
+        var discoveries = mock(IResourceDiscoveryResultService.class);
+        var movies = mock(IMovieMetadataService.class);
+        var tasks = mock(IQuarkTransferTaskService.class);
+        var shares = mock(IQuarkShareService.class);
+        var links = mock(IResourceLinkService.class);
+        var service = new ResourceHubPublishServiceImpl(properties, discoveries, links, tasks, shares, movies);
+        var row = publishableDiscovery("QUARK");
+        row.setOriginalUrl("https://pan.quark.cn/s/source");
+        row.setOriginalUrlHash("same-source");
+        row.setShareUrl(null);
+        when(discoveries.getById(row.getId())).thenReturn(row);
+        when(movies.getById(row.getMovieId())).thenReturn(publishableMovie());
+        var selected = new QuarkTransferTask();
+        selected.setDiscoveryResultId(row.getId() + 1);
+        selected.setOriginalUrlHash(row.getOriginalUrlHash());
+        selected.setMovieId(row.getMovieId());
+        when(tasks.getOne(any(QueryWrapper.class), eq(false))).thenAnswer(call -> {
+            QueryWrapper<?> query = call.getArgument(0);
+            String condition = query.getSqlSegment();
+            if (!condition.contains("original_url_hash")) return null;
+            return condition.contains("NOT EXISTS") && condition.contains("$.deferTransfer") ? null : selected;
+        });
+
+        assertEquals(1, service.publishDiscovery(row.getId()).getSkipped());
+        verify(tasks, org.mockito.Mockito.times(2)).getOne(any(QueryWrapper.class), eq(false));
+        org.mockito.Mockito.verifyNoInteractions(shares, links);
+    }
+
     @Test void pendingPublicationExcludesClonesBeforeApplyingItsLimit() {
         var properties = new ResourceHubProperties(); properties.setEnabled(true);
         var discoveries = mock(IResourceDiscoveryResultService.class);
         when(discoveries.list(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class))).thenAnswer(call -> {
-            permanentDiscoveryQuery(call.getArgument(0)); return java.util.List.of();
+            QueryWrapper<?> query = call.getArgument(0);
+            permanentDiscoveryQuery(query);
+            assertTrue(query.getSqlSegment().contains("$.deferTransfer"));
+            return java.util.List.of();
         });
         var service = new ResourceHubPublishServiceImpl(properties, discoveries, mock(IResourceLinkService.class),
                 mock(IQuarkTransferTaskService.class), mock(IQuarkShareService.class), mock(IMovieMetadataService.class));

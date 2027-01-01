@@ -21,7 +21,13 @@ class MovieHomeServiceTest {
         Map<String, Object> television = row("tv-first", "tv", "tv", 3, 1, 1, summary);
         when(movies.selectHomeCards()).thenReturn(List.of(first, second, television));
         var service = new MovieHomeService(movies, mapper, "/media/");
+        assertNull(service.cachedShelf("mv"));
+        verifyNoInteractions(movies);
         var result = service.home();
+        assertSame(result.mv(), service.cachedShelf("mv"));
+        assertSame(result.tv(), service.cachedShelf("tv"));
+        assertSame(result.ac(), service.cachedShelf("ac"));
+        assertNull(service.cachedShelf("unknown"));
         assertSame(result, service.home());
         verify(movies, times(1)).selectHomeCards();
         assertEquals(List.of("second", "first", "tv-first"), result.recentHot().getRecords().stream().map(card -> card.id()).toList());

@@ -3,11 +3,14 @@ package com.gying.movie.controller;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.gying.movie.dto.AuthUser;
+import com.gying.movie.dto.MovieCardDTO;
 import com.gying.movie.entity.MovieMetadata;
 import com.gying.movie.entity.UserFavorite;
+import com.gying.movie.mapper.MovieMetadataMapper;
 import com.gying.movie.mapper.UserFavoriteMapper;
 import com.gying.movie.service.IMovieMetadataService;
 import com.gying.movie.service.IUserFavoriteService;
+import com.gying.movie.service.IUserFavoriteService.FavoriteState;
 import com.gying.movie.service.impl.MovieMergeAliasResolver;
 import com.gying.movie.utils.AuthHelper;
 import com.gying.movie.utils.BoundedTtlCache;
@@ -22,6 +25,7 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @RestController
@@ -32,8 +36,9 @@ public class FavoriteController {
     private final IMovieMetadataService movieService;
     private final UserFavoriteMapper favoriteMapper;
     private final AuthHelper authHelper;
-    private final BoundedTtlCache<String, List<Map<String, Object>>> hotCache = new BoundedTtlCache<>(Duration.ofSeconds(60), 32);
-    private final BoundedTtlCache<Integer, List<Map<String, Object>>> tmdbHotCache = new BoundedTtlCache<>(Duration.ofSeconds(60), 16);
+    private record Ranking(String period, int limit, boolean card) { }
+    private final BoundedTtlCache<Ranking, List<Map<String, Object>>> rankings =
+            new BoundedTtlCache<>(Duration.ofSeconds(60), 48);
 
     @Autowired(required = false)
     private MovieMergeAliasResolver mergeAliases;
@@ -51,275 +56,171 @@ public class FavoriteController {
         this.authHelper = authHelper;
     }
 
-    /**
-     * Toggle favorite (add or remove).
-     * POST /api/favorites/toggle?movieId=xxx
-     * Returns: { "favorited": true/false, "count": 42 }
-     */
-    @PostMapping("/toggle")
-    public Map<String, Object> toggle(
-            @RequestHeader("Authorization") String token,
-            @RequestParam String movieId) {
-        AuthUser user = authHelper.requireUser(token);
+    private String canonicalId(String movieId) {
+        if (mergeAliases != null) return mergeAliases.resolve(movieId);
+        MovieMetadata movie = movieService.getById(movieId);
+        return movie == null ? movieId : movie.getId();
+    }
 
+    @PostMapping("/toggle")
+    public FavoriteState toggle(@RequestHeader("Authorization") String token,
+                                @RequestParam String movieId,
+                                @RequestParam(required = false) Boolean favorited) {
+        AuthUser user = authHelper.requireUser(token);
         if (movieId == null || movieId.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "movieId is required");
         }
-
-        // Check if movie exists
-        MovieMetadata movie = movieService.getById(movieId);
-        if (movie != null) movieId = movie.getId();
-        if (movie == null) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Movie not found");
-        }
-
-        // Check existing favorite
-        LambdaQueryWrapper<UserFavorite> wrapper = new LambdaQueryWrapper<UserFavorite>()
-                .eq(UserFavorite::getUserId, user.getId())
-                .eq(UserFavorite::getMovieId, movieId);
-        UserFavorite existing = favoriteService.getOne(wrapper);
-
-        boolean favorited;
-        if (existing != null) {
-            // Remove favorite
-            favoriteService.removeById(existing.getId());
-            favorited = false;
-            // Decrease popularity
-            if (movie.getPopularity() != null && movie.getPopularity() > 0) {
-                movie.setPopularity(movie.getPopularity() - 1);
-                movieService.updateById(movie);
-            }
-        } else {
-            // Add favorite
-            UserFavorite fav = new UserFavorite();
-            fav.setUserId(user.getId());
-            fav.setMovieId(movieId);
-            fav.setCreatedAt(LocalDateTime.now());
-            favoriteService.save(fav);
-            favorited = true;
-            // Increase popularity
-            movie.setPopularity(movie.getPopularity() == null ? 1 : movie.getPopularity() + 1);
-            movieService.updateById(movie);
-        }
-
-        // Get current count
-        long count = favoriteService.count(new LambdaQueryWrapper<UserFavorite>()
-                .eq(UserFavorite::getMovieId, movieId));
-        hotCache.invalidateAll();
-
-        Map<String, Object> result = new HashMap<>();
-        result.put("favorited", favorited);
-        result.put("count", count);
-        return result;
+        FavoriteState state = favoriteService.setFavorite(user.getId(), canonicalId(movieId), favorited);
+        rankings.invalidateAll();
+        return state;
     }
 
-    /**
-     * Check if current user has favorited a movie.
-     * GET /api/favorites/check?movieId=xxx
-     */
-    @GetMapping("/check")
-    public Map<String, Object> check(
-            @RequestHeader("Authorization") String token,
-            @RequestParam String movieId) {
+    /** One private lookup for a shelf or page, with no per-card requests. */
+    @PostMapping("/selected")
+    public List<String> selected(@RequestHeader(value = "Authorization", required = false) String token,
+                                 @RequestBody List<String> movieIds) {
         AuthUser user = authHelper.requireUser(token);
-
-        if (mergeAliases != null) {
-            movieId = mergeAliases.resolve(movieId);
-        } else {
-            MovieMetadata canonical = movieService.getById(movieId);
-            if (canonical != null) movieId = canonical.getId();
+        if (movieIds.size() > 100 || movieIds.stream().anyMatch(id -> id == null || id.isBlank() || id.length() > 64)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid movie selection");
         }
-
-        boolean isFavorited = favoriteService.count(new LambdaQueryWrapper<UserFavorite>()
-                .eq(UserFavorite::getUserId, user.getId())
-                .eq(UserFavorite::getMovieId, movieId)) > 0;
-
-        long count = favoriteService.count(new LambdaQueryWrapper<UserFavorite>()
-                .eq(UserFavorite::getMovieId, movieId));
-
-        Map<String, Object> result = new HashMap<>();
-        result.put("favorited", isFavorited);
-        result.put("count", count);
-        return result;
+        if (movieIds.isEmpty()) return List.of();
+        Map<String, String> canonical = new LinkedHashMap<>();
+        for (String id : movieIds) {
+            canonical.put(id, mergeAliases == null ? id : mergeAliases.resolve(id));
+        }
+        Set<String> saved = favoriteMapper.selectedMovieIds(user.getId(), new LinkedHashSet<>(canonical.values()));
+        return canonical.keySet().stream().filter(id -> saved.contains(canonical.get(id))).toList();
     }
 
-    /**
-     * Get favorite count for a movie (public, no auth needed).
-     * GET /api/favorites/count?movieId=xxx
-     */
+    @GetMapping("/check")
+    public FavoriteState check(@RequestHeader("Authorization") String token, @RequestParam String movieId) {
+        AuthUser user = authHelper.requireUser(token);
+        Map<String, Number> counts = favoriteMapper.favoriteState(user.getId(), canonicalId(movieId));
+        return new FavoriteState(counts.get("owned").longValue() > 0, counts.get("cnt").longValue());
+    }
+
     @GetMapping("/count")
     public Map<String, Object> getCount(@RequestParam String movieId) {
-        if (mergeAliases != null) {
-            movieId = mergeAliases.resolve(movieId);
-        } else {
-            MovieMetadata canonical = movieService.getById(movieId);
-            if (canonical != null) movieId = canonical.getId();
-        }
         long count = favoriteService.count(new LambdaQueryWrapper<UserFavorite>()
-                .eq(UserFavorite::getMovieId, movieId));
+                .eq(UserFavorite::getMovieId, canonicalId(movieId)));
         return Map.of("count", count);
     }
 
-    /**
-     * Get hot/trending movies.
-     * GET /api/favorites/hot?period=day|week|month|all&limit=30
-     */
+    private static boolean cardView(String view) {
+        if ("card".equals(view)) return true;
+        if ("full".equals(view)) return false;
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown movie list view");
+    }
+
+    private Map<String, MovieMetadata> moviesById(List<String> movieIds, boolean card) {
+        List<MovieMetadata> movies = card
+                ? movieService.list(new LambdaQueryWrapper<MovieMetadata>().select(MovieMetadataMapper.CARD_COLUMNS)
+                        .in(MovieMetadata::getId, movieIds))
+                : movieService.listByIds(movieIds);
+        return movies.stream().collect(Collectors.toMap(MovieMetadata::getId, Function.identity()));
+    }
+
+    private Object movieView(MovieMetadata movie, boolean card) {
+        if (movie.getPosterUrl() != null) {
+            movie.setPosterUrl(PosterUrlUtils.toPublicUrl(movie.getPosterUrl(), minioUrlPrefix));
+        }
+        return card ? MovieCardDTO.from(movie, false) : movie;
+    }
+
     @GetMapping("/hot")
     public List<Map<String, Object>> hot(
             @RequestParam(defaultValue = "all") String period,
-            @RequestParam(defaultValue = "30") int limit) {
+            @RequestParam(defaultValue = "30") int limit,
+            @RequestParam(defaultValue = "full") String view) {
+        String normalized = period.toLowerCase(Locale.ROOT);
+        if (!Set.of("day", "week", "month").contains(normalized)) normalized = "all";
+        Ranking key = new Ranking(normalized, Math.min(Math.max(limit, 1), 60), cardView(view));
+        return rankings.getOrCompute(key, () -> loadFavorites(key));
+    }
 
-        int maxLimit = Math.min(Math.max(limit, 1), 60);
-        String cacheKey = period.toLowerCase(Locale.ROOT) + ":" + maxLimit;
-        List<Map<String, Object>> cached = hotCache.get(cacheKey);
-        if (cached != null) return cached;
-        List<Map<String, Object>> stats;
+    private List<Map<String, Object>> loadFavorites(Ranking key) {
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime since = switch (key.period()) {
+            case "day" -> now.minusDays(1);
+            case "week" -> now.minusWeeks(1);
+            case "month" -> now.minusMonths(1);
+            default -> null;
+        };
+        List<Map<String, Object>> stats = since == null ? favoriteMapper.countByMovieAll(key.limit())
+                : favoriteMapper.countByMovieSince(since.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")), key.limit());
+        if (stats.isEmpty()) return List.of();
 
-        switch (period.toLowerCase()) {
-            case "day":
-                String daySince = LocalDateTime.now().minusDays(1).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
-                stats = favoriteMapper.countByMovieSince(daySince, maxLimit);
-                break;
-            case "week":
-                String weekSince = LocalDateTime.now().minusWeeks(1).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
-                stats = favoriteMapper.countByMovieSince(weekSince, maxLimit);
-                break;
-            case "month":
-                String monthSince = LocalDateTime.now().minusMonths(1).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
-                stats = favoriteMapper.countByMovieSince(monthSince, maxLimit);
-                break;
-            default:
-                stats = favoriteMapper.countByMovieAll(maxLimit);
-                break;
-        }
-
-        if (stats.isEmpty()) {
-            return Collections.emptyList();
-        }
-
-        // Fetch movie details for the results
-        List<String> movieIds = stats.stream()
-                .map(s -> (String) s.get("movie_id"))
-                .collect(Collectors.toList());
-        List<MovieMetadata> movies = movieService.listByIds(movieIds);
-        Map<String, MovieMetadata> movieMap = movies.stream()
-                .collect(Collectors.toMap(MovieMetadata::getId, m -> m));
-
-        // Build result maintaining sort order
+        List<String> ids = stats.stream().map(row -> (String) row.get("movie_id")).toList();
+        Map<String, MovieMetadata> movies = moviesById(ids, key.card());
         List<Map<String, Object>> result = new ArrayList<>();
         for (Map<String, Object> stat : stats) {
-            String movieId = (String) stat.get("movie_id");
-            MovieMetadata movie = movieMap.get(movieId);
-            if (movie == null) continue;
-
-            if (movie.getPosterUrl() != null) {
-                movie.setPosterUrl(PosterUrlUtils.toPublicUrl(movie.getPosterUrl(), minioUrlPrefix));
+            MovieMetadata movie = movies.get(stat.get("movie_id"));
+            if (movie != null) {
+                result.add(Map.of("movie", movieView(movie, key.card()), "favoriteCount", stat.get("cnt")));
             }
-
-            Map<String, Object> item = new HashMap<>();
-            item.put("movie", movie);
-            item.put("favoriteCount", stat.get("cnt"));
-            result.add(item);
         }
-
-        hotCache.put(cacheKey, result);
         return result;
     }
 
-    /**
-     * Get TMDB trending movies imported by Resource Hub.
-     * GET /api/favorites/tmdb-hot?limit=30
-     */
+    public List<Map<String, Object>> tmdbHot(int limit) {
+        return tmdbHot(limit, "full");
+    }
+
     @GetMapping("/tmdb-hot")
-    public List<Map<String, Object>> tmdbHot(@RequestParam(defaultValue = "30") int limit) {
-        int maxLimit = Math.min(Math.max(limit, 1), 60);
-        List<Map<String, Object>> cached = tmdbHotCache.get(maxLimit);
-        if (cached != null) return cached;
-        List<MovieMetadata> movies = movieService.list(new LambdaQueryWrapper<MovieMetadata>()
-                .eq(MovieMetadata::getStatus, "ACTIVE")
-                .isNull(MovieMetadata::getDeletedAt)
-                .isNotNull(MovieMetadata::getTmdbPopularity)
-                .orderByDesc(MovieMetadata::getTmdbPopularity)
-                .orderByDesc(MovieMetadata::getTmdbLastSyncAt)
-                .last("LIMIT " + maxLimit));
-
-        List<Map<String, Object>> result = new ArrayList<>();
-        for (MovieMetadata movie : movies) {
-            if (movie.getPosterUrl() != null) {
-                movie.setPosterUrl(PosterUrlUtils.toPublicUrl(movie.getPosterUrl(), minioUrlPrefix));
-            }
-            Map<String, Object> item = new HashMap<>();
-            item.put("movie", movie);
-            item.put("favoriteCount", movie.getTmdbPopularity());
-            item.put("rankSource", "TMDB");
-            result.add(item);
-        }
-        tmdbHotCache.put(maxLimit, result);
-        return result;
+    public List<Map<String, Object>> tmdbHot(@RequestParam(defaultValue = "30") int limit,
+                                             @RequestParam(defaultValue = "full") String view) {
+        Ranking key = new Ranking("tmdb", Math.min(Math.max(limit, 1), 60), cardView(view));
+        return rankings.getOrCompute(key, () -> {
+            var movies = movieService.list(new LambdaQueryWrapper<MovieMetadata>()
+                    .select(key.card(), MovieMetadataMapper.CARD_COLUMNS)
+                    .eq(MovieMetadata::getStatus, "ACTIVE")
+                    .isNull(MovieMetadata::getDeletedAt)
+                    .isNotNull(MovieMetadata::getTmdbPopularity)
+                    .orderByDesc(MovieMetadata::getTmdbPopularity)
+                    .orderByDesc(MovieMetadata::getTmdbLastSyncAt)
+                    .orderByAsc(MovieMetadata::getId)
+                    .last("LIMIT " + key.limit()));
+            return movies.stream().map(movie -> Map.of("movie", movieView(movie, key.card()),
+                    "favoriteCount", movie.getTmdbPopularity(), "rankSource", "TMDB")).toList();
+        });
     }
 
-    /**
-     * Get current user's favorites.
-     * GET /api/favorites/mine?page=1&size=20
-     */
+    public Page<Map<String, Object>> mine(String token, int page, int size) {
+        return mine(token, page, size, "full");
+    }
+
     @GetMapping("/mine")
     public Page<Map<String, Object>> mine(
             @RequestHeader("Authorization") String token,
             @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "20") int size) {
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(defaultValue = "full") String view) {
         AuthUser user = authHelper.requireUser(token);
-
-        int currentPage = Math.max(page, 1);
-        int pageSize = Math.min(Math.max(size, 1), 60);
-
-        // Get paginated favorites
-        Page<UserFavorite> favPage = new Page<>(currentPage, pageSize);
+        boolean card = cardView(view);
+        Page<UserFavorite> favPage = new Page<>(Math.max(page, 1), Math.min(Math.max(size, 1), 60));
         LambdaQueryWrapper<UserFavorite> wrapper = new LambdaQueryWrapper<UserFavorite>()
                 .eq(UserFavorite::getUserId, user.getId())
-                .orderByDesc(UserFavorite::getCreatedAt);
+                .orderByDesc(UserFavorite::getCreatedAt)
+                .orderByDesc(UserFavorite::getId);
         Page<UserFavorite> paged = favoriteService.page(favPage, wrapper);
+        Page<Map<String, Object>> result = new Page<>(paged.getCurrent(), paged.getSize(), paged.getTotal());
+        if (paged.getRecords().isEmpty()) return result;
 
-        if (paged.getRecords().isEmpty()) {
-            Page<Map<String, Object>> emptyResult = new Page<>(paged.getCurrent(), paged.getSize(), paged.getTotal());
-            emptyResult.setPages(paged.getPages());
-            emptyResult.setRecords(Collections.emptyList());
-            return emptyResult;
-        }
-
-        // Fetch movies
-        List<String> movieIds = paged.getRecords().stream()
-                .map(UserFavorite::getMovieId)
-                .distinct()
-                .collect(Collectors.toList());
-        List<MovieMetadata> movies = movieService.listByIds(movieIds);
-        Map<String, MovieMetadata> movieMap = movies.stream()
-                .collect(Collectors.toMap(MovieMetadata::getId, m -> m));
-
-        // Fetch page counts in one round trip instead of issuing one query per movie.
-        Map<String, Long> countMap = favoriteMapper.countByMovieIds(movieIds).stream()
-                .collect(Collectors.toMap(
-                        row -> (String) row.get("movie_id"),
-                        row -> ((Number) row.get("cnt")).longValue()));
-
-        // Build result
+        List<String> movieIds = paged.getRecords().stream().map(UserFavorite::getMovieId).distinct().toList();
+        Map<String, MovieMetadata> movies = moviesById(movieIds, card);
+        // The private shelf only shows the save date. Full responses still include aggregate counts.
+        Map<String, Long> counts = card ? Map.of() : favoriteMapper.countByMovieIds(movieIds).stream()
+                .collect(Collectors.toMap(row -> (String) row.get("movie_id"), row -> ((Number) row.get("cnt")).longValue()));
         List<Map<String, Object>> records = new ArrayList<>();
         for (UserFavorite fav : paged.getRecords()) {
-            MovieMetadata movie = movieMap.get(fav.getMovieId());
+            MovieMetadata movie = movies.get(fav.getMovieId());
             if (movie == null) continue;
-
-            if (movie.getPosterUrl() != null) {
-                movie.setPosterUrl(PosterUrlUtils.toPublicUrl(movie.getPosterUrl(), minioUrlPrefix));
-            }
-
             Map<String, Object> item = new HashMap<>();
-            item.put("movie", movie);
-            item.put("favoriteCount", countMap.getOrDefault(fav.getMovieId(), 0L));
+            item.put("movie", movieView(movie, card));
+            if (!card) item.put("favoriteCount", counts.getOrDefault(fav.getMovieId(), 0L));
             item.put("favoritedAt", fav.getCreatedAt());
             records.add(item);
         }
-
-        Page<Map<String, Object>> result = new Page<>(paged.getCurrent(), paged.getSize(), paged.getTotal());
-        result.setPages(paged.getPages());
         result.setRecords(records);
         return result;
     }

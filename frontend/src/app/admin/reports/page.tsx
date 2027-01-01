@@ -2,12 +2,13 @@
 
 import MovieShortcuts from '@/components/admin/MovieShortcuts';
 import LibraryTable from '@/components/admin/LibraryTable';
+import { LinkStatusTag, ResourceFilters } from '@/components/admin/ResourceFilters';
 import useAdminPage from '@/components/admin/useAdminPage';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import Link from 'next/link';
 import { App, Button, Card, Empty, Input, Select, Space, Tag, Typography } from 'antd';
-import { CheckCircleOutlined, CloseCircleOutlined, ExclamationCircleOutlined, ToolOutlined } from '@ant-design/icons';
+import { CheckCircleOutlined, CloseCircleOutlined, ExclamationCircleOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { useTranslation } from 'react-i18next';
 import { api, readApiError } from '@/lib/api';
@@ -21,22 +22,25 @@ export default function ResourceReportsPage() {
     const { token } = useAuthStore();
     const { message } = App.useApp();
     const { t } = useTranslation();
-    const [savingId, setSavingId] = useState<number | null>(null);
+    const updating = useRef(false);
+    const [saving, setSaving] = useState<{ id: number; status: string }>();
     const [page, setPage] = useState(1);
     const [keyword, setKeyword] = useState('');
     const [status, setStatus] = useState<string | undefined>('PENDING');
-    const [linkStatus, setLinkStatus] = useState<string | undefined>();
+    const [filters, setFilters] = useState<ResourceFilters>({});
 
     const query = new URLSearchParams({ page: String(page), size: '20' });
     if (keyword.trim()) query.set('keyword', keyword.trim());
     if (status) query.set('status', status);
-    if (linkStatus) query.set('linkStatus', linkStatus);
+    if (filters.linkStatus) query.set('linkStatus', filters.linkStatus);
+    if (filters.provider) query.set('provider', filters.provider);
     const { records: reports, total, loading, failed, refresh: fetchReports } = useAdminPage<ResourceReport>(
         '/api/admin/resource-reports?' + query, token);
 
     const updateStatus = async (id: number, nextStatus: string) => {
-        if (!token) return;
-        setSavingId(id);
+        if (!token || updating.current) return;
+        updating.current = true;
+        setSaving({ id, status: nextStatus });
         try {
             const res = await api(`/api/admin/resource-reports/${id}/status?status=${nextStatus}`, {
                 method: 'PUT',
@@ -51,24 +55,16 @@ export default function ResourceReportsPage() {
         } catch {
             message.error(t('networkError'));
         } finally {
-            setSavingId(null);
+            updating.current = false;
+            setSaving(undefined);
         }
     };
 
     const statusTag = (value?: string) => {
         switch (value) {
-            case 'PENDING': return <Tag color="orange">{t('pending')}</Tag>;
+            case 'PENDING': return <Tag color="orange">{t('adminTools.pendingReport')}</Tag>;
             case 'HANDLED': return <Tag color="green">{t('handled')}</Tag>;
             case 'FALSE_REPORT': return <Tag>{t('falseReport')}</Tag>;
-            default: return <Tag>{value || t('unknown')}</Tag>;
-        }
-    };
-
-    const linkStatusTag = (value?: string) => {
-        switch (value) {
-            case 'NORMAL': return <Tag color="green">{t('normal')}</Tag>;
-            case 'SUSPECTED_INVALID': return <Tag color="orange">{t('suspectedInvalid')}</Tag>;
-            case 'INVALID': return <Tag color="red">{t('invalid')}</Tag>;
             default: return <Tag>{value || t('unknown')}</Tag>;
         }
     };
@@ -80,7 +76,7 @@ export default function ResourceReportsPage() {
             key: 'movieTitle',
             width: 180,
             render: (_: string, record) => record.movieId ? (
-                <div><Link href={`/movie/${record.movieId}`} className="text-blue-500 hover:underline">
+                <div><Link href={'/movie/' + encodeURIComponent(record.movieId)} className="text-blue-500 hover:underline">
                     {record.movieTitle || record.movieId}
                 </Link><MovieShortcuts movieId={record.movieId} from="source" /></div>
             ) : '-',
@@ -102,6 +98,12 @@ export default function ResourceReportsPage() {
             key: 'resourceName',
             ellipsis: true,
             render: (value: string) => value || t('resource'),
+        },
+        {
+            title: t('provider'),
+            dataIndex: 'provider',
+            width: 110,
+            render: (value?: string) => value || '—',
         },
         {
             title: t('reporter'),
@@ -129,10 +131,10 @@ export default function ResourceReportsPage() {
             dataIndex: 'linkStatus',
             key: 'linkStatus',
             width: 140,
-            render: linkStatusTag,
+            render: value => <LinkStatusTag value={value} />,
         },
         {
-            title: t('status'),
+            title: t('adminTools.reportStatus'),
             dataIndex: 'status',
             key: 'status',
             width: 120,
@@ -151,14 +153,23 @@ export default function ResourceReportsPage() {
             width: 220,
             fixed: 'right',
             render: (_: unknown, record) => (
-                <Space wrap>
-                    <Button size="small" icon={<CheckCircleOutlined />} disabled={savingId !== null} loading={savingId === record.id} onClick={() => updateStatus(record.id, 'HANDLED')}>
+                <Space size={6} wrap>
+                    <Button size="small" icon={<CheckCircleOutlined />}
+                        disabled={!!saving || record.status === 'HANDLED'}
+                        loading={saving?.id === record.id && saving.status === 'HANDLED'}
+                        onClick={() => updateStatus(record.id, 'HANDLED')}>
                         {t('handled')}
                     </Button>
-                    <Button size="small" icon={<CloseCircleOutlined />} disabled={savingId !== null} loading={savingId === record.id} onClick={() => updateStatus(record.id, 'FALSE_REPORT')}>
+                    <Button size="small" icon={<CloseCircleOutlined />}
+                        disabled={!!saving || record.status === 'FALSE_REPORT'}
+                        loading={saving?.id === record.id && saving.status === 'FALSE_REPORT'}
+                        onClick={() => updateStatus(record.id, 'FALSE_REPORT')}>
                         {t('falseReport')}
                     </Button>
-                    <Button danger size="small" icon={<ExclamationCircleOutlined />} disabled={savingId !== null} loading={savingId === record.id} onClick={() => updateStatus(record.id, 'INVALID')}>
+                    <Button danger size="small" icon={<ExclamationCircleOutlined />}
+                        disabled={!!saving || (record.status === 'HANDLED' && record.linkStatus === 'INVALID')}
+                        loading={saving?.id === record.id && saving.status === 'INVALID'}
+                        onClick={() => updateStatus(record.id, 'INVALID')}>
                         {t('markInvalid')}
                     </Button>
                 </Space>
@@ -170,69 +181,44 @@ export default function ResourceReportsPage() {
         <div className="min-h-screen bg-[#f5f7fa] dark:bg-black">
             <div className="container mx-auto px-4 lg:px-8 py-8">
                 <Card>
-                    <div className="mb-6 flex items-center gap-3">
-                        <ToolOutlined className="text-3xl text-orange-500" />
+                    <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
                         <div>
-                            <Title level={2} className="!mb-1">{t('resourceReports')}</Title>
+                            <Title level={1} className="!mb-1">{t('resourceReports')}</Title>
                             <Text type="secondary">{t('resourceReportsHint')}</Text>
                         </div>
+                        <Button icon={<ReloadOutlined />} loading={loading} onClick={fetchReports}>{t('refresh')}</Button>
                     </div>
-
-                    <Space className="mb-4" wrap>
+                    <div data-admin-filters role="group" aria-label={t('filters')}>
                         <Input.Search
                             key={keyword}
                             defaultValue={keyword}
                             placeholder={t('searchReports')}
+                            aria-label={t('searchReports')}
                             allowClear
                             enterButton
-                            style={{ width: 320 }}
-                            onSearch={(value) => {
-                                setKeyword(value);
-                                setPage(1);
-                            }}
+                            onSearch={value => { setKeyword(value.trim()); setPage(1); }}
                         />
-                        <Select
-                            placeholder={t('filterByStatus')}
-                            allowClear
-                            value={status}
-                            style={{ width: 160 }}
-                            onChange={(value) => {
-                                setStatus(value);
-                                setPage(1);
-                            }}
-                        >
-                            <Option value="PENDING">{t('pending')}</Option>
+                        <Select aria-label={t('adminTools.reportStatus')} placeholder={t('adminTools.reportStatus')}
+                            allowClear value={status} onChange={value => { setStatus(value); setPage(1); }}>
+                            <Option value="PENDING">{t('adminTools.pendingReport')}</Option>
                             <Option value="HANDLED">{t('handled')}</Option>
                             <Option value="FALSE_REPORT">{t('falseReport')}</Option>
                         </Select>
-                        <Select
-                            placeholder={t('linkStatus')}
-                            allowClear
-                            value={linkStatus}
-                            style={{ width: 180 }}
-                            onChange={(value) => {
-                                setLinkStatus(value);
-                                setPage(1);
-                            }}
-                        >
-                            <Option value="NORMAL">{t('normal')}</Option>
-                            <Option value="SUSPECTED_INVALID">{t('suspectedInvalid')}</Option>
-                            <Option value="INVALID">{t('invalid')}</Option>
-                        </Select>
-                        <Button loading={loading} onClick={fetchReports}>{t('refresh')}</Button>
-                    {(keyword || status || linkStatus) && <Button onClick={() => {
-                        setKeyword(''); setStatus(undefined); setLinkStatus(undefined); setPage(1);
-                    }}>{t('clearFilters')}</Button>}
-                </Space>
+                        <ResourceFilters value={filters} onChange={next => { setFilters(next); setPage(1); }} />
+                        {(keyword || status || filters.provider || filters.linkStatus) && <Button onClick={() => {
+                            setKeyword(''); setStatus(undefined); setFilters({}); setPage(1);
+                        }}>{t('clearFilters')}</Button>}
+                    </div>
 
                     <LibraryTable<ResourceReport>
-                    highlights={['movieTitle', 'resourceName', 'reason', 'linkStatus', 'status']}
-                    error={failed ? t('reportsLoadFailed') : undefined} retry={fetchReports}
+                        highlights={['movieTitle', 'resourceName', 'reason', 'provider', 'linkStatus', 'status']}
+                        primaryFields={{ movieTitle: '20%', resourceName: '15%', reason: '17%', provider: '9%', linkStatus: '10%', status: '10%', actions: '19%' }}
+                        error={failed ? t('reportsLoadFailed') : undefined} retry={fetchReports}
                         columns={columns}
                         dataSource={reports}
                         rowKey="id"
                         loading={loading}
-                        scroll={{ x: 1400 }}
+                        scroll={{ x: 1750 }}
                         locale={{ emptyText: <Empty description={t('noReports')} /> }}
                         pagination={{
                             current: page,

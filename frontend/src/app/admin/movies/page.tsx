@@ -274,40 +274,35 @@ function LibraryPage({ movieId }: { movieId?: string }) {
         {
             title: t('actions'),
             key: 'actions',
-            width: 260,
+            width: 280,
             fixed: 'right',
             render: (_: unknown, record) => (
-                <Space size={4}>
+                <Space size={4} wrap>
                     <Tooltip title={t('viewDetails')}>
                         <Button
-                            type="text"
+                            type="text" size="small"
                             icon={<EyeOutlined />}
                             aria-label={t('viewDetails')}
                             onClick={() => router.push(`/movie/${encodeURIComponent(record.id)}`)}
                         />
                     </Tooltip>
-                    <Tooltip title={t('edit')}>
-                        <Button
-                            type="text"
-                            icon={<EditOutlined />}
-                            aria-label={t('edit')}
-                            onClick={() => {
-                                setEditingMovie(record);
-                                setModalOpen(true);
-                            }}
-                        />
-                    </Tooltip>
+                    <Button size="small" icon={<EditOutlined />} onClick={() => {
+                        setEditingMovie(record);
+                        setModalOpen(true);
+                    }}>{t('edit')}</Button>
                     <Tooltip title={t('movieSyncGyingMetadata')}>
-                        <Button type="text" icon={<ReloadOutlined />}
+                        <Button size="small" icon={<ReloadOutlined />}
                             aria-label={t('movieSyncGyingMetadata')}
                             loading={running === `metadata-${record.id}`}
                             disabled={Boolean(running) || record.status === 'DELETED'}
                             onClick={() => runGyingJob(`metadata-${record.id}`,
-                                `/api/admin/gying-source/movies/${record.id}/metadata/sync`)} />
+                                `/api/admin/gying-source/movies/${record.id}/metadata/sync`)}>
+                            {t('adminTools.metadata')}
+                        </Button>
                     </Tooltip>
                     <Tooltip title={t('movieRepairPoster')}>
                         <Button
-                            type="text"
+                            type="text" size="small"
                             icon={<PictureOutlined />}
                             loading={running === `poster-${record.id}`}
                             disabled={Boolean(running && running !== `poster-${record.id}`)}
@@ -321,7 +316,7 @@ function LibraryPage({ movieId }: { movieId?: string }) {
                     {record.status !== 'DELETED' && (
                         <Tooltip title={t('movieSeasonCompletionHint')}>
                             <Button
-                                type="text"
+                                type="text" size="small"
                                 icon={<DatabaseOutlined />}
                                 loading={running === `seasons-${record.id}`}
                                 disabled={Boolean(running && running !== `seasons-${record.id}`)}
@@ -343,7 +338,7 @@ function LibraryPage({ movieId }: { movieId?: string }) {
                             onConfirm={() => deleteMovie(record).catch(() => { message.error(t('networkError')); })}
                         >
                             <Tooltip title={t('delete')}>
-                                <Button type="text" danger icon={<DeleteOutlined />} aria-label={t('delete')} />
+                                <Button type="text" size="small" danger icon={<DeleteOutlined />} aria-label={t('delete')} />
                             </Tooltip>
                         </Popconfirm>
                     )}
@@ -358,7 +353,7 @@ function LibraryPage({ movieId }: { movieId?: string }) {
                 <Card>
                     <div className="mb-5 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
                         <div>
-                            <Title level={2} className="!mb-1">{t('movieMetadataManagement')}</Title>
+                            <Title level={1} className="!mb-1">{t('movieMetadataManagement')}</Title>
                             <Text type="secondary">{t('movieMetadataManagementHint')}</Text>
                         </div>
                         <Space wrap>
@@ -377,15 +372,6 @@ function LibraryPage({ movieId }: { movieId?: string }) {
                             >
                                 {selectedMovieIds.length ? t('movieRepairSelectedMissingPosters', { count: selectedMovieIds.length }) : t('movieRepairMissingPosters')}
                             </Button>}
-                            <Popconfirm title={t('movieRefreshSelectedPostersConfirm')}
-                                onConfirm={() => runGyingJob('refresh-posters', '/api/admin/gying-source/posters/repair',
-                                    { movieIds: selectedMovieIds, refreshExisting: true })}
-                                disabled={!selectedMovieIds.length || Boolean(running)}>
-                                <Button icon={<PictureOutlined />} loading={running === 'refresh-posters'}
-                                    disabled={!selectedMovieIds.length || Boolean(running)}>
-                                    {t('movieRefreshSelectedPosters', { count: selectedMovieIds.length })}
-                                </Button>
-                            </Popconfirm>
                             <Button
                                 type="primary"
                                 icon={<PlusOutlined />}
@@ -399,7 +385,7 @@ function LibraryPage({ movieId }: { movieId?: string }) {
                         </Space>
                     </div>
 
-                    <div className="mb-4 grid grid-cols-1 gap-3 sm:flex sm:flex-wrap sm:items-center">
+                    <div data-admin-filters role="group" aria-label={t('filters')}>
                         {movieId ? <><Tag>{t('movieId')} {movieId}</Tag>
                             <Link href="/admin/movies">{t('filmTools.allFilms')}</Link></> : <>
                         <Input.Search
@@ -409,25 +395,35 @@ function LibraryPage({ movieId }: { movieId?: string }) {
                             allowClear
                             enterButton
                             placeholder={t('searchMovieMetadata')}
-                            className="w-full sm:!w-[340px]"
                             onSearch={value => updateList(value.trim(), includeDeleted)}
                         />
-                        <Space>
+                        <label className="flex min-h-11 cursor-pointer items-center gap-2">
                             <Switch
                                 checked={includeDeleted}
                                 aria-label={t('includeDeleted')}
                                 onChange={checked => updateList(keyword, checked)}
                             />
                             <Text>{t('includeDeleted')}</Text>
-                        </Space></>}
+                        </label>
+                        {(keyword || includeDeleted) && <Button onClick={() => updateList('', false)}>{t('clearFilters')}</Button>}
+                        </>}
                     </div>
 
-                    {selectedMovieIds.length > 0 && <Space className="mb-3">
+                    {selectedMovieIds.length > 0 && <div data-batch-actions>
                         <Text>{t('movieSelectedCount', { count: selectedMovieIds.length })}</Text>
                         <Button type="link" onClick={() => setSelectedMovieIds([])} disabled={Boolean(running)}>{t('clearSelection')}</Button>
-                    </Space>}
+                        <Popconfirm title={t('movieRefreshSelectedPostersConfirm')}
+                            onConfirm={() => runGyingJob('refresh-posters', '/api/admin/gying-source/posters/repair',
+                                { movieIds: selectedMovieIds, refreshExisting: true })}
+                            disabled={Boolean(running)}>
+                            <Button icon={<PictureOutlined />} loading={running === 'refresh-posters'} disabled={Boolean(running)}>
+                                {t('movieRefreshSelectedPosters', { count: selectedMovieIds.length })}
+                            </Button>
+                        </Popconfirm>
+                    </div>}
                     <LibraryTable<MovieMetadata>
-                        highlights={['titleCn', 'category', 'year', 'status']}
+                        highlights={['titleCn', 'category', 'year', 'resourceStatus', 'status']}
+                        primaryFields={{ posterUrl: '9%', titleCn: '28%', category: '10%', year: '9%', resourceStatus: '12%', status: '11%', actions: '21%' }}
                         error={failed ? t('moviesLoadFailed') : undefined} retry={fetchMovies}
                         columns={columns}
                         dataSource={movies}

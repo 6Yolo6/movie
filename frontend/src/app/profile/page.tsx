@@ -1,14 +1,14 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Alert, App, Button, Form, Input, Tag } from 'antd';
-import { DesktopOutlined, RightOutlined, MailOutlined, SafetyCertificateOutlined, SmileOutlined } from '@ant-design/icons';
+import { MailOutlined, SafetyCertificateOutlined, SmileOutlined } from '@ant-design/icons';
 import { useAuthStore } from '@/store/authStore';
 import { useRouter } from 'next/navigation';
-import Link from 'next/link';
 import { AccountPage, useAccountHydrated } from '@/components/AccountPage';
+import useCodeCooldown from '@/hooks/useCodeCooldown';
 import styles from '@/components/AccountPage.module.css';
-import { api, readApiError } from '@/lib/api';
+import { api, isCurrentAuthToken, readApiError } from '@/lib/api';
 import { formatDateTime } from '@/lib/formatters';
 import { useTranslation } from 'react-i18next';
 
@@ -21,7 +21,12 @@ function isFormValidationError(error: unknown): boolean {
 }
 
 export default function ProfilePage() {
-    const { user, token, login } = useAuthStore();
+    const userId = useAuthStore(state => state.user?.id);
+    return <ProfileSettings key={userId} />;
+}
+
+function ProfileSettings() {
+    const { user, token, login, logout } = useAuthStore();
     const router = useRouter();
     const hydrated = useAccountHydrated();
     const { message } = App.useApp();
@@ -29,6 +34,12 @@ export default function ProfilePage() {
     const [emailForm] = Form.useForm<ChangeEmailValues>();
     const [passwordForm] = Form.useForm<ResetPasswordValues>();
     const [nicknameForm] = Form.useForm<NicknameValues>();
+    const nicknameEdited = useRef(false);
+    const emailCooldown = useCodeCooldown(Form.useWatch('email', emailForm));
+    const passwordCooldown = useCodeCooldown(user?.email);
+    const [refresh, setRefresh] = useState(0);
+    const [loadFailed, setLoadFailed] = useState(false);
+    const profileRead = useRef<AbortController | null>(null);
     const [sendingEmailCode, setSendingEmailCode] = useState(false);
     const [sendingPasswordCode, setSendingPasswordCode] = useState(false);
     const [savingEmail, setSavingEmail] = useState(false);
@@ -42,19 +53,34 @@ export default function ProfilePage() {
         if (hydrated && !token) router.replace('/login?redirect=/profile');
     }, [hydrated, token, router]);
 
-    const refreshProfile = useCallback(async () => {
-        if (!token) return;
-        try {
-            const res = await api('/api/auth/me', { headers: { Authorization: `Bearer ${token}` } });
-            if (res.ok) login(token, await res.json());
-        } catch { /* Keep the cached profile when refresh fails. */ }
-    }, [token, login]);
-
-    useEffect(() => { void refreshProfile(); }, [refreshProfile]);
+    useEffect(() => {
+        if (!hydrated || !token) return;
+        const controller = new AbortController();
+        profileRead.current = controller;
+        api('/api/auth/me', { signal: controller.signal })
+            .then(response => {
+                if (!response.ok) throw new Error('Profile unavailable');
+                return response.json();
+            })
+            .then(profile => {
+                if (controller.signal.aborted || !isCurrentAuthToken(token)) return;
+                login(token, profile);
+                setLoadFailed(false);
+            })
+            .catch(() => { if (!controller.signal.aborted && isCurrentAuthToken(token)) setLoadFailed(true); });
+        return () => controller.abort();
+    }, [hydrated, token, login, refresh]);
 
     useEffect(() => {
-        if (user) nicknameForm.setFieldsValue({ nickname: user.nickname || user.username || '' });
-    }, [nicknameForm, user]);
+        if (hydrated && user && !nicknameEdited.current) {
+            nicknameForm.setFieldValue('nickname', user.nickname || user.username || '');
+        }
+    }, [hydrated, nicknameForm, user]);
+
+    const reportFailure = async (response: Response, fallback: string) => {
+        const reason = await readApiError(response, fallback);
+        if (isCurrentAuthToken(token)) message.error(reason);
+    };
 
     const submitNickname = async (values: NicknameValues) => {
         if (!token || !user) return;
@@ -65,13 +91,19 @@ export default function ProfilePage() {
                 headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
                 body: JSON.stringify({ nickname: values.nickname.trim() }),
             });
-            if (!res.ok) { message.error(await readApiError(res, t('profileNicknameFailed'))); return; }
+            if (!res.ok) {
+                await reportFailure(res, t('profileNicknameFailed'));
+                return;
+            }
             const data = await res.json();
+            const current = useAuthStore.getState();
+            if (!current.user || !isCurrentAuthToken(token)) return;
+            profileRead.current?.abort();
             message.success(t('profileNicknameUpdated'));
-            login(token, { ...user, nickname: data.nickname });
-            nicknameForm.setFieldsValue({ nickname: data.nickname });
+            if (nicknameForm.getFieldValue('nickname') === values.nickname) nicknameEdited.current = false;
+            login(token, { ...current.user, nickname: data.nickname });
         } catch {
-            message.error(t('networkError'));
+            if (isCurrentAuthToken(token)) message.error(t('networkError'));
         } finally {
             setSavingNickname(false);
         }
@@ -79,16 +111,23 @@ export default function ProfilePage() {
 
     const sendPasswordCode = async () => {
         if (!token) return;
+        if (sendingPasswordCode || passwordCooldown.remaining) return;
         setSendingPasswordCode(true);
         try {
             const res = await api('/api/auth/reset-password/code', {
                 method: 'POST',
                 headers: { Authorization: `Bearer ${token}` },
             });
-            if (!res.ok) { message.error(await readApiError(res, t('profileSendCodeFailed'))); return; }
+            if (!res.ok) {
+                await reportFailure(res, t('profileSendCodeFailed'));
+                return;
+            }
+            if (!isCurrentAuthToken(token)) return;
+            passwordCooldown.sent();
+            passwordForm.scrollToField('emailCode', { focus: true, block: 'nearest' });
             message.success(t('profileCodeSent'));
         } catch {
-            message.error(t('networkError'));
+            if (isCurrentAuthToken(token)) message.error(t('networkError'));
         } finally {
             setSendingPasswordCode(false);
         }
@@ -96,6 +135,7 @@ export default function ProfilePage() {
 
     const sendEmailCode = async () => {
         if (!token) return;
+        if (sendingEmailCode || emailCooldown.remaining) return;
         let values: ChangeEmailValues;
         try {
             values = await emailForm.validateFields(['email']);
@@ -103,6 +143,7 @@ export default function ProfilePage() {
             if (isFormValidationError(error)) return;
             throw error;
         }
+        if (!isCurrentAuthToken(token)) return;
         setSendingEmailCode(true);
         try {
             const res = await api('/api/auth/email/code', {
@@ -110,10 +151,16 @@ export default function ProfilePage() {
                 headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
                 body: JSON.stringify({ email: values.email.trim() }),
             });
-            if (!res.ok) { message.error(await readApiError(res, t('profileSendCodeFailed'))); return; }
+            if (!res.ok) {
+                await reportFailure(res, t('profileSendCodeFailed'));
+                return;
+            }
+            if (!isCurrentAuthToken(token)) return;
+            emailCooldown.sent();
+            emailForm.scrollToField('emailCode', { focus: true, block: 'nearest' });
             message.success(t('profileCodeSent'));
         } catch {
-            message.error(t('networkError'));
+            if (isCurrentAuthToken(token)) message.error(t('networkError'));
         } finally {
             setSendingEmailCode(false);
         }
@@ -128,13 +175,19 @@ export default function ProfilePage() {
                 headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
                 body: JSON.stringify({ email: values.email.trim(), emailCode: values.emailCode }),
             });
-            if (!res.ok) { message.error(await readApiError(res, t('profileEmailChangeFailed'))); return; }
+            if (!res.ok) {
+                await reportFailure(res, t('profileEmailChangeFailed'));
+                return;
+            }
             const data = await res.json();
+            const current = useAuthStore.getState();
+            if (!current.user || !isCurrentAuthToken(token)) return;
+            profileRead.current?.abort();
             message.success(t('profileEmailChanged'));
             emailForm.resetFields();
-            login(token, { ...user, email: data.email, emailUpdatedAt: data.emailUpdatedAt, emailChangeAvailableAt: data.emailChangeAvailableAt });
+            login(token, { ...current.user, email: data.email, emailUpdatedAt: data.emailUpdatedAt, emailChangeAvailableAt: data.emailChangeAvailableAt });
         } catch {
-            message.error(t('networkError'));
+            if (isCurrentAuthToken(token)) message.error(t('networkError'));
         } finally {
             setSavingEmail(false);
         }
@@ -149,17 +202,23 @@ export default function ProfilePage() {
                 headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
                 body: JSON.stringify({ password: values.password, emailCode: values.emailCode }),
             });
-            if (!res.ok) { message.error(await readApiError(res, t('profilePasswordFailed'))); return; }
+            if (!res.ok) {
+                await reportFailure(res, t('profilePasswordFailed'));
+                return;
+            }
+            if (!isCurrentAuthToken(token)) return;
             message.success(t('profilePasswordUpdatedAllDevices'));
-            passwordForm.resetFields();
+            profileRead.current?.abort();
+            logout();
+            router.replace('/login?redirect=/profile');
         } catch {
-            message.error(t('networkError'));
+            if (isCurrentAuthToken(token)) message.error(t('networkError'));
         } finally {
             setSavingPassword(false);
         }
     };
 
-    if (!user) return null;
+    if (!hydrated || !user || !token) return <main className="min-h-[60svh]" aria-busy />;
 
     const codeRule = emailVerificationEnabled
         ? [{ required: true, message: t('profileEmailCodeRequired') }]
@@ -177,12 +236,9 @@ export default function ProfilePage() {
                     <span>{user.email || t('profileNoEmail')}</span>
                 </div>
             }
-            action={
-                <Link href="/devices" className={styles.shortcut}>
-                    <DesktopOutlined aria-hidden /> {t('loginDevices')} <RightOutlined aria-hidden className="text-xs" />
-                </Link>
-            }
         >
+            {loadFailed && <Alert type="warning" title={t('library.profileRetry')} showIcon className="!mb-4"
+                action={<Button onClick={() => { setLoadFailed(false); setRefresh(n => n + 1); }}>{t('retry')}</Button>} />}
             <div className={`${styles.panel} ${styles.settings}`}>
                 <section className={styles.setting}>
                     <div>
@@ -190,7 +246,8 @@ export default function ProfilePage() {
                         <p>{t('profileUsernameImmutable', { username: user.username })}</p>
                         <p>{t('profileLoginHint')}</p>
                     </div>
-                    <Form form={nicknameForm} onFinish={submitNickname} layout="vertical" scrollToFirstError={{ focus: true }}>
+                    <Form form={nicknameForm} onFinish={submitNickname} onValuesChange={() => { nicknameEdited.current = true; }}
+                        layout="vertical" scrollToFirstError={{ focus: true }}>
                         <Form.Item
                             name="nickname"
                             label={t('nickname')}
@@ -225,9 +282,11 @@ export default function ProfilePage() {
                             <Form.Item label={t('profileEmailCode')} htmlFor="profile-email_emailCode">
                                 <div className={styles.code}>
                                     <Form.Item name="emailCode" noStyle rules={codeRule}>
-                                        <Input name="emailCode" prefix={<SafetyCertificateOutlined aria-hidden />} autoComplete="one-time-code" spellCheck={false} />
+                                        <Input name="emailCode" inputMode="numeric" maxLength={6} prefix={<SafetyCertificateOutlined aria-hidden />} autoComplete="one-time-code" spellCheck={false} />
                                     </Form.Item>
-                                    <Button loading={sendingEmailCode} disabled={!!emailChangeLockedUntil} onClick={sendEmailCode}>{t('profileSendCode')}</Button>
+                                    <Button loading={sendingEmailCode} disabled={!!emailChangeLockedUntil || !!emailCooldown.remaining} onClick={sendEmailCode}>
+                                        {emailCooldown.remaining ? t('library.resend', { seconds: emailCooldown.remaining }) : t('profileSendCode')}
+                                    </Button>
                                 </div>
                             </Form.Item>
                         )}
@@ -242,9 +301,10 @@ export default function ProfilePage() {
                         {emailVerificationEnabled && user.email && (
                             <p>{t('profilePasswordCodeHint', { email: user.email })}</p>
                         )}
+                        {!user.email && <p>{t('library.bindEmail')}</p>}
                         <p>{t('resetOwnPasswordWarning')}</p>
                     </div>
-                    <Form form={passwordForm} name="profile-password" onFinish={submitPassword} layout="vertical" scrollToFirstError={{ focus: true }}>
+                    <Form form={passwordForm} disabled={!user.email} name="profile-password" onFinish={submitPassword} layout="vertical" scrollToFirstError={{ focus: true }}>
                         <Form.Item
                             name="password"
                             label={t('profileNewPassword')}
@@ -265,9 +325,11 @@ export default function ProfilePage() {
                             <Form.Item label={t('profileEmailCode')} htmlFor="profile-password_emailCode">
                                 <div className={styles.code}>
                                     <Form.Item name="emailCode" noStyle rules={codeRule}>
-                                        <Input name="emailCode" prefix={<SafetyCertificateOutlined aria-hidden />} autoComplete="one-time-code" spellCheck={false} />
+                                        <Input name="emailCode" inputMode="numeric" maxLength={6} prefix={<SafetyCertificateOutlined aria-hidden />} autoComplete="one-time-code" spellCheck={false} />
                                     </Form.Item>
-                                    <Button loading={sendingPasswordCode} onClick={sendPasswordCode}>{t('profileSendCode')}</Button>
+                                    <Button loading={sendingPasswordCode} disabled={!user.email || !!passwordCooldown.remaining} onClick={sendPasswordCode}>
+                                        {passwordCooldown.remaining ? t('library.resend', { seconds: passwordCooldown.remaining }) : t('profileSendCode')}
+                                    </Button>
                                 </div>
                             </Form.Item>
                         )}

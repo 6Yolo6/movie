@@ -1,19 +1,17 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Alert, App, Badge, Button, Card, Empty, List, Space, Switch, Tag, Typography } from 'antd';
 import { BellOutlined, CheckOutlined, CloudUploadOutlined, CommentOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { api, readApiError } from '@/lib/api';
 import { UserNotification } from '@/types';
+import { AccountGate, AccountPage, useAccountHydrated } from '@/components/AccountPage';
 import { useAuthStore } from '@/store/authStore';
 
 const { Text, Paragraph } = Typography;
 const PAGE_SIZE = 20;
-const subscribeHydration = () => () => {};
-const clientHydration = () => true;
-const serverHydration = () => false;
 
 export default function NotificationsPage() {
     const { token } = useAuthStore();
@@ -23,7 +21,7 @@ export default function NotificationsPage() {
     useEffect(() => { tRef.current = t; }, [t]);
     const [page, setPage] = useState(1);
     const [unreadOnly, setUnreadOnly] = useState(false);
-    const mounted = useSyncExternalStore(subscribeHydration, clientHydration, serverHydration);
+    const mounted = useAccountHydrated();
     const [refresh, setRefresh] = useState(0);
     const mutationController = useRef<AbortController | null>(null);
     const query = '/api/notifications?' + new URLSearchParams({
@@ -153,7 +151,12 @@ export default function NotificationsPage() {
             return <Link key="target" href="/my-resources">{t('viewMyResources')}</Link>;
         }
         if (item.targetType === 'COMMENT' && item.targetId) {
-            return <Link key="target" href={`/movie/${item.targetId}`}>{t('viewRelatedMovie')}</Link>;
+            if (item.targetId === 'message-board') {
+                return <Link key="target" href="/messages">{t('messageBoard')}</Link>;
+            }
+            return <Link key="target" href={'/movie/' + encodeURIComponent(item.targetId) + '#comments'}>
+                {t('viewRelatedMovie')}
+            </Link>;
         }
         return null;
     };
@@ -164,24 +167,13 @@ export default function NotificationsPage() {
 
     if (!token) {
         return (
-            <main className="page-frame grid min-h-[calc(100svh-150px)] content-center justify-items-center gap-4 text-center">
-                <BellOutlined aria-hidden className="text-[46px] text-[var(--accent)]" />
-                <h1 className="page-title">{t('notifications')}</h1>
-                <p className="text-[var(--muted)]">{t('loginRequired')}</p>
-                <Link href="/login?redirect=/notifications"
-                    className="inline-flex min-h-11 items-center rounded-full bg-[var(--accent)] px-7 font-semibold !text-[var(--surface)] hover:bg-[var(--foreground)]">
-                    {t('signIn')}
-                </Link>
-            </main>
+            <AccountGate title={t('notifications')} description={t('loginRequired')} leading={<BellOutlined aria-hidden />}
+                href="/login?redirect=/notifications" action={t('signIn')} />
         );
     }
 
     return (
-        <main className="page-frame max-w-[960px] pt-[clamp(28px,4vw,64px)] pb-18 [overflow-wrap:anywhere]">
-            <header className="mb-[clamp(20px,3vw,32px)]">
-                <h1 className="page-title">{t('notifications')}</h1>
-                <p className="mt-2 text-[15px] leading-relaxed text-[var(--muted)]">{t('notificationsHint')}</p>
-            </header>
+        <AccountPage title={t('notifications')} description={t('notificationsHint')}>
             <Card className="!rounded-[22px] !border-[var(--line)] [&_.ant-card-body]:!p-4 sm:[&_.ant-card-body]:!p-7">
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
                     <label className="flex min-h-11 cursor-pointer items-center gap-3">
@@ -209,6 +201,8 @@ export default function NotificationsPage() {
                     pagination={{
                         current: page,
                         pageSize: PAGE_SIZE,
+                        responsive: true,
+                        hideOnSinglePage: true,
                         showSizeChanger: false,
                         total,
                         onChange: setPage,
@@ -239,7 +233,7 @@ export default function NotificationsPage() {
                                 title={
                                     <Space wrap>
                                         {!item.readFlag && <Badge color="blue" />}
-                                        <span>{item.title}</span>
+                                        <span className={item.readFlag ? 'text-[var(--muted)]' : 'font-semibold'}>{item.title}</span>
                                         {getTypeTag(item.type)}
                                     </Space>
                                 }
@@ -256,6 +250,6 @@ export default function NotificationsPage() {
                     )}
                 />}
             </Card>
-        </main>
+        </AccountPage>
     );
 }

@@ -54,17 +54,26 @@ function AdminNavigation() {
     const close = () => { setOpen(false); setQuery(''); };
     useEffect(() => {
         const find = (event: KeyboardEvent) => {
-            if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || event.isComposing ||
-                (event.target as Element)?.closest('input, textarea, select, [contenteditable], [role="dialog"]')) return;
+            if (event.defaultPrevented || event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || event.isComposing ||
+                document.querySelector('[role="dialog"]:focus-within') ||
+                (event.target as Element)?.closest('input, textarea, select, [contenteditable]')) return;
             event.preventDefault();
-            if (search.current?.offsetWidth) search.current.focus();
-            else { focusSearch.current = true; setOpen(true); }
+            if (search.current?.offsetWidth) {
+                search.current.focus();
+                search.current.select();
+            } else {
+                focusSearch.current = true;
+                setOpen(true);
+            }
         };
         document.addEventListener('keydown', find);
         return () => document.removeEventListener('keydown', find);
     }, []);
     const all = sections.flatMap(section => section.links);
     const current = all.find(link => pathname === '/admin/' + link.path);
+    const related = sections.find(section => current && section.links.includes(current))?.links ?? all;
+    const shortcuts = related.slice(0, 2);
+    if (current && !shortcuts.includes(current)) shortcuts[1] = current;
     const linkTo = ({ path, label, Icon }: typeof all[number]) => (
         <Link key={path} href={'/admin/' + path} prefetch={false} className={styles.link}
             aria-current={current?.path === path ? 'page' : undefined} onClick={close}>
@@ -78,19 +87,33 @@ function AdminNavigation() {
         return pages.filter(page => [page.name, link.path, page.id].join(' ').toLowerCase().includes(normalized))
             .map(page => ({ ...page, path: link.path, label }));
     });
+    const navigate = (event: React.KeyboardEvent<HTMLElement>) => {
+        if (event.nativeEvent.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+        const input = event.currentTarget.querySelector('input');
+        if (event.key === 'Escape' && query) {
+            event.preventDefault();
+            event.stopPropagation();
+            setQuery('');
+            input?.focus();
+        }
+        if (event.key === 'Enter' && normalized && event.target === input) {
+            event.preventDefault();
+            event.currentTarget.querySelector('a')?.click();
+        }
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+        event.preventDefault();
+        const entries = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('input, a'));
+        const currentIndex = entries.indexOf(event.target as HTMLElement);
+        const step = event.key === 'ArrowDown' ? 1 : -1;
+        entries[(currentIndex + step + entries.length) % entries.length]?.focus();
+    };
     const menu = (mobile: boolean) => (
-        <nav aria-label={t('adminNav.title')} className={styles.menu}>
+        <nav aria-label={t('adminNav.title')} className={styles.menu} onKeyDown={navigate}>
             <label className={styles.find}>
                 <SearchOutlined aria-hidden />
                 <input type="search" placeholder={t('filmTools.search')} aria-label={t('filmTools.search')}
-                    ref={mobile ? drawerSearch : search} value={query} onChange={event => setQuery(event.target.value)}
-                    onKeyDown={event => {
-                        if (event.nativeEvent.isComposing) return;
-                        if (event.key === 'Escape' && query) { event.stopPropagation(); setQuery(''); }
-                        if (event.key === 'Enter' && normalized) {
-                            event.currentTarget.closest('nav')?.querySelector('a')?.click();
-                        }
-                    }} />
+                    ref={mobile ? drawerSearch : search} aria-keyshortcuts="/" enterKeyHint="go"
+                    value={query} onChange={event => setQuery(event.target.value)} />
                 {!mobile && !query && <kbd>/</kbd>}
             </label>
             {normalized ? <div>
@@ -109,11 +132,9 @@ function AdminNavigation() {
             ))}
         </nav>
     );
-    const shortcuts = all.slice(0, 2);
-    if (current && !shortcuts.includes(current)) shortcuts[1] = current;
-
     return (
         <>
+            <a className={styles.skip} href="#admin-workspace">{t('skipToContent')}</a>
             <aside className={styles.rail}>{menu(false)}</aside>
             <nav className={styles.shortcuts} aria-label={t('adminNav.shortcuts')}>
                 <button type="button" className={styles.link} onClick={() => setOpen(true)}
@@ -178,7 +199,10 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
                     Card: { headerFontSize: 17, bodyPadding: 22 },
                 },
             }}>
-                <div className={styles.workspace} data-admin-page={pathname.split('/').at(-1)}>{children}</div>
+                <main id="admin-workspace" tabIndex={-1} key={user?.id}
+                    className={styles.workspace} data-admin-page={pathname.split('/').at(-1)}>
+                    {children}
+                </main>
             </ConfigProvider>
         </div>
     );

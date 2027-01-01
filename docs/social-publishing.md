@@ -104,6 +104,11 @@ SOCIAL_PUBLISHER_BASE_URL/TOKEN内部8093不入Tunnel。QQ_CHANNEL_ACCOUNTS_ROOT
 
 平台卡片按目标提供同步、补发、重试或显示无法执行的原因。只使用已审核、已验证且无举报或检查错误的永久自动采集分享。贴吧手动补发优先选 RESOURCE_HUB，也可使用验证通过的 GYING_PUBLISHED 自有分享。GYING 同步先严格回读资源，读取失败或已发布记录无法匹配时停止。补发和重试绑定影片、目标、资源与原记录，提交时重新校验。贴吧还需确认吧名。已发、在途、结果未知、旧频道冲突或目标关闭时不能直接重发。确认会真实发布。
 
+- 贴吧堵在另一部影片时，在要发布的吧核对队首片名与状态。“重试原帖”确认后真实发送原片，成功后共用一小时冷却。“放弃本条草稿”需输入吧名并确认，结束该条重试，保留原片在该吧的去重记录。另一吧单独处理。
+- 仅明确发送前失败且没有回执或结果疑点的草稿可放弃。`POST /api/admin/social-publishing/logs/{logId}/discard-tieba-draft` 原子核对目标、影片、资源、版本及确认项，保留原故障，记为 `FAILED`，跳过新增冷却。[处理示例](history/issues.md#automation-publishing-queue)
+- 影片缺自有分享时可选“本片手工夸克链接”→“查看本片链接”，或“为本片搜索资源”。选中具体版本，确认“转存并入库”。等待任务核验新的分享，需审核时先完成审核，再“返回发布流”选择平台并确认发布。手工源保留在原记录。
+- 管理员调用 `POST /api/admin/resource-hub/discover` 时指定影片、来源、`runNow=true` 和 `deferTransfer=true`，仅发现。`ADMIN_MANUAL` 限本片已审核且正常的手工夸克链接。按影片、任务筛选 `DISCOVERED` 后，向 `POST /api/admin/resource-hub/discoveries/{discoveryResultId}/save-selected` 提交 `{movieId,taskId,provider,confirmed:true}`。两步均轮询 `GET /api/admin/resource-hub/discover/jobs/{jobId}`。同片保存互斥，来源变动或结果未确认时先查看任务和同片记录。
+
 - 对应网盘的 GYING 自动发布关闭时，可在影片卡片勾选本次单片同步，确认资源编号和网盘。配置保持关闭。提交后只查询同一任务，结果未知先查原记录，切勿重复提交。
 - 普通发布复用已有自有链接时不改名。手动编辑与失效修复要求账号记录只绑定一部影片。绑定数缺失、多片共用、合集标题或本地跨片关联均停止编辑。修复保留原名。写前重读账号页核对原编号、影片、地址、标题和绑定数，单片同步成功后回读。
 

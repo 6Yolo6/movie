@@ -1,13 +1,56 @@
 .page {
     width: min(calc(100% - 2 * var(--gutter)), 960px);
     margin: 0 auto;
-    padding: clamp(28px, 4vw, 64px) 0 72px;
+    padding: clamp(18px, 2.3vw, 36px) 0 72px;
     color: var(--foreground);
     overflow-wrap: anywhere;
 }
 
 .wide {
     width: min(calc(100% - 2 * var(--gutter)), var(--page-max));
+}
+
+.navigation {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 5px;
+    background: var(--soft);
+    border-radius: 16px;
+    margin-bottom: clamp(22px, 3.5vw, 42px);
+    max-width: 960px;
+}
+.navigation a {
+    display: flex;
+    flex: 1 1 auto;
+    min-height: 44px;
+    gap: 8px;
+    padding: 6px 12px;
+    align-items: center;
+    justify-content: center;
+    border-radius: 11px;
+    color: var(--muted);
+    font-size: 14px;
+    font-weight: 560;
+    line-height: 1.25;
+    text-align: center;
+}
+.navigation a:hover { background: var(--background); color: var(--accent); }
+.navigation a[aria-current] {
+    color: var(--accent);
+    background: var(--surface);
+    box-shadow: 0 1px 4px rgb(14 34 69 / 10%);
+}
+@media (max-width: 899px) {
+    .navigation { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .navigation a { padding-inline: 4px; }
+}
+@media (max-width: 579px) {
+    .navigation { gap: 2px; }
+    .navigation a { font-size: 13px; }
+    .navigation a > span { display: none; }
+    :global(html[lang='en']) .navigation { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    :global(html[lang='en']) .navigation a:last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
 
 .header {
@@ -103,43 +146,56 @@
     color: var(--background);
 }
 
-.ticket {
-    --inset: clamp(20px, 4.5vw, 40px);
-    width: min(100%, 452px);
-    padding: 34px var(--inset) 0;
-    background: var(--surface);
-    border-radius: 22px;
-    border: 1px solid var(--line);
-    box-shadow: 0 16px 54px rgb(16 34 59 / 7%);
-}
-
-.register {
-    width: min(100%, 580px);
-    padding-top: 26px;
-}
-
-.brand {
+.admission {
+    width: min(100%, 894px);
     display: grid;
-    justify-items: center;
-    gap: 18px;
-    margin-bottom: 30px;
-    text-align: center;
+    grid-template-columns: 46% minmax(0, 1fr);
+    border-radius: 24px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    box-shadow: 0 22px 70px rgb(16 34 59 / 9%);
 }
-
-.brand h1, .gate h1 {
-    font-size: clamp(25px, 3vw, 30px);
+.cinema {
+    border-radius: 23px 0 0 23px;
+    background: #0d1d2b url('/images/cinema.webp') 35% 32% / cover;
 }
-
-.register .brand {
+.ticket {
+    --inset: clamp(20px, 4vw, 48px);
+    min-width: 0;
+    padding: clamp(28px, 4vw, 52px) var(--inset) 0;
+    align-self: center;
+}
+.register {
+    grid-template-columns: minmax(0, 1fr) 60%;
+    width: min(100%, 1040px);
+}
+.register .ticket { padding-top: 30px; }
+.register .cinema { background-position: 12% center; }
+.brand {
     display: flex;
-    gap: 12px;
-    justify-content: center;
-    margin-bottom: 24px;
+    gap: 14px;
+    margin-bottom: 30px;
+    align-items: center;
 }
+.brand img { flex-shrink: 0; width: 46px; }
+.brand h1, .gate h1 { font-size: clamp(24px, 3vw, 30px); }
+.register .brand { margin-bottom: 20px; }
+.register .brand img { width: 40px; }
+.ticket :global(.ant-input-affix-wrapper) { border-color: var(--line); }
+.ticket :global(.ant-input-affix-wrapper:focus-within) { border-color: var(--accent); }
+.ticket :global(.ant-input-affix-wrapper-status-error) { border-color: var(--ant-color-error, #cf3841); }
 
-.register .brand img {
-    width: 42px;
-    height: 42px;
+@media (max-width: 840px) {
+    .admission { width: min(100%, 480px); display: block; }
+    .register { width: min(100%, 580px); }
+    .cinema {
+        height: clamp(108px, 20svh, 172px);
+        border-radius: 23px 23px 0 0;
+        background-position: center 12%;
+    }
+    .register .cinema { display: none; }
+    .brand { margin-bottom: 20px; }
+    .brand img { width: 38px; }
 }
 
 .ticket :global(.ant-form-item) {
@@ -213,7 +269,7 @@
     border-right: 0;
 }
 
-.stub a, .shortcut {
+.stub a {
     display: inline-flex;
     gap: 6px;
     min-height: 44px;
@@ -222,7 +278,7 @@
     font-weight: 550;
 }
 
-.stub a:hover, .shortcut:hover {
+.stub a:hover {
     color: var(--accent);
     text-decoration: underline;
     text-underline-offset: 4px;
@@ -314,9 +370,9 @@
 }
 
 @media (max-width: 639px) {
-    .ticket {
-        padding-top: 24px;
-    }
+    .ticket, .register .ticket { padding-top: 24px; }
+    .ticket .code button { padding-inline: 10px; }
+    .access { padding-block: 20px; }
 
     .setting, .passwordPair {
         grid-template-columns: minmax(0, 1fr);
@@ -337,10 +393,6 @@
 
     .summary {
         flex-basis: calc(100% - 78px);
-    }
-
-    .shortcut {
-        font-size: 14px;
     }
 
     .list :global(.ant-list-item) {

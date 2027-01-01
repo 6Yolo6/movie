@@ -1,13 +1,16 @@
 'use client';
 
-import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from 'react';
-import { Alert, App, Checkbox, Empty, Input, Modal, Select, Skeleton } from 'antd';
+import { type ReactNode, useEffect, useEffectEvent, useState } from 'react';
+import { Alert, App, Empty, Select, Skeleton } from 'antd';
 import {
     CloudUploadOutlined, CommentOutlined, DownOutlined, PlaySquareOutlined, QqOutlined,
     RightOutlined, SearchOutlined, WeiboOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { formatDateTime } from '@/lib/formatters';
+import type { PublishingControls, PublishingQueueItem } from '@/lib/socialPublishing';
+import FlowActionDialog, { actionTitleKey } from './FlowActionDialog';
+import { queueAdvice, TiebaDraftActions } from './PublishingQueue';
 import type { EventRow, Read } from './AutomationOverviewPanel';
 import MovieShortcuts from './MovieShortcuts';
 import styles from './AutomationFlow.module.css';
@@ -43,6 +46,8 @@ export interface ChannelAction {
     provider?: string;
     logId?: number;
     reason?: string;
+    shareReason?: 'MANUAL_SHARE_ONLY' | 'NO_SHARE';
+    queue?: PublishingQueueItem;
     version?: string;
 }
 
@@ -50,6 +55,7 @@ interface FlowProps {
     recent: MovieOption[];
     request: Read;
     openTab: (tab: string) => void;
+    publishing: PublishingControls;
     refresh: () => void;
     movieId?: string;
     data?: { movieId: string; title?: string; events: EventRow[]; actions: ChannelAction[]; gyingSyncId?: string; gyingReceipt?: { resourceId?: number; verifiedAt?: string; provider?: string }; truncated: boolean };
@@ -59,7 +65,59 @@ interface FlowProps {
     badge: (status: string) => ReactNode;
 }
 
-export default function AutomationFlow({ recent, movieId, data, failed, choose, onOpen, badge, request, refresh, openTab }: FlowProps) {
+function shareIssue(action: ChannelAction) {
+    if (action.reason === 'MANUAL_SHARE_ONLY' || action.reason === 'NO_SHARE') return action.reason;
+    return action.shareReason;
+}
+
+interface OperationProps extends Pick<FlowProps, 'openTab' | 'publishing'> {
+    action: ChannelAction;
+    busy: boolean;
+    syncing: boolean;
+    onSelect: () => void;
+}
+
+function ChannelOperation({ action, busy, syncing, onSelect, publishing, openTab }: OperationProps) {
+    const { t } = useTranslation();
+    const label = (key: string) => t('automation.' + key, { defaultValue: key });
+    const { reason, platform, targetId, forum, targetName } = action;
+    const blocked = action.kind === 'BLOCKED';
+    const queue = action.queue?.targetId === targetId ? action.queue : undefined;
+    const showHistory = reason === 'CHECK_HISTORY' || reason === 'QUEUE_BUSY';
+    const showSettings = blocked && !queue && !showHistory && !shareIssue(action) && reason !== 'ALREADY_SENT';
+    const context = [targetName, forum !== targetName && forum, targetId && label('target') + ' #' + targetId,
+        action.provider, action.resourceId && '#' + action.resourceId, !queue && action.logId && label('log') + ' #' + action.logId,
+        reason && reason !== shareIssue(action) && label(reason), action.kind === 'SYNC_ONCE' && label('manualOnly')]
+        .filter(Boolean).join(' · ');
+    return <div className={styles.operation} data-target-id={targetId}>
+        <div className={styles.context}>
+            {context && <span>{context}</span>}
+            {queue && <div className={styles.queue} data-queue-log={queue.logId}>
+                <strong>{label('log')} #{queue.logId} · {queue.title || queue.movieId}</strong>
+                <span>{t('socialPublishingStatus.' + queue.status, { defaultValue: queue.status })} · {label(queueAdvice(queue))}</span>
+                <div className={styles.links}>
+                    <button type="button" onClick={() => publishing.showLogs({ platform, targetId, logId: queue.logId })}>
+                        {label('viewLog')}
+                    </button>
+                    {platform === 'TIEBA' && queue.forum === forum && <TiebaDraftActions item={queue}
+                        review={publishing.review} hideRetry={!blocked || reason !== 'QUEUE_BUSY'} />}
+                </div>
+            </div>}
+            {!queue && showHistory && <button type="button" onClick={() => publishing.showLogs({ platform, targetId,
+                queue: reason === 'QUEUE_BUSY' })}>{label('viewLog')}</button>}
+            {showSettings && (platform === 'GYING' ? <a href="/admin/gying-source">{label('gyingLink')}</a> :
+                <button type="button" onClick={() => openTab(reason === 'CHECK_LEGACY' ? 'channel' : 'social')}>
+                    {label(reason === 'CHECK_LEGACY' ? 'viewLog' : reason === 'noTarget' ? 'setupTarget' : 'configure')}
+                </button>)}
+        </div>
+        <button type="button" className={styles.execute} data-operation={action.kind}
+            disabled={busy || blocked} title={context} onClick={onSelect}>
+            {label(syncing ? 'syncing' : actionTitleKey(action))}
+        </button>
+    </div>;
+}
+
+export default function AutomationFlow({ recent, movieId, data, failed, choose, onOpen, badge, request, refresh, openTab, publishing }: FlowProps) {
     const { t } = useTranslation();
     const [search, setSearch] = useState('');
     const [expanded, setExpanded] = useState('');
@@ -68,22 +126,8 @@ export default function AutomationFlow({ recent, movieId, data, failed, choose, 
     const { message } = App.useApp();
     const [matches, setMatches] = useState<{ term: string; rows: MovieOption[]; failed?: boolean }>();
     const [pending, setPending] = useState<ChannelAction>();
-    const [busy, setBusy] = useState(false);
-    const [forum, setForum] = useState('');
-    const [reviewed, setReviewed] = useState(false);
-    const [manualSync, setManualSync] = useState(false);
-    const once = pending?.kind === 'SYNC_ONCE';
+    const busy = !!pending;
     const receipt = data?.gyingReceipt;
-    const needsReview = pending?.kind === 'REVIEW_TIEBA';
-    const checkingLink = pending?.kind === 'CHECK_TIEBA_LINK';
-    const needsForum = pending?.platform === 'TIEBA' && !checkingLink;
-    const canConfirm = (!needsForum || (!!pending?.forum && forum === pending.forum)) && (!needsReview || reviewed) && (!once || manualSync);
-    const actionTitle = (action: ChannelAction) => {
-        if (action.platform === 'GYING') return label('SYNC');
-        if (['CHECK_TIEBA_LINK', 'REVIEW_TIEBA', 'SEND_OWNED'].includes(action.kind)) return label(action.kind);
-        return label(action.platform === 'TIEBA' ? 'sendTieba' : action.platform === 'WEIBO' ? 'sendWeibo' : 'sendChannel');
-    };
-    const submitting = useRef(false);
     const [startedJob, setStartedJob] = useState<string>();
     const [finishedJob, setFinishedJob] = useState<string>();
     const syncId = startedJob || (data?.gyingSyncId !== finishedJob ? data?.gyingSyncId : undefined);
@@ -136,37 +180,6 @@ export default function AutomationFlow({ recent, movieId, data, failed, choose, 
     const options = choices.map(item => ({
         value: item.movieId, label: [item.title, item.year, item.season && 'S' + item.season, item.movieId].filter(Boolean).join(' · '),
     }));
-    const execute = async () => {
-        if (!pending || submitting.current || !movieId || !canConfirm) return;
-        submitting.current = true;
-        setBusy(true);
-        let tracking = false;
-        try {
-            const result = await request<{ status: string; jobId?: string }>('/api/admin/automation/action', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ movieId, choice: pending, confirmed: true, confirmedForum: needsForum ? forum : null,
-                    ...(once ? { confirmedManualSync: manualSync } : {}),
-                    ...(needsReview ? { confirmedNotPosted: reviewed } : {}) }),
-            });
-            if (pending.platform === 'GYING' && result.status === 'SYNCING' && result.jobId) {
-                setStartedJob(result.jobId);
-                tracking = true;
-            } else if (checkingLink) {
-                if (result.status === 'CHECKED') message.success(label('tiebaLinkChecked'));
-                else message.warning(label('tiebaCheckFailed'), 7);
-            } else if (result.status === 'POSTED' || result.status === 'SYNCED') message.success(label(result.status === 'POSTED' ? 'sent' : 'synced'));
-            else if (result.status === 'PREPARE_FAILED' && needsForum) message.error(label('tiebaPreparationFailed'), 7);
-            else message.warning(label('verifyResult') + ' · ' + (result.status || 'UNKNOWN'), 7);
-        } catch (error) {
-            const detail = error instanceof Error ? error.message : '';
-            message.warning(checkingLink ? label('tiebaCheckFailed') : needsForum && /^(贴吧记录|贴吧处于|无法核对贴吧)/.test(detail) ? detail : label('verifyResult'), 7);
-        } finally {
-            setBusy(false);
-            setPending(undefined);
-            submitting.current = false;
-            if (!tracking) refresh();
-        }
-    };
     const rows = data?.events || [];
     const title = data?.title || recent.find(row => row.movieId === movieId)?.title;
     const open = (key: string) => setExpanded(expanded === key ? '' : key);
@@ -216,6 +229,7 @@ export default function AutomationFlow({ recent, movieId, data, failed, choose, 
                                 const operations: ChannelAction[] = actions.length ? actions : [{
                                     platform: key, kind: 'BLOCKED', reason: key === 'GYING' ? 'loadError' : 'noTarget',
                                 }];
+                                const shareReason = operations.map(shareIssue).find(Boolean);
                                 const review = events.filter(row => row.failureCode || /FAIL|INVALID|UNKNOWN/.test(row.status)).length;
                                 return (
                                     <div className={styles.branch} key={key} data-channel={key}>
@@ -238,31 +252,21 @@ export default function AutomationFlow({ recent, movieId, data, failed, choose, 
                                             {verified && <div className={styles.receipt} data-gying-receipt>
                                                 {last && label('verifiedSync') + ' · '}{receipt?.provider} #{receipt?.resourceId} · {formatDateTime(verified)}
                                             </div>}
-                                            {operations.map(action => {
-                                                const reason = action.reason;
-                                                const blocked = action.kind === 'BLOCKED';
-                                                const history = reason === 'CHECK_HISTORY' || reason === 'CHECK_LEGACY' || reason === 'QUEUE_BUSY';
-                                                const context = [action.targetName, action.provider, action.resourceId && '#' + action.resourceId,
-                                                    action.logId && label('log') + ' #' + action.logId, reason && label(reason),
-                                                    action.kind === 'SYNC_ONCE' && label('manualOnly')].filter(Boolean).join(' · ');
-                                                return <div className={styles.operation} key={action.targetId || key}>
-                                                    <div className={styles.context}>
-                                                        <span>{context}</span>
-                                                        {blocked && reason !== 'ALREADY_SENT' && (reason === 'NO_SHARE' ?
-                                                            <a href={'/admin/resource-hub?review=discoveries&movieId=' + encodeURIComponent(movieId)}>
-                                                                {label('reviewShares')}</a> : key === 'GYING' ?
-                                                            <a href="/admin/gying-source">{label('gyingLink')}</a> :
-                                                            <button type="button" onClick={() => openTab(reason === 'CHECK_LEGACY' ? 'channel' : 'social')}>
-                                                                {label(history ? 'viewLog' : reason === 'noTarget' ? 'setupTarget' : 'configure')}
-                                                            </button>)}
-                                                    </div>
-                                                    <button type="button" className={styles.execute} data-operation={action.kind}
-                                                        disabled={busy || blocked || syncing} title={context}
-                                                        onClick={() => { setManualSync(false); setReviewed(false); setForum(''); setPending(action); }}>
-                                                        {syncing ? label('syncing') : actionTitle(action)}
-                                                    </button>
-                                                </div>;
-                                            })}
+                                            {shareReason && <div className={styles.shareIssue}>
+                                                <span>{label(shareReason)}</span>
+                                                <div className={styles.links}>
+                                                    {shareReason === 'MANUAL_SHARE_ONLY' && <a
+                                                        href={'/admin/resource-hub?tab=manual&source=ADMIN_MANUAL&movieId=' + encodeURIComponent(movieId)}>
+                                                        {t('resourceHubScopedManual')}</a>}
+                                                    <a href={'/admin/resource-hub?tab=manual&movieId=' + encodeURIComponent(movieId)}>
+                                                        {label('findShares')}</a>
+                                                    <a href={'/admin/resource-hub?tab=discoveries&movieId=' + encodeURIComponent(movieId)}>
+                                                        {label('reviewShares')}</a>
+                                                </div>
+                                            </div>}
+                                            {operations.map(action => <ChannelOperation key={action.targetId || key}
+                                                action={action} busy={busy || syncing} syncing={syncing} openTab={openTab}
+                                                publishing={publishing} onSelect={() => setPending(action)} />)}
                                         </div>
                                     </div>
                                 );
@@ -285,27 +289,12 @@ export default function AutomationFlow({ recent, movieId, data, failed, choose, 
                         ))}
                     </div>}
                 </>}
-            <Modal open={!!pending} title={pending && actionTitle(pending)} onOk={execute} confirmLoading={busy}
-                okText={label('confirmAction')} cancelText={t('cancel')} maskClosable={false} closable={!busy}
-                cancelButtonProps={{ disabled: busy }} onCancel={() => { if (!busy) setPending(undefined); }}
-                okButtonProps={{ disabled: !canConfirm }}>
-                {pending && <div style={{ display: 'grid', gap: 12, overflowWrap: 'anywhere' }}>
-                    <strong>{title} · {movieId}</strong>
-                    <div>{[label(pending.platform), pending.targetName, pending.provider, label('link') + ' #' + pending.resourceId,
-                        pending.logId && label('log') + ' #' + pending.logId].filter(Boolean).join(' · ')}</div>
-                    <Alert showIcon type={checkingLink ? 'info' : 'warning'}
-                        title={label(checkingLink ? 'confirmTiebaCheck' : pending.platform === 'GYING' ? 'confirmSync' : 'confirmSend')} />
-                    {once && <Checkbox checked={manualSync} onChange={event => setManualSync(event.target.checked)}>
-                        {label('manualSyncConfirm')}
-                    </Checkbox>}
-                    {needsReview && <Checkbox checked={reviewed} onChange={event => setReviewed(event.target.checked)}>
-                        {label('tiebaReviewed')}
-                    </Checkbox>}
-                    {needsForum && pending.forum && <label>{label('confirmForum')} · {pending.forum}
-                        <Input value={forum} onChange={event => setForum(event.target.value)} />
-                    </label>}
-                </div>}
-            </Modal>
+            {pending && movieId && <FlowActionDialog selection={{ movieId, title, action: pending }} request={request}
+                onCancel={() => setPending(undefined)} onFinish={jobId => {
+                    setPending(undefined);
+                    if (jobId) setStartedJob(jobId);
+                    else refresh();
+                }} />}
         </section>
     );
 }

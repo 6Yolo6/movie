@@ -1,9 +1,13 @@
 package com.gying.movie.controller;
 
+import static com.gying.movie.service.impl.ResourceDiscoveryServiceImpl.MANUAL_SOURCE;
+
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.gying.movie.client.BaiduWebClient;
 import com.gying.movie.client.QqChannelPublisherClient;
+import com.gying.movie.client.XunleiClient;
 import com.gying.movie.config.ResourceHubProperties;
 import com.gying.movie.dto.ApiResponse;
 import com.gying.movie.dto.QuarkTransferRunResult;
@@ -49,10 +53,13 @@ import com.gying.movie.service.IUserFavoriteService;
 import com.gying.movie.service.ICommentService;
 import com.gying.movie.service.ITmdbMetadataSyncService;
 import com.gying.movie.service.impl.GyingSourceWorkflowService;
+import com.gying.movie.service.impl.ResourceDiscoveryServiceImpl;
+import com.gying.movie.utils.QqTransferMarker;
 import com.gying.movie.utils.AuthHelper;
 import com.gying.movie.utils.ResourceHubHashUtils;
 import com.gying.movie.utils.BaiduTemporaryScope;
 import com.gying.movie.utils.SeasonSearchUtils;
+import com.gying.movie.utils.ShareCodeUtils;
 import com.gying.movie.utils.ResourceTitleMatcher;
 import java.util.Locale;
 import org.slf4j.Logger;
@@ -66,6 +73,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.net.URI;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -125,6 +134,7 @@ public class ResourceHubAdminController {
     private final GyingSourceWorkflowService gyingSourceWorkflowService;
     private final ExecutorService discoveryPipelineExecutor = createDiscoveryPipelineExecutor();
     private final Map<String, DiscoveryPipelineJob> discoveryPipelineJobs = new ConcurrentHashMap<>();
+    private final Set<String> savingSelectedMovies = ConcurrentHashMap.newKeySet();
 
     private static ExecutorService createDiscoveryPipelineExecutor() {
         ThreadPoolExecutor pool = new ThreadPoolExecutor(
@@ -337,12 +347,17 @@ public class ResourceHubAdminController {
             @RequestBody ResourceDiscoveryRequest request,
             @RequestHeader(value = "Authorization", required = false) String token) {
         authHelper.requireAdmin(token);
+        boolean discoveryOnly = request != null && Boolean.TRUE.equals(request.getDeferTransfer());
+        if (discoveryOnly && request.getMovieId() != null) {
+            // An explicit film from the publishing flow must not fall back to a similarly named title.
+            requireSelectedMovie(request.getMovieId().trim());
+        }
         ResourceHubTask task = resourceDiscoveryService.enqueue(request);
         if (request != null && Boolean.TRUE.equals(request.getRunNow())) {
             DiscoveryPipelineJob job = new DiscoveryPipelineJob(UUID.randomUUID().toString(), task.getId());
             discoveryPipelineJobs.put(job.jobId, job);
             trimDiscoveryPipelineJobs();
-            discoveryPipelineExecutor.submit(() -> runDiscoveryPipelineJob(job));
+            discoveryPipelineExecutor.submit(() -> runDiscoveryPipelineJob(job, discoveryOnly));
             return ApiResponse.ok(job.toResponse());
         }
         return ApiResponse.ok(task);
@@ -380,10 +395,16 @@ public class ResourceHubAdminController {
         return ApiResponse.ok(resourceLinkService.getOne(query));
     }
 
+    public ApiResponse<Page<ResourceDiscoveryResult>> discoveries(Long discoveryId, Long resourceLinkId,
+            String movieId, String status, String source, String keyword, String sortOrder, int page, int size, String token) {
+        return discoveries(discoveryId, resourceLinkId, null, movieId, status, source, keyword, sortOrder, page, size, token);
+    }
+
     @GetMapping("/discoveries")
     public ApiResponse<Page<ResourceDiscoveryResult>> discoveries(
             @RequestParam(required = false) Long discoveryId,
             @RequestParam(required = false) Long resourceLinkId,
+            @RequestParam(required = false) Long taskId,
             @RequestParam(required = false) String movieId,
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String source,
@@ -397,6 +418,7 @@ public class ResourceHubAdminController {
                 .and(q -> q.isNull("source_ref").or().notLikeRight("source_ref", BaiduTemporaryScope.DISCOVERY_PREFIX));
         if (discoveryId != null) query.eq("id", discoveryId);
         if (resourceLinkId != null) query.eq("resource_link_id", resourceLinkId);
+        if (taskId != null) query.eq("task_id", taskId);
         if (hasText(movieId)) query.eq("movie_id", movieId.trim());
         if (hasText(status)) {
             query.eq("status", status.trim().toUpperCase());
@@ -411,11 +433,7 @@ public class ResourceHubAdminController {
                     .or().like("original_url", text)
                     .or().like("share_url", text));
         }
-        if ("asc".equalsIgnoreCase(sortOrder)) {
-            query.orderByAsc("created_at");
-        } else {
-            query.orderByDesc("created_at");
-        }
+        query.orderBy(true, "asc".equalsIgnoreCase(sortOrder), "created_at", "id");
         Page<ResourceDiscoveryResult> result = discoveryResultService.page(
                 new Page<>(Math.max(page, 1), Math.min(Math.max(size, 1), 100)),
                 query);
@@ -439,6 +457,32 @@ public class ResourceHubAdminController {
         authHelper.requireAdmin(token);
         requirePermanentDiscovery(discoveryResultService.getById(discoveryResultId));
         return ApiResponse.ok(resourceHubPublishService.publishDiscovery(discoveryResultId));
+    }
+
+    @PostMapping("/discoveries/{discoveryResultId}/save-selected")
+    public ApiResponse<Map<String, Object>> saveSelected(
+            @PathVariable Long discoveryResultId,
+            @RequestBody(required = false) String body,
+            @RequestHeader(value = "Authorization", required = false) String token) {
+        authHelper.requireAdmin(token);
+        SelectedDiscovery selection = parseSelection(discoveryResultId, body);
+        if (!savingSelectedMovies.add(selection.movieId())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "该影片正在保存，请等待结果");
+        }
+        DiscoveryPipelineJob job = new DiscoveryPipelineJob(UUID.randomUUID().toString(), selection.taskId());
+        try {
+            ResourceDiscoveryResult row = unsavedSelection(selection);
+            String originalUrl = row.getOriginalUrl();
+            job.result.put("discoveryResultId", selection.id());
+            discoveryPipelineJobs.put(job.jobId, job);
+            trimDiscoveryPipelineJobs();
+            discoveryPipelineExecutor.execute(() -> runSelectedSave(job, selection, originalUrl));
+        } catch (RuntimeException failure) {
+            discoveryPipelineJobs.remove(job.jobId);
+            savingSelectedMovies.remove(selection.movieId());
+            throw failure;
+        }
+        return ApiResponse.ok(job.toResponse());
     }
 
     @PostMapping("/discoveries/{discoveryResultId}/retry-share-publish")
@@ -787,10 +831,15 @@ public class ResourceHubAdminController {
         return ApiResponse.ok(job.toResponse());
     }
 
-    private void runDiscoveryPipelineJob(DiscoveryPipelineJob job) {
+    private void runDiscoveryPipelineJob(DiscoveryPipelineJob job, boolean discoveryOnly) {
         try {
             ResourceDiscoveryRunResult discovery = resourceDiscoveryService.runTask(job.taskId);
             job.result.put("discovery", discovery);
+            if (discoveryOnly) {
+                // Leave the versions for the operator to choose. The pending queues span all films.
+                job.status = "SUCCEEDED".equals(discovery.getStatus()) ? "SUCCEEDED" : "FAILED";
+                return;
+            }
             QuarkTransferRunResult transfers = quarkTransferRunnerService.submitPending(
                     resourceHubConfigService.getConfig().getWorkerQuarkLimit());
             job.result.put("transfers", transfers);
@@ -964,6 +1013,10 @@ public class ResourceHubAdminController {
         requirePublishedResource(movie.getId());
     }
     private QuarkTransferTask findOrCreateTransfer(ResourceDiscoveryResult discovery) {
+        return findOrCreateTransfer(discovery, false);
+    }
+
+    private QuarkTransferTask findOrCreateTransfer(ResourceDiscoveryResult discovery, boolean selectedOnly) {
         if ("QQ_BOT_ORIGINAL_LINK".equalsIgnoreCase(discovery.getSource())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "原始链接候选仅用于搜索，不能转存或创建自有分享");
         }
@@ -981,6 +1034,7 @@ public class ResourceHubAdminController {
                         .orderByDesc("updated_at")
                         .last("LIMIT 1"),
                 false);
+        if (selectedOnly && transfer != null) throw previousTransfer();
         if (transfer != null && !"CANCELED".equalsIgnoreCase(transfer.getStatus())) {
             return transfer;
         }
@@ -999,7 +1053,8 @@ public class ResourceHubAdminController {
         transfer.setAttempts(0);
         transfer.setCreatedAt(now);
         transfer.setUpdatedAt(now);
-        quarkTransferTaskService.save(transfer);
+        boolean saved = quarkTransferTaskService.save(transfer);
+        if (selectedOnly && (!saved || transfer.getId() == null)) throw unconfirmedTransfer();
         return transfer;
     }
 
@@ -1051,10 +1106,206 @@ public class ResourceHubAdminController {
         movieService.updateById(movie);
     }
 
+    private record SelectedDiscovery(Long id, String movieId, Long taskId, String provider) {}
+
+    private SelectedDiscovery parseSelection(Long discoveryResultId, String body) {
+        try {
+            JsonNode request = PAUSE_REQUEST_MAPPER.readTree(body);
+            String movieId = request.path("movieId").textValue();
+            String provider = request.path("provider").textValue();
+            JsonNode taskId = request.path("taskId");
+            if (discoveryResultId == null || discoveryResultId <= 0 || !request.isObject() || request.size() != 4
+                    || !hasText(movieId) || !movieId.equals(movieId.trim()) || !request.path("confirmed").booleanValue()
+                    || !taskId.isIntegralNumber() || !taskId.canConvertToLong() || taskId.longValue() <= 0
+                    || provider == null || !Set.of("QUARK", "XUNLEI", "BAIDU").contains(provider)) {
+                throw new IllegalArgumentException();
+            }
+            return new SelectedDiscovery(discoveryResultId, movieId, taskId.longValue(), provider);
+        } catch (IllegalArgumentException | com.fasterxml.jackson.core.JsonProcessingException invalid) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请确认所选影片、搜索任务和网盘后再保存");
+        }
+    }
+
+    private ResourceDiscoveryResult unsavedSelection(SelectedDiscovery selection) {
+        resourceHubConfigService.reload();
+        ResourceDiscoveryResult row = selectedCandidate(selection);
+        shareKey(selection.provider(), row.getOriginalUrl(), false);
+        if (row.getShareUrl() != null || row.getShareUrlHash() != null
+                || resourceLinkService.count(ResourceDiscoveryServiceImpl.savedSelection(
+                        selection.movieId(), row.getOriginalUrlHash(), row.getOriginalUrl())) > 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "该版本已有分享，请刷新资源列表");
+        }
+        return row;
+    }
+
+    // Keep slow transfer and verification off the HTTP request. Recheck when this job reaches the worker.
+    private void runSelectedSave(DiscoveryPipelineJob job, SelectedDiscovery selection, String original) {
+        try {
+            ResourceDiscoveryResult candidate = unsavedSelection(selection);
+            if (!original.equals(candidate.getOriginalUrl())) throw unconfirmedTransfer();
+            String sourceKey = shareKey(selection.provider(), original, false);
+            DiscoveryTransfer transfer = submitDiscoveryTransfer(candidate, true);
+            String ownShare = transfer.shareUrl();
+            if (!transfer.hasOwnShare() || sourceKey.equals(shareKey(selection.provider(), ownShare, true))) {
+                throw unconfirmedTransfer();
+            }
+            ResourceDiscoveryResult ready = selectedCandidate(selection);
+            if (!original.equals(ready.getOriginalUrl()) || !ownShare.equals(ready.getShareUrl())
+                    || !ResourceHubHashUtils.sha256(ownShare).equals(ready.getShareUrlHash())) {
+                throw unconfirmedTransfer();
+            }
+            ResourceHubPublishResult result = resourceHubPublishService.publishDiscovery(selection.id(), ready);
+            ResourceLink saved = requireSavedSelection(selection, original, ownShare, result);
+            job.result.put("requiresReview", !Integer.valueOf(1).equals(saved.getAuditStatus()));
+            job.result.put("published", result);
+        } catch (ResponseStatusException rejected) {
+            job.errors.add(safeText(rejected.getReason()));
+        } catch (RuntimeException failure) {
+            log.warn("Selected discovery {} not confirmed ({})", selection.id(), failure.getClass().getSimpleName());
+            job.errors.add("入库结果待核对，请先查看同片记录");
+        } finally {
+            savingSelectedMovies.remove(selection.movieId());
+            job.finishedAt = LocalDateTime.now();
+            job.status = job.result.containsKey("published") ? "SUCCEEDED" : "FAILED";
+        }
+    }
+
+    private MovieMetadata requireSelectedMovie(String id) {
+        MovieMetadata movie = movieService.getById(id);
+        if (id.isBlank() || movie == null || !id.equals(movie.getId()) || movie.getDeletedAt() != null
+                || !"ACTIVE".equals(movie.getStatus())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Refresh the selected film");
+        }
+        return movie;
+    }
+
+    private ResourceDiscoveryResult selectedCandidate(SelectedDiscovery selected) {
+        ResourceDiscoveryResult row = requirePermanentDiscovery(discoveryResultService.getById(selected.id()));
+        if (!matchesSelection(selected, row) || !"DISCOVERED".equals(row.getStatus()) || row.getResourceLinkId() != null
+                || !hasText(row.getOriginalUrl()) || !ResourceHubHashUtils.sha256(row.getOriginalUrl()).equals(row.getOriginalUrlHash())
+                || !isSelectedSearch(taskService.getById(selected.taskId()), row)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "候选与本次搜索不匹配或已处理，请刷新后重新选择");
+        }
+        if (MANUAL_SOURCE.equals(row.getSource())) requireManualOrigin(row);
+        MovieMetadata movie = requireSelectedMovie(selected.movieId());
+        if (!ResourceTitleMatcher.isRelevant(movie, row.getTitle(), null)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "候选标题与所选影片不匹配");
+        }
+        String provider = selected.provider();
+        if (!DriveTransferPolicy.allowed(movie, provider)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, DriveTransferPolicy.userMessage(movie, provider));
+        }
+        if (!resourceHubProperties.isEnabled() || !resourceHubProperties.isDriveShareTransferEnabled(provider)
+                || !resourceHubProperties.isDriveVideoEnabled(provider) || !resourceHubProperties.isDriveShareEnabled(provider)
+                || ("QUARK".equals(provider) && !resourceHubProperties.getQuark().isRunImmediately())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "请先启用该网盘的视频转存、即时执行和分享");
+        }
+        return row;
+    }
+
+    private void requireManualOrigin(ResourceDiscoveryResult row) {
+        Long id;
+        try {
+            id = Long.valueOf(row.getSourceRef());
+        } catch (NumberFormatException invalid) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "请重新选择手工链接");
+        }
+        ResourceLink link = resourceLinkService.getOne(ResourceDiscoveryServiceImpl.manualOrigins(row.getMovieId())
+                .eq("id", id), false);
+        if (link == null || !id.equals(link.getId()) || !row.getMovieId().equals(link.getMovieId())
+                || !row.getProvider().equals(link.getProvider()) || !row.getOriginalUrl().equals(link.getUrl())
+                || !java.util.Objects.equals(row.getTitle(), link.getName())
+                || !java.util.Objects.equals(row.getCode(), ShareCodeUtils.sanitize(link.getCode()))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "手工链接有变动，请重新选择版本");
+        }
+    }
+
+    private boolean matchesSelection(SelectedDiscovery selected, ResourceDiscoveryResult row) {
+        return row != null && selected.id().equals(row.getId()) && selected.movieId().equals(row.getMovieId())
+                && selected.taskId().equals(row.getTaskId()) && selected.provider().equals(row.getProvider())
+                && "DISK".equals(row.getResourceType()) && !hasText(row.getFailureReason())
+                && ("GYING".equals(row.getSource()) || "PANSOU".equals(row.getSource())
+                        || MANUAL_SOURCE.equals(row.getSource()) && "QUARK".equals(row.getProvider()));
+    }
+
+    private boolean isSelectedSearch(ResourceHubTask task, ResourceDiscoveryResult row) {
+        if (task == null || !row.getTaskId().equals(task.getId()) || !row.getMovieId().equals(task.getMovieId())
+                || !"RESOURCE_DISCOVERY".equals(task.getTaskType()) || !"SUCCEEDED".equals(task.getStatus())
+                || !(row.getSource().equals(task.getSource())
+                        || "AUTO".equals(task.getSource()) && !MANUAL_SOURCE.equals(row.getSource()))
+                || row.getCreatedAt() == null || task.getStartedAt() == null || task.getFinishedAt() == null
+                || row.getCreatedAt().isBefore(task.getStartedAt()) || row.getCreatedAt().isAfter(task.getFinishedAt())
+                || !hasText(task.getPayload())) return false;
+        try {
+            JsonNode payload = PAUSE_REQUEST_MAPPER.readTree(task.getPayload());
+            if (!payload.path("deferTransfer").booleanValue() || !task.getMovieId().equals(payload.path("movieId").textValue())
+                    || !task.getSource().equals(payload.path("source").textValue()) || payload.path("telegramOnly").booleanValue()) {
+                return false;
+            }
+            JsonNode providers = payload.path("providers");
+            if (providers.isMissingNode()) return true;
+            if (providers.isArray()) {
+                for (JsonNode provider : providers) if (row.getProvider().equals(provider.textValue())) return true;
+            }
+        } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+            return false;
+        }
+        return false;
+    }
+
+    // Changing a password, query string or directory fragment does not turn a source into a new share.
+    private String shareKey(String provider, String url, boolean own) {
+        try {
+            String host = switch (provider) {
+                case "QUARK" -> "pan.quark.cn";
+                case "XUNLEI" -> "pan.xunlei.com";
+                case "BAIDU" -> "pan.baidu.com";
+                default -> throw new IllegalArgumentException();
+            };
+            URI uri = URI.create(!own && "BAIDU".equals(provider) ? BaiduWebClient.normalizeShareUrl(url, null) : url);
+            if (!host.equals(uri.getHost()) || uri.getRawUserInfo() != null || uri.getPort() != -1
+                    || !("https".equals(uri.getScheme()) || !own && "http".equals(uri.getScheme()))
+                    || !uri.getRawPath().matches("/s/[a-zA-Z0-9_-]+/?")
+                    || own && (uri.getFragment() != null || uri.getRawPath().endsWith("/"))) throw new IllegalArgumentException();
+            return uri.getRawPath().replaceFirst("/$", "");
+        } catch (IllegalArgumentException invalid) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "网盘链接与所选版本不符，请核对转存记录");
+        }
+    }
+
+    private ResourceLink requireSavedSelection(SelectedDiscovery selected, String original, String ownShare, ResourceHubPublishResult result) {
+        if (result == null || !selected.id().equals(result.getDiscoveryResultId()) || result.getFailed() != 0
+                || result.getDuplicate() != 0 || result.getSkipped() != 0 || result.getPublished() + result.getUpdated() != 1
+                || result.getResourceIds() == null || result.getResourceIds().size() != 1 || !result.getErrors().isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "自有分享已生成，入库结果未确认，请核对发现记录");
+        }
+        Long id = result.getResourceIds().get(0);
+        ResourceDiscoveryResult saved = permanentDiscovery(discoveryResultService.getById(selected.id()));
+        ResourceLink link = id == null ? null : permanentResource(resourceLinkService.getById(id));
+        String hash = ResourceHubHashUtils.sha256(ownShare);
+        if (link == null || !id.equals(link.getId()) || !selected.movieId().equals(link.getMovieId())
+                || !matchesSelection(selected, saved) || !"SAVED".equals(saved.getStatus()) || !id.equals(saved.getResourceLinkId())
+                || !ownShare.equals(saved.getShareUrl()) || !hash.equals(saved.getShareUrlHash()) || !original.equals(saved.getOriginalUrl())
+                || !selected.provider().equals(link.getProvider()) || !original.equals(link.getSourceUrl())
+                || !ownShare.equals(link.getUrl()) || !hash.equals(link.getUrlHash()) || !"DISK".equals(link.getType())
+                || !"RESOURCE_HUB".equals(link.getSource()) || !"ACTIVE".equals(link.getStatus()) || link.getDeletedAt() != null
+                || !"NORMAL".equals(link.getLinkStatus()) || !Boolean.TRUE.equals(link.getAutoCollected()) || link.getValidatedAt() == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "未核实所选版本的入库记录，请刷新资源列表");
+        }
+        return link;
+    }
+
+    private ResponseStatusException unconfirmedTransfer() {
+        return new ResponseStatusException(HttpStatus.CONFLICT, "所选版本未取得有效自有分享，请核对转存记录后再处理");
+    }
+
     private Map<String, Object> retryShareAndPublishOne(Long discoveryResultId) {
         ResourceDiscoveryResult discovery = requirePermanentDiscovery(discoveryResultService.getById(discoveryResultId));
         if (discovery == null) {
             throw new IllegalArgumentException("Discovery result not found: " + discoveryResultId);
+        }
+        if (MANUAL_SOURCE.equals(discovery.getSource())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "请回到本片手工链接，重新选择要转存的版本");
         }
         if (!resourceHubProperties.isDriveShareTransferEnabled(discovery.getProvider())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "该网盘尚未接入或转存已关闭");
@@ -1190,11 +1441,16 @@ public class ResourceHubAdminController {
     }
 
     private XunleiTransferTask findOrCreateXunleiTransfer(ResourceDiscoveryResult discovery) {
+        return findOrCreateXunleiTransfer(discovery, false);
+    }
+
+    private XunleiTransferTask findOrCreateXunleiTransfer(ResourceDiscoveryResult discovery, boolean selectedOnly) {
         requirePermanentDiscovery(discovery);
         XunleiTransferTask transfer = xunleiTransferTaskService.getOne(new QueryWrapper<XunleiTransferTask>()
                 .eq("discovery_result_id", discovery.getId())
                 .orderByDesc("updated_at")
                 .last("LIMIT 1"), false);
+        if (selectedOnly && transfer != null) throw previousTransfer();
         if (transfer != null && !"CANCELED".equalsIgnoreCase(transfer.getStatus())) return transfer;
         if (!hasText(discovery.getOriginalUrl())) throw new ResponseStatusException(HttpStatus.CONFLICT, "Discovery result has no source URL to transfer");
         LocalDateTime now = LocalDateTime.now();
@@ -1207,7 +1463,8 @@ public class ResourceHubAdminController {
         transfer.setAttempts(0);
         transfer.setCreatedAt(now);
         transfer.setUpdatedAt(now);
-        xunleiTransferTaskService.save(transfer);
+        boolean saved = xunleiTransferTaskService.save(transfer);
+        if (selectedOnly && (!saved || transfer.getId() == null)) throw unconfirmedTransfer();
         return transfer;
     }
 
@@ -1254,21 +1511,43 @@ public class ResourceHubAdminController {
         return false;
     }
 
-    private record DiscoveryTransfer(QuarkTransferRunResult result, boolean hasOwnShare) {}
+    private ResponseStatusException previousTransfer() {
+        return new ResponseStatusException(HttpStatus.CONFLICT, "该版本已有转存记录，请在发现记录中核对进度");
+    }
+
+    private record DiscoveryTransfer(QuarkTransferRunResult result, String shareUrl) {
+        boolean hasOwnShare() { return shareUrl != null && !shareUrl.isBlank(); }
+    }
 
     private DiscoveryTransfer submitDiscoveryTransfer(ResourceDiscoveryResult discovery) {
+        return submitDiscoveryTransfer(discovery, false);
+    }
+
+    private DiscoveryTransfer submitDiscoveryTransfer(ResourceDiscoveryResult discovery, boolean selectedOnly) {
         requirePermanentDiscovery(discovery);
         if (!resourceHubProperties.isDriveShareTransferEnabled(discovery.getProvider())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "该网盘尚未接入或转存已关闭");
         }
         if ("XUNLEI".equalsIgnoreCase(discovery.getProvider())) {
-            XunleiTransferTask task = findOrCreateXunleiTransfer(discovery);
+            XunleiTransferTask task = findOrCreateXunleiTransfer(discovery, selectedOnly);
+            Long id = task.getId();
+            String source = XunleiClient.normalizeShareUrl(discovery.getOriginalUrl(), discovery.getCode());
             QuarkTransferRunResult result = hasText(task.getShareUrl()) ? new QuarkTransferRunResult()
-                    : xunleiTransferRunnerService.submitOne(task.getId());
-            task = xunleiTransferTaskService.getById(task.getId());
-            return new DiscoveryTransfer(result, task != null && hasText(task.getShareUrl()));
+                    : xunleiTransferRunnerService.submitOne(id);
+            task = xunleiTransferTaskService.getById(id);
+            if (selectedOnly && (task == null || !id.equals(task.getId()) || !"SUCCEEDED".equals(task.getStatus())
+                    || !discovery.getId().equals(task.getDiscoveryResultId()) || !discovery.getMovieId().equals(task.getMovieId())
+                    || !source.equals(task.getOriginalUrl()) || !ResourceHubHashUtils.sha256(source).equals(task.getOriginalUrlHash())
+                    || QqTransferMarker.isTemporary(task.getRequestPayload())
+                    || !confirmedTransfer(result, id, task.getShareUrl(), task.getShareUrlHash()))) throw unconfirmedTransfer();
+            return new DiscoveryTransfer(result, task == null ? null : task.getShareUrl());
         }
         if ("BAIDU".equalsIgnoreCase(discovery.getProvider())) {
+            if (selectedOnly && baiduTransferTaskService != null && baiduTransferTaskService.count(
+                    new QueryWrapper<BaiduTransferTask>().eq("scope_key", BaiduTemporaryScope.PERMANENT)
+                            .and(q -> q.eq("discovery_result_id", discovery.getId()).or(w -> w
+                                    .eq("movie_id", discovery.getMovieId())
+                                    .eq("original_url_hash", discovery.getOriginalUrlHash())))) > 0) throw previousTransfer();
             if (baiduTransferRunnerService == null || baiduTransferTaskService == null
                     || !resourceDiscoveryService.ensureTransferTask(discovery.getId())) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "百度转存任务未准备");
@@ -1278,20 +1557,46 @@ public class ResourceHubAdminController {
                     .eq("original_url_hash", firstText(discovery.getOriginalUrlHash(), ResourceHubHashUtils.sha256(discovery.getOriginalUrl())))
                     .last("LIMIT 1"), false);
             if (!BaiduTemporaryScope.isPermanent(task)) throw new ResponseStatusException(HttpStatus.CONFLICT, "百度转存任务未准备");
-            var result = baiduTransferRunnerService.submitOne(task.getId());
+            Long id = task.getId();
+            if (selectedOnly && (id == null || !boundBaiduTask(task, discovery) || !"PENDING".equals(task.getStatus())
+                    || !"NEW".equals(task.getPhase()) || task.getShareUrl() != null || !Integer.valueOf(0).equals(task.getAttempts()))) {
+                throw previousTransfer();
+            }
+            var result = baiduTransferRunnerService.submitOne(id);
             task = baiduTransferTaskService.getOne(new QueryWrapper<BaiduTransferTask>()
-                    .eq("scope_key", BaiduTemporaryScope.PERMANENT).eq("id", task.getId()), false);
-            return new DiscoveryTransfer(result, BaiduTemporaryScope.isPermanent(task)
-                    && "SUCCEEDED".equals(task.getStatus()) && hasText(task.getShareUrl()));
+                    .eq("scope_key", BaiduTemporaryScope.PERMANENT).eq("id", id), false);
+            boolean shared = BaiduTemporaryScope.isPermanent(task) && "SUCCEEDED".equals(task.getStatus());
+            if (selectedOnly && (!shared || !id.equals(task.getId()) || !boundBaiduTask(task, discovery)
+                    || !"SHARED".equals(task.getPhase())
+                    || !confirmedTransfer(result, id, task.getShareUrl(), task.getShareUrlHash()))) throw unconfirmedTransfer();
+            return new DiscoveryTransfer(result, shared ? task.getShareUrl() : null);
         }
         if (!"QUARK".equalsIgnoreCase(discovery.getProvider())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "网盘类型不支持");
         }
-        QuarkTransferTask task = findOrCreateTransfer(discovery);
-        QuarkTransferRunResult result = hasText(task.getShareUrl()) ? new QuarkTransferRunResult()
-                : quarkTransferRunnerService.submitOne(task.getId());
-        task = quarkTransferTaskService.getById(task.getId());
-        return new DiscoveryTransfer(result, task != null && hasText(task.getShareUrl()));
+        QuarkTransferTask task = findOrCreateTransfer(discovery, selectedOnly);
+        Long id = task.getId();
+        QuarkTransferRunResult result = new QuarkTransferRunResult();
+        if (!hasText(task.getShareUrl())) {
+            result = selectedOnly ? quarkTransferRunnerService.submitSelected(id) : quarkTransferRunnerService.submitOne(id);
+        }
+        task = quarkTransferTaskService.getById(id);
+        if (selectedOnly && (task == null || !id.equals(task.getId()) || !"SUBMITTED".equals(task.getStatus())
+                || !discovery.getId().equals(task.getDiscoveryResultId()) || !discovery.getMovieId().equals(task.getMovieId())
+                || !discovery.getOriginalUrl().equals(task.getOriginalUrl()) || !discovery.getOriginalUrlHash().equals(task.getOriginalUrlHash())
+                || QqTransferMarker.isTemporary(task.getRequestPayload())
+                || !confirmedTransfer(result, id, task.getShareUrl(), task.getShareUrlHash()))) throw unconfirmedTransfer();
+        return new DiscoveryTransfer(result, task == null ? null : task.getShareUrl());
+    }
+
+    private boolean boundBaiduTask(BaiduTransferTask task, ResourceDiscoveryResult row) {
+        return row.getId().equals(task.getDiscoveryResultId()) && row.getMovieId().equals(task.getMovieId())
+                && row.getOriginalUrl().equals(task.getOriginalUrl()) && row.getOriginalUrlHash().equals(task.getOriginalUrlHash());
+    }
+
+    private boolean confirmedTransfer(QuarkTransferRunResult result, Long taskId, String url, String hash) {
+        return result != null && taskId.equals(result.getTaskId()) && result.getSubmitted() == 1 && result.getFailed() == 0
+                && result.getSkipped() == 0 && result.getErrors().isEmpty() && hasText(url) && ResourceHubHashUtils.sha256(url).equals(hash);
     }
 
     private Map<String, Object> reconcileDiscoveryStates(boolean dryRun, int limit) {
@@ -1435,7 +1740,7 @@ public class ResourceHubAdminController {
         private final LocalDateTime startedAt = LocalDateTime.now();
         private volatile LocalDateTime finishedAt;
         private volatile String status = "RUNNING";
-        private final Map<String, Object> result = new LinkedHashMap<>();
+        private final Map<String, Object> result = Collections.synchronizedMap(new LinkedHashMap<>());
         private final List<String> errors = Collections.synchronizedList(new ArrayList<>());
 
         private DiscoveryPipelineJob(String jobId, Long taskId) {
@@ -1450,7 +1755,9 @@ public class ResourceHubAdminController {
             response.put("status", status);
             response.put("startedAt", startedAt);
             response.put("finishedAt", finishedAt);
-            response.put("result", result);
+            synchronized (result) {
+                response.put("result", new LinkedHashMap<>(result));
+            }
             response.put("errors", new ArrayList<>(errors));
             return response;
         }

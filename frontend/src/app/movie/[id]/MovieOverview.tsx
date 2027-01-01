@@ -103,10 +103,11 @@ export function MovieInfo({ movie }: { movie: MovieMetadata }) {
 interface MovieOverviewProps {
     movie: MovieMetadata;
     searchHref?: string;
+    retrySeasons?: () => void;
     seasonItems: MenuProps['items'];
 }
 
-export function MovieOverview({ movie, searchHref, seasonItems }: MovieOverviewProps) {
+export function MovieOverview({ movie, searchHref, seasonItems, retrySeasons }: MovieOverviewProps) {
     const { t, i18n } = useTranslation();
     const title = movie.titleCn?.trim() || movie.titleEn?.trim() || movie.id;
     const image = movie.posterUrl;
@@ -152,8 +153,9 @@ export function MovieOverview({ movie, searchHref, seasonItems }: MovieOverviewP
                         <a href="#movie-resources"><DownloadOutlined aria-hidden />{t('downloadResources')}</a>
                     )}
                     <FavoriteButton movieId={movie.id} />
+                    {retrySeasons && <button type="button" onClick={retrySeasons}>{t('library.seasonError')} · {t('retry')}</button>}
                     {seasonItems && seasonItems.length > 1 && (
-                        <Dropdown menu={{ items: seasonItems }} trigger={['click']} placement="bottomLeft">
+                        <Dropdown menu={{ items: seasonItems, style: { maxHeight: '50svh', overflowY: 'auto' } }} trigger={['click']} placement="bottomLeft">
                             <button type="button" aria-haspopup="menu">
                                 {movie.season ? (i18n.language === 'zh' ? `第 ${movie.season} ${t('season')}` : `${t('season')} ${movie.season}`) : t('selectSeason')}
                                 <DownOutlined aria-hidden />

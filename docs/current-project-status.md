@@ -105,9 +105,9 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:87fa0c33d97fdd59b6b83618c08149591c8073a9a96fe7886c0110808ae8228a | 1月1日 filters01-r2，按分类统计常用筛选项，九种排序在分页前生效。 |
+| backend | sha256:14b50bd2432a828e01338b846a6f7ae52aebe75e8cc13533c543e7ce811b3911 | 1月1日 reel01-r3，轻量列表与收藏、磁力检索、夸克目录复核及按片处理转存和贴吧队列。 |
 | quark-auto-save | sha256:c64f53ac32959e4b7c704f7666cd39b7328470134ec0978009b4a60dfb500867 | 2026-12-14 18:48:41 启动，23:48 只读核对运行身份 |
-| frontend | sha256:3f36c1f052b3f33bc5c5c290fabf54c9ddd26563912ff2728e87fab13d9e4c52 | 1月1日 filters01-r1，电影、电视剧、动漫默认显示四行常用筛选，支持逐行搜索与展开。 |
+| frontend | sha256:1b6d7316c80d14b9a06bc18d892931f7cf4e55d8219b735ed88a2539631ac452 | 1月1日 reel01-r6，片库浏览、账户、找资源、管理页和发布流交互。 |
 | gying-source | sha256:16b666da558cd916c6f150346e169c7051f98140844ac50ee5125732672edbef | 12月31日 scope31-r1，读取账号绑定数，编辑前复核原记录。 |
 | 本机Agent | JAR 888a847f41d6f6f6f08f0146d8c6ac51b87d12fee4b06514edb6741f2ba211c2 | 2027-01-01 14:10 恢复既有 Agent 与 Ollama。受管检查、模型状态及本机影视问答通过。[故障记录](history/issues.md#ai-agent-offline) |
 | social-publisher | sha256:8773b76645d953cf6c89d18b625f44eeac7bf3a14390425679e87362f8a43196 | 1月1日 reel01-r1，贴吧插图后逐项核对草稿。 |
@@ -116,6 +116,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 | 回退对象 | 保留材料 |
 | --- | --- |
 | 中台操作、去重与采集 | 在 hub-flow 后追加 E:/gying-tools/releases/center-20261229/services-overlay.json。三服务均保留 rollback-center-20261229（backend f0a3f928580d、frontend dae0d02e4c3f、gying-source 5b1cf71b22a7）。确认无在途后撤该层，仅恢复上述三服务，同步百度宿主镜像、校验并重载 nginx。保留发布历史及清理状态。 |
+| 1月1日 片库与发布流 | 在 draft01 后追加 E:/gying-tools/releases/reel01-20270101/services-overlay.json。确认无在途任务并核对手选候选后撤下此层，用 rollback-reel01-20270101 恢复 backend filters01-r2 和 frontend filters01-r1，同步百度宿主 pin，校验并重载 nginx。旧版缺少手选任务隔离，回退前需核对未完成记录。重启后重新搜索。 |
 | 1月1日 贴吧草稿 | 在 filters01-r2 后追加 E:/gying-tools/releases/draft01-20270101/services-overlay.json。确认无在途发布及待续批次后撤下此层，仅恢复 social-publisher 到 groups01-r1（rollback-draft01-20270101），保留发布历史和三平台账号卷。 |
 | 1月1日 分类筛选 | 在 title01 的完整生产配置后，依次追加 E:/gying-tools/releases/ 下 filters01-20270101、filters01-r2-20270101 的 services-overlay.json。确认无在途任务后，撤下末层可仅将 backend 退回 filters01-r1。完整回退撤下两层，按 rollback-filters01-20270101 恢复 backend title01-r1 和 frontend groups01-r1。保留 AI 只读密钥卷，同步百度宿主镜像标识，检查并重载 nginx。 |
 | 1月1日 相近片名 | 在 groups01 后追加 E:/gying-tools/releases/title01-20270101/services-overlay.json。确认无在途任务后撤下该层，仅将 backend 退回 groups01-r1（rollback-title01-20270101），同步百度宿主 pin，校验并重载 nginx。重启后需重新搜索获取候选序号。 |

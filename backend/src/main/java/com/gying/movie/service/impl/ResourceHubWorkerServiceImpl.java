@@ -46,6 +46,13 @@ public class ResourceHubWorkerServiceImpl implements IResourceHubWorkerService {
 
     private static final int MAX_TASK_LIMIT = 20;
     private static final ObjectMapper CHECKPOINT_MAPPER = new ObjectMapper();
+    // The unqualified discovery_result_id is the enclosing provider task, shared by all three drive queues.
+    static final String SELECTED_TRANSFER = """
+            SELECT 1 FROM resource_discovery_result d JOIN resource_hub_task origin ON origin.id = d.task_id
+            WHERE d.id = discovery_result_id AND origin.task_type = 'RESOURCE_DISCOVERY'
+              AND origin.source IN ('AUTO', 'GYING', 'PANSOU', 'ADMIN_MANUAL')
+              AND JSON_EXTRACT(origin.payload, '$.deferTransfer') = TRUE
+            """;
     private static final int MAX_QUARK_LIMIT = 20;
     private static final int MAX_PUBLISH_LIMIT = 100;
 
@@ -240,17 +247,14 @@ public class ResourceHubWorkerServiceImpl implements IResourceHubWorkerService {
             List<String> runnableProviders = java.util.Arrays.stream(com.gying.movie.config.CloudDriveProvider.values())
                     .map(Enum::name).filter(resourceHubProperties::isDriveTransferEnabled).toList();
             if (runnableProviders.isEmpty()) return skippedRetry(result, "所有网盘转存均已关闭");
-            List<ResourceDiscoveryResult> rawDiscoveries = discoveryResultService.list(new QueryWrapper<ResourceDiscoveryResult>()
-                    .and(q -> q.isNull("source_ref").or().notLikeRight("source_ref", BaiduTemporaryScope.DISCOVERY_PREFIX))
-                    .and(q -> q.isNull("source").or().ne("source", ResourceDiscoveryServiceImpl.ORIGINAL_LINK_SOURCE))
-                    .eq("status", "DISCOVERED").isNull("resource_link_id")
+            List<ResourceDiscoveryResult> rawDiscoveries = discoveryResultService.list(ResourceDiscoveryServiceImpl.automaticDiscoveries()
                     .in("provider", runnableProviders)
                     .orderByAsc("updated_at").last("LIMIT " + limit));
             Map<Long, ResourceDiscoveryResult> uniqueDiscoveries = new LinkedHashMap<>();
             if (rawDiscoveries != null) {
                 for (ResourceDiscoveryResult discovery : rawDiscoveries) {
                     if (discovery != null && !BaiduTemporaryScope.isTemporaryDiscovery(discovery)
-                            && !isOriginalLinkDiscovery(discovery) && discovery.getId() != null) {
+                            && !excludedFromBatchRetry(discovery) && discovery.getId() != null) {
                         uniqueDiscoveries.putIfAbsent(discovery.getId(), discovery);
                     }
                 }
@@ -372,6 +376,7 @@ public class ResourceHubWorkerServiceImpl implements IResourceHubWorkerService {
         if (!hasText(discovery.getMovieId()) || !hasText(hash)) return null;
         task = baiduTransferTaskService.getOne(new QueryWrapper<com.gying.movie.entity.BaiduTransferTask>().eq("scope_key", BaiduTemporaryScope.PERMANENT)
                 .eq("movie_id", discovery.getMovieId()).eq("original_url_hash", hash)
+                .notExists(SELECTED_TRANSFER)
                 .orderByDesc("updated_at").last("LIMIT 1"), false);
         return BaiduTemporaryScope.isPermanent(task) ? task : null;
     }
@@ -388,6 +393,7 @@ public class ResourceHubWorkerServiceImpl implements IResourceHubWorkerService {
         return xunleiTransferTaskService.getOne(new QueryWrapper<XunleiTransferTask>()
                 .eq("movie_id", discovery.getMovieId())
                 .eq("original_url_hash", urlHash)
+                .notExists(SELECTED_TRANSFER)
                 .orderByDesc("updated_at")
                 .last("LIMIT 1"), false);
     }
@@ -404,6 +410,7 @@ public class ResourceHubWorkerServiceImpl implements IResourceHubWorkerService {
         return quarkTransferTaskService.getOne(new QueryWrapper<QuarkTransferTask>()
                 .eq("movie_id", discovery.getMovieId())
                 .eq("original_url_hash", urlHash)
+                .notExists(SELECTED_TRANSFER)
                 .orderByDesc("updated_at")
                 .last("LIMIT 1"), false);
     }
@@ -821,10 +828,12 @@ public class ResourceHubWorkerServiceImpl implements IResourceHubWorkerService {
         return Math.min(Math.max(value, min), max);
     }
 
-    private boolean isOriginalLinkDiscovery(ResourceDiscoveryResult discovery) {
-        if (ResourceDiscoveryServiceImpl.isOriginalLinkSource(discovery.getSource())) return true;
+    private boolean excludedFromBatchRetry(ResourceDiscoveryResult discovery) {
+        if (ResourceDiscoveryServiceImpl.isOriginalLinkSource(discovery.getSource())
+                || "QQ_BOT".equalsIgnoreCase(discovery.getSource())
+                || ResourceDiscoveryServiceImpl.MANUAL_SOURCE.equals(discovery.getSource())) return true;
         ResourceHubTask origin = discovery.getTaskId() == null ? null : taskService.getById(discovery.getTaskId());
-        return origin != null && ResourceDiscoveryServiceImpl.isOriginalLinkSource(origin.getSource());
+        return ResourceDiscoveryServiceImpl.excludesAutomaticTransfer(origin, CHECKPOINT_MAPPER);
     }
 
     private boolean hasText(String value) {

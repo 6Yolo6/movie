@@ -34,6 +34,18 @@ public class MovieHomeService {
         return cache.getOrComputeAsyncRefresh("home", Duration.ofMinutes(2), this::loadHome, BackgroundRefreshExecutor.shared());
     }
 
+    /** A direct category visit should never pay for building the whole home page. */
+    public Page<MovieCardDTO> cachedShelf(String category) {
+        MovieHomeDTO snapshot = cache.peekFresh("home");
+        if (snapshot == null || category == null) return null;
+        return switch (category) {
+            case "mv" -> snapshot.mv();
+            case "tv" -> snapshot.tv();
+            case "ac" -> snapshot.ac();
+            default -> null;
+        };
+    }
+
     private MovieHomeDTO loadHome() {
         List<Map<String, Object>> rows = movies.selectHomeCards();
         List<Map<String, Object>> recent = rows.stream().filter(row -> number(row, "overall_rank") <= 8)

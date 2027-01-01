@@ -11,12 +11,26 @@ const compiled = ts.transpileModule(fs.readFileSync(path.resolve(__dirname, '../
 function fixture({ server = false, saved = null, language = 'en-US', storageUnavailable = false } = {}) {
     const exported = {}, listeners = [], changes = [], stored = [];
     const document = { documentElement: { lang: 'en' } };
+    const bundles = new Map();
     let options;
     const i18n = {
         use() { return this; },
-        init(value) { options = value; return Promise.resolve(); },
+        init(value) {
+            options = value;
+            this.language = value.lng;
+            bundles.set('en/common', value.resources.en.common);
+            return Promise.resolve();
+        },
+        hasResourceBundle(lang, namespace) { return bundles.has(lang + '/' + namespace); },
+        addResourceBundle(lang, namespace, data) { bundles.set(lang + '/' + namespace, data); },
         on(event, listener) { assert.equal(event, 'languageChanged'); listeners.push(listener); },
-        changeLanguage(value) { changes.push(value); listeners.forEach(listener => listener(value)); return Promise.resolve(); },
+        changeLanguage(value) {
+            assert.ok(this.hasResourceBundle(value, 'common'));
+            this.language = value;
+            changes.push(value);
+            listeners.forEach(listener => listener(value));
+            return Promise.resolve();
+        },
     };
     const window = server ? undefined : {
         navigator: { language },
@@ -45,7 +59,9 @@ test('saved Chinese does not alter the first client render or get overwritten be
     const f = fixture({ saved: 'zh', language: 'zh-CN' });
     assert.equal(f.options.lng, 'en');
     assert.deepEqual(f.stored, []); assert.deepEqual(f.changes, []);
+    assert.equal(f.i18n.hasResourceBundle('zh', 'common'), false);
     await f.restoreClientLanguage();
+    assert.equal(f.i18n.hasResourceBundle('zh', 'common'), true);
     assert.deepEqual(f.changes, ['zh']);
     assert.equal(f.document.documentElement.lang, 'zh-CN');
     assert.deepEqual(f.stored, [['i18nextLng', 'zh']]);
@@ -55,14 +71,17 @@ test('post-hydration restoration prefers saved language and otherwise uses brows
     for (const [saved, language, expected] of [[null, 'zh-CN', 'zh'], [null, 'en-US', 'en'], ['en', 'zh-CN', 'en']]) {
         const f = fixture({ saved, language });
         await f.restoreClientLanguage();
-        assert.deepEqual(f.changes, [expected]);
+        assert.equal(f.i18n.language, expected);
+        assert.deepEqual(f.changes, expected === 'en' ? [] : ['zh']);
     }
 });
 
 test('denied browser storage does not break hydration or language restoration', async () => {
     const f = fixture({ storageUnavailable: true, language: 'zh-CN' });
     assert.equal(f.options.lng, 'en');
+    assert.equal(f.i18n.hasResourceBundle('zh', 'common'), false);
     await f.restoreClientLanguage();
+    assert.equal(f.i18n.hasResourceBundle('zh', 'common'), true);
     assert.deepEqual(f.changes, ['zh']);
     assert.equal(f.document.documentElement.lang, 'zh-CN');
 });

@@ -20,6 +20,7 @@ import java.time.Duration;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -57,7 +58,8 @@ public class MovieController {
     private static final Duration LIST_CACHE_MAX_STALE = Duration.ofMinutes(2);
     private static final Duration SERIES_CACHE_MAX_STALE = Duration.ofMinutes(2);
     private final BoundedTtlCache<ListKey, Page<?>> listCache = new BoundedTtlCache<>(Duration.ofSeconds(30), 512);
-    private final BoundedTtlCache<String, List<MovieMetadata>> seriesCache = new BoundedTtlCache<>(Duration.ofSeconds(30), 256);
+    private record SeriesKey(String name, boolean seasonsOnly) { }
+    private final BoundedTtlCache<SeriesKey, List<MovieMetadata>> seriesCache = new BoundedTtlCache<>(Duration.ofSeconds(30), 256);
 
     private void processMovieUrl(MovieMetadata movie) {
         if (movie != null && movie.getPosterUrl() != null) {
@@ -129,6 +131,14 @@ public class MovieController {
                               HttpServletRequest request) {
         int currentPage = Math.max(page, 1);
         int pageSize = Math.min(Math.max(size, 1), 60);
+        // Only the first unfiltered featured page matches the home shelf's order and fields.
+        if (view == ListView.CARD && currentPage == 1 && pageSize == 30 && movieHomeService != null
+                && ("featured".equalsIgnoreCase(sort) || "recent_hot".equalsIgnoreCase(sort))
+                && !StringUtils.hasLength(keyword) && !StringUtils.hasLength(genre) && !StringUtils.hasLength(region)
+                && !StringUtils.hasLength(language) && year == null) {
+            Page<MovieCardDTO> shelf = movieHomeService.cachedShelf(category);
+            if (shelf != null) return shelf;
+        }
         ListKey cacheKey = catalogSearchIndexService == null ? null : new ListKey(currentPage, pageSize,
                 category, keyword, genre, region, language, year, sort, view);
         Page<?> result = cacheKey != null
@@ -157,13 +167,7 @@ public class MovieController {
         var query = movieService.lambdaQuery()
                 .eq(MovieMetadata::getStatus, "ACTIVE")
                 .eq(category != null && !category.isEmpty(), MovieMetadata::getCategory, category);
-        if (view != ListView.FULL) {
-            query.select(MovieMetadata::getId, MovieMetadata::getTitleCn, MovieMetadata::getTitleEn,
-                    MovieMetadata::getCategory, MovieMetadata::getPosterUrl, MovieMetadata::getYear,
-                    MovieMetadata::getRegions, MovieMetadata::getGenres, MovieMetadata::getPopularity,
-                    MovieMetadata::getTmdbPopularity, MovieMetadata::getDoubanScore, MovieMetadata::getImdbScore,
-                    MovieMetadata::getTmdbVoteAverage);
-        }
+        query.select(view == ListView.CARD, MovieMetadataMapper.CARD_COLUMNS);
 
         if (keyword != null && !keyword.isEmpty()) {
             List<String> matchedIds = catalogSearchIndexService != null
@@ -232,16 +236,25 @@ public class MovieController {
         return result;
     }
 
-    @GetMapping("/series")
-    public List<MovieMetadata> getSeriesList(@RequestParam String name) {
-        if (name == null || name.isEmpty())
-            return List.of();
+    public record Season(String id, Integer season, String titleCn, String titleEn) { }
 
-        if (catalogSearchIndexService != null) {
-            return seriesCache.getOrComputeAsyncRefresh(name, SERIES_CACHE_MAX_STALE,
-                    () -> loadSeriesList(name), BackgroundRefreshExecutor.shared());
-        }
-        return loadSeriesList(name);
+    @GetMapping("/series")
+    public List<?> seriesView(@RequestParam String name, @RequestParam(defaultValue = "full") String view) {
+        if (!"seasons".equals(view)) return getSeriesList(name);
+        return series(new SeriesKey(name, true)).stream()
+                .map(movie -> new Season(movie.getId(), movie.getSeason(), movie.getTitleCn(), movie.getTitleEn()))
+                .toList();
+    }
+
+    public List<MovieMetadata> getSeriesList(String name) {
+        return series(new SeriesKey(name, false));
+    }
+
+    private List<MovieMetadata> series(SeriesKey key) {
+        if (!StringUtils.hasLength(key.name())) return List.of();
+        if (catalogSearchIndexService == null) return loadSeriesList(key);
+        return seriesCache.getOrComputeAsyncRefresh(key, SERIES_CACHE_MAX_STALE,
+                () -> loadSeriesList(key), BackgroundRefreshExecutor.shared());
     }
 
     @Scheduled(fixedDelay = 300_000L, initialDelay = 300_000L)
@@ -250,12 +263,15 @@ public class MovieController {
         seriesCache.purgeExpired(SERIES_CACHE_MAX_STALE);
     }
 
-    private List<MovieMetadata> loadSeriesList(String name) {
+    private List<MovieMetadata> loadSeriesList(SeriesKey key) {
+        String name = key.name();
         var query = movieService.lambdaQuery()
+                .select(key.seasonsOnly(), MovieMetadata::getId, MovieMetadata::getSeason,
+                        MovieMetadata::getTitleCn, MovieMetadata::getTitleEn)
                 .eq(MovieMetadata::getSeriesName, name)
                 .eq(MovieMetadata::getStatus, "ACTIVE")
                 .isNull(MovieMetadata::getDeletedAt)
-                .orderByAsc(MovieMetadata::getSeason);
+                .orderByAsc(MovieMetadata::getSeason, MovieMetadata::getId);
         if (catalogSearchIndexService != null) {
             List<String> candidateIds = catalogSearchIndexService.findSeriesIds(name);
             if (candidateIds != null && candidateIds.isEmpty()) {
@@ -266,7 +282,7 @@ public class MovieController {
             }
         }
         List<MovieMetadata> list = query.list();
-        list.forEach(this::processMovieUrl);
+        if (!key.seasonsOnly()) list.forEach(this::processMovieUrl);
         return list;
     }
 

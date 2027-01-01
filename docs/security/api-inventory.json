@@ -1,17 +1,22 @@
 {
-  "generatedDate": "2026-12-29",
-  "sourceCommit": "6500391a168a23daccde2e69f30e049ef38cd5f1",
+  "generatedDate": "2027-01-01",
+  "sourceCommit": "af5a40bb32b9caa86658f2c3a6991726cae3b4a0",
   "sourceBranch": "codex/new",
   "sourceState": "working-tree",
   "sourceWorkingTreeChanges": [
-    "M backend/src/main/java/com/gying/movie/controller/AutomationCenterAdminController.java",
-    " M backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java"
+    "M backend/src/main/java/com/gying/movie/controller/AdminResourceReportController.java",
+    " M backend/src/main/java/com/gying/movie/controller/FavoriteController.java",
+    " M backend/src/main/java/com/gying/movie/controller/MovieController.java",
+    " M backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
+    " M backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java",
+    " M backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
+    " M backend/src/main/java/com/gying/movie/controller/WebResourceSearchController.java"
   ],
   "scope": "backend Spring controller literal mapping annotations from the current working tree; sourceCommit is the Git baseline, controller SHA-256 identifies the actual source; not dynamic authorization validation or deployment evidence",
   "generator": "tools/security/generate_api_inventory.py",
   "controllerCount": 35,
-  "mappingAnnotationCount": 222,
-  "routeCount": 223,
+  "mappingAnnotationCount": 227,
+  "routeCount": 228,
   "controllers": [
     {
       "name": "AdminCommentController",
@@ -28,7 +33,7 @@
     {
       "name": "AdminResourceReportController",
       "source": "backend/src/main/java/com/gying/movie/controller/AdminResourceReportController.java",
-      "sha256": "9099d4fd6ddc937e47e66617e382a1e0a43828190a4b9b3bc943199f695c6763",
+      "sha256": "5bdaa6d4e96a6cd004a1a819a66a0dcdd19a9a75035056b7a36ba591deb37196",
       "mappingAnnotations": 2
     },
     {
@@ -58,8 +63,8 @@
     {
       "name": "AutomationCenterAdminController",
       "source": "backend/src/main/java/com/gying/movie/controller/AutomationCenterAdminController.java",
-      "sha256": "1af816a94cd6d00195373c3e36e98132b918401003721a51b4b8250138023284",
-      "mappingAnnotations": 7
+      "sha256": "17cbbbca3338ccbc675128443590710413d83907b76486d7c02718beff67b63a",
+      "mappingAnnotations": 8
     },
     {
       "name": "BaiduBackfillController",
@@ -106,8 +111,8 @@
     {
       "name": "FavoriteController",
       "source": "backend/src/main/java/com/gying/movie/controller/FavoriteController.java",
-      "sha256": "b9a15c9f6c2854b709be3c88dd02d796cb639b0fea3cfea6e523047c07699f25",
-      "mappingAnnotations": 6
+      "sha256": "b7a04060c6a9ed60733ae2645ee1d7ae43e60772074a69b0b51574ddbc6167f1",
+      "mappingAnnotations": 7
     },
     {
       "name": "FilePosterController",
@@ -118,7 +123,7 @@
     {
       "name": "GyingSourceAdminController",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "sha256": "2d9fcd23fb9471e9ef0090873e7d5219eda1fb5fc67746efdb804546bad9ba78",
+      "sha256": "e6416f85aead1c7cff33ec3d3807c1e3cc3ab140acd3c5254fc9c9f8fec76dee",
       "mappingAnnotations": 23
     },
     {
@@ -142,7 +147,7 @@
     {
       "name": "MovieController",
       "source": "backend/src/main/java/com/gying/movie/controller/MovieController.java",
-      "sha256": "b110800c18cedb8c54fe86f45b8a5c7749f39defface7f8365dfd33bd720c35d",
+      "sha256": "8a9075d3ef2863d1ca74ade416675fab995ccb489dfc2d0d95bb999469eed3ca",
       "mappingAnnotations": 6
     },
     {
@@ -160,8 +165,8 @@
     {
       "name": "QqAutomationAdminController",
       "source": "backend/src/main/java/com/gying/movie/controller/QqAutomationAdminController.java",
-      "sha256": "7f00c13cb8454f010ea0936163d3410c6d290326ca11c3e7cc534ed39758f7a3",
-      "mappingAnnotations": 6
+      "sha256": "1a6902814865d92f3bdc0b6c8c7d668770b44ab5bd081f5bc71e5e2a2e242f76",
+      "mappingAnnotations": 7
     },
     {
       "name": "QqBotController",
@@ -172,8 +177,8 @@
     {
       "name": "ResourceHubAdminController",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "sha256": "b399b31de9cc6feb7a715e8cd46c2555c3844977dec0a24edbb96d92370569b5",
-      "mappingAnnotations": 36
+      "sha256": "0beadeaf9e52e264454ac94b93b6f86c21ce46643520b775b49a1ca87b2ca75f",
+      "mappingAnnotations": 37
     },
     {
       "name": "ResourceHubInternalController",
@@ -184,14 +189,14 @@
     {
       "name": "ResourceLinkController",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java",
-      "sha256": "f05d021cdfe991913c57973b07948a53ab1e76d8bdadaa24255f4b6a365d972b",
+      "sha256": "c4f4af547e0455aaf2ed7347cadd8773c4034a0df9d42c1194a8c1bf1e68f274",
       "mappingAnnotations": 20
     },
     {
       "name": "SocialPublishingAdminController",
       "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
-      "sha256": "4a4dd78b3552e55d4fb498ed1cc1d7d287eca7a9e58c3207e9eb9e4dc91f3272",
-      "mappingAnnotations": 19
+      "sha256": "22ef807995c52d25f8cf9805f2b250f2620e66d9196df858813972620a41cdc1",
+      "mappingAnnotations": 20
     },
     {
       "name": "SysConfigController",
@@ -220,7 +225,7 @@
     {
       "name": "WebResourceSearchController",
       "source": "backend/src/main/java/com/gying/movie/controller/WebResourceSearchController.java",
-      "sha256": "e1c6f1f7acf787f4d1386f2daf73585fd9a7ee55f1cf0237a1369a5d2f5bf959",
+      "sha256": "d13eb30d48bc3cec02ca8625beec0ef78b72454be84274c29eee3914d1abbf47",
       "mappingAnnotations": 2
     }
   ],
@@ -300,8 +305,8 @@
       "controller": "AutomationCenterAdminController",
       "methodName": "action",
       "source": "backend/src/main/java/com/gying/movie/controller/AutomationCenterAdminController.java",
-      "line": 64,
-      "methodLine": 65,
+      "line": 75,
+      "methodLine": 76,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -309,7 +314,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 67
+          "line": 78
         }
       ],
       "authorizationReviewRequired": true,
@@ -321,8 +326,8 @@
       "controller": "AutomationCenterAdminController",
       "methodName": "events",
       "source": "backend/src/main/java/com/gying/movie/controller/AutomationCenterAdminController.java",
-      "line": 78,
-      "methodLine": 79,
+      "line": 89,
+      "methodLine": 90,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -330,7 +335,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 84
+          "line": 95
         }
       ],
       "authorizationReviewRequired": true,
@@ -342,8 +347,8 @@
       "controller": "AutomationCenterAdminController",
       "methodName": "detail",
       "source": "backend/src/main/java/com/gying/movie/controller/AutomationCenterAdminController.java",
-      "line": 88,
-      "methodLine": 89,
+      "line": 99,
+      "methodLine": 100,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -351,7 +356,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 93
+          "line": 104
         }
       ],
       "authorizationReviewRequired": true,
@@ -363,8 +368,8 @@
       "controller": "AutomationCenterAdminController",
       "methodName": "flow",
       "source": "backend/src/main/java/com/gying/movie/controller/AutomationCenterAdminController.java",
-      "line": 48,
-      "methodLine": 49,
+      "line": 49,
+      "methodLine": 50,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -372,7 +377,28 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 51
+          "line": 52
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/automation/gying-sync/{jobId}",
+      "controller": "AutomationCenterAdminController",
+      "methodName": "syncStatus",
+      "source": "backend/src/main/java/com/gying/movie/controller/AutomationCenterAdminController.java",
+      "line": 61,
+      "methodLine": 62,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 64
         }
       ],
       "authorizationReviewRequired": true,
@@ -384,8 +410,8 @@
       "controller": "AutomationCenterAdminController",
       "methodName": "inspect",
       "source": "backend/src/main/java/com/gying/movie/controller/AutomationCenterAdminController.java",
-      "line": 71,
-      "methodLine": 72,
+      "line": 82,
+      "methodLine": 83,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -393,7 +419,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 74
+          "line": 85
         }
       ],
       "authorizationReviewRequired": true,
@@ -405,8 +431,8 @@
       "controller": "AutomationCenterAdminController",
       "methodName": "movies",
       "source": "backend/src/main/java/com/gying/movie/controller/AutomationCenterAdminController.java",
-      "line": 57,
-      "methodLine": 58,
+      "line": 68,
+      "methodLine": 69,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -414,7 +440,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 60
+          "line": 71
         }
       ],
       "authorizationReviewRequired": true,
@@ -552,8 +578,8 @@
       "controller": "GyingSourceAdminController",
       "methodName": "account",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "line": 257,
-      "methodLine": 258,
+      "line": 263,
+      "methodLine": 264,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -561,7 +587,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 260
+          "line": 266
         }
       ],
       "authorizationReviewRequired": true,
@@ -573,8 +599,8 @@
       "controller": "GyingSourceAdminController",
       "methodName": "updateAccount",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "line": 264,
-      "methodLine": 265,
+      "line": 270,
+      "methodLine": 271,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -582,7 +608,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 268
+          "line": 274
         }
       ],
       "authorizationReviewRequired": true,
@@ -594,8 +620,8 @@
       "controller": "GyingSourceAdminController",
       "methodName": "catalogCandidates",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "line": 184,
-      "methodLine": 185,
+      "line": 190,
+      "methodLine": 191,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -603,7 +629,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 191
+          "line": 197
         }
       ],
       "authorizationReviewRequired": true,
@@ -615,8 +641,8 @@
       "controller": "GyingSourceAdminController",
       "methodName": "recentCandidates",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "line": 168,
-      "methodLine": 169,
+      "line": 174,
+      "methodLine": 175,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -624,7 +650,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 172
+          "line": 178
         }
       ],
       "authorizationReviewRequired": true,
@@ -636,8 +662,8 @@
       "controller": "GyingSourceAdminController",
       "methodName": "trailerCandidates",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "line": 176,
-      "methodLine": 177,
+      "line": 182,
+      "methodLine": 183,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -645,7 +671,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 180
+          "line": 186
         }
       ],
       "authorizationReviewRequired": true,
@@ -657,8 +683,8 @@
       "controller": "GyingSourceAdminController",
       "methodName": "ensureCatalogPage",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "line": 195,
-      "methodLine": 196,
+      "line": 201,
+      "methodLine": 202,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -666,7 +692,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 202
+          "line": 208
         }
       ],
       "authorizationReviewRequired": true,
@@ -678,8 +704,8 @@
       "controller": "GyingSourceAdminController",
       "methodName": "ingest",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "line": 78,
-      "methodLine": 79,
+      "line": 79,
+      "methodLine": 80,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -687,7 +713,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 82
+          "line": 83
         }
       ],
       "authorizationReviewRequired": true,
@@ -699,8 +725,8 @@
       "controller": "GyingSourceAdminController",
       "methodName": "workflowJob",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "line": 350,
-      "methodLine": 351,
+      "line": 356,
+      "methodLine": 357,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -708,7 +734,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 354
+          "line": 360
         }
       ],
       "authorizationReviewRequired": true,
@@ -720,8 +746,8 @@
       "controller": "GyingSourceAdminController",
       "methodName": "ensureMetadata",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "line": 94,
-      "methodLine": 95,
+      "line": 95,
+      "methodLine": 96,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -729,7 +755,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 98
+          "line": 99
         }
       ],
       "authorizationReviewRequired": true,
@@ -741,8 +767,8 @@
       "controller": "GyingSourceAdminController",
       "methodName": "syncMovieMetadata",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "line": 229,
-      "methodLine": 230,
+      "line": 235,
+      "methodLine": 236,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -750,7 +776,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 232
+          "line": 238
         }
       ],
       "authorizationReviewRequired": true,
@@ -762,8 +788,8 @@
       "controller": "GyingSourceAdminController",
       "methodName": "repairMoviePoster",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "line": 238,
-      "methodLine": 239,
+      "line": 244,
+      "methodLine": 245,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -771,7 +797,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 242
+          "line": 248
         }
       ],
       "authorizationReviewRequired": true,
@@ -783,8 +809,8 @@
       "controller": "GyingSourceAdminController",
       "methodName": "ensureRemainingSeasons",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "line": 218,
-      "methodLine": 219,
+      "line": 224,
+      "methodLine": 225,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -792,7 +818,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 223
+          "line": 229
         }
       ],
       "authorizationReviewRequired": true,
@@ -804,8 +830,8 @@
       "controller": "GyingSourceAdminController",
       "methodName": "ensureMovieResource",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "line": 275,
-      "methodLine": 276,
+      "line": 281,
+      "methodLine": 282,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -813,7 +839,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 280
+          "line": 286
         }
       ],
       "authorizationReviewRequired": true,
@@ -825,8 +851,8 @@
       "controller": "GyingSourceAdminController",
       "methodName": "repairMissingPosters",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "line": 246,
-      "methodLine": 247,
+      "line": 252,
+      "methodLine": 253,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -834,7 +860,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 251
+          "line": 257
         }
       ],
       "authorizationReviewRequired": true,
@@ -846,8 +872,8 @@
       "controller": "GyingSourceAdminController",
       "methodName": "checkPublishedResources",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "line": 307,
-      "methodLine": 308,
+      "line": 313,
+      "methodLine": 314,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -855,7 +881,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 311
+          "line": 317
         }
       ],
       "authorizationReviewRequired": true,
@@ -867,8 +893,8 @@
       "controller": "GyingSourceAdminController",
       "methodName": "repairPublishedResources",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "line": 329,
-      "methodLine": 330,
+      "line": 335,
+      "methodLine": 336,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -876,7 +902,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 333
+          "line": 339
         }
       ],
       "authorizationReviewRequired": true,
@@ -888,8 +914,8 @@
       "controller": "GyingSourceAdminController",
       "methodName": "repairPublishedResourcesByIds",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "line": 340,
-      "methodLine": 341,
+      "line": 346,
+      "methodLine": 347,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -897,7 +923,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 344
+          "line": 350
         }
       ],
       "authorizationReviewRequired": true,
@@ -909,8 +935,8 @@
       "controller": "GyingSourceAdminController",
       "methodName": "syncPublishedResources",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "line": 318,
-      "methodLine": 319,
+      "line": 324,
+      "methodLine": 325,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -918,7 +944,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 322
+          "line": 328
         }
       ],
       "authorizationReviewRequired": true,
@@ -930,8 +956,8 @@
       "controller": "GyingSourceAdminController",
       "methodName": "ensureRecentMovies",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "line": 208,
-      "methodLine": 209,
+      "line": 214,
+      "methodLine": 215,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -939,7 +965,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 212
+          "line": 218
         }
       ],
       "authorizationReviewRequired": true,
@@ -951,8 +977,8 @@
       "controller": "GyingSourceAdminController",
       "methodName": "synchronizeResourceName",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "line": 297,
-      "methodLine": 298,
+      "line": 303,
+      "methodLine": 304,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -960,7 +986,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 300
+          "line": 306
         }
       ],
       "authorizationReviewRequired": true,
@@ -972,8 +998,8 @@
       "controller": "GyingSourceAdminController",
       "methodName": "publish",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "line": 141,
-      "methodLine": 142,
+      "line": 142,
+      "methodLine": 143,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -981,7 +1007,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 145
+          "line": 146
         }
       ],
       "authorizationReviewRequired": true,
@@ -993,8 +1019,8 @@
       "controller": "GyingSourceAdminController",
       "methodName": "update",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "line": 153,
-      "methodLine": 154,
+      "line": 157,
+      "methodLine": 158,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1002,7 +1028,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 157
+          "line": 161
         }
       ],
       "authorizationReviewRequired": true,
@@ -1014,8 +1040,8 @@
       "controller": "GyingSourceAdminController",
       "methodName": "ensureTrailerResources",
       "source": "backend/src/main/java/com/gying/movie/controller/GyingSourceAdminController.java",
-      "line": 286,
-      "methodLine": 287,
+      "line": 292,
+      "methodLine": 293,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1023,7 +1049,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 290
+          "line": 296
         }
       ],
       "authorizationReviewRequired": true,
@@ -1266,8 +1292,8 @@
       "controller": "QqAutomationAdminController",
       "methodName": "botSearches",
       "source": "backend/src/main/java/com/gying/movie/controller/QqAutomationAdminController.java",
-      "line": 87,
-      "methodLine": 88,
+      "line": 97,
+      "methodLine": 98,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1275,7 +1301,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 94
+          "line": 104
         }
       ],
       "authorizationReviewRequired": true,
@@ -1287,8 +1313,8 @@
       "controller": "QqAutomationAdminController",
       "methodName": "channelPosts",
       "source": "backend/src/main/java/com/gying/movie/controller/QqAutomationAdminController.java",
-      "line": 108,
-      "methodLine": 109,
+      "line": 118,
+      "methodLine": 119,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1296,7 +1322,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 116
+          "line": 126
         }
       ],
       "authorizationReviewRequired": true,
@@ -1308,8 +1334,8 @@
       "controller": "QqAutomationAdminController",
       "methodName": "config",
       "source": "backend/src/main/java/com/gying/movie/controller/QqAutomationAdminController.java",
-      "line": 64,
-      "methodLine": 65,
+      "line": 67,
+      "methodLine": 68,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1317,7 +1343,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 67
+          "line": 70
         }
       ],
       "authorizationReviewRequired": true,
@@ -1329,8 +1355,8 @@
       "controller": "QqAutomationAdminController",
       "methodName": "updateConfig",
       "source": "backend/src/main/java/com/gying/movie/controller/QqAutomationAdminController.java",
-      "line": 71,
-      "methodLine": 72,
+      "line": 74,
+      "methodLine": 75,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1338,7 +1364,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 75
+          "line": 78
         }
       ],
       "authorizationReviewRequired": true,
@@ -1350,8 +1376,8 @@
       "controller": "QqAutomationAdminController",
       "methodName": "runDailyRecommendation",
       "source": "backend/src/main/java/com/gying/movie/controller/QqAutomationAdminController.java",
-      "line": 79,
-      "methodLine": 80,
+      "line": 82,
+      "methodLine": 83,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1359,7 +1385,28 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 82
+          "line": 85
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/qq-automation/gying-push/preview",
+      "controller": "QqAutomationAdminController",
+      "methodName": "previewGyingPush",
+      "source": "backend/src/main/java/com/gying/movie/controller/QqAutomationAdminController.java",
+      "line": 90,
+      "methodLine": 91,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 93
         }
       ],
       "authorizationReviewRequired": true,
@@ -1371,8 +1418,8 @@
       "controller": "QqAutomationAdminController",
       "methodName": "overview",
       "source": "backend/src/main/java/com/gying/movie/controller/QqAutomationAdminController.java",
-      "line": 47,
-      "methodLine": 48,
+      "line": 50,
+      "methodLine": 51,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1380,7 +1427,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 50
+          "line": 53
         }
       ],
       "authorizationReviewRequired": true,
@@ -1602,8 +1649,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "baiduTransfers",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 647,
-      "methodLine": 648,
+      "line": 691,
+      "methodLine": 692,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1611,7 +1658,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 652
+          "line": 696
         }
       ],
       "authorizationReviewRequired": true,
@@ -1623,8 +1670,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "submitBaiduTransfer",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 662,
-      "methodLine": 663,
+      "line": 706,
+      "methodLine": 707,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1632,7 +1679,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 665
+          "line": 709
         }
       ],
       "authorizationReviewRequired": true,
@@ -1644,8 +1691,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "cleanupDuplicateTmdbMovies",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 1459,
-      "methodLine": 1460,
+      "line": 1766,
+      "methodLine": 1767,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1653,7 +1700,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 1466
+          "line": 1773
         }
       ],
       "authorizationReviewRequired": true,
@@ -1665,8 +1712,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "cleanupMismatchedResources",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 1499,
-      "methodLine": 1500,
+      "line": 1806,
+      "methodLine": 1807,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1674,7 +1721,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 1504
+          "line": 1811
         }
       ],
       "authorizationReviewRequired": true,
@@ -1686,8 +1733,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "config",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 226,
-      "methodLine": 227,
+      "line": 236,
+      "methodLine": 237,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1695,7 +1742,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 229
+          "line": 239
         }
       ],
       "authorizationReviewRequired": true,
@@ -1707,8 +1754,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "updateConfig",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 233,
-      "methodLine": 234,
+      "line": 243,
+      "methodLine": 244,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1716,7 +1763,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 237
+          "line": 247
         }
       ],
       "authorizationReviewRequired": true,
@@ -1728,8 +1775,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "enqueueResourceDiscovery",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 335,
-      "methodLine": 336,
+      "line": 345,
+      "methodLine": 346,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1737,7 +1784,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 339
+          "line": 349
         }
       ],
       "authorizationReviewRequired": true,
@@ -1749,8 +1796,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "getDiscoveryPipelineJob",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 351,
-      "methodLine": 352,
+      "line": 366,
+      "methodLine": 367,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1758,7 +1805,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 355
+          "line": 370
         }
       ],
       "authorizationReviewRequired": true,
@@ -1770,8 +1817,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "runResourceDiscovery",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 363,
-      "methodLine": 364,
+      "line": 378,
+      "methodLine": 379,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1779,7 +1826,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 367
+          "line": 382
         }
       ],
       "authorizationReviewRequired": true,
@@ -1791,8 +1838,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "discoveries",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 383,
-      "methodLine": 384,
+      "line": 403,
+      "methodLine": 404,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1800,7 +1847,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 395
+          "line": 416
         }
       ],
       "authorizationReviewRequired": true,
@@ -1812,8 +1859,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "batchPublishDiscoveries",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 476,
-      "methodLine": 477,
+      "line": 520,
+      "methodLine": 521,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1821,7 +1868,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 480
+          "line": 524
         }
       ],
       "authorizationReviewRequired": true,
@@ -1833,8 +1880,92 @@
       "controller": "ResourceHubAdminController",
       "methodName": "batchPostDiscoveriesToQqChannel",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 502,
-      "methodLine": 503,
+      "line": 546,
+      "methodLine": 547,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 551
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/resource-hub/discoveries/batch/retry-share-publish",
+      "controller": "ResourceHubAdminController",
+      "methodName": "batchRetryShareAndPublish",
+      "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
+      "line": 496,
+      "methodLine": 497,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 500
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/resource-hub/discoveries/publish",
+      "controller": "ResourceHubAdminController",
+      "methodName": "publishDiscoveries",
+      "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
+      "line": 445,
+      "methodLine": 446,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 449
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/resource-hub/discoveries/reconcile",
+      "controller": "ResourceHubAdminController",
+      "methodName": "reconcileDiscoveries",
+      "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
+      "line": 511,
+      "methodLine": 512,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 516
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/resource-hub/discoveries/retry-discovered",
+      "controller": "ResourceHubAdminController",
+      "methodName": "retryDiscoveredTransfers",
+      "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
+      "line": 504,
+      "methodLine": 505,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1850,96 +1981,12 @@
     },
     {
       "method": "POST",
-      "path": "/api/admin/resource-hub/discoveries/batch/retry-share-publish",
-      "controller": "ResourceHubAdminController",
-      "methodName": "batchRetryShareAndPublish",
-      "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 452,
-      "methodLine": 453,
-      "directGuardCalls": [
-        "requireAdmin"
-      ],
-      "directGuards": [
-        {
-          "receiver": "authHelper",
-          "method": "requireAdmin",
-          "line": 456
-        }
-      ],
-      "authorizationReviewRequired": true,
-      "authorizationHint": "ADMIN (direct requireAdmin)"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/resource-hub/discoveries/publish",
-      "controller": "ResourceHubAdminController",
-      "methodName": "publishDiscoveries",
-      "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 427,
-      "methodLine": 428,
-      "directGuardCalls": [
-        "requireAdmin"
-      ],
-      "directGuards": [
-        {
-          "receiver": "authHelper",
-          "method": "requireAdmin",
-          "line": 431
-        }
-      ],
-      "authorizationReviewRequired": true,
-      "authorizationHint": "ADMIN (direct requireAdmin)"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/resource-hub/discoveries/reconcile",
-      "controller": "ResourceHubAdminController",
-      "methodName": "reconcileDiscoveries",
-      "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 467,
-      "methodLine": 468,
-      "directGuardCalls": [
-        "requireAdmin"
-      ],
-      "directGuards": [
-        {
-          "receiver": "authHelper",
-          "method": "requireAdmin",
-          "line": 472
-        }
-      ],
-      "authorizationReviewRequired": true,
-      "authorizationHint": "ADMIN (direct requireAdmin)"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/resource-hub/discoveries/retry-discovered",
-      "controller": "ResourceHubAdminController",
-      "methodName": "retryDiscoveredTransfers",
-      "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 460,
-      "methodLine": 461,
-      "directGuardCalls": [
-        "requireAdmin"
-      ],
-      "directGuards": [
-        {
-          "receiver": "authHelper",
-          "method": "requireAdmin",
-          "line": 463
-        }
-      ],
-      "authorizationReviewRequired": true,
-      "authorizationHint": "ADMIN (direct requireAdmin)"
-    },
-    {
-      "method": "POST",
       "path": "/api/admin/resource-hub/discoveries/{discoveryResultId}/publish",
       "controller": "ResourceHubAdminController",
       "methodName": "publishDiscovery",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 435,
-      "methodLine": 436,
+      "line": 453,
+      "methodLine": 454,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1947,7 +1994,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 439
+          "line": 457
         }
       ],
       "authorizationReviewRequired": true,
@@ -1959,8 +2006,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "queueDiscoveryForQqChannel",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 493,
-      "methodLine": 494,
+      "line": 537,
+      "methodLine": 538,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1968,7 +2015,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 498
+          "line": 542
         }
       ],
       "authorizationReviewRequired": true,
@@ -1980,8 +2027,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "retryShareAndPublish",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 444,
-      "methodLine": 445,
+      "line": 488,
+      "methodLine": 489,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -1989,7 +2036,28 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 448
+          "line": 492
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/resource-hub/discoveries/{discoveryResultId}/save-selected",
+      "controller": "ResourceHubAdminController",
+      "methodName": "saveSelected",
+      "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
+      "line": 462,
+      "methodLine": 463,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 467
         }
       ],
       "authorizationReviewRequired": true,
@@ -2001,8 +2069,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "duplicateMergeHistory",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 1491,
-      "methodLine": 1492,
+      "line": 1798,
+      "methodLine": 1799,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -2010,7 +2078,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 1495
+          "line": 1802
         }
       ],
       "authorizationReviewRequired": true,
@@ -2022,8 +2090,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "mergeReviewedDuplicateMovies",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 1483,
-      "methodLine": 1484,
+      "line": 1790,
+      "methodLine": 1791,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -2031,7 +2099,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 1487
+          "line": 1794
         }
       ],
       "authorizationReviewRequired": true,
@@ -2043,8 +2111,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "previewDuplicateMovies",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 1475,
-      "methodLine": 1476,
+      "line": 1782,
+      "methodLine": 1783,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -2052,7 +2120,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 1479
+          "line": 1786
         }
       ],
       "authorizationReviewRequired": true,
@@ -2064,8 +2132,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "pauseGyingSource",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 241,
-      "methodLine": 242,
+      "line": 251,
+      "methodLine": 252,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -2073,7 +2141,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 246
+          "line": 256
         }
       ],
       "authorizationReviewRequired": true,
@@ -2085,8 +2153,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "reviewLink",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 371,
-      "methodLine": 372,
+      "line": 386,
+      "methodLine": 387,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -2094,7 +2162,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 375
+          "line": 390
         }
       ],
       "authorizationReviewRequired": true,
@@ -2106,8 +2174,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "missingResources",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 694,
-      "methodLine": 695,
+      "line": 738,
+      "methodLine": 739,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -2115,7 +2183,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 701
+          "line": 745
         }
       ],
       "authorizationReviewRequired": true,
@@ -2127,8 +2195,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "resolveMissingResources",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 766,
-      "methodLine": 767,
+      "line": 810,
+      "methodLine": 811,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -2136,7 +2204,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 771
+          "line": 815
         }
       ],
       "authorizationReviewRequired": true,
@@ -2148,8 +2216,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "resolveMissingResource",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 749,
-      "methodLine": 750,
+      "line": 793,
+      "methodLine": 794,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -2157,7 +2225,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 754
+          "line": 798
         }
       ],
       "authorizationReviewRequired": true,
@@ -2169,8 +2237,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "overview",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 192,
-      "methodLine": 193,
+      "line": 202,
+      "methodLine": 203,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -2178,7 +2246,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 195
+          "line": 205
         }
       ],
       "authorizationReviewRequired": true,
@@ -2190,8 +2258,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "submitPendingQuarkTransfers",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 678,
-      "methodLine": 679,
+      "line": 722,
+      "methodLine": 723,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -2199,7 +2267,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 682
+          "line": 726
         }
       ],
       "authorizationReviewRequired": true,
@@ -2211,8 +2279,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "submitQuarkTransfer",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 686,
-      "methodLine": 687,
+      "line": 730,
+      "methodLine": 731,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -2220,7 +2288,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 690
+          "line": 734
         }
       ],
       "authorizationReviewRequired": true,
@@ -2232,8 +2300,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "tasks",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 279,
-      "methodLine": 280,
+      "line": 289,
+      "methodLine": 290,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -2241,7 +2309,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 288
+          "line": 298
         }
       ],
       "authorizationReviewRequired": true,
@@ -2253,8 +2321,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "enqueueTmdbMetadataSync",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 309,
-      "methodLine": 310,
+      "line": 319,
+      "methodLine": 320,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -2262,7 +2330,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 313
+          "line": 323
         }
       ],
       "authorizationReviewRequired": true,
@@ -2274,8 +2342,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "runTmdbMetadataSync",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 327,
-      "methodLine": 328,
+      "line": 337,
+      "methodLine": 338,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -2283,7 +2351,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 331
+          "line": 341
         }
       ],
       "authorizationReviewRequired": true,
@@ -2295,8 +2363,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "runCloudDriveTransfers",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 588,
-      "methodLine": 589,
+      "line": 632,
+      "methodLine": 633,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -2304,7 +2372,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 592
+          "line": 636
         }
       ],
       "authorizationReviewRequired": true,
@@ -2358,8 +2426,8 @@
       "controller": "ResourceHubAdminController",
       "methodName": "runWorkerOnce",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 271,
-      "methodLine": 272,
+      "line": 281,
+      "methodLine": 282,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -2367,7 +2435,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 275
+          "line": 285
         }
       ],
       "authorizationReviewRequired": true,
@@ -2379,342 +2447,6 @@
       "controller": "ResourceHubAdminController",
       "methodName": "workerStatus",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceHubAdminController.java",
-      "line": 264,
-      "methodLine": 265,
-      "directGuardCalls": [
-        "requireAdmin"
-      ],
-      "directGuards": [
-        {
-          "receiver": "authHelper",
-          "method": "requireAdmin",
-          "line": 267
-        }
-      ],
-      "authorizationReviewRequired": true,
-      "authorizationHint": "ADMIN (direct requireAdmin)"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/resource-reports",
-      "controller": "AdminResourceReportController",
-      "methodName": "listReports",
-      "source": "backend/src/main/java/com/gying/movie/controller/AdminResourceReportController.java",
-      "line": 59,
-      "methodLine": 60,
-      "directGuardCalls": [
-        "requireAdmin"
-      ],
-      "directGuards": [
-        {
-          "receiver": "authHelper",
-          "method": "requireAdmin",
-          "line": 68
-        }
-      ],
-      "authorizationReviewRequired": true,
-      "authorizationHint": "ADMIN (direct requireAdmin)"
-    },
-    {
-      "method": "PUT",
-      "path": "/api/admin/resource-reports/{id}/status",
-      "controller": "AdminResourceReportController",
-      "methodName": "updateReportStatus",
-      "source": "backend/src/main/java/com/gying/movie/controller/AdminResourceReportController.java",
-      "line": 89,
-      "methodLine": 90,
-      "directGuardCalls": [
-        "requireAdmin"
-      ],
-      "directGuards": [
-        {
-          "receiver": "authHelper",
-          "method": "requireAdmin",
-          "line": 94
-        }
-      ],
-      "authorizationReviewRequired": true,
-      "authorizationHint": "ADMIN (direct requireAdmin)"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/social-publishing/logs",
-      "controller": "SocialPublishingAdminController",
-      "methodName": "logs",
-      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
-      "line": 313,
-      "methodLine": 314,
-      "directGuardCalls": [
-        "requireAdmin"
-      ],
-      "directGuards": [
-        {
-          "receiver": "authHelper",
-          "method": "requireAdmin",
-          "line": 320
-        }
-      ],
-      "authorizationReviewRequired": true,
-      "authorizationHint": "ADMIN (direct requireAdmin)"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/social-publishing/logs/{id}/retry",
-      "controller": "SocialPublishingAdminController",
-      "methodName": "retry",
-      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
-      "line": 305,
-      "methodLine": 306,
-      "directGuardCalls": [
-        "requireAdmin"
-      ],
-      "directGuards": [
-        {
-          "receiver": "authHelper",
-          "method": "requireAdmin",
-          "line": 309
-        }
-      ],
-      "authorizationReviewRequired": true,
-      "authorizationHint": "ADMIN (direct requireAdmin)"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/social-publishing/overview",
-      "controller": "SocialPublishingAdminController",
-      "methodName": "overview",
-      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
-      "line": 61,
-      "methodLine": 62,
-      "directGuardCalls": [
-        "requireAdmin"
-      ],
-      "directGuards": [
-        {
-          "receiver": "authHelper",
-          "method": "requireAdmin",
-          "line": 64
-        }
-      ],
-      "authorizationReviewRequired": true,
-      "authorizationHint": "ADMIN (direct requireAdmin)"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/social-publishing/publish-next",
-      "controller": "SocialPublishingAdminController",
-      "methodName": "publishNextBatch",
-      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
-      "line": 296,
-      "methodLine": 297,
-      "directGuardCalls": [
-        "requireAdmin"
-      ],
-      "directGuards": [
-        {
-          "receiver": "authHelper",
-          "method": "requireAdmin",
-          "line": 301
-        }
-      ],
-      "authorizationReviewRequired": true,
-      "authorizationHint": "ADMIN (direct requireAdmin)"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/social-publishing/qq-accounts",
-      "controller": "SocialPublishingAdminController",
-      "methodName": "qqAccounts",
-      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
-      "line": 92,
-      "methodLine": 93,
-      "directGuardCalls": [
-        "requireAdmin"
-      ],
-      "directGuards": [
-        {
-          "receiver": "authHelper",
-          "method": "requireAdmin",
-          "line": 95
-        }
-      ],
-      "authorizationReviewRequired": true,
-      "authorizationHint": "ADMIN (direct requireAdmin)"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/social-publishing/qq-accounts/login",
-      "controller": "SocialPublishingAdminController",
-      "methodName": "startQqLogin",
-      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
-      "line": 99,
-      "methodLine": 100,
-      "directGuardCalls": [
-        "requireAdmin"
-      ],
-      "directGuards": [
-        {
-          "receiver": "authHelper",
-          "method": "requireAdmin",
-          "line": 103
-        }
-      ],
-      "authorizationReviewRequired": true,
-      "authorizationHint": "ADMIN (direct requireAdmin)"
-    },
-    {
-      "method": "DELETE",
-      "path": "/api/admin/social-publishing/qq-accounts/{accountKey}",
-      "controller": "SocialPublishingAdminController",
-      "methodName": "removeQqAccount",
-      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
-      "line": 118,
-      "methodLine": 119,
-      "directGuardCalls": [
-        "requireAdmin"
-      ],
-      "directGuards": [
-        {
-          "receiver": "authHelper",
-          "method": "requireAdmin",
-          "line": 122
-        }
-      ],
-      "authorizationReviewRequired": true,
-      "authorizationHint": "ADMIN (direct requireAdmin)"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/social-publishing/qq-accounts/{accountKey}/login-status",
-      "controller": "SocialPublishingAdminController",
-      "methodName": "qqLoginStatus",
-      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
-      "line": 110,
-      "methodLine": 111,
-      "directGuardCalls": [
-        "requireAdmin"
-      ],
-      "directGuards": [
-        {
-          "receiver": "authHelper",
-          "method": "requireAdmin",
-          "line": 114
-        }
-      ],
-      "authorizationReviewRequired": true,
-      "authorizationHint": "ADMIN (direct requireAdmin)"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/social-publishing/targets",
-      "controller": "SocialPublishingAdminController",
-      "methodName": "createTarget",
-      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
-      "line": 170,
-      "methodLine": 171,
-      "directGuardCalls": [
-        "requireAdmin"
-      ],
-      "directGuards": [
-        {
-          "receiver": "authHelper",
-          "method": "requireAdmin",
-          "line": 174
-        }
-      ],
-      "authorizationReviewRequired": true,
-      "authorizationHint": "ADMIN (direct requireAdmin)"
-    },
-    {
-      "method": "DELETE",
-      "path": "/api/admin/social-publishing/targets/{id}",
-      "controller": "SocialPublishingAdminController",
-      "methodName": "deleteTarget",
-      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
-      "line": 238,
-      "methodLine": 240,
-      "directGuardCalls": [
-        "requireAdmin"
-      ],
-      "directGuards": [
-        {
-          "receiver": "authHelper",
-          "method": "requireAdmin",
-          "line": 243
-        }
-      ],
-      "authorizationReviewRequired": true,
-      "authorizationHint": "ADMIN (direct requireAdmin)"
-    },
-    {
-      "method": "PUT",
-      "path": "/api/admin/social-publishing/targets/{id}",
-      "controller": "SocialPublishingAdminController",
-      "methodName": "updateTarget",
-      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
-      "line": 201,
-      "methodLine": 202,
-      "directGuardCalls": [
-        "requireAdmin"
-      ],
-      "directGuards": [
-        {
-          "receiver": "authHelper",
-          "method": "requireAdmin",
-          "line": 206
-        }
-      ],
-      "authorizationReviewRequired": true,
-      "authorizationHint": "ADMIN (direct requireAdmin)"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/social-publishing/targets/{id}/confirm-tieba",
-      "controller": "SocialPublishingAdminController",
-      "methodName": "confirmTieba",
-      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
-      "line": 288,
-      "methodLine": 289,
-      "directGuardCalls": [
-        "requireAdmin"
-      ],
-      "directGuards": [
-        {
-          "receiver": "authHelper",
-          "method": "requireAdmin",
-          "line": 292
-        }
-      ],
-      "authorizationReviewRequired": true,
-      "authorizationHint": "ADMIN (direct requireAdmin)"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/social-publishing/targets/{id}/publish-next",
-      "controller": "SocialPublishingAdminController",
-      "methodName": "publishNext",
-      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
-      "line": 265,
-      "methodLine": 266,
-      "directGuardCalls": [
-        "requireAdmin"
-      ],
-      "directGuards": [
-        {
-          "receiver": "authHelper",
-          "method": "requireAdmin",
-          "line": 270
-        }
-      ],
-      "authorizationReviewRequired": true,
-      "authorizationHint": "ADMIN (direct requireAdmin)"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/social-publishing/targets/{id}/weibo-owned-preview",
-      "controller": "SocialPublishingAdminController",
-      "methodName": "previewOwnedWeibo",
-      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
       "line": 274,
       "methodLine": 275,
       "directGuardCalls": [
@@ -2731,13 +2463,13 @@
       "authorizationHint": "ADMIN (direct requireAdmin)"
     },
     {
-      "method": "POST",
-      "path": "/api/admin/social-publishing/targets/{id}/weibo-owned/{resourceId}",
-      "controller": "SocialPublishingAdminController",
-      "methodName": "publishOwnedWeibo",
-      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
-      "line": 281,
-      "methodLine": 282,
+      "method": "GET",
+      "path": "/api/admin/resource-reports",
+      "controller": "AdminResourceReportController",
+      "methodName": "listReports",
+      "source": "backend/src/main/java/com/gying/movie/controller/AdminResourceReportController.java",
+      "line": 42,
+      "methodLine": 43,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -2745,7 +2477,364 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 284
+          "line": 51
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/admin/resource-reports/{id}/status",
+      "controller": "AdminResourceReportController",
+      "methodName": "updateReportStatus",
+      "source": "backend/src/main/java/com/gying/movie/controller/AdminResourceReportController.java",
+      "line": 57,
+      "methodLine": 58,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 62
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/social-publishing/logs",
+      "controller": "SocialPublishingAdminController",
+      "methodName": "logs",
+      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
+      "line": 325,
+      "methodLine": 326,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 335
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/social-publishing/logs/{id}/retry",
+      "controller": "SocialPublishingAdminController",
+      "methodName": "retry",
+      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
+      "line": 307,
+      "methodLine": 308,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 311
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/social-publishing/logs/{logId}/discard-tieba-draft",
+      "controller": "SocialPublishingAdminController",
+      "methodName": "discardTiebaDraft",
+      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
+      "line": 315,
+      "methodLine": 316,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 319
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/social-publishing/overview",
+      "controller": "SocialPublishingAdminController",
+      "methodName": "overview",
+      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
+      "line": 63,
+      "methodLine": 64,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 66
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/social-publishing/publish-next",
+      "controller": "SocialPublishingAdminController",
+      "methodName": "publishNextBatch",
+      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
+      "line": 298,
+      "methodLine": 299,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 303
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/social-publishing/qq-accounts",
+      "controller": "SocialPublishingAdminController",
+      "methodName": "qqAccounts",
+      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
+      "line": 94,
+      "methodLine": 95,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 97
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/social-publishing/qq-accounts/login",
+      "controller": "SocialPublishingAdminController",
+      "methodName": "startQqLogin",
+      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
+      "line": 101,
+      "methodLine": 102,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 105
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/admin/social-publishing/qq-accounts/{accountKey}",
+      "controller": "SocialPublishingAdminController",
+      "methodName": "removeQqAccount",
+      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
+      "line": 120,
+      "methodLine": 121,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 124
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/social-publishing/qq-accounts/{accountKey}/login-status",
+      "controller": "SocialPublishingAdminController",
+      "methodName": "qqLoginStatus",
+      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
+      "line": 112,
+      "methodLine": 113,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 116
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/social-publishing/targets",
+      "controller": "SocialPublishingAdminController",
+      "methodName": "createTarget",
+      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
+      "line": 172,
+      "methodLine": 173,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 176
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/admin/social-publishing/targets/{id}",
+      "controller": "SocialPublishingAdminController",
+      "methodName": "deleteTarget",
+      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
+      "line": 240,
+      "methodLine": 242,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 245
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/admin/social-publishing/targets/{id}",
+      "controller": "SocialPublishingAdminController",
+      "methodName": "updateTarget",
+      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
+      "line": 203,
+      "methodLine": 204,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 208
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/social-publishing/targets/{id}/confirm-tieba",
+      "controller": "SocialPublishingAdminController",
+      "methodName": "confirmTieba",
+      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
+      "line": 290,
+      "methodLine": 291,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 294
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/social-publishing/targets/{id}/publish-next",
+      "controller": "SocialPublishingAdminController",
+      "methodName": "publishNext",
+      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
+      "line": 267,
+      "methodLine": 268,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 272
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/social-publishing/targets/{id}/weibo-owned-preview",
+      "controller": "SocialPublishingAdminController",
+      "methodName": "previewOwnedWeibo",
+      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
+      "line": 276,
+      "methodLine": 277,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 279
+        }
+      ],
+      "authorizationReviewRequired": true,
+      "authorizationHint": "ADMIN (direct requireAdmin)"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/social-publishing/targets/{id}/weibo-owned/{resourceId}",
+      "controller": "SocialPublishingAdminController",
+      "methodName": "publishOwnedWeibo",
+      "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
+      "line": 283,
+      "methodLine": 284,
+      "directGuardCalls": [
+        "requireAdmin"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireAdmin",
+          "line": 286
         }
       ],
       "authorizationReviewRequired": true,
@@ -2757,8 +2846,8 @@
       "controller": "SocialPublishingAdminController",
       "methodName": "startTiebaLogin",
       "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
-      "line": 152,
-      "methodLine": 153,
+      "line": 154,
+      "methodLine": 155,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -2766,7 +2855,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 155
+          "line": 157
         }
       ],
       "authorizationReviewRequired": true,
@@ -2778,8 +2867,8 @@
       "controller": "SocialPublishingAdminController",
       "methodName": "tiebaLoginStatus",
       "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
-      "line": 159,
-      "methodLine": 160,
+      "line": 161,
+      "methodLine": 162,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -2787,7 +2876,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 162
+          "line": 164
         }
       ],
       "authorizationReviewRequired": true,
@@ -2799,8 +2888,8 @@
       "controller": "SocialPublishingAdminController",
       "methodName": "startWeiboLogin",
       "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
-      "line": 138,
-      "methodLine": 139,
+      "line": 140,
+      "methodLine": 141,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -2808,7 +2897,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 141
+          "line": 143
         }
       ],
       "authorizationReviewRequired": true,
@@ -2820,8 +2909,8 @@
       "controller": "SocialPublishingAdminController",
       "methodName": "weiboLoginStatus",
       "source": "backend/src/main/java/com/gying/movie/controller/SocialPublishingAdminController.java",
-      "line": 145,
-      "methodLine": 146,
+      "line": 147,
+      "methodLine": 148,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -2829,7 +2918,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 148
+          "line": 150
         }
       ],
       "authorizationReviewRequired": true,
@@ -3486,8 +3575,8 @@
       "controller": "FavoriteController",
       "methodName": "check",
       "source": "backend/src/main/java/com/gying/movie/controller/FavoriteController.java",
-      "line": 120,
-      "methodLine": 121,
+      "line": 95,
+      "methodLine": 96,
       "directGuardCalls": [
         "requireUser"
       ],
@@ -3495,7 +3584,7 @@
         {
           "receiver": "authHelper",
           "method": "requireUser",
-          "line": 124
+          "line": 97
         }
       ],
       "authorizationReviewRequired": true
@@ -3506,8 +3595,8 @@
       "controller": "FavoriteController",
       "methodName": "getCount",
       "source": "backend/src/main/java/com/gying/movie/controller/FavoriteController.java",
-      "line": 150,
-      "methodLine": 151,
+      "line": 102,
+      "methodLine": 103,
       "directGuardCalls": [],
       "directGuards": [],
       "authorizationReviewRequired": true
@@ -3518,8 +3607,8 @@
       "controller": "FavoriteController",
       "methodName": "hot",
       "source": "backend/src/main/java/com/gying/movie/controller/FavoriteController.java",
-      "line": 167,
-      "methodLine": 168,
+      "line": 130,
+      "methodLine": 131,
       "directGuardCalls": [],
       "directGuards": [],
       "authorizationReviewRequired": true
@@ -3530,8 +3619,8 @@
       "controller": "FavoriteController",
       "methodName": "mine",
       "source": "backend/src/main/java/com/gying/movie/controller/FavoriteController.java",
-      "line": 265,
-      "methodLine": 266,
+      "line": 192,
+      "methodLine": 193,
       "directGuardCalls": [
         "requireUser"
       ],
@@ -3539,7 +3628,27 @@
         {
           "receiver": "authHelper",
           "method": "requireUser",
-          "line": 270
+          "line": 198
+        }
+      ],
+      "authorizationReviewRequired": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/favorites/selected",
+      "controller": "FavoriteController",
+      "methodName": "selected",
+      "source": "backend/src/main/java/com/gying/movie/controller/FavoriteController.java",
+      "line": 79,
+      "methodLine": 80,
+      "directGuardCalls": [
+        "requireUser"
+      ],
+      "directGuards": [
+        {
+          "receiver": "authHelper",
+          "method": "requireUser",
+          "line": 82
         }
       ],
       "authorizationReviewRequired": true
@@ -3550,8 +3659,8 @@
       "controller": "FavoriteController",
       "methodName": "tmdbHot",
       "source": "backend/src/main/java/com/gying/movie/controller/FavoriteController.java",
-      "line": 233,
-      "methodLine": 234,
+      "line": 169,
+      "methodLine": 170,
       "directGuardCalls": [],
       "directGuards": [],
       "authorizationReviewRequired": true
@@ -3562,8 +3671,8 @@
       "controller": "FavoriteController",
       "methodName": "toggle",
       "source": "backend/src/main/java/com/gying/movie/controller/FavoriteController.java",
-      "line": 59,
-      "methodLine": 60,
+      "line": 65,
+      "methodLine": 66,
       "directGuardCalls": [
         "requireUser"
       ],
@@ -3571,7 +3680,7 @@
         {
           "receiver": "authHelper",
           "method": "requireUser",
-          "line": 63
+          "line": 69
         }
       ],
       "authorizationReviewRequired": true
@@ -4010,8 +4119,8 @@
       "controller": "MovieController",
       "methodName": "getFilterOptions",
       "source": "backend/src/main/java/com/gying/movie/controller/MovieController.java",
-      "line": 273,
-      "methodLine": 274,
+      "line": 307,
+      "methodLine": 308,
       "directGuardCalls": [],
       "directGuards": [],
       "authorizationReviewRequired": true
@@ -4022,8 +4131,8 @@
       "controller": "MovieController",
       "methodName": "home",
       "source": "backend/src/main/java/com/gying/movie/controller/MovieController.java",
-      "line": 93,
-      "methodLine": 94,
+      "line": 97,
+      "methodLine": 98,
       "directGuardCalls": [],
       "directGuards": [],
       "authorizationReviewRequired": true
@@ -4034,8 +4143,8 @@
       "controller": "MovieController",
       "methodName": "getHotSearches",
       "source": "backend/src/main/java/com/gying/movie/controller/MovieController.java",
-      "line": 66,
-      "methodLine": 67,
+      "line": 70,
+      "methodLine": 71,
       "directGuardCalls": [],
       "directGuards": [],
       "authorizationReviewRequired": true
@@ -4046,8 +4155,8 @@
       "controller": "MovieController",
       "methodName": "movieList",
       "source": "backend/src/main/java/com/gying/movie/controller/MovieController.java",
-      "line": 73,
-      "methodLine": 74,
+      "line": 77,
+      "methodLine": 78,
       "directGuardCalls": [],
       "directGuards": [],
       "authorizationReviewRequired": true
@@ -4056,10 +4165,10 @@
       "method": "GET",
       "path": "/api/movies/series",
       "controller": "MovieController",
-      "methodName": "getSeriesList",
+      "methodName": "seriesView",
       "source": "backend/src/main/java/com/gying/movie/controller/MovieController.java",
-      "line": 217,
-      "methodLine": 218,
+      "line": 241,
+      "methodLine": 242,
       "directGuardCalls": [],
       "directGuards": [],
       "authorizationReviewRequired": true
@@ -4070,8 +4179,8 @@
       "controller": "MovieController",
       "methodName": "getMovieDetail",
       "source": "backend/src/main/java/com/gying/movie/controller/MovieController.java",
-      "line": 255,
-      "methodLine": 256,
+      "line": 289,
+      "methodLine": 290,
       "directGuardCalls": [],
       "directGuards": [],
       "authorizationReviewRequired": true
@@ -4210,8 +4319,8 @@
       "controller": "WebResourceSearchController",
       "methodName": "getJob",
       "source": "backend/src/main/java/com/gying/movie/controller/WebResourceSearchController.java",
-      "line": 93,
-      "methodLine": 94,
+      "line": 128,
+      "methodLine": 129,
       "directGuardCalls": [
         "requireUser"
       ],
@@ -4219,7 +4328,7 @@
         {
           "receiver": "auth",
           "method": "requireUser",
-          "line": 96
+          "line": 131
         }
       ],
       "authorizationReviewRequired": true
@@ -4230,8 +4339,8 @@
       "controller": "WebResourceSearchController",
       "methodName": "query",
       "source": "backend/src/main/java/com/gying/movie/controller/WebResourceSearchController.java",
-      "line": 61,
-      "methodLine": 62,
+      "line": 74,
+      "methodLine": 75,
       "directGuardCalls": [
         "requireUser"
       ],
@@ -4239,7 +4348,7 @@
         {
           "receiver": "auth",
           "method": "requireUser",
-          "line": 65
+          "line": 78
         }
       ],
       "authorizationReviewRequired": true
@@ -4250,8 +4359,8 @@
       "controller": "ResourceLinkController",
       "methodName": "submitResource",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java",
-      "line": 208,
-      "methodLine": 209,
+      "line": 203,
+      "methodLine": 204,
       "directGuardCalls": [],
       "directGuards": [],
       "authorizationReviewRequired": true
@@ -4262,8 +4371,8 @@
       "controller": "ResourceLinkController",
       "methodName": "createAdminResource",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java",
-      "line": 303,
-      "methodLine": 304,
+      "line": 298,
+      "methodLine": 299,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -4271,7 +4380,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 307
+          "line": 302
         }
       ],
       "authorizationReviewRequired": true,
@@ -4283,8 +4392,8 @@
       "controller": "ResourceLinkController",
       "methodName": "getAllResources",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java",
-      "line": 631,
-      "methodLine": 632,
+      "line": 611,
+      "methodLine": 612,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -4292,7 +4401,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 643
+          "line": 623
         }
       ],
       "authorizationReviewRequired": true,
@@ -4304,8 +4413,8 @@
       "controller": "ResourceLinkController",
       "methodName": "batchDeleteResources",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java",
-      "line": 710,
-      "methodLine": 711,
+      "line": 669,
+      "methodLine": 670,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -4313,7 +4422,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 714
+          "line": 673
         }
       ],
       "authorizationReviewRequired": true,
@@ -4325,8 +4434,8 @@
       "controller": "ResourceLinkController",
       "methodName": "listInvalidResourceChecks",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java",
-      "line": 937,
-      "methodLine": 938,
+      "line": 905,
+      "methodLine": 906,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -4334,7 +4443,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 941
+          "line": 909
         }
       ],
       "authorizationReviewRequired": true,
@@ -4346,8 +4455,8 @@
       "controller": "ResourceLinkController",
       "methodName": "scanInvalidResourceChecks",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java",
-      "line": 949,
-      "methodLine": 950,
+      "line": 917,
+      "methodLine": 918,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -4355,7 +4464,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 953
+          "line": 921
         }
       ],
       "authorizationReviewRequired": true,
@@ -4367,8 +4476,8 @@
       "controller": "ResourceLinkController",
       "methodName": "repairInvalidResources",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java",
-      "line": 781,
-      "methodLine": 782,
+      "line": 744,
+      "methodLine": 745,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -4376,7 +4485,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 785
+          "line": 748
         }
       ],
       "authorizationReviewRequired": true,
@@ -4388,8 +4497,8 @@
       "controller": "ResourceLinkController",
       "methodName": "getRepairInvalidJob",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java",
-      "line": 800,
-      "methodLine": 801,
+      "line": 763,
+      "methodLine": 764,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -4397,7 +4506,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 804
+          "line": 767
         }
       ],
       "authorizationReviewRequired": true,
@@ -4409,8 +4518,8 @@
       "controller": "ResourceLinkController",
       "methodName": "deleteResource",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java",
-      "line": 695,
-      "methodLine": 696,
+      "line": 654,
+      "methodLine": 655,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -4418,7 +4527,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 699
+          "line": 658
         }
       ],
       "authorizationReviewRequired": true,
@@ -4430,8 +4539,8 @@
       "controller": "ResourceLinkController",
       "methodName": "updateLinkStatus",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java",
-      "line": 675,
-      "methodLine": 676,
+      "line": 634,
+      "methodLine": 635,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -4439,7 +4548,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 680
+          "line": 639
         }
       ],
       "authorizationReviewRequired": true,
@@ -4451,8 +4560,8 @@
       "controller": "ResourceLinkController",
       "methodName": "repairInvalidResource",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java",
-      "line": 727,
-      "methodLine": 728,
+      "line": 686,
+      "methodLine": 687,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -4460,7 +4569,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 731
+          "line": 690
         }
       ],
       "authorizationReviewRequired": true,
@@ -4472,8 +4581,8 @@
       "controller": "ResourceLinkController",
       "methodName": "batchAuditResources",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java",
-      "line": 605,
-      "methodLine": 606,
+      "line": 585,
+      "methodLine": 586,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -4481,7 +4590,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 609
+          "line": 589
         }
       ],
       "authorizationReviewRequired": true,
@@ -4493,8 +4602,8 @@
       "controller": "ResourceLinkController",
       "methodName": "getBindCandidates",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java",
-      "line": 160,
-      "methodLine": 161,
+      "line": 155,
+      "methodLine": 156,
       "directGuardCalls": [],
       "directGuards": [],
       "authorizationReviewRequired": true
@@ -4505,8 +4614,8 @@
       "controller": "ResourceLinkController",
       "methodName": "getResourceFormConfig",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java",
-      "line": 150,
-      "methodLine": 151,
+      "line": 145,
+      "methodLine": 146,
       "directGuardCalls": [],
       "directGuards": [],
       "authorizationReviewRequired": true
@@ -4517,8 +4626,8 @@
       "controller": "ResourceLinkController",
       "methodName": "getMyResources",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java",
-      "line": 397,
-      "methodLine": 398,
+      "line": 392,
+      "methodLine": 393,
       "directGuardCalls": [
         "requireUser"
       ],
@@ -4526,7 +4635,7 @@
         {
           "receiver": "authHelper",
           "method": "requireUser",
-          "line": 405
+          "line": 401
         }
       ],
       "authorizationReviewRequired": true
@@ -4537,8 +4646,8 @@
       "controller": "ResourceLinkController",
       "methodName": "deleteOwnResource",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java",
-      "line": 564,
-      "methodLine": 565,
+      "line": 544,
+      "methodLine": 545,
       "directGuardCalls": [],
       "directGuards": [],
       "authorizationReviewRequired": true
@@ -4549,8 +4658,8 @@
       "controller": "ResourceLinkController",
       "methodName": "updateOwnResource",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java",
-      "line": 456,
-      "methodLine": 458,
+      "line": 436,
+      "methodLine": 438,
       "directGuardCalls": [],
       "directGuards": [],
       "authorizationReviewRequired": true
@@ -4561,8 +4670,8 @@
       "controller": "ResourceLinkController",
       "methodName": "auditResource",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java",
-      "line": 584,
-      "methodLine": 585,
+      "line": 564,
+      "methodLine": 565,
       "directGuardCalls": [
         "requireAdmin"
       ],
@@ -4570,7 +4679,7 @@
         {
           "receiver": "authHelper",
           "method": "requireAdmin",
-          "line": 590
+          "line": 570
         }
       ],
       "authorizationReviewRequired": true,
@@ -4582,8 +4691,8 @@
       "controller": "ResourceLinkController",
       "methodName": "getResourceBindings",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java",
-      "line": 427,
-      "methodLine": 428,
+      "line": 407,
+      "methodLine": 408,
       "directGuardCalls": [],
       "directGuards": [],
       "authorizationReviewRequired": true
@@ -4594,8 +4703,8 @@
       "controller": "ResourceLinkController",
       "methodName": "reportInvalidResource",
       "source": "backend/src/main/java/com/gying/movie/controller/ResourceLinkController.java",
-      "line": 364,
-      "methodLine": 365,
+      "line": 359,
+      "methodLine": 360,
       "directGuardCalls": [
         "requireUser"
       ],
@@ -4603,7 +4712,7 @@
         {
           "receiver": "authHelper",
           "method": "requireUser",
-          "line": 369
+          "line": 364
         }
       ],
       "authorizationReviewRequired": true

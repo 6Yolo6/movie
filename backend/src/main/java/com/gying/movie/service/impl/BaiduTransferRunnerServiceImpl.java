@@ -16,6 +16,7 @@ import com.gying.movie.service.IBaiduTransferRunnerService;
 import com.gying.movie.service.IBaiduTransferTaskService;
 import com.gying.movie.service.IMovieMetadataService;
 import com.gying.movie.service.IResourceDiscoveryResultService;
+import com.gying.movie.service.IResourceHubTaskService;
 import com.gying.movie.service.IResourceLinkService;
 import com.gying.movie.utils.ResourceHubHashUtils;
 import com.gying.movie.utils.ResourceNamingUtils;
@@ -44,6 +45,8 @@ public class BaiduTransferRunnerServiceImpl implements IBaiduTransferRunnerServi
     private final IResourceDiscoveryResultService discoveries;
     private final IResourceLinkService links;
     private final IMovieMetadataService movies;
+    @Autowired
+    private IResourceHubTaskService searchTasks;
     private final ObjectMapper mapper;
     private final Set<Long> running = ConcurrentHashMap.newKeySet();
     private QqTransferCleanupSettings temporarySettings;
@@ -69,6 +72,7 @@ public class BaiduTransferRunnerServiceImpl implements IBaiduTransferRunnerServi
         List<BaiduTransferTask> pending = tasks.list(new QueryWrapper<BaiduTransferTask>()
                 .eq("scope_key", BaiduTemporaryScope.PERMANENT)
                 .in("status", AUTOMATIC_STATES)
+                .notExists(ResourceHubWorkerServiceImpl.SELECTED_TRANSFER)
                 .and(q -> q.ne("status", "FAILED").or(r -> r.lt("attempts", MAX_ATTEMPTS)))
                 .and(q -> q.isNull("lease_until").or().lt("lease_until", LocalDateTime.now()))
                 .orderByAsc("updated_at", "id").last("LIMIT " + Math.min(Math.max(limit, 1), 20)));
@@ -393,7 +397,8 @@ public class BaiduTransferRunnerServiceImpl implements IBaiduTransferRunnerServi
         if (!hasText(title) && discovery != null) title = discovery.getTitle();
         String id = safeSegment(task.getMovieId() == null ? "unknown" : task.getMovieId());
         String base = BaiduArchivePaths.categoryRoot(properties.getBaidu().getSavePath(), movie == null ? null : movie.getCategory());
-        return base + "/" + (hasText(title) ? safeSegment(title) + "（" + id + "）" : id);
+        String folder = base + "/" + (hasText(title) ? safeSegment(title) + "（" + id + "）" : id);
+        return ResourceDiscoveryServiceImpl.selectionFolder(folder, discovery, searchTasks, mapper);
     }
 
     private static String safeSegment(String value) {

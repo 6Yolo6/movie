@@ -1,6 +1,7 @@
 package com.gying.movie.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 import com.gying.movie.entity.MovieMetadata;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -14,6 +15,13 @@ import java.util.Map;
 
 @Mapper
 public interface MovieMetadataMapper extends BaseMapper<MovieMetadata> {
+    List<SFunction<MovieMetadata, ?>> CARD_COLUMNS = List.of(
+            MovieMetadata::getId, MovieMetadata::getTitleCn, MovieMetadata::getTitleEn,
+            MovieMetadata::getCategory, MovieMetadata::getPosterUrl, MovieMetadata::getYear,
+            MovieMetadata::getRegions, MovieMetadata::getGenres, MovieMetadata::getPopularity,
+            MovieMetadata::getTmdbPopularity, MovieMetadata::getDoubanScore, MovieMetadata::getImdbScore,
+            MovieMetadata::getTmdbVoteAverage);
+
     // The first date may be followed by a market label or more dates. Partial dates sort at the start of the period.
     String RELEASE_ORDER = "CASE WHEN release_dates REGEXP '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN LEFT(release_dates,10) "
             + "WHEN release_dates REGEXP '^[0-9]{4}-[0-9]{2}' THEN CONCAT(LEFT(release_dates,7),'-00') "

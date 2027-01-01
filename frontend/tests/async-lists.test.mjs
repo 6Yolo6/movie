@@ -46,7 +46,20 @@ async function regressionSuite({ React, createRoot, loadPage, readApiError }) {
         components.List.Item = capture('List.Item');
         components.List.Item.Meta = capture('List.Item.Meta');
         const icons = Object.fromEntries(['BellOutlined', 'CheckOutlined', 'CloudUploadOutlined', 'CommentOutlined', 'FireOutlined', 'HeartFilled'].map(name => [name, () => null]));
+        let navigate;
         const Page = loadPage(pageName, {
+            'next/navigation': {
+                useSearchParams() {
+                    const [params, setParams] = React.useState(new URLSearchParams());
+                    navigate = path => setParams(new URL(path, 'https://fixture.invalid').searchParams);
+                    return params;
+                },
+                useRouter: () => ({ push: path => navigate(path) }),
+            },
+            '@/components/AccountPage': {
+                AccountPage: capture('AccountPage'), AccountGate: capture('AccountGate'), useAccountHydrated: () => true,
+            },
+            '@/components/FilmFavorites': ({ children }) => children,
             antd: { ...components, App: { useApp: () => ({ message }) }, Typography: { Title: capture('Title'), Text: capture('Text'), Paragraph: capture('Paragraph') } },
             '@ant-design/icons': icons,
             '@/lib/api': { api, readApiError },
@@ -54,7 +67,7 @@ async function regressionSuite({ React, createRoot, loadPage, readApiError }) {
             '@/components/MovieCard': capture('MovieCard'),
             './Hot.module.css': {},
             'next/link': capture('Link'),
-            'react-i18next': { useTranslation: () => ({ t }) },
+            'react-i18next': { useTranslation: () => ({ t, i18n: { language: 'en' } }) },
         });
         const act = async action => { await React.act(async () => { action(); }); };
         const render = () => root.render(strict ? React.createElement(React.StrictMode, null, React.createElement(Page)) : React.createElement(Page));
@@ -106,7 +119,9 @@ async function regressionSuite({ React, createRoot, loadPage, readApiError }) {
 
     await check('hot: a late previous-mode success cannot overwrite the selected ranking', 'hot', async f => {
         const old = f.last();
+        same(params(old).view, 'card', 'favorite ranking requests movie cards');
         await f.changeMode('tmdb');
+        same(params(f.last()).view, 'card', 'TMDB ranking requests movie cards');
         await f.reply(f.last(), hot('tmdb-new'));
         await f.reply(old, hot('favorite-old'));
         same(f.hotIds(), ['tmdb-new'], 'selected ranking');

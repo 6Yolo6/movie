@@ -82,6 +82,13 @@ class XunleiTransferRunnerServiceImplTest {
         when(movies.getById("movie1")).thenReturn(movie);
         String path = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "transferPath", task, discovery);
         assertEquals("/影视剧资源分享(先转存后再查看)/GYing Resource Hub/【剧情科幻动作】雷霆特攻队_ 4K 中文字幕 (2025)（movie1）", path);
+        var searches = mock(com.gying.movie.service.IResourceHubTaskService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "searchTasks", searches);
+        var search = new com.gying.movie.entity.ResourceHubTask();
+        search.setTaskType("RESOURCE_DISCOVERY"); search.setSource("AUTO"); search.setPayload("{\"deferTransfer\":true}");
+        when(searches.getById(8L)).thenReturn(search);
+        discovery.setTaskId(8L); discovery.setId(9L);
+        assertEquals(path + "-9", org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "transferPath", task, discovery));
         task.setRequestPayload(com.gying.movie.utils.QqTransferMarker.payload("/QQ/unchanged"));
         assertEquals("/QQ/unchanged", org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "transferPath", task, discovery));
     }
@@ -535,6 +542,7 @@ class XunleiTransferRunnerServiceImplTest {
         when(tasks.list(isA(com.baomidou.mybatisplus.core.conditions.Wrapper.class))).thenAnswer(invocation -> {
             com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<?> query = invocation.getArgument(0);
             String sql = query.getSqlSegment();
+            org.junit.jupiter.api.Assertions.assertTrue(sql.contains("$.deferTransfer"));
             org.junit.jupiter.api.Assertions.assertTrue(sql.contains("attempts <"));
             org.junit.jupiter.api.Assertions.assertTrue(sql.contains("attempts IS NULL"));
             org.junit.jupiter.api.Assertions.assertTrue(sql.contains("ORDER BY updated_at ASC,id ASC"));

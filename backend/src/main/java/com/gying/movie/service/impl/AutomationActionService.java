@@ -62,7 +62,13 @@ public class AutomationActionService {
     }
 
     public record Choice(String platform, Long targetId, String targetName, String forum, String kind,
-            Long resourceId, String provider, Long logId, String reason, String version) {}
+            Long resourceId, String provider, Long logId, String reason, String version,
+            SocialPublishingService.QueueItem queue, String shareReason) {
+        private Choice withQueue(SocialPublishingService.QueueItem item, String missingShare) {
+            return new Choice(platform, targetId, targetName, forum, kind, resourceId, provider, logId, reason,
+                    version, item, missingShare);
+        }
+    }
     public record Confirmation(String movieId, Choice choice, boolean confirmed, String confirmedForum,
             boolean confirmedNotPosted, boolean confirmedManualSync) {}
 
@@ -71,7 +77,7 @@ public class AutomationActionService {
         return new Choice(platform, target == null ? null : target.getId(), target == null ? null : target.getName(),
                 "TIEBA".equals(platform) ? target.getTargetRef() : null, kind,
                 link == null ? null : link.getId(), link == null ? null : link.getProvider(), logId, reason,
-                link == null ? null : link.getUpdatedAt() + "/" + (target == null ? "" : target.getUpdatedAt()));
+                link == null ? null : link.getUpdatedAt() + "/" + (target == null ? "" : target.getUpdatedAt()), null, null);
     }
 
     private Choice blocked(SocialPublishTarget target, String reason) {
@@ -108,21 +114,30 @@ public class AutomationActionService {
                 .apply("COALESCE(report_count, 0) = 0 AND COALESCE(last_check_error, '') = ''")
                 .orderByDesc("updated_at", "id").last("LIMIT 100"))
                 .stream().filter(AutomationActionService::allowedShare).toList();
+        String missingShare = resources.isEmpty() ? missingShareReason(movieId) : "NO_SHARE";
         List<Choice> result = new ArrayList<>();
-        result.add(gyingChoice(movieId, resources));
+        result.add(resources.isEmpty() ? blocked(null, missingShare) : gyingChoice(movieId, resources));
         var destinations = targets.list(new QueryWrapper<SocialPublishTarget>()
                 .in("platform", "WEIBO", "TIEBA", "QQ_CHANNEL").orderByAsc("id"));
         var history = logs.list(new QueryWrapper<SocialPostLog>().eq("movie_id", movieId)
-                .select("id", "target_id", "platform", "resource_link_id", "status", "posted_at", "external_url", "error_message", "updated_at"));
+                .select("id", "movie_id", "title", "target_id", "platform", "resource_link_id", "status",
+                        "posted_at", "external_url", "error_message", "updated_at"));
         for (var target : destinations) {
             var attempts = history.stream().filter(row -> target.getId().equals(row.getTargetId())).toList();
-            result.add(socialChoice(movieId, target, attempts, resources));
+            result.add(socialChoice(movieId, target, attempts, resources, missingShare));
         }
         return result;
     }
 
+    // Only explain a missing eligible share. A manual link must never enter the publication candidates.
+    private String missingShareReason(String movieId) {
+        var sources = links.list(new QueryWrapper<ResourceLink>().select("DISTINCT COALESCE(source, '') AS source")
+                .eq("movie_id", movieId).eq("type", "DISK").eq("status", "ACTIVE").isNull("deleted_at").last("LIMIT 2"));
+        return sources.size() == 1 && "ADMIN_MANUAL".equals(sources.get(0).getSource())
+                ? "MANUAL_SHARE_ONLY" : "NO_SHARE";
+    }
+
     private Choice gyingChoice(String movieId, List<ResourceLink> resources) {
-        if (resources.isEmpty()) return blocked(null, "NO_SHARE");
         var link = resources.stream().filter(r -> config.isDriveGyingPublishEnabled(r.getProvider()))
                 .findFirst().orElse(resources.get(0));
         if (GyingPublicationScope.shared(links, link)) return blocked(null, "SHARED_RESOURCE");
@@ -134,7 +149,7 @@ public class AutomationActionService {
         }
         String kind = config.isDriveGyingPublishEnabled(link.getProvider()) ? "SYNC" : "SYNC_ONCE";
         return new Choice("GYING", null, null, null, kind, link.getId(), link.getProvider(), null, null,
-                GyingSourceWorkflowService.confirmationVersion(link, mapped.get(0)));
+                GyingSourceWorkflowService.confirmationVersion(link, mapped.get(0)), null, null);
     }
 
     // A verified external write need not change the original RESOURCE_HUB link's source.
@@ -150,7 +165,7 @@ public class AutomationActionService {
     }
 
     private Choice socialChoice(String movieId, SocialPublishTarget target, List<SocialPostLog> attempts,
-            List<ResourceLink> resources) {
+            List<ResourceLink> resources, String missingShare) {
         String platform = target.getPlatform();
         if (!Boolean.TRUE.equals(target.getEnabled())) return blocked(target, "TARGET_OFF");
         if (attempts.stream().anyMatch(log -> "POSTED".equals(log.getStatus()))) return blocked(target, "ALREADY_SENT");
@@ -163,36 +178,41 @@ public class AutomationActionService {
         boolean supportsOwned = tieba || "WEIBO".equals(platform);
         if (!attempts.isEmpty()) {
             var log = attempts.get(0);
+            var queue = tieba ? SocialPublishingService.queueItem(log, target) : null;
             if (tieba && "TIEBA".equals(log.getPlatform()) && log.getResourceLinkId() != null
                     && log.getPostedAt() == null && log.getExternalUrl() == null
                     && ("UNKNOWN".equals(log.getStatus()) || SocialPublishingService.isRetryable(log.getStatus()))
                     && resources.stream().noneMatch(r -> r.getId().equals(log.getResourceLinkId()))) {
                 var link = links.getById(log.getResourceLinkId());
-                if (canRecheck(link, movieId)) return choice(target, link, log.getId(), "CHECK_TIEBA_LINK", null);
+                if (canRecheck(link, movieId)) {
+                    return choice(target, link, log.getId(), "CHECK_TIEBA_LINK", null).withQueue(queue, null);
+                }
             }
             if (tieba && "TIEBA".equals(log.getPlatform()) && "UNKNOWN".equals(log.getStatus())
                     && log.getExternalUrl() == null && log.getPostedAt() == null && log.getUpdatedAt() != null
                     && !Objects.toString(log.getErrorMessage(), "").toUpperCase(Locale.ROOT).contains("CLEANUP")) {
                 var link = resources.stream().filter(r -> r.getId().equals(log.getResourceLinkId())).findFirst().orElse(null);
-                if (link == null) return blocked(target, "NO_SHARE");
+                if (link == null) return blocked(target, missingShare).withQueue(queue, null);
                 var review = choice(target, link, log.getId(), "REVIEW_TIEBA", null);
                 return new Choice(platform, review.targetId(), review.targetName(), review.forum(), review.kind(),
-                        review.resourceId(), review.provider(), log.getId(), null, review.version() + "/" + log.getUpdatedAt());
+                        review.resourceId(), review.provider(), log.getId(), null, review.version() + "/" + log.getUpdatedAt(),
+                        queue, null);
             }
-            if (AutomationCenterService.uncertainAttempt(log.getErrorMessage())
+            if ((queue != null && queue.needsReview()) || AutomationCenterService.uncertainAttempt(log.getErrorMessage())
                     || !platform.equals(log.getPlatform()) || !SocialPublishingService.isRetryable(log.getStatus())
                     || log.getPostedAt() != null || log.getExternalUrl() != null && !log.getExternalUrl().isBlank()) {
-                return blocked(target, "CHECK_HISTORY");
+                return blocked(target, "CHECK_HISTORY").withQueue(queue, null);
             }
             return resources.stream().filter(r -> r.getId().equals(log.getResourceLinkId()))
                     .filter(r -> "RESOURCE_HUB".equals(r.getSource()) || supportsOwned)
                     .map(r -> choice(target, r, log.getId(), "RETRY", null)).findFirst()
-                    .orElseGet(() -> blocked(target, "NO_SHARE"));
+                    .orElseGet(() -> blocked(target, missingShare)).withQueue(queue, null);
         }
-        if (publisher.hasActiveQueue(target.getId())) return blocked(target, "QUEUE_BUSY");
         var share = resources.stream().filter(r -> "RESOURCE_HUB".equals(r.getSource())).findFirst().orElse(null);
         if (share == null && supportsOwned && !resources.isEmpty()) share = resources.get(0);
-        if (share == null) return blocked(target, "NO_SHARE");
+        var active = publisher.activeQueue(target);
+        if (active != null) return blocked(target, "QUEUE_BUSY").withQueue(active, share == null ? missingShare : null);
+        if (share == null) return blocked(target, missingShare);
         // SEND_OWNED is the separate Weibo preview path. Tieba uses the exact selected share and forum.
         return choice(target, share, null, !tieba && "GYING_PUBLISHED".equals(share.getSource()) ? "SEND_OWNED" : "SEND", null);
     }

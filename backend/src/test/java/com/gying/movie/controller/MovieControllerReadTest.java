@@ -153,6 +153,50 @@ class MovieControllerReadTest {
     }
 
     @Test
+    void onlyTheUnfilteredFirstCardPageCanReuseAnExistingShelf() {
+        var home = mock(com.gying.movie.service.impl.MovieHomeService.class);
+        var shelf = new Page<com.gying.movie.dto.MovieCardDTO>(1, 30, 75);
+        ReflectionTestUtils.setField(controller, "movieHomeService", home);
+        when(home.cachedShelf("tv")).thenReturn(shelf);
+        assertSame(shelf, controller.movieList(1, 30, "tv", null, null, null, null, null, "featured", "card", request));
+        verifyNoInteractions(movies);
+        when(movies.getFeaturedPage(any(), any())).thenReturn(new Page<>());
+        controller.movieList(2, 30, "tv", null, null, null, null, null, "featured", "card", request);
+        controller.movieList(1, 30, "tv", null, "剧情", null, null, null, "featured", "card", request);
+        controller.movieList(1, 30, "tv", null, null, null, null, null, "featured", "full", request);
+        controller.movieList(1, 15, "tv", null, null, null, null, null, "featured", "card", request);
+        controller.movieList(1, 30, "mv", null, null, null, null, null, "featured", "card", request);
+        verify(movies, times(5)).getFeaturedPage(any(), any());
+        verify(home, times(1)).cachedShelf("tv");
+    }
+
+    @Test
+    void seasonsOnlySelectNavigationFieldsAndCannotReplaceTheFullSeriesCache() {
+        var index = mock(com.gying.movie.service.impl.CatalogSearchIndexService.class);
+        ReflectionTestUtils.setField(controller, "catalogSearchIndexService", index);
+        when(index.findSeriesIds("name")).thenReturn(List.of("fixture"));
+        when(movies.lambdaQuery()).thenAnswer(call -> new LambdaQueryChainWrapper<>(mapper));
+        when(mapper.selectList(any(Wrapper.class))).thenReturn(List.of(movie));
+        movie.setSeason(3);
+        movie.setTitleEn("Fixture");
+        movie.setSummary("Full synopsis");
+        var seasons = controller.seriesView("name", "seasons");
+        assertEquals(List.of(new MovieController.Season("fixture", 3, null, "Fixture")), seasons);
+        assertEquals(seasons, controller.seriesView("name", "seasons"));
+        var full = controller.getSeriesList("name");
+        assertEquals("Full synopsis", full.get(0).getSummary());
+        assertSame(full, controller.seriesView("name", "full"));
+        assertSame(full, controller.seriesView("name", "legacy"));
+        var arguments = org.mockito.ArgumentCaptor.forClass(Wrapper.class);
+        verify(mapper, times(2)).selectList(arguments.capture());
+        assertEquals("id,season,title_cn,title_en", arguments.getAllValues().get(0).getSqlSelect());
+        assertNull(arguments.getAllValues().get(1).getSqlSelect());
+        for (Wrapper<?> selection : arguments.getAllValues()) {
+            assertTrue(selection.getSqlSegment().replace(" ", "").endsWith("ORDERBYseasonASC,idASC"));
+        }
+    }
+
+    @Test
     void seriesUsesIndexShortCircuitAndCachesRepeatedHits() {
         var searchIndex = mock(com.gying.movie.service.impl.CatalogSearchIndexService.class);
         ReflectionTestUtils.setField(controller, "catalogSearchIndexService", searchIndex);

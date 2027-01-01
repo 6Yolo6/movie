@@ -7,6 +7,7 @@ import { CopyOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons';
 import type { Rule } from 'antd/es/form';
 import { api, readApiError } from '@/lib/api';
 import type { MovieMetadata, ResourceLink } from '@/types';
+import { DISK_PROVIDERS } from './ResourceFilters';
 import { useTranslation } from 'react-i18next';
 import { inferResourceProvider, insertQuickParam, materializeQuickParam, normalizeResourceUrlWithCode, parseResourceQuickParams, readResourceClipboard, RESOURCE_QUICK_PARAMS } from '@/lib/resourceForm';
 
@@ -48,7 +49,6 @@ const bindingOption = (item: BindingMovie) => {
 };
 
 const QUICK_BINDING_MAX_TAGS = 24;
-const PROVIDERS = ['BAIDU', 'QUARK', 'ALIYUN', 'XUNLEI', 'UC', '115', '123PAN', 'TIANYI', 'MOBILE', 'PIKPAK'];
 
 const movieOption = (movie: MovieMetadata) => ({
     value: movie.id,
@@ -89,7 +89,9 @@ export default function AdminResourceModal({
     const quickSearchRequest = useRef(0);
     const primaryMovieId = Form.useWatch('movieId', form);
     const selectedBindingIds = Form.useWatch('bindMovieIds', form) || [];
-    const allBindingOptions = Array.from(new Map([...bindingOptions, ...bindCandidates]
+    // Preserve selected labels without putting old seasons ahead of new search matches.
+    const suggestedIds = new Set(bindCandidates.map(item => item.value));
+    const allBindingOptions = Array.from(new Map([...bindCandidates, ...bindingOptions]
         .filter(item => item.value !== primaryMovieId).map(item => [item.value, item])).values());
     const quickBindingCandidates = quickBindingMatches
         .filter(item => !selectedBindingIds.includes(item.id));
@@ -122,6 +124,7 @@ export default function AdminResourceModal({
         const movieId = form.getFieldValue('movieId');
         if (!movieId) return;
         const requestId = ++bindRequest.current;
+        if (keyword.trim()) setBindCandidates([]);
         setBindLoading(true);
         try {
             const query = new URLSearchParams({ movieId, limit: '50' });
@@ -439,7 +442,7 @@ export default function AdminResourceModal({
                     {type === 'DISK' && (
                         <Col xs={24} md={8}>
                             <Form.Item name="provider" label={t('provider')} rules={[{ required: true }]}>
-                                <Select disabled={!inferResourceProvider(url)} options={PROVIDERS.map((value) => ({ value, label: value }))} />
+                                <Select disabled={!inferResourceProvider(url)} options={DISK_PROVIDERS.map((value) => ({ value, label: value }))} />
                             </Form.Item>
                         </Col>
                     )}
@@ -513,12 +516,13 @@ export default function AdminResourceModal({
                 >
                     <Select
                         mode="multiple"
-                        showSearch
-                        filterOption={false}
+                        showSearch={{
+                            onSearch: loadBindCandidates,
+                            filterOption: (input, option) => !input.trim() || !!option && suggestedIds.has(option.value),
+                        }}
                         loading={bindLoading || Boolean(resource && !bindingsReady && !bindingsError)}
                         disabled={Boolean(resource && !bindingsReady)}
                         options={allBindingOptions}
-                        onSearch={loadBindCandidates}
                         onFocus={() => loadBindCandidates()}
                         placeholder={t('resourceBindSeriesPlaceholder')}
                     />

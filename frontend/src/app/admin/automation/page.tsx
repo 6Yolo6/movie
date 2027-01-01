@@ -6,6 +6,7 @@ import {
     App,
     Button,
     Card,
+    Checkbox,
     Col,
     Empty,
     Form,
@@ -39,22 +40,28 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import { useTranslation } from 'react-i18next';
 import LibraryTable from '@/components/admin/LibraryTable';
+import useAdminPage from '@/components/admin/useAdminPage';
 import CopyableError from '@/components/admin/CopyableError';
 import AutomationOverviewPanel from '@/components/admin/AutomationOverviewPanel';
 import { apiJson } from '@/lib/api';
 import { formatDateTime } from '@/lib/formatters';
 import { useAuthStore } from '@/store/authStore';
-import { SOCIAL_POST_STATUSES, type SocialPublishTarget, type SocialPostLog } from '@/lib/socialPublishing';
+import {
+    SOCIAL_POST_STATUSES, type SocialPublishTarget, type SocialPostLog, type SocialLogFilter,
+    type PublishingControls, type QueueOperation,
+} from '@/lib/socialPublishing';
+import { QueueDialog } from '@/components/admin/PublishingQueue';
 import { SocialTargetMobileCards, SocialLogMobileCards, SocialPostRetryButton, SocialPostStatusTag } from '@/components/admin/SocialPublishingMobile';
 import socialMobileStyles from '@/components/admin/SocialPublishingMobile.module.css';
 
 const { Title, Text } = Typography;
 
-interface PageResult<T> {
-    records: T[];
-    total: number;
-    current: number;
-    size: number;
+function logUrl(path: string, page: number, filters: Record<string, string | undefined>) {
+    const query = new URLSearchParams({ page: String(page), size: '20' });
+    for (const [key, value] of Object.entries(filters)) {
+        if (value?.trim()) query.set(key, value.trim());
+    }
+    return path + '?' + query.toString();
 }
 
 interface AutomationConfig {
@@ -265,16 +272,11 @@ export default function QqAutomationAdminPage() {
     const [overview, setOverview] = useState<AutomationOverview | null>(null);
     const [loading, setLoading] = useState(false);
     const [saving, setSaving] = useState(false);
-    const [botLogs, setBotLogs] = useState<BotSearchLog[]>([]);
-    const [botLoading, setBotLoading] = useState(false);
+    const configEdited = useRef(false);
     const [botPage, setBotPage] = useState(1);
-    const [botTotal, setBotTotal] = useState(0);
     const [botStatus, setBotStatus] = useState<string | undefined>();
     const [botKeyword, setBotKeyword] = useState('');
-    const [postLogs, setPostLogs] = useState<ChannelPostLog[]>([]);
-    const [postLoading, setPostLoading] = useState(false);
     const [postPage, setPostPage] = useState(1);
-    const [postTotal, setPostTotal] = useState(0);
     const [postStatus, setPostStatus] = useState<string | undefined>();
     const [postChannelType, setPostChannelType] = useState<string | undefined>();
     const [postKeyword, setPostKeyword] = useState('');
@@ -282,8 +284,6 @@ export default function QqAutomationAdminPage() {
     const [socialLoading, setSocialLoading] = useState(false);
     const [lastPublishResult, setLastPublishResult] = useState<{ type: 'info' | 'warning' | 'success' | 'error'; text: string }>();
     const [socialBusyId, setSocialBusyId] = useState<number | 'all'>();
-    const [socialLogs, setSocialLogs] = useState<SocialPostLog[]>([]);
-    const [socialLogsLoading, setSocialLogsLoading] = useState(false);
     const [activeTab, setActiveTab] = useState(() => {
         const key = new URLSearchParams(window.location.search).get('tab');
         return key && ['settings', 'bot', 'channel', 'social'].includes(key) ? key : 'center';
@@ -292,9 +292,10 @@ export default function QqAutomationAdminPage() {
     const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>({ center: true, [activeTab]: true });
     const legacyVisited = Object.keys(visitedTabs).some(key => key !== 'center');
     const [socialLogPage, setSocialLogPage] = useState(1);
-    const [socialLogTotal, setSocialLogTotal] = useState(0);
-    const [socialLogStatus, setSocialLogStatus] = useState<string | undefined>();
-    const [socialLogPlatform, setSocialLogPlatform] = useState<string | undefined>();
+    const [socialFilter, setSocialFilter] = useState<SocialLogFilter>({});
+    const [queueOperation, setQueueOperation] = useState<QueueOperation>();
+    const socialHistoryRef = useRef<HTMLDivElement>(null);
+    const focusHistory = useRef(false);
     const [socialRetryId, setSocialRetryId] = useState<number>();
     const [socialCreateOpen, setSocialCreateOpen] = useState(false);
     const [socialCreating, setSocialCreating] = useState(false);
@@ -384,7 +385,7 @@ export default function QqAutomationAdminPage() {
         return <Tag color={colorMap[status] || 'default'}>{t(`qqAutomationStatus.${status}`, { defaultValue: status })}</Tag>;
     };
 
-    const fetchOverview = useCallback(async () => {
+    const fetchOverview = useCallback(async (discardEdits = false) => {
         if (!token) {
             setLoading(false);
             return;
@@ -393,7 +394,10 @@ export default function QqAutomationAdminPage() {
         try {
             const data = await requestJson<AutomationOverview>('/api/admin/qq-automation/overview');
             setOverview(data);
-            form.setFieldsValue(data.config);
+            if (!configEdited.current || discardEdits) {
+                form.setFieldsValue(data.config);
+                configEdited.current = false;
+            }
         } catch (error) {
             message.error(error instanceof Error ? error.message : tRef.current('qqAutomationLoadFailed'));
         } finally {
@@ -401,40 +405,23 @@ export default function QqAutomationAdminPage() {
         }
     }, [form, message, requestJson, token]);
 
-    const fetchBotLogs = useCallback(async () => {
-        if (!token) return;
-        setBotLoading(true);
-        try {
-            const query = new URLSearchParams({ page: String(botPage), size: '20' });
-            if (botStatus) query.set('status', botStatus);
-            if (botKeyword.trim()) query.set('keyword', botKeyword.trim());
-            const data = await requestJson<PageResult<BotSearchLog>>(`/api/admin/qq-automation/bot-searches?${query.toString()}`);
-            setBotLogs(data.records || []);
-            setBotTotal(data.total || 0);
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : tRef.current('qqAutomationBotLogsLoadFailed'));
-        } finally {
-            setBotLoading(false);
-        }
-    }, [botKeyword, botPage, botStatus, message, requestJson, token]);
-
-    const fetchPostLogs = useCallback(async () => {
-        if (!token) return;
-        setPostLoading(true);
-        try {
-            const query = new URLSearchParams({ page: String(postPage), size: '20' });
-            if (postStatus) query.set('status', postStatus);
-            if (postChannelType) query.set('channelType', postChannelType);
-            if (postKeyword.trim()) query.set('keyword', postKeyword.trim());
-            const data = await requestJson<PageResult<ChannelPostLog>>(`/api/admin/qq-automation/channel-posts?${query.toString()}`);
-            setPostLogs(data.records || []);
-            setPostTotal(data.total || 0);
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : tRef.current('qqAutomationPostLogsLoadFailed'));
-        } finally {
-            setPostLoading(false);
-        }
-    }, [message, postChannelType, postKeyword, postPage, postStatus, requestJson, token]);
+    const botLogs = useAdminPage<BotSearchLog>(
+        logUrl('/api/admin/qq-automation/bot-searches', botPage, { status: botStatus, keyword: botKeyword }),
+        activeTab === 'bot' ? token : null,
+    );
+    const postLogs = useAdminPage<ChannelPostLog>(
+        logUrl('/api/admin/qq-automation/channel-posts', postPage, {
+            status: postStatus, channelType: postChannelType, keyword: postKeyword,
+        }),
+        activeTab === 'channel' ? token : null,
+    );
+    const socialLogs = useAdminPage<SocialPostLog>(
+        logUrl('/api/admin/social-publishing/logs', socialLogPage, {
+            status: socialFilter.status, platform: socialFilter.platform, targetId: socialFilter.targetId?.toString(),
+            logId: socialFilter.logId?.toString(), queue: socialFilter.queue ? 'true' : undefined,
+        }),
+        activeTab === 'social' ? token : null,
+    );
 
     const fetchSocialOverview = useCallback(async () => {
         if (!token) return;
@@ -448,58 +435,19 @@ export default function QqAutomationAdminPage() {
         }
     }, [message, requestJson, token]);
 
-    const fetchSocialLogs = useCallback(async () => {
-        if (!token) return;
-        setSocialLogsLoading(true);
-        try {
-            const query = new URLSearchParams({
-                page: String(socialLogPage),
-                size: '20',
-            });
-            if (socialLogStatus) query.set('status', socialLogStatus);
-            if (socialLogPlatform) query.set('platform', socialLogPlatform);
-            const data = await requestJson<PageResult<SocialPostLog>>(
-                `/api/admin/social-publishing/logs?${query.toString()}`,
-            );
-            setSocialLogs(data.records || []);
-            setSocialLogTotal(data.total || 0);
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : tRef.current('socialPublishingLogsLoadFailed'));
-        } finally {
-            setSocialLogsLoading(false);
-        }
-    }, [
-        message,
-        requestJson,
-        socialLogPage,
-        socialLogPlatform,
-        socialLogStatus,
-        token,
-    ]);
+    const refreshSocial = () => {
+        socialLogs.refresh();
+        return fetchSocialOverview();
+    };
 
     useEffect(() => {
         if (legacyVisited) fetchOverview();
     }, [fetchOverview, legacyVisited]);
 
     useEffect(() => {
-        if (!visitedTabs.bot) return;
-        fetchBotLogs();
-    }, [fetchBotLogs, visitedTabs.bot]);
-
-    useEffect(() => {
-        if (!visitedTabs.channel) return;
-        fetchPostLogs();
-    }, [fetchPostLogs, visitedTabs.channel]);
-
-    useEffect(() => {
         if (!visitedTabs.social) return;
         fetchSocialOverview();
     }, [fetchSocialOverview, visitedTabs.social]);
-
-    useEffect(() => {
-        if (!visitedTabs.social) return;
-        fetchSocialLogs();
-    }, [fetchSocialLogs, visitedTabs.social]);
 
     const openTab = (key: string) => {
         const url = new URL(window.location.href);
@@ -510,20 +458,46 @@ export default function QqAutomationAdminPage() {
         setVisitedTabs(prev => prev[key] ? prev : { ...prev, [key]: true });
     };
 
-    const refreshAll = async () => {
+    const filterLogs = (filters: SocialLogFilter) => {
+        setSocialLogPage(1);
+        setSocialFilter(filters);
+    };
+    const publishing: PublishingControls = {
+        review: setQueueOperation,
+        showLogs: filters => {
+            focusHistory.current = true;
+            filterLogs(filters);
+            openTab('social');
+        },
+    };
+    useEffect(() => {
+        if (activeTab !== 'social' || !focusHistory.current || socialLogs.loading || socialLoading || loading) return;
+        const frame = requestAnimationFrame(() => {
+            const history = socialHistoryRef.current;
+            if (!history) return;
+            focusHistory.current = false;
+            history.focus({ preventScroll: true });
+            history.scrollIntoView({ block: 'start' });
+        });
+        return () => cancelAnimationFrame(frame);
+    }, [activeTab, socialLogs.loading, socialLoading, loading]);
+
+    const refreshAll = () => {
         if (activeTab === 'center') {
             setRevision(value => value + 1);
             return;
         }
-        const tasks: Promise<void>[] = [fetchOverview()];
-        if (visitedTabs.bot) tasks.push(fetchBotLogs());
-        if (visitedTabs.channel) tasks.push(fetchPostLogs());
-        if (visitedTabs.social) tasks.push(fetchSocialOverview(), fetchSocialLogs());
-        await Promise.all(tasks);
+        const discardEdits = activeTab === 'settings' && configEdited.current;
+        if (discardEdits && !window.confirm(t('filmTools.confirmRefresh'))) return;
+        void fetchOverview(discardEdits);
+        if (activeTab === 'bot') botLogs.refresh();
+        if (activeTab === 'channel') postLogs.refresh();
+        if (activeTab === 'social') void refreshSocial();
     };
 
     const saveConfig = (values: AutomationConfig) => {
-        const saved = overview?.config;
+        if (!overview || loading || saving) return;
+        const saved = overview.config;
         if (values.botGyingPushEnabled && (!saved?.botGyingPushEnabled
                 || saved.botDailyRecommendationGroupIds !== values.botDailyRecommendationGroupIds)) {
             modal.confirm({
@@ -549,6 +523,7 @@ export default function QqAutomationAdminPage() {
                 body: JSON.stringify(values),
             });
             form.setFieldsValue(data);
+            configEdited.current = false;
             message.success(t('qqAutomationConfigSaved'));
             await fetchOverview();
         } catch (error) {
@@ -714,7 +689,7 @@ export default function QqAutomationAdminPage() {
             reportSocialResult('warning', t('socialPublishingOwnedWeiboRequestUnconfirmed'));
             if (error instanceof Error) message.error(error.message);
         } finally {
-            await Promise.all([fetchSocialOverview(), fetchSocialLogs()]);
+            await refreshSocial();
             setWeiboPublishBusy(false);
         }
     };
@@ -733,7 +708,7 @@ export default function QqAutomationAdminPage() {
                         method: 'DELETE',
                     });
                     message.success(t('socialPublishingTargetRemoved'));
-                    await Promise.all([fetchSocialOverview(), fetchSocialLogs()]);
+                    await refreshSocial();
                 } catch (error) {
                     message.error(error instanceof Error ? error.message : t('operationFailed'));
                     throw error;
@@ -995,7 +970,7 @@ export default function QqAutomationAdminPage() {
         } catch (error) {
             message.error(error instanceof Error ? error.message : t('operationFailed'));
         } finally {
-            await Promise.all([fetchSocialOverview(), fetchSocialLogs()]);
+            await refreshSocial();
             setSocialBusyId(undefined);
         }
     };
@@ -1010,7 +985,7 @@ export default function QqAutomationAdminPage() {
         } catch (error) {
             message.error(error instanceof Error ? error.message : t('operationFailed'));
         } finally {
-            await Promise.all([fetchSocialOverview(), fetchSocialLogs()]);
+            await refreshSocial();
             setSocialRetryId(undefined);
         }
     };
@@ -1215,6 +1190,12 @@ export default function QqAutomationAdminPage() {
         },
     ];
 
+    const logTargetOptions = (socialOverview?.targets || [])
+        .filter(target => !socialFilter.platform || target.platform === socialFilter.platform)
+        .map(target => ({ value: target.id, label: target.name + ' #' + target.id }));
+    if (socialFilter.targetId && !logTargetOptions.some(option => option.value === socialFilter.targetId)) {
+        logTargetOptions.push({ value: socialFilter.targetId, label: t('automation.target') + ' #' + socialFilter.targetId });
+    }
     const socialStatusTag = (status?: string) => <SocialPostStatusTag status={status} />;
 
     const socialLogColumns: ColumnsType<SocialPostLog> = [
@@ -1262,11 +1243,13 @@ export default function QqAutomationAdminPage() {
             title: t('actions'),
             key: 'actions',
             fixed: 'right',
-            width: 110,
+            width: 200,
             render: (_, log) => (
                 <SocialPostRetryButton
                     log={log}
-                    targetReady={Boolean(socialOverview?.targets.some(target => target.id === log.targetId && target.enabled))}
+                    targetReady={Boolean(socialOverview?.targets.some(target => target.id === log.targetId
+                        && target.platform === log.platform && target.enabled))}
+                    review={publishing.review}
                     loading={socialRetryId === log.id}
                     onRetry={retrySocialLog}
                 />
@@ -1292,9 +1275,9 @@ export default function QqAutomationAdminPage() {
     return (
         <div className="min-h-screen bg-[#f5f7fa] dark:bg-black">
             <div className="mx-auto max-w-[1600px] px-3 sm:px-5 xl:px-7 py-5">
-                <div className="mb-2 flex items-center justify-between gap-3">
-                    <Title level={2} className="!m-0 !text-xl sm:!text-2xl">{t('qqAutomationTitle')}</Title>
-                    <Button icon={<ReloadOutlined />} onClick={refreshAll} loading={activeTab !== 'center' && loading}>
+                <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+                    <Title level={1} className="!m-0">{t('qqAutomationTitle')}</Title>
+                    <Button icon={<ReloadOutlined />} onClick={refreshAll} disabled={saving} loading={activeTab !== 'center' && loading}>
                         {t('refresh')}
                     </Button>
                 </div>
@@ -1340,14 +1323,15 @@ export default function QqAutomationAdminPage() {
                         {
                             key: 'center',
                             label: t('automation.overview'),
-                            children: <AutomationOverviewPanel request={readCenter} revision={revision} openTab={openTab} />,
+                            children: <AutomationOverviewPanel request={readCenter} revision={revision} openTab={openTab} publishing={publishing} />,
                         },
                         {
                             key: 'settings',
                             label: t('qqAutomationSettings'),
                             children: (
                                 <Card title={t('qqAutomationSettings')}>
-                                    <Form form={form} layout="vertical" onFinish={saveConfig}>
+                                    <Form form={form} layout="vertical" onFinish={saveConfig}
+                                        disabled={!overview || loading || saving} onValuesChange={() => { configEdited.current = true; }}>
                                         <Row gutter={16}>
                                             <Col xs={24} lg={12}>
                                                 <Card size="small" title={t('qqAutomationBotSettings')}>
@@ -1537,20 +1521,23 @@ export default function QqAutomationAdminPage() {
                                                 setBotPage(1);
                                             }}
                                         />
-                                        <Button icon={<ReloadOutlined />} onClick={fetchBotLogs}>{t('refresh')}</Button>
+                                        <Button icon={<ReloadOutlined />} loading={botLogs.loading} onClick={botLogs.refresh}>{t('refresh')}</Button>
                                     </Space>
                                     <LibraryTable<BotSearchLog>
                                         highlights={['keyword', 'status', 'resourceCount', 'createdAt', 'failureReason']}
                                         rowKey="id"
                                         columns={botColumns}
-                                        dataSource={botLogs}
-                                        loading={botLoading}
+                                        dataSource={botLogs.records}
+                                        loading={botLogs.loading}
+                                        error={botLogs.failed ? t('qqAutomationBotLogsLoadFailed') : undefined}
+                                        retry={botLogs.refresh}
                                         scroll={{ x: 1400 }}
                                         locale={{ emptyText: <Empty description={t('qqAutomationNoBotLogs')} /> }}
                                         pagination={{
                                             current: botPage,
                                             pageSize: 20,
-                                            total: botTotal,
+                                            total: botLogs.total,
+                                            showSizeChanger: false,
                                             onChange: setBotPage,
                                             showTotal: (total) => t('totalItems', { count: total }),
                                         }}
@@ -1595,20 +1582,23 @@ export default function QqAutomationAdminPage() {
                                                 setPostPage(1);
                                             }}
                                         />
-                                        <Button icon={<ReloadOutlined />} onClick={fetchPostLogs}>{t('refresh')}</Button>
+                                        <Button icon={<ReloadOutlined />} loading={postLogs.loading} onClick={postLogs.refresh}>{t('refresh')}</Button>
                                     </Space>
                                     <LibraryTable<ChannelPostLog>
                                         highlights={['title', 'channelType', 'status', 'createdAt', 'errorMessage']}
                                         rowKey="id"
                                         columns={postColumns}
-                                        dataSource={postLogs}
-                                        loading={postLoading}
+                                        dataSource={postLogs.records}
+                                        loading={postLogs.loading}
+                                        error={postLogs.failed ? t('qqAutomationPostLogsLoadFailed') : undefined}
+                                        retry={postLogs.refresh}
                                         scroll={{ x: 1500 }}
                                         locale={{ emptyText: <Empty description={t('qqAutomationNoPostLogs')} /> }}
                                         pagination={{
                                             current: postPage,
                                             pageSize: 20,
-                                            total: postTotal,
+                                            total: postLogs.total,
+                                            showSizeChanger: false,
                                             onChange: setPostPage,
                                             showTotal: (total) => t('totalItems', { count: total }),
                                         }}
@@ -1740,7 +1730,8 @@ export default function QqAutomationAdminPage() {
                                         )}
                                     </Card>
                                     <Card title={t('socialPublishingHistory')}>
-                                        <div className="mb-4 grid grid-cols-1 gap-3 md:flex md:flex-wrap md:items-center" data-testid="social-log-filters">
+                                        <div ref={socialHistoryRef} tabIndex={-1} role="region" aria-label={t('socialPublishingHistory')}
+                                            className="mb-4 grid scroll-mt-36 grid-cols-1 gap-3 md:flex md:flex-wrap md:items-center" data-testid="social-log-filters">
                                             <Select
                                                 allowClear
                                                 placeholder={t('socialPublishingPlatform')}
@@ -1750,12 +1741,14 @@ export default function QqAutomationAdminPage() {
                                                     { value: 'WEIBO', label: t('socialPublishingWeibo') },
                                                     { value: 'TIEBA', label: t('automation.TIEBA') },
                                                 ]}
-                                                value={socialLogPlatform}
+                                                value={socialFilter.platform}
                                                 style={{ width: socialMobile ? '100%' : 150 }}
-                                                onChange={(value) => {
-                                                    setSocialLogPlatform(value);
-                                                    setSocialLogPage(1);
-                                                }}
+                                                onChange={platform => filterLogs({ ...socialFilter, platform, targetId: undefined, logId: undefined })}
+                                            />
+                                            <Select allowClear placeholder={t('socialPublishingTarget')} aria-label={t('socialPublishingTarget')}
+                                                options={logTargetOptions} value={socialFilter.targetId}
+                                                style={{ width: socialMobile ? '100%' : 200 }}
+                                                onChange={targetId => filterLogs({ ...socialFilter, targetId, logId: undefined })}
                                             />
                                             <Select
                                                 allowClear
@@ -1765,33 +1758,43 @@ export default function QqAutomationAdminPage() {
                                                     value,
                                                     label: t(`socialPublishingStatus.${value}`, { defaultValue: value }),
                                                 }))}
-                                                value={socialLogStatus}
+                                                value={socialFilter.status}
                                                 style={{ width: socialMobile ? '100%' : 180 }}
-                                                onChange={(value) => {
-                                                    setSocialLogStatus(value);
-                                                    setSocialLogPage(1);
-                                                }}
+                                                onChange={status => filterLogs({ ...socialFilter, status, queue: undefined, logId: undefined })}
                                             />
-                                            <Button icon={<ReloadOutlined />} onClick={fetchSocialLogs}>
+                                            <Checkbox checked={!!socialFilter.queue} onChange={event => filterLogs({
+                                                ...socialFilter, queue: event.target.checked, status: undefined, logId: undefined,
+                                            })}>{t('automation.queueOnly')}</Checkbox>
+                                            {socialFilter.logId && <Tag color="blue" closable data-log-id={socialFilter.logId}
+                                                onClose={() => filterLogs({ ...socialFilter, logId: undefined })}>
+                                                {t('automation.log')} #{socialFilter.logId}
+                                            </Tag>}
+                                            {Object.values(socialFilter).some(Boolean) &&
+                                                <Button onClick={() => filterLogs({})}>{t('clearFilters')}</Button>}
+                                            <Button icon={<ReloadOutlined />} loading={socialLogs.loading} onClick={socialLogs.refresh}>
                                                 {t('refresh')}
                                             </Button>
                                         </div>
-                                        {socialMobile ? (
-                                            <SocialLogMobileCards logs={socialLogs} targets={socialOverview?.targets || []}
-                                                loading={socialLogsLoading} retryId={socialRetryId} page={socialLogPage} total={socialLogTotal}
-                                                onRetry={retrySocialLog} onPage={setSocialLogPage} formatDate={formatDate} />
+                                        {socialLogs.failed ? (
+                                            <Alert type="error" showIcon title={t('socialPublishingLogsLoadFailed')}
+                                                action={<Button onClick={socialLogs.refresh}>{t('retry')}</Button>} />
+                                        ) : socialMobile ? (
+                                            <SocialLogMobileCards logs={socialLogs.records} targets={socialOverview?.targets || []}
+                                                loading={socialLogs.loading} retryId={socialRetryId} page={socialLogPage} total={socialLogs.total}
+                                                review={publishing.review} onRetry={retrySocialLog} onPage={setSocialLogPage} formatDate={formatDate} />
                                         ) : (
                                             <Table
                                                 rowKey="id"
                                                 columns={socialLogColumns}
-                                                dataSource={socialLogs}
-                                                loading={socialLogsLoading}
+                                                dataSource={socialLogs.records}
+                                                loading={socialLogs.loading}
                                                 scroll={{ x: 1900 }}
                                                 locale={{ emptyText: <Empty description={t('socialPublishingNoLogs')} /> }}
                                                 pagination={{
                                                     current: socialLogPage,
                                                     pageSize: 20,
-                                                    total: socialLogTotal,
+                                                    total: socialLogs.total,
+                                                    showSizeChanger: false,
                                                     onChange: setSocialLogPage,
                                                     showTotal: total => t('totalItems', { count: total }),
                                                 }}
@@ -1803,6 +1806,12 @@ export default function QqAutomationAdminPage() {
                         },
                     ]}
                 />
+                {queueOperation && <QueueDialog operation={queueOperation} request={requestJson}
+                    onCancel={() => setQueueOperation(undefined)} onFinish={() => {
+                        setQueueOperation(undefined);
+                        setRevision(value => value + 1);
+                        if (activeTab === 'social') void refreshSocial();
+                    }} />}
                 <Modal
                     title={t('socialPublishingOwnedWeiboPreviewTitle')}
                     open={weiboPreviewOpen}

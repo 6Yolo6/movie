@@ -116,3 +116,37 @@ test('material expiration clears links, QR inputs and extraction codes once, inc
     assert.equal(expireSearchTurn(expired, 1001), expired);
     assert.doesNotMatch(JSON.stringify(readSearchHistory(JSON.stringify([turn]))), /abcd|1owned/);
 });
+
+test('magnet search accepts native BTIH versions, removes duplicate hashes and never offers a transfer', () => {
+    const prefix = 'magnet:?xt=urn:btih:';
+    const hash = 'a0'.repeat(20);
+    const base32 = 'ABZ2'.repeat(8);
+    const links = safeSearchLinks([
+        { url: prefix + hash + '&dn=film' }, { url: prefix + hash.toUpperCase() },
+        { url: prefix + base32 }, { url: prefix + hash + 'AA' }, { url: prefix + '0'.repeat(32) },
+        { url: prefix + 'b'.repeat(40) + '&dn=foo\nbar' }, { url: 'https://example.invalid/file', type: 'MAGNET' },
+    ], 'MAGNET');
+    assert.deepEqual(Array.from(links, link => link.url), [prefix + hash + '&dn=film', prefix + base32]);
+    const movie = parseSearchReply('请选择要搜索的影片：\n1. 电影 样片 (2025)', 'MAGNET');
+    assert.ok(movie.parts.some(p => p.type === 'choice' && p.kind === 'movie'));
+    const resource = parseSearchReply('请选择资源（回复当前页序号）：\n1. 版本1 [夸克]\n还可以继续选择其他资源：回复当前页序号 1；当前第 1/2 页', 'MAGNET');
+    assert.equal(resource.hasChoices, false);
+    assert.equal(resource.hasMoreResources, false);
+    assert.equal(resource.page, null);
+});
+
+test('legacy history resumes as disk and magnet history retains only valid page data and links', () => {
+    const old = { id: 'disk', command: '样片', label: '样片', status: 'pending', reply: '', createdAt: 1,
+        links: [{ url: 'https://example.invalid/drive' }] };
+    const recent = { ...old, id: 'magnet', mode: 'MAGNET', status: 'done', current: 2, pages: 3,
+        links: [...old.links, { url: 'magnet:?xt=urn:btih:' + 'a'.repeat(40) }] };
+    const items = readSearchHistory(JSON.stringify([old, recent, { ...recent, id: 'bad', current: 4 }, { ...old, mode: 'INVALID' }]));
+    assert.equal(items.length, 3);
+    assert.equal(items[0].mode, 'DISK');
+    assert.equal(items[0].status, 'pending');
+    assert.equal(items[1].mode, 'MAGNET');
+    assert.equal(items[1].current, 2);
+    assert.equal(items[1].pages, 3);
+    assert.deepEqual(Array.from(items[1].links, link => link.type), ['MAGNET']);
+    assert.equal(items[2].current, undefined);
+});

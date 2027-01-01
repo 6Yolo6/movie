@@ -53,7 +53,22 @@ async function checkOverview(f, width) {
             const diskText = await f.page.locator('[data-resource-tab="disk"]').innerText(); assert.ok(diskText.includes(f.t.cloudDisk) && diskText.includes('3'));
             const p2pText = await f.page.locator('[data-resource-tab="p2p"]').innerText(); assert.ok(p2pText.includes(f.t.magnetTorrent) && p2pText.includes('4'));
             await checkOverview(f, options.width);
-            await f.page.locator('[data-resource-tab="p2p"]').click();
+            const filter = f.page.getByRole('searchbox', { name: f.t.library.filterWithin });
+            await filter.fill('quark 5');
+            await f.page.getByText('Fixture TORRENT 5', { exact: true }).waitFor();
+            const filtered = await counts(f.page);
+            assert.equal(filtered.disk, 0);
+            assert.equal(filtered.p2p, 1);
+            assert.equal(filtered.torrent, 1);
+            await filter.fill('not-in-these-results');
+            await f.page.getByRole('button', { name: f.t.library.clearFilter, exact: true }).click();
+            assert.equal(await filter.inputValue(), '');
+            assert.deepEqual(await counts(f.page), n);
+            const diskTab = f.page.locator('[role=tab]:has([data-resource-tab="disk"])');
+            await diskTab.press('ArrowRight');
+            const selected = f.page.locator('[role=tab]:focus');
+            assert.equal(await selected.getAttribute('aria-selected'), 'true');
+            assert.equal(await selected.locator('[data-resource-tab]').getAttribute('data-resource-tab'), 'p2p');
             await f.page.locator('[data-resource-tab="magnet"]').waitFor();
             let sub = await counts(f.page); assert.equal(sub.magnet, 1); assert.equal(sub.torrent, 3);
             assert.equal(await f.page.getByText('Fixture MAGNET 4', { exact: true }).count(), 1);
@@ -106,6 +121,28 @@ async function checkOverview(f, width) {
             assert.equal(await comments.locator('textarea').count(), 0);
             await f.overflow();
             results.push('guest replies show the sign-in requirement at 320px'); await f.done();
+        }
+        {
+            const id = 'fixture-mixed';
+            const f = await fixture(browser, { width: 390, lang: 'zh', onApi: async (route, url) => {
+                if (url.pathname !== '/api/comments/' + id) return false;
+                await json(route, { total: 1, records: [{ id: 1, username: 'Reader', userId: 2,
+                    content: 'Reply from notifications', createdAt: '2026-12-31T00:00:00' }] });
+                return true;
+            } });
+            await open(f, id + '#comments');
+            const comments = f.page.locator('#comments');
+            await f.page.getByRole('tab', { name: f.t.comments, exact: true, selected: true }).waitFor();
+            await comments.getByText('Reply from notifications', { exact: true }).waitFor();
+            await f.overflow();
+            await f.page.locator('a[href="#movie-resources"]').click();
+            await f.page.waitForURL(url => url.hash === '#movie-resources');
+            await f.page.locator('[role=tab][aria-selected="true"]:has([data-resource-tab="disk"])').waitFor();
+            await f.page.getByText('Fixture DISK 1', { exact: true }).waitFor();
+            assert.equal(await comments.isVisible(), false);
+            assert.equal((await counts(f.page))['provider-ALL'], 3);
+            await f.overflow();
+            results.push('comment deep link opens replies and the resource anchor restores downloads'); await f.done();
         }
         console.log(JSON.stringify({ ok: true, scenarios: results.length, results }, null, 2));
         if (out) fs.writeFileSync(path.join(out, 'resource-count-results.json'), JSON.stringify({ ok: true, scenarios: results.length, results }, null, 2));

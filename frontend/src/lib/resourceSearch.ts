@@ -1,7 +1,11 @@
-export type SearchLinkType = 'DISK' | 'MAGNET' | 'TORRENT' | 'ONLINE';
+export type SearchMode = 'DISK' | 'MAGNET';
+export type SearchLinkType = SearchMode | 'TORRENT' | 'ONLINE';
 export interface SearchLink { url: string; name: string; type?: SearchLinkType; }
 export interface SearchTurn {
     id: string;
+    mode: SearchMode;
+    current?: number;
+    pages?: number;
     command: string;
     label: string;
     status: 'pending' | 'done' | 'error';
@@ -40,15 +44,24 @@ export function expireSearchTurn(turn: SearchTurn, now = Date.now()): SearchTurn
     return { ...turn, expiresAt: undefined, reply: EXPIRED_MATERIAL_REPLY, links: [] };
 }
 
-export function safeSearchLinks(value: unknown): SearchLink[] {
+const magnetHash = /^magnet:\?xt=urn:btih:([0-9a-f]{40}|[a-z2-7]{32})(?:&|$)/i;
+
+export function safeSearchLinks(value: unknown, mode: SearchMode = 'DISK'): SearchLink[] {
     if (!Array.isArray(value)) return [];
     const seen = new Set<string>();
     return value.flatMap(item => {
-        if (!item || typeof item.url !== 'string' || item.url.length > 4096 || seen.has(item.url)) return [];
+        if (!item || typeof item.url !== 'string' || item.url.length > 4096) return [];
+        let key = item.url;
+        if (mode === 'MAGNET') {
+            const match = magnetHash.exec(item.url);
+            if (!match || /[\s\p{Cc}\p{Cf}<>]/u.test(item.url)) return [];
+            key = match[1].toUpperCase();
+        }
+        if (seen.has(key)) return [];
         try {
             const url = new URL(item.url);
             if (!['https:', 'http:', 'magnet:'].includes(url.protocol)) return [];
-            seen.add(item.url);
+            seen.add(key);
             const provider = url.hostname === 'pan.quark.cn' ? '夸克分享'
                 : url.hostname === 'pan.xunlei.com' ? '迅雷分享' : url.hostname === 'pan.baidu.com' ? '百度网盘分享' : url.protocol === 'magnet:' ? '磁力链接' : '资源链接';
             const name = typeof item.name === 'string' && !/^资源链接\s*\d+$/.test(item.name)
@@ -67,7 +80,7 @@ export function stripSearchUrls(text: string): string {
 }
 
 /** Only turn the backend's explicit candidate sections into commands, never arbitrary numbered text. */
-export function parseSearchReply(reply: string) {
+export function parseSearchReply(reply: string, mode: SearchMode = 'DISK') {
     const parts: ReplyPart[] = [];
     let kind: 'movie' | 'resource' | null = null;
     let sawChoice = false;
@@ -80,7 +93,7 @@ export function parseSearchReply(reply: string) {
         if (line === '请选择要搜索的影片：') {
             kind = 'movie'; text('找到这些影片，点击选择：'); continue;
         }
-        if (/^请选择资源（/.test(line) || line === '如需其他版本或网盘，请继续回复下面的资源序号：') {
+        if (mode === 'DISK' && (/^请选择资源（/.test(line) || line === '如需其他版本或网盘，请继续回复下面的资源序号：')) {
             kind = 'resource'; text('选择一个资源版本：'); continue;
         }
         const match = kind && line.match(/^(\d{1,2})\.\s+(.+)$/);
@@ -97,8 +110,8 @@ export function parseSearchReply(reply: string) {
     const page = reply.match(/当前第\s*(\d+)\/(\d+)\s*页/);
     const current = page ? Number(page[1]) : 0;
     const total = page ? Number(page[2]) : 0;
-    const hasContinuation = reply.includes('还可以继续选择其他资源：回复当前页序号');
-    const libraryFirst = reply.includes('需要其他版本或网盘，可点击“搜索其他资源”继续。');
+    const hasContinuation = mode === 'DISK' && reply.includes('还可以继续选择其他资源：回复当前页序号');
+    const libraryFirst = mode === 'DISK' && reply.includes('需要其他版本或网盘，可点击“搜索其他资源”继续。');
     return {
         parts: parts.filter(part => part.type !== 'text' || part.text.trim()),
         hasChoices: sawChoice,
@@ -108,22 +121,37 @@ export function parseSearchReply(reply: string) {
     };
 }
 
+type SearchResult = Pick<SearchTurn, 'links' | 'current' | 'pages' | 'expiresAt'>;
+
+export function searchResult(mode: SearchMode, result: Partial<SearchResult>): SearchResult {
+    const links = safeSearchLinks(result.links, mode);
+    const { current, pages, expiresAt } = result;
+    if (mode === 'MAGNET') {
+        if (current && pages && Number.isSafeInteger(current) && Number.isSafeInteger(pages)
+            && current > 0 && current <= pages) return { links, current, pages };
+        return { links };
+    }
+    return { links, expiresAt: Number.isFinite(expiresAt) ? expiresAt : undefined };
+}
+
 export function readSearchHistory(raw: string | null): SearchTurn[] {
     try {
         const value: unknown = JSON.parse(raw || '[]');
         if (!Array.isArray(value)) return [];
         return value.filter(item => item && typeof item.id === 'string' && item.id.length <= 100
+            && (item.mode === undefined || item.mode === 'DISK' || item.mode === 'MAGNET')
             && typeof item.command === 'string' && typeof item.label === 'string'
             && ['pending', 'done', 'error'].includes(item.status) && typeof item.reply === 'string'
             && typeof item.createdAt === 'number' && Number.isFinite(item.createdAt))
             .slice(-MAX_SEARCH_TURNS).map(item => {
+                const mode: SearchMode = item.mode ?? 'DISK';
                 const reply = item.reply.slice(0, 20000);
                 const createdAt = item.createdAt;
-                const expiresAt = typeof item.expiresAt === 'number' && Number.isFinite(item.expiresAt)
-                    ? item.expiresAt : materialExpiry(reply, createdAt);
+                const result = searchResult(mode, item);
+                if (mode === 'DISK') result.expiresAt ??= materialExpiry(reply, createdAt);
                 return expireSearchTurn({
                     id: item.id, command: item.command.slice(0, 80), label: item.label.slice(0, 200),
-                    status: item.status, reply, links: safeSearchLinks(item.links), createdAt, expiresAt,
+                    status: item.status, mode, reply, createdAt, ...result,
                 });
             });
     } catch { return []; }

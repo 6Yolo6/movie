@@ -7,7 +7,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 /** Lightweight bounded in-memory TTL cache with zero external dependencies. */
@@ -20,7 +19,6 @@ public final class BoundedTtlCache<K, V> {
 
     private final ConcurrentHashMap<K, Entry<V>> entries = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<K, CompletableFuture<V>> inflight = new ConcurrentHashMap<>();
-    private final AtomicLong generation = new AtomicLong();
     private final long ttlNanos;
     private final int maxSize;
 
@@ -33,6 +31,12 @@ public final class BoundedTtlCache<K, V> {
         }
         this.ttlNanos = ttl.toNanos();
         this.maxSize = maxSize;
+    }
+
+    /** Read an existing snapshot without evicting data needed by stale-while-revalidate. */
+    public V peekFresh(K key) {
+        Entry<V> entry = key == null ? null : entries.get(key);
+        return entry == null || entry.expired(System.nanoTime()) ? null : entry.value();
     }
 
     public V get(K key) {
@@ -59,11 +63,8 @@ public final class BoundedTtlCache<K, V> {
                     created.complete(rechecked);
                     return rechecked;
                 }
-                long loadGeneration = generation.get();
                 V computed = loader.get();
-                if (computed != null && generation.get() == loadGeneration) {
-                    put(key, computed);
-                }
+                putIfCurrent(key, created, computed);
                 created.complete(computed);
                 return computed;
             } catch (Throwable error) {
@@ -108,14 +109,11 @@ public final class BoundedTtlCache<K, V> {
         }
         CompletableFuture<V> created = new CompletableFuture<>();
         if (inflight.putIfAbsent(key, created) == null) {
-            long loadGeneration = generation.get();
             try {
                 executor.execute(() -> {
                     try {
                         V computed = loader.get();
-                        if (computed != null && generation.get() == loadGeneration) {
-                            put(key, computed);
-                        }
+                        putIfCurrent(key, created, computed);
                         created.complete(computed);
                     } catch (Throwable error) {
                         created.completeExceptionally(error);
@@ -140,16 +138,22 @@ public final class BoundedTtlCache<K, V> {
         entries.put(key, new Entry<>(value, now + ttlNanos));
     }
 
-    public void invalidate(K key) {
+    // An invalidation detaches the old load. Its original callers can still finish, but later
+    // readers must not join it or let it replace a newer entry. Loaders run outside this lock.
+    private synchronized void putIfCurrent(K key, CompletableFuture<V> load, V value) {
+        if (inflight.get(key) == load) put(key, value);
+    }
+
+    public synchronized void invalidate(K key) {
         if (key != null) {
-            generation.incrementAndGet();
             entries.remove(key);
+            inflight.remove(key);
         }
     }
 
-    public void invalidateAll() {
-        generation.incrementAndGet();
+    public synchronized void invalidateAll() {
         entries.clear();
+        inflight.clear();
     }
 
     public int size() {

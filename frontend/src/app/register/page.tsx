@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useEffect, useEffectEvent, useState } from 'react';
+import React, { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Alert, App, Button, Form, Input } from 'antd';
 import { LockOutlined, MailOutlined, SafetyCertificateOutlined, UserOutlined } from '@ant-design/icons';
 import { AccountAccess } from '@/components/AccountPage';
+import useCodeCooldown from '@/hooks/useCodeCooldown';
 import styles from '@/components/AccountPage.module.css';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { authHref } from '../login/authRedirect';
@@ -25,22 +26,37 @@ function RegisterForm() {
     const { message } = App.useApp();
     const { t, i18n } = useTranslation();
     const [form] = Form.useForm<Values>();
+    const enteredInvite = Form.useWatch('inviteCode', form);
+    const cooldown = useCodeCooldown(Form.useWatch('email', form));
+    const policyRequest = useRef<AbortController | null>(null);
+    const [checkedCode, setCheckedCode] = useState('');
+    const [policyError, setPolicyError] = useState('');
+    const [submitError, setSubmitError] = useState('');
     const [policy, setPolicy] = useState<Policy | null>(null);
     const [checking, setChecking] = useState(false);
     const [sending, setSending] = useState(false);
     const [submitting, setSubmitting] = useState(false);
 
     const checkPolicy = async (invite?: string) => {
+        policyRequest.current?.abort();
+        const controller = new AbortController();
+        policyRequest.current = controller;
         setChecking(true);
+        setPolicyError('');
+        const code = invite?.trim() || '';
         try {
-            const q = invite?.trim() ? `?invite=${encodeURIComponent(invite.trim())}` : '';
-            const r = await api(`/api/auth/registration-policy${q}`);
-            if (r.ok) setPolicy(await r.json());
-            else message.error(await readApiError(r, i18n.t('registerPolicyLoadFailed')));
-        } catch {
-            message.error(i18n.t('networkError'));
+            const q = code ? '?invite=' + encodeURIComponent(code) : '';
+            const r = await api('/api/auth/registration-policy' + q, { signal: controller.signal });
+            if (!r.ok) throw new Error(await readApiError(r, i18n.t('registerPolicyLoadFailed')));
+            const data = await r.json();
+            if (controller.signal.aborted) return;
+            setPolicy(data);
+            setCheckedCode(code);
+        } catch (error) {
+            if (!controller.signal.aborted) setPolicyError(error instanceof Error && !(error instanceof TypeError)
+                ? error.message : i18n.t('registerPolicyLoadFailed'));
         } finally {
-            setChecking(false);
+            if (!controller.signal.aborted) setChecking(false);
         }
     };
 
@@ -50,9 +66,15 @@ function RegisterForm() {
     useEffect(() => {
         form.setFieldValue('inviteCode', invite);
         void checkInitialPolicy(invite);
+        return () => policyRequest.current?.abort();
     }, [form, invite]);
 
+    const inviteOnly = policy && (!policy.publicRegistrationEnabled || policy.registrationLimitReached);
+    const edited = inviteOnly && policy.invitationEnabled && (enteredInvite ?? invite).trim() !== checkedCode;
+    const canRegister = policy?.registrationAllowed && !edited && !checking && !policyError;
+
     const sendCode = async () => {
+        if (!canRegister || sending || cooldown.remaining) return;
         try {
             const email = await form.validateFields(['email']);
             setSending(true);
@@ -60,8 +82,11 @@ function RegisterForm() {
                 method: 'POST',
                 body: JSON.stringify({ email: email.email, inviteCode: form.getFieldValue('inviteCode') }),
             });
-            if (r.ok) message.success(t('registerCodeSent'));
-            else message.error(await readApiError(r, t('registerSendCodeFailed')));
+            if (r.ok) {
+                cooldown.sent();
+                form.scrollToField('emailCode', { focus: true, block: 'nearest' });
+                message.success(t('registerCodeSent'));
+            } else message.error(await readApiError(r, t('registerSendCodeFailed')));
         } catch (error) {
             if (error && typeof error === 'object' && 'errorFields' in error) return;
             message.error(t('networkError'));
@@ -71,6 +96,8 @@ function RegisterForm() {
     };
 
     const submit = async (v: Values) => {
+        if (submitting || !canRegister) return;
+        setSubmitError('');
         setSubmitting(true);
         try {
             const r = await api('/api/auth/register', {
@@ -81,31 +108,30 @@ function RegisterForm() {
                 message.success(t('registerSuccess'));
                 router.replace(loginHref);
             } else {
-                message.error(await readApiError(r, t('registerFailed')));
+                setSubmitError(await readApiError(r, t('registerFailed')));
             }
         } catch {
-            message.error(t('networkError'));
+            setSubmitError(t('networkError'));
         } finally {
             setSubmitting(false);
         }
     };
 
-    const inviteOnly = policy && !policy.publicRegistrationEnabled;
-
     return (
         <AccountAccess register title={t('registerTitle')} prompt={t('registerHasAccount')} href={loginHref} action={t('loginSubmit')}>
-            {policy?.registrationLimitReached && (
-                <Alert type="error" showIcon title={t('registerLimitReachedTitle')} description={t('registerLimitReachedDesc')} />
-            )}
-            {inviteOnly && (
-                <Alert type={policy.registrationAllowed ? 'success' : 'info'} showIcon
-                    title={policy.registrationAllowed ? t('registerInviteValid') : t('registerInviteOnly')}
-                    description={policy.registrationAllowed ? t('registerInviteValidDesc') : t('registerInviteOnlyDesc')} />
+            {policyError && <Alert type="error" showIcon title={policyError}
+                action={<Button onClick={() => checkPolicy(form.getFieldValue('inviteCode') || '')}>{t('retry')}</Button>} />}
+            {inviteOnly && !policyError && (
+                <Alert type={canRegister ? 'success' : 'info'} showIcon
+                    title={!policy.invitationEnabled ? t('library.closed') : edited ? t('library.recheck')
+                        : canRegister ? t('registerInviteValid') : policy.registrationLimitReached ? t('registerLimitReachedTitle') : t('registerInviteOnly')}
+                    description={policy.invitationEnabled && !edited && (canRegister ? t('registerInviteValidDesc')
+                        : policy.registrationLimitReached ? t('registerLimitReachedDesc') : t('registerInviteOnlyDesc'))} />
             )}
             {policy && !policy.emailVerificationEnabled && (
                 <Alert type="warning" showIcon title={t('registerEmailOffTitle')} description={t('registerEmailOffDesc')} />
             )}
-            <Form form={form} onFinish={submit} size="large" layout="vertical" requiredMark={false} scrollToFirstError={{ focus: true }}>
+            <Form form={form} onFinish={submit} onValuesChange={() => setSubmitError('')} size="large" layout="vertical" requiredMark={false} scrollToFirstError={{ focus: true }}>
                 {policy?.invitationEnabled && (
                     <Form.Item label={t('registerInviteCode')} htmlFor="inviteCode">
                         <div className={styles.code}>
@@ -132,9 +158,11 @@ function RegisterForm() {
                     <Form.Item label={t('registerEmailCode')} htmlFor="emailCode">
                         <div className={styles.code}>
                             <Form.Item name="emailCode" noStyle rules={[{ required: true, message: t('registerEmailCodeRequired') }]}>
-                                <Input name="emailCode" prefix={<SafetyCertificateOutlined aria-hidden />} autoComplete="one-time-code" spellCheck={false} />
+                                <Input name="emailCode" inputMode="numeric" maxLength={6} prefix={<SafetyCertificateOutlined aria-hidden />} autoComplete="one-time-code" spellCheck={false} />
                             </Form.Item>
-                            <Button loading={sending} disabled={!policy.registrationAllowed} onClick={sendCode}>{t('registerSendCode')}</Button>
+                            <Button loading={sending} disabled={!canRegister || !!cooldown.remaining} onClick={sendCode}>
+                                {cooldown.remaining ? t('library.resend', { seconds: cooldown.remaining }) : t('registerSendCode')}
+                            </Button>
                         </div>
                     </Form.Item>
                 )}
@@ -148,7 +176,8 @@ function RegisterForm() {
                         <Input.Password name="confirm" prefix={<LockOutlined aria-hidden />} autoComplete="new-password" />
                     </Form.Item>
                 </div>
-                <Button block type="primary" htmlType="submit" loading={submitting} disabled={!policy?.registrationAllowed}>
+                {submitError && <Alert type="error" showIcon title={submitError} />}
+                <Button block type="primary" htmlType="submit" loading={submitting || (!policy && checking)} disabled={!canRegister}>
                     {t('registerSubmit')}
                 </Button>
             </Form>

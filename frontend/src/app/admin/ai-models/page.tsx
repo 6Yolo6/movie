@@ -155,7 +155,7 @@ export default function AiModelsPage() {
         ...(role !== 'embedding' && savedProfile.provider === 'OPENAI' ? savedProfile.fallbacks ?? [] : [])];
     const working = saving || testing !== null;
     return <Space orientation="vertical" size="large" style={{ width: '100%', maxWidth: 900, margin: '24px auto', display: 'flex', padding: 16 }}>
-        <Typography.Title level={2}>AI 模型配置</Typography.Title>
+        <Typography.Title level={1}>AI 模型配置</Typography.Title>
         <Alert type="info" showIcon title="支持本地 Ollama、本机 OpenAI 兼容服务及外部兼容 API"
             description="配置仅管理员可写，密钥加密保存且不回显。同一地址留空保留密钥；更改地址需重新填写，避免将旧密钥带到其他站点。保存不触发真实转存、发布或远程模型测试。未在网页覆盖的助手用途继续沿用启动配置。" />
         {!settings.persistent && <Alert type="error" title="服务器尚未启用私有加密配置存储，无法保存" />}

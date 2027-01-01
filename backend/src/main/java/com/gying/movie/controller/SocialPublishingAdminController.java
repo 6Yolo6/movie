@@ -2,7 +2,9 @@ package com.gying.movie.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
+import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.gying.movie.client.SocialPublisherClient;
 import com.gying.movie.dto.ApiResponse;
 import com.gying.movie.entity.SocialPostLog;
@@ -310,20 +312,44 @@ public class SocialPublishingAdminController {
         return ApiResponse.ok(publishingService.retry(id));
     }
 
+    @PostMapping("/logs/{logId}/discard-tieba-draft")
+    public ApiResponse<Map<String, Object>> discardTiebaDraft(@PathVariable Long logId,
+            @RequestBody SocialPublishingService.DiscardTiebaDraft request,
+            @RequestHeader(value = "Authorization", required = false) String token) {
+        authHelper.requireAdmin(token);
+        return ApiResponse.ok(publishingService.discardTiebaDraft(logId, request));
+    }
+
+    public record LogRow(@JsonUnwrapped SocialPostLog log, SocialPublishingService.QueueItem queue) {}
+
     @GetMapping("/logs")
-    public ApiResponse<Page<SocialPostLog>> logs(
+    public ApiResponse<IPage<LogRow>> logs(
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String platform,
+            @RequestParam(required = false) Long targetId,
+            @RequestParam(required = false) Long logId,
+            @RequestParam(defaultValue = "false") boolean queue,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int size,
             @RequestHeader(value = "Authorization", required = false) String token) {
         authHelper.requireAdmin(token);
         QueryWrapper<SocialPostLog> query = new QueryWrapper<>();
-        if (status != null && !status.isBlank()) query.eq("status", status.trim().toUpperCase());
-        if (platform != null && !platform.isBlank()) query.eq("platform", platform.trim().toUpperCase());
-        query.orderByDesc("created_at");
-        return ApiResponse.ok(logService.page(
-                new Page<>(Math.max(page, 1), Math.min(Math.max(size, 1), 100)), query));
+        if (status != null && !status.isBlank()) query.eq("status", status.trim().toUpperCase(Locale.ROOT));
+        if (platform != null && !platform.isBlank()) query.eq("platform", platform.trim().toUpperCase(Locale.ROOT));
+        if (targetId != null) query.eq("target_id", targetId);
+        if (logId != null) query.eq("id", logId);
+        if (queue) query.in("status", SocialPublishingService.ACTIVE_QUEUE);
+        query.orderByDesc("created_at", "id");
+        var result = logService.page(new Page<>(Math.max(page, 1), Math.min(Math.max(size, 1), 100)), query);
+        var targetIds = result.getRecords().stream()
+                .filter(log -> "TIEBA".equals(log.getPlatform()) && log.getTargetId() != null)
+                .map(SocialPostLog::getTargetId).distinct().toList();
+        Map<Long, SocialPublishTarget> targets = new LinkedHashMap<>();
+        if (!targetIds.isEmpty()) {
+            targetService.listByIds(targetIds).forEach(target -> targets.put(target.getId(), target));
+        }
+        return ApiResponse.ok(result.convert(log -> new LogRow(log, "TIEBA".equals(log.getPlatform())
+                ? SocialPublishingService.queueItem(log, targets.get(log.getTargetId())) : null)));
     }
 
     private String text(Object value, String fallback) {

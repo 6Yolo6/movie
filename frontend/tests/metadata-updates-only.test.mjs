@@ -83,6 +83,9 @@ async function fixture(patch = {}, language = 'en') {
     const mocks = {
             '@/components/admin/LibraryTable': components.Table,
             '@/components/admin/CopyableError': () => null,
+            '@/components/admin/MovieShortcuts': { readMovieId: () => undefined },
+            '@/components/admin/useAdminPage': () => ({ records: [] }),
+            './MovieDiscoveryPanel': () => null,
         react: React, 'react/jsx-runtime': jsx,
         antd: { ...components, Grid: { useBreakpoint: () => ({ lg: true, md: true }) }, Form, App: { useApp: () => ({ message: { error: value => errors.push(value), success() {}, warning() {} } }) },
             Typography: { Title: component('Title'), Text: component('Text'), Paragraph: component('Paragraph') } },

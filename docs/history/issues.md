@@ -24,6 +24,13 @@
 - 旧版回放复现。前缀能查到影片，后续要求片名包含完整搜索词，多出的“到”使该片被过滤。常规检索无结果时改为[提示相近片名](../cloud-drive-workflows.md#qq-群和网站资源搜索)，确认前不查资源。“欢迎来到龙旅馆”和指定其他季数不按此规则纠正。
 - [搜索回归](../../backend/src/test/java/com/gying/movie/service/impl/QqBotServiceImplTest.java)等 321 项通过。线上镜像用 15 条脱敏片名隔离回放，QQ 和网页均只提示目标影片，选中后才返回模拟资源。后端直连健康 200，nginx 和公网均按预期 404，启动日志无错误。未实发群消息或验证真实分享。[回退](../current-project-status.md#当前部署与恢复基线)
 
+### automation-publishing-queue
+
+- 2027-01-01 用户报告《复仇者联盟5》贴吧提示处理在途队列却缺入口，微博重复提示无可用资源。线上两个吧各有一条其他影片的[草稿失败](#tieba-draft-check)占队。本片仅有一个已审核的手工夸克链接，缺已验证的正式自有分享。旧界面仅展示阻塞原因。
+- 按吧展示原片、日志、重试与确认放弃。仅允许关闭确定未提交且无回执的草稿，保留历史和同目标去重。版本变化、结果未知、已有回执均拒绝。[MySQL 回归](../../backend/src/test/java/com/gying/movie/service/impl/AutomationCenterMySqlTest.java) · [发布页回归](../../tools/tests/social-publishing.browser.cjs)
+- 该片手工源可读，与已失效的历史候选不同。旧版把同目录另一视频的 10bit 和内封双字尾注判为片名冲突。完整片名与年份一致时可识别这类画质版本，异片仍拦截。新版两层复读识别 1080p、2160p 两个视频。[目录回归](../../backend/src/test/java/com/gying/movie/client/QuarkEnglishMovieSelectionTest.java)
+- 线上已登录页核对两吧操作可用，手工入口进入同片，微博显示转存指引。选择单条后才后台转存并核验入库。批量重试按同片同源查历史时也排除手选任务。保留两条原草稿，视频内容、真实转存和发帖待核。[手选回归](../../tools/tests/admin-resource-review-ui.cjs) · [回退](../current-project-status.md#当前部署与恢复基线)
+
 ### tieba-draft-check
 
 - 2027-01-01 用户报告“贴吧草稿核对失败”。17:35 两个吧各有一条 PREPARE_FAILED，均无回执。旧版将五项核对合并提示，现场未留存编辑器内容，具体触发项待证。
@@ -52,6 +59,8 @@
 - 将影片 ID 和来源片架位置保存在当前历史记录。榜单换序仍选中原片，离榜回到首部，新开首页独立。见[首页回归](../../tools/tests/home-loading.browser.cjs)和[详情往返](../../tools/tests/movie-related-navigation.browser.cjs)。
 
 ### admin-settings-language
+
+- 2027-01-01 中英文切换时复现设置草稿丢失。之前只处理请求依赖，组件库在有无 locale 配置之间切换仍会重新挂载整页。两种语言都传明确的 locale，切换后保留草稿，主动撤销可恢复旧值。[桌面和移动端回归](../../tools/tests/admin-library.browser.cjs)
 
 - 2026-12-31 隔离浏览器复现。系统设置将数值 5 改为 8 后切换语言，配置被重读，未保存项消失。原因是翻译对象变化重新触发配置请求，响应覆盖草稿。
 - 将翻译提示与请求依赖分开。中英文首载各读取一次，切换语言及取消刷新保留 8，点撤销才恢复 5。见[后台回归](../../tools/tests/admin-library.browser.cjs)。未在生产修改设置。
@@ -122,6 +131,12 @@
 - **12月29日 · 生产观测**　《超感猎杀 第一季》一次 QQ 临时转存返回 QUARK_FILE_PLAN_DESTINATION。重试前未找到目标目录，错误码覆盖目录预检、创建与写后复核，无法还原首次失败的具体步骤。与选错季分开处理。
 - **恢复与边界**　确认原账号、路径、无在途和用户授权后仅重试原任务一次。源为两季合集，源、目标及新分享逐项核对名称和字节数一致，两季各 12 个视频。发现记录恢复，未发群或发帖。后台直提未生成自动清理记录，保留原文件与分享。后续可细化脱敏阶段码。
 - **反例与回归**　目标混入额外文件或同名不同大小必须停止，禁止清空目录或自动扩大重试。见[转存校验](../../tools/tests/test_quark_account_routing.py)与[中台分类](../../backend/src/test/java/com/gying/movie/service/impl/AutomationCenterServiceTest.java)。
+
+### quark-movie-directory-identity
+
+- 2027-01-01 群反馈《特技狂人》第二次选夸克返回源链接。生产观测为同片不同源，19:22 第一项自有分享成功，到期清理。19:26 另一项 `IDENTITY` 失败并回退源链接。19:46 再选第一项成功。另一个来源失效单独处理。
+- 只读回放第二个来源，旧版两次复现。目录名逐字插入相同字母，完整年份和画质后带日期。唯一视频仅用三个英文首字母，旧版遗漏同版小字幕提供的完整英文片名。新规则结合路径、年份、技术尾注与发行组，三层各读两次，确定一个目录含一个视频和一个字幕。仅有首字母、错片错年错季或复读变化仍拒绝。
+- 历史失败的来源复核失败或超额时让已确认的候选优先，保留唯一来源兜底。见[目录回归](../../backend/src/test/java/com/gying/movie/client/QuarkEnglishMovieSelectionTest.java)与[候选回归](../../backend/src/test/java/com/gying/movie/service/impl/QqBotServiceImplTest.java)。新分享与群回复待自然验收。[回退](../current-project-status.md#当前部署与恢复基线)
 
 ### qq-triage
 

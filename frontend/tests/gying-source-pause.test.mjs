@@ -90,6 +90,9 @@ async function pauseSuite({ React, createRoot, loadPage, loadModule, readApiErro
         const mocks = {
             '@/components/admin/LibraryTable': components.Table,
             '@/components/admin/CopyableError': () => null,
+            '@/components/admin/MovieShortcuts': { readMovieId: () => undefined },
+            '@/components/admin/useAdminPage': () => ({ records: [] }),
+            './MovieDiscoveryPanel': () => null,
             antd: { ...components, Grid: { useBreakpoint: () => ({ lg: true, md: true }) }, Form, App: { useApp: () => ({ message }) }, Typography: { Title: capture('Title'), Text: capture('Text'), Paragraph: capture('Paragraph') } },
             '@ant-design/icons': icons,
             '@/lib/api': { api, readApiError },

@@ -92,6 +92,15 @@ public class QqBotServiceImpl implements IQqBotService {
     private boolean pausedProvider(String provider) {
         return !guangya.isEnabled() && "GUANGYA".equalsIgnoreCase(provider);
     }
+    private static final Pattern MAGNET_HASH = Pattern.compile(
+            "(?i)^magnet:\\?xt=urn:btih:([0-9a-f]{40}|[a-z2-7]{32})(?:&|$)");
+    private static final Pattern MAGNET_YEAR_SUFFIX = Pattern.compile(
+            "^(.+?)(?:[\\s　]+|[（(【\\[])(18[89]\\d|19\\d{2}|20\\d{2})(?:年|[）)】\\]])?$");
+    private static final String PUBLIC_MAGNET = """
+            type = 'MAGNET' AND audit_status = 1 AND status = 'ACTIVE' AND deleted_at IS NULL
+            AND (source IS NULL OR source <> {0}) AND (link_status IS NULL OR link_status IN ('NORMAL', ''))
+            AND url LIKE 'magnet:?xt=urn:btih:%'
+            """;
     private static final int MAX_REPLY_RESOURCES = 5;
     private static final int RESOURCE_PAGE_SIZE = 10;
     private static final int MAX_SELECTABLE_RESOURCES = 300;
@@ -165,6 +174,7 @@ public class QqBotServiceImpl implements IQqBotService {
         this.searchLimitConfig = config;
     }
 
+    private final Map<String, MagnetContext> magnetContexts = new ConcurrentHashMap<>();
     private final Map<String, SuggestedCandidates> suggestedCandidates = new ConcurrentHashMap<>();
     private final Map<String, java.time.Instant> originalMovieSuggestions = new ConcurrentHashMap<>();
     private final Map<String, ResourceSearchContext> resourceSearchContexts = new ConcurrentHashMap<>();
@@ -339,6 +349,7 @@ public class QqBotServiceImpl implements IQqBotService {
     public void pruneExpiredContexts() {
         if (materials != null) materials.prune();
         Instant cutoff = now();
+        magnetContexts.entrySet().removeIf(entry -> !entry.getValue().expiresAt().isAfter(cutoff));
         suggestedCandidates.entrySet().removeIf(entry -> entry.getValue().expiresAt().isBefore(cutoff));
         originalMovieSuggestions.entrySet().removeIf(entry -> !entry.getValue().isAfter(cutoff));
         resourceSearchContexts.entrySet().removeIf(entry -> entry.getValue().expiresAt().isBefore(cutoff));
@@ -389,12 +400,16 @@ public class QqBotServiceImpl implements IQqBotService {
         return search(keyword, userKey).text();
     }
 
-    @Override
-    public SearchReply search(String keyword, String userKey) {
+    private String configuredBlockedKeywords() {
         String fallback = java.util.Objects.toString(qqBotProperties.getBlockedKeywords(), "");
         String configured = searchLimitConfig == null ? fallback
                 : searchLimitConfig.getConfigValue("qq.bot.blocked_keywords", fallback);
-        searchKeywordSnapshot.set(configured == null ? fallback : configured);
+        return configured == null ? fallback : configured;
+    }
+
+    @Override
+    public SearchReply search(String keyword, String userKey) {
+        searchKeywordSnapshot.set(configuredBlockedKeywords());
         originalLinkRequested.set(requestsOriginalQuarkLink(keyword));
         temporaryQqReply.set(transferCleanupService != null && (userKey == null || !userKey.startsWith("web:")));
         SearchTiming timing = new SearchTiming();
@@ -402,7 +417,7 @@ public class QqBotServiceImpl implements IQqBotService {
         baiduValidation.set(new java.util.HashMap<>());
         try {
             String input = trim(keyword, 80);
-            String command = input == null ? "" : input.replaceFirst("^(?:搜索|搜|找)[\\s　]+", "");
+            String command = QqSearchIntent.command(input);
             if (materials != null && isCandidateSelection(input)) {
                 SearchReply selected = timedSearchStage("material_selection",
                         () -> materials.choose(userKey, Integer.parseInt(input), searchKeywordSnapshot.get()));
@@ -674,6 +689,169 @@ public class QqBotServiceImpl implements IQqBotService {
                 buildNoResourceReply(movie), "no resource candidate");
     }
 
+    /** Native library magnets have their own continuations and never enter the transfer workflow. */
+    @Override
+    public MagnetSearchReply searchMagnets(String keyword, String userKey) {
+        String input = trim(keyword, 80);
+        if (input == null) return new MagnetSearchReply("请输入片名搜索磁力资源。");
+        String command = QqSearchIntent.title(QqSearchIntent.command(input));
+        searchKeywordSnapshot.set(configuredBlockedKeywords());
+        try {
+            String key = candidateUserKey(userKey);
+            if (blocked(command)) {
+                magnetContexts.remove(key);
+                return new MagnetSearchReply("搜索词包含不支持的内容，请更换关键词。");
+            }
+            int direction = QqSearchIntent.pageDirection(command);
+            if (direction != 0) return continueMagnetSearch(key, command, direction);
+            boolean selection = isCandidateSelection(command);
+            if (!selection) magnetContexts.remove(key);
+            if (!allowSearch(userKey)) return new MagnetSearchReply("搜索太频繁，请稍后再试。");
+            if (selection) return continueMagnetSearch(key, command, 0);
+            if (MaterialSearchService.isCommand(command)) return new MagnetSearchReply("磁力搜索仅支持按片名查询。");
+            MagnetQuery query = MagnetQuery.parse(command);
+            int minimum = Math.max(2, qqBotProperties.getMinKeywordLength());
+            if (compactTitle(query.title()).length() < minimum) {
+                return new MagnetSearchReply("搜索词太短，请至少输入 " + minimum + " 个字。");
+            }
+            // A bare number can be part of a title (Wonder Woman 1984) instead of its release year.
+            if (query.year() != null && command.endsWith(query.year().toString())) {
+                MagnetQuery literal = new MagnetQuery(command, null);
+                List<MovieMetadata> matches = exactMagnetMovies(literal).stream()
+                        .filter(movie -> MovieTitleMatcher.isExactMatch(movie, command)).toList();
+                if (!matches.isEmpty()) return findMagnetMovie(key, literal, matches);
+            }
+            return findMagnetMovie(key, query, exactMagnetMovies(query));
+        } finally {
+            searchKeywordSnapshot.remove();
+        }
+    }
+
+    private QueryWrapper<MovieMetadata> magnetMovieQuery(MagnetQuery query) {
+        var season = SeasonSearchUtils.parse(query.title());
+        return new QueryWrapper<MovieMetadata>().eq("status", "ACTIVE").isNull("deleted_at")
+                .eq(query.year() != null, "year", query.year())
+                .and(season != null, movie -> movie.eq("season", season.season()).or().isNull("season").or().eq("season", 0))
+                .exists("SELECT 1 FROM resource_link WHERE movie_id = movie_metadata.id AND " + PUBLIC_MAGNET,
+                        BaiduTemporaryScope.RESOURCE_SOURCE);
+    }
+
+    private List<MovieMetadata> exactMagnetMovies(MagnetQuery request) {
+        String keyword = request.title();
+        String base = SeasonSearchUtils.baseTitle(keyword);
+        // Resolve complete titles before a popular shared prefix can fill the 30-row fuzzy window.
+        Set<String> titles = new LinkedHashSet<>(SeasonSearchUtils.searchVariants(base, keyword));
+        titles.add(base);
+        return rankedMovieCandidates(keyword, magnetMovieQuery(request)
+                .and(movie -> movie.in("title_cn", titles).or().in("title_en", titles))).stream()
+                .filter(movie -> visibleMagnetMovie(movie, request)).toList();
+    }
+
+    private MagnetSearchReply findMagnetMovie(String key, MagnetQuery request, List<MovieMetadata> local) {
+        String keyword = request.title();
+        String base = SeasonSearchUtils.baseTitle(keyword);
+        if (local.isEmpty()) {
+            local = findMovieCandidates(keyword, magnetMovieQuery(request)).stream()
+                    .filter(movie -> visibleMagnetMovie(movie, request)).toList();
+        }
+        List<MovieMetadata> matches = local.stream().filter(movie -> MovieTitleMatcher.isExactMatch(movie, keyword)
+                || isSubtitleStemMatch(movie, keyword) || isUnqualifiedSeriesTitleMatch(movie, base)).toList();
+        if (matches.size() == 1) return magnetPage(key, request, matches.get(0), 1);
+        if (matches.isEmpty()) {
+            String query = compactTitle(base);
+            matches = local.stream().filter(movie -> compactTitle(movie.getTitleCn()).contains(query)
+                    || compactTitle(movie.getTitleEn()).contains(query)).toList();
+            if (matches.isEmpty()) matches = similarLocalTitles(keyword, local);
+        }
+        if (matches.isEmpty()) return new MagnetSearchReply("暂未找到匹配的磁力资源。");
+        List<MovieSearchCandidate> choices = matches.stream().limit(MAX_CANDIDATE_SUGGESTIONS)
+                .map(movie -> localCandidate(movie, keyword, magnetTitle(movie))).toList();
+        magnetContexts.put(key, new MagnetContext(now().plusSeconds(CANDIDATE_TTL_SECONDS), request,
+                choices.stream().map(MovieSearchCandidate::getLocalMovieId).toList(), 0));
+        return new MagnetSearchReply(MovieSearchCandidateUtils.formatReply(keyword, choices));
+    }
+
+    private boolean visibleMagnetMovie(MovieMetadata movie, MagnetQuery query) {
+        if (movie == null || !hasText(movie.getId()) || !"ACTIVE".equalsIgnoreCase(movie.getStatus())
+                || movie.getDeletedAt() != null || blockedMovie(movie)) return false;
+        if (query.year() != null && !query.year().equals(movie.getYear())) return false;
+        var requested = SeasonSearchUtils.parse(query.title());
+        if (requested == null) return true;
+        if (!"tv".equals(resolveCandidateMediaType(movie))) return false;
+        if (SeasonSearchUtils.isSeasonScoped(movie) && movie.getSeason() != requested.season()) return false;
+        var season = SeasonSearchUtils.parse(title(movie));
+        return season == null || season.season() == requested.season();
+    }
+
+    private String magnetTitle(MovieMetadata movie) {
+        String name = title(movie);
+        return SeasonSearchUtils.isSeasonScoped(movie) && SeasonSearchUtils.parse(name) == null
+                ? SeasonSearchUtils.seasonQualifiedTitle(name, movie.getSeason()) : name;
+    }
+
+    private MagnetSearchReply continueMagnetSearch(String key, String command, int direction) {
+        MagnetContext context = magnetContexts.get(key);
+        boolean choosing = direction == 0;
+        if (context == null || !context.expiresAt().isAfter(now()) || choosing != (context.page() == 0)) {
+            return new MagnetSearchReply("没有可继续的磁力搜索，请重新输入片名。");
+        }
+        int index = choosing ? Integer.parseInt(command) - 1 : 0;
+        if (index >= context.movieIds().size()) return new MagnetSearchReply("请选择列表中的影片序号。");
+        String movieId = context.movieIds().get(index);
+        MovieMetadata movie = movieService.getById(movieId);
+        if (blocked(context.query().title()) || !visibleMagnetMovie(movie, context.query()) || !movieId.equals(movie.getId())) {
+            magnetContexts.remove(key);
+            return new MagnetSearchReply("所选影片暂不可用，请重新搜索。");
+        }
+        return magnetPage(key, context.query(), movie, choosing ? 1 : context.page() + direction);
+    }
+
+    private MagnetSearchReply magnetPage(String key, MagnetQuery query, MovieMetadata movie, int requestedPage) {
+        List<MagnetLink> links = loadLibraryMagnets(movie, query.title());
+        int pages = (links.size() + RESOURCE_PAGE_SIZE - 1) / RESOURCE_PAGE_SIZE;
+        int current = Math.max(1, Math.min(requestedPage, pages));
+        if (pages > 1) {
+            magnetContexts.put(key, new MagnetContext(now().plusSeconds(RESOURCE_CONTEXT_TTL_SECONDS),
+                    query, List.of(movie.getId()), current));
+        } else {
+            magnetContexts.remove(key);
+        }
+        String heading = "片名：" + magnetTitle(movie) + (movie.getYear() == null ? "" : " (" + movie.getYear() + ")");
+        if (links.isEmpty()) return new MagnetSearchReply(heading + "\n暂无可用的磁力资源。");
+        String summary = heading + "\n共 " + links.size() + " 个磁力版本";
+        if (pages > 1) summary += "，当前第 " + current + "/" + pages + " 页";
+        int start = (current - 1) * RESOURCE_PAGE_SIZE;
+        return new MagnetSearchReply(summary, links.stream().skip(start).limit(RESOURCE_PAGE_SIZE).toList(), current, pages);
+    }
+
+    private List<MagnetLink> loadLibraryMagnets(MovieMetadata movie, String keyword) {
+        List<ResourceLink> rows = resourceLinkService.list(excludeExpiredTemporaryShares(new QueryWrapper<ResourceLink>()
+                .select("movie_id", "type", "name", "url", "audit_status", "status", "link_status", "source", "deleted_at")
+                .eq("movie_id", movie.getId()).apply(PUBLIC_MAGNET, BaiduTemporaryScope.RESOURCE_SOURCE))
+                .orderByDesc("created_at", "id").last("LIMIT " + MAX_SELECTABLE_RESOURCES));
+        Map<String, MagnetLink> versions = new LinkedHashMap<>();
+        boolean requireSeason = !SeasonSearchUtils.isSeasonScoped(movie) && SeasonSearchUtils.parse(title(movie)) == null;
+        for (ResourceLink link : rows) {
+            if (link == null || !movie.getId().equals(link.getMovieId()) || !"MAGNET".equalsIgnoreCase(link.getType())
+                    || !Integer.valueOf(1).equals(link.getAuditStatus()) || !"ACTIVE".equalsIgnoreCase(link.getStatus())
+                    || link.getDeletedAt() != null || !isNormalLink(link) || BaiduTemporaryScope.RESOURCE_SOURCE.equals(link.getSource())
+                    || !hasText(link.getUrl()) || link.getUrl().length() > 4096 || blocked(link.getName())
+                    || !ResourceTitleMatcher.isCompatibleSeasonResource(movie, link.getName())
+                    || requireSeason && !SeasonSearchUtils.matchesRequestedSeason(link.getName(), keyword)) continue;
+            String url = link.getUrl().trim();
+            Matcher hash = MAGNET_HASH.matcher(url);
+            if (!hash.find()) continue;
+            try {
+                java.net.URI.create(url);
+            } catch (IllegalArgumentException invalidUri) {
+                continue;
+            }
+            String name = firstText(link.getName(), magnetTitle(movie));
+            versions.putIfAbsent(hash.group(1).toUpperCase(Locale.ROOT), new MagnetLink(name, url));
+        }
+        return List.copyOf(versions.values());
+    }
+
     private String tryBuildLibraryReply(String userKey, String keyword,
             MovieSearchCandidate selected, List<MovieMetadata> localCandidates) {
         if (originalLinksOnly()) return null;
@@ -937,14 +1115,18 @@ public class QqBotServiceImpl implements IQqBotService {
                 .toList();
     }
 
+    private MovieSearchCandidate localCandidate(MovieMetadata movie, String keyword, String displayTitle) {
+        String type = resolveCandidateMediaType(movie);
+        return new MovieSearchCandidate(movie.getTmdbId(), type, displayTitle, movie.getTitleEn(), movie.getYear(),
+                scoreMovie(movie, keyword), "LOCAL", type, movie.getId(), movie.getId());
+    }
+
     private String localCandidateConfirmation(String userKey, String keyword, List<MovieMetadata> matches,
             Map<String, List<ResourceLink>> resources, String introduction, String reason) {
         List<MovieSearchCandidate> candidates = matches.stream()
                 .sorted(Comparator.comparingInt(movie -> resources.containsKey(movie.getId()) ? 0 : 1))
                 .limit(MAX_CANDIDATE_SUGGESTIONS)
-                .map(movie -> new MovieSearchCandidate(movie.getTmdbId(), resolveCandidateMediaType(movie),
-                        title(movie), movie.getTitleEn(), movie.getYear(), scoreMovie(movie, keyword),
-                        "LOCAL", resolveCandidateMediaType(movie), movie.getId(), movie.getId())).toList();
+                .map(movie -> localCandidate(movie, keyword, title(movie))).toList();
         rememberSuggestedCandidates(userKey, candidates);
         return finishSearch(userKey, keyword, "AMBIGUOUS", null, 0,
                 introduction + MovieSearchCandidateUtils.formatReply(keyword, candidates), reason);
@@ -1456,9 +1638,11 @@ public class QqBotServiceImpl implements IQqBotService {
                             choice.discoveryId(), choice.gyingSource(), false);
                 if (hasText(choice.name()) && identities.add(choice.identity())) {
                     choices.add(choice);
-                    // An inconclusive first-season probe is not a rejection. Prefer fresh or reverified sources.
+                    // A cached movie probe includes failed and budget-limited reads. Only a positive
+                    // result restores normal priority, while an inconclusive source stays selectable.
+                    MovieCandidateCheck movieCheck = movieChecks.movies.get(identity);
                     if (movieChecks.previousDirectoryFailures.contains(identity)
-                            && !movieChecks.movies.containsKey(identity) && !movieChecks.checkedSeasons.contains(identity)
+                            && (movieCheck == null || !movieCheck.allowed()) && !movieChecks.checkedSeasons.contains(identity)
                             && !movieChecks.collections.containsKey(identity)) deferred.add(choice);
                 }
             }
@@ -2485,10 +2669,13 @@ public class QqBotServiceImpl implements IQqBotService {
     }
 
     private List<MovieMetadata> findMovieCandidates(String keyword) {
+        return findMovieCandidates(keyword, new QueryWrapper<MovieMetadata>().eq("status", "ACTIVE").isNull("deleted_at"));
+    }
+
+    private List<MovieMetadata> findMovieCandidates(String keyword, QueryWrapper<MovieMetadata> scope) {
         List<String> lookupKeywords = buildLookupKeywords(keyword);
         String compact = compactTitle(keyword);
-        List<MovieMetadata> candidates = movieService.list(new QueryWrapper<MovieMetadata>()
-                .eq("status", "ACTIVE").isNull("deleted_at")
+        return rankedMovieCandidates(keyword, scope
                 .and(query -> {
                     boolean first = true;
                     for (String lookupKeyword : lookupKeywords) {
@@ -2505,8 +2692,11 @@ public class QqBotServiceImpl implements IQqBotService {
                     if (compact.length() >= 2 && compact.codePoints().anyMatch(Character::isIdeographic)) {
                         query.or().apply("REPLACE(REPLACE(title_cn, '·', ''), '•', '') LIKE {0}", "%" + compact + "%");
                     }
-                })
-                .orderByDesc("popularity")
+                }));
+    }
+
+    private List<MovieMetadata> rankedMovieCandidates(String keyword, QueryWrapper<MovieMetadata> scope) {
+        List<MovieMetadata> candidates = movieService.list(scope.orderByDesc("popularity")
                 .orderByDesc("tmdb_popularity")
                 .orderByDesc("created_at")
                 .last("LIMIT 30"));
@@ -4224,6 +4414,23 @@ public class QqBotServiceImpl implements IQqBotService {
     private boolean hasText(String value) {
         return value != null && !value.isBlank();
     }
+
+    private record MagnetQuery(String title, Integer year) {
+        static MagnetQuery parse(String keyword) {
+            Matcher suffix = MAGNET_YEAR_SUFFIX.matcher(keyword);
+            if (suffix.matches()) {
+                int year = Integer.parseInt(suffix.group(2));
+                // A future number can be part of the actual film title, e.g. Blade Runner 2049.
+                if (year <= LocalDate.now().getYear() + 2) {
+                    return new MagnetQuery(QqSearchIntent.title(suffix.group(1).strip()), year);
+                }
+            }
+            return new MagnetQuery(keyword, null);
+        }
+    }
+
+    // Page zero awaits a movie choice. Later pages hold just the chosen id, never cached links.
+    private record MagnetContext(Instant expiresAt, MagnetQuery query, List<String> movieIds, int page) {}
 
     private record SuggestedCandidates(Instant expiresAt, List<MovieSearchCandidate> candidates) {
     }

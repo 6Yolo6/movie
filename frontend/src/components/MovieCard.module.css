@@ -1,10 +1,60 @@
-.card { display: block; min-width: 0; border-radius: 14px; }
+.item { position: relative; min-width: 0; }
+.card { display: block; min-width: 0; border-radius: 12px; }
+.caption { min-width: 0; }
+.note { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; margin-top: 5px; }
+.note :global(.anticon) { color: var(--accent); }
+.save {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: white;
+  background: radial-gradient(circle, #09121dd9 52%, transparent 55%);
+  font-size: 17px;
+  transition: opacity .18s;
+}
+.save[aria-pressed=true] { color: #ff8095; }
+.save:is(:hover,:focus-visible) { background: radial-gradient(circle, #09121d 57%, transparent 60%); }
+@media (hover: hover) and (pointer: fine) {
+  .item:not(:hover,:focus-within) .save[aria-pressed=false][aria-busy=false] { opacity: 0; }
+}
+:global(.film-grid[data-compact=true]) .card {
+  display: grid;
+  grid-template-columns: 76px minmax(0,1fr);
+  gap: 16px;
+  align-items: center;
+  padding-right: 40px;
+}
+:global(.film-grid[data-compact=true]) .save {
+  top: calc(50% - 22px);
+  right: -4px;
+  opacity: 1;
+  background: transparent;
+  color: var(--muted);
+}
+:global(.film-grid[data-compact=true]) .save[aria-pressed=true] { color: #e04465; }
+:global(.film-grid[data-compact=true]) .title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  margin-top: 0;
+}
+:global(.film-grid[data-compact=true]) .info { white-space: normal; line-height: 1.7; }
+:global(.film-grid[data-compact=true]) .heat { display: none; }
+:global(.film-grid[data-compact=true]) .score { right: 4px; bottom: 4px; }
+:global(.film-grid[data-compact=true]) .poster { border-radius: 8px; }
 .poster {
   position: relative;
   width: 100%;
   aspect-ratio: 2/3;
   overflow: hidden;
-  border-radius: 14px;
+  border-radius: 12px;
   background: var(--soft);
   box-shadow: 0 3px 10px #0d183012;
 }
@@ -37,7 +87,7 @@
   backdrop-filter: blur(12px);
 }
 .score { right: 9px; }
-.score :global(.anticon) { color: #ffda82; font-size: 11px; }
+.score :global(.anticon) { color: var(--gold); font-size: 11px; }
 .heat { left: 9px; opacity: 0; transition: opacity .18s; }
 .heat :global(.anticon) { color: #ffb881; }
 .card:is(:hover, :focus-visible) .heat { opacity: 1; }

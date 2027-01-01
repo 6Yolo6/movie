@@ -3,8 +3,9 @@
 import LibraryTable from '@/components/admin/LibraryTable';
 import useAdminPage from '@/components/admin/useAdminPage';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { App, Button, Card, Input, Select, Space, Tag, Typography } from 'antd';
+import { ReloadOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore } from '@/store/authStore';
@@ -35,6 +36,8 @@ export default function CommentManagementPage() {
     const [typeFilter, setTypeFilter] = useState<string | undefined>();
     const [relateId, setRelateId] = useState('');
     const [keyword, setKeyword] = useState('');
+    const operation = useRef(false);
+    const [savingId, setSavingId] = useState<number>();
 
     const query = new URLSearchParams({
         page: String(page),
@@ -48,6 +51,9 @@ export default function CommentManagementPage() {
         '/api/admin/comments?' + query, token);
 
     const updateStatus = async (id: number, status: number) => {
+        if (operation.current) return;
+        operation.current = true;
+        setSavingId(id);
         try {
             const res = await api(`/api/admin/comments/${id}/status?status=${status}`, {
                 method: 'PUT',
@@ -63,6 +69,9 @@ export default function CommentManagementPage() {
             }
         } catch {
             message.error(t('networkError'));
+        } finally {
+            operation.current = false;
+            setSavingId(undefined);
         }
     };
 
@@ -82,7 +91,7 @@ export default function CommentManagementPage() {
             dataIndex: 'relateId',
             key: 'relateId',
             width: 180,
-            render: (value: string) => value === 'message-board' ? value : <a href={`/movie/${encodeURIComponent(value)}#comments`} className="text-blue-600 hover:underline">{value}</a>,
+            render: (value: string) => value === 'message-board' ? <a href="/messages" className="hover:underline">{t('messageBoard')}</a> : <a href={`/movie/${encodeURIComponent(value)}#comments`} className="text-blue-600 hover:underline">{value}</a>,
         },
         { title: t('messageType'), dataIndex: 'type', key: 'type', width: 150, render: (value?: string) => value ? ({ GENERAL: t('messageTypeGeneral'), OTHER: t('messageTypeOther'), REQUEST: t('messageTypeRequest'), INVALID_RESOURCE: t('messageTypeInvalidResource'), SUGGESTION: t('messageTypeSuggestion') }[value] || value) : '-' },
         { title: t('nickname'), dataIndex: 'nickname', key: 'nickname', width: 140 },
@@ -90,7 +99,7 @@ export default function CommentManagementPage() {
             title: t('commentContent'),
             dataIndex: 'content',
             key: 'content',
-            ellipsis: true,
+            render: value => <span className="whitespace-pre-wrap">{value}</span>,
         },
         {
             title: t('status'),
@@ -112,9 +121,9 @@ export default function CommentManagementPage() {
             key: 'actions',
             width: 160,
             render: (_: unknown, record) => (
-                <Space>
-                    {record.status !== 1 && <Button size="small" onClick={() => updateStatus(record.id, 1)}>{t('restore')}</Button>}
-                    {record.status !== 2 && <Button size="small" danger onClick={() => updateStatus(record.id, 2)}>{t('hide')}</Button>}
+                <Space wrap>
+                    {record.status !== 1 && <Button size="small" disabled={savingId !== undefined} onClick={() => updateStatus(record.id, 1)}>{t('restore')}</Button>}
+                    {record.status !== 2 && <Button size="small" danger disabled={savingId !== undefined} onClick={() => updateStatus(record.id, 2)}>{t('hide')}</Button>}
                 </Space>
             ),
         },
@@ -123,73 +132,55 @@ export default function CommentManagementPage() {
     return (
         <div className="container mx-auto px-4 py-8">
             <Card>
-                <Title level={2}>{t('commentManagement')}</Title>
-                <Space className="mb-4" wrap>
-                    <Select
-                        placeholder={t('filterByStatus')}
+                <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+                    <Title level={1} className="!m-0">{t('commentManagement')}</Title>
+                    <Button icon={<ReloadOutlined />} loading={loading} onClick={fetchComments}>{t('refresh')}</Button>
+                </div>
+                <div data-admin-filters role="group" aria-label={t('filters')}>
+                    <Search
+                        key={'text-' + keyword}
+                        defaultValue={keyword}
+                        placeholder={t('searchComments')}
+                        aria-label={t('searchComments')}
                         allowClear
-                        value={statusFilter}
-                        onChange={(value) => {
-                            setStatusFilter(value);
-                            setPage(1);
-                        }}
-                        style={{ width: 160 }}
-                    >
+                        enterButton
+                        onSearch={value => { setKeyword(value.trim()); setPage(1); }}
+                    />
+                    <Search
+                        key={'id-' + relateId}
+                        defaultValue={relateId}
+                        placeholder={t('filterByRelateId')}
+                        aria-label={t('filterByRelateId')}
+                        allowClear
+                        onSearch={value => { setRelateId(value.trim()); setPage(1); }}
+                    />
+                    <Select aria-label={t('filterByStatus')} placeholder={t('filterByStatus')}
+                        allowClear value={statusFilter} onChange={value => { setStatusFilter(value); setPage(1); }}>
                         <Option value={0}>{t('pending')}</Option>
                         <Option value={1}>{t('published')}</Option>
                         <Option value={2}>{t('hidden')}</Option>
                     </Select>
-                    <Select
-                        placeholder={t('filterByMessageType')}
-                        allowClear
-                        value={typeFilter}
-                        onChange={(value) => {
-                            setTypeFilter(value);
-                            setPage(1);
-                        }}
-                        style={{ width: 180 }}
-                    >
+                    <Select aria-label={t('filterByMessageType')} placeholder={t('messageType')}
+                        allowClear value={typeFilter} onChange={value => { setTypeFilter(value); setPage(1); }}>
                         <Option value="OTHER">{t('messageTypeOther')}</Option>
                         <Option value="REQUEST">{t('messageTypeRequest')}</Option>
                         <Option value="INVALID_RESOURCE">{t('messageTypeInvalidResource')}</Option>
                         <Option value="SUGGESTION">{t('messageTypeSuggestion')}</Option>
                         <Option value="GENERAL">{t('messageTypeGeneral')}</Option>
                     </Select>
-                    <Search
-                        key={'id-' + relateId}
-                        defaultValue={relateId}
-                        placeholder={t('filterByRelateId')}
-                        allowClear
-                        onSearch={(value) => {
-                            setRelateId(value.trim());
-                            setPage(1);
-                        }}
-                        style={{ width: 220 }}
-                    />
-                    <Search
-                        key={keyword}
-                        defaultValue={keyword}
-                        placeholder={t('searchComments')}
-                        allowClear
-                        onSearch={(value) => {
-                            setKeyword(value.trim());
-                            setPage(1);
-                        }}
-                        style={{ width: 260 }}
-                    />
-                    <Button loading={loading} onClick={fetchComments}>{t('refresh')}</Button>
                     {(keyword || relateId || typeFilter || statusFilter !== undefined) && <Button onClick={() => {
                         setKeyword(''); setRelateId(''); setTypeFilter(undefined); setStatusFilter(undefined); setPage(1);
                     }}>{t('clearFilters')}</Button>}
-                </Space>
+                </div>
                 <LibraryTable<AdminComment>
-                    highlights={['content', 'nickname', 'relateId', 'status']}
+                    highlights={['content', 'nickname', 'relateId', 'type', 'status']}
+                    primaryFields={{ content: '32%', nickname: '12%', relateId: '13%', type: '13%', status: '12%', actions: '18%' }}
                     error={failed ? t('commentsLoadFailed') : undefined} retry={fetchComments}
                     scroll={{ x: 1260 }}
                     columns={columns}
                     dataSource={comments}
                     rowKey="id"
-                    loading={loading}
+                    loading={loading || savingId !== undefined}
                     pagination={{
                         current: page,
                         pageSize: 20, showSizeChanger: false,

@@ -1,10 +1,10 @@
 .shell {
-    --admin-header: 69px;
+    --admin-header: calc(var(--nav-height) + 1px);
     display: grid;
-    grid-template-columns: 224px minmax(0, 1fr);
+    grid-template-columns: clamp(200px, 16vw, 232px) minmax(0, 1fr);
     align-items: start;
     min-height: calc(100dvh - var(--admin-header));
-    background-color: var(--soft);
+    background-color: var(--background);
     color: var(--foreground);
 }
 
@@ -12,16 +12,30 @@
     position: sticky;
     top: var(--admin-header);
     height: calc(100dvh - var(--admin-header));
-    padding: 24px 12px max(16px, env(safe-area-inset-bottom));
+    padding: 16px 12px max(16px, env(safe-area-inset-bottom));
+    scroll-padding-block-start: 68px;
     overflow-y: auto;
     scrollbar-width: thin;
     background-color: var(--surface);
     border-inline-end: 1px solid var(--line);
 }
 
+.skip {
+    position: absolute;
+    left: 10px;
+    top: var(--admin-header);
+    z-index: 42;
+    padding: 12px;
+    background-color: var(--surface);
+    color: var(--accent);
+    clip-path: inset(50%);
+}
+.skip:focus { clip-path: none; }
+
 .menu {
     display: grid;
-    gap: 24px;
+    gap: 18px;
+    grid-template-columns: minmax(0, 1fr);
 }
 
 .menu h2 {
@@ -38,7 +52,7 @@
     gap: 10px;
     min-height: 44px;
     padding: 8px 11px;
-    border-radius: 11px;
+    border-radius: 9px;
     color: var(--foreground);
     font-size: 14px;
     font-weight: 500;
@@ -51,8 +65,8 @@
 
 .link > :global(.anticon) {
     flex: none;
-    color: var(--accent);
-    font-size: 18px;
+    color: var(--muted);
+    font-size: 17px;
 }
 
 .link:hover {
@@ -61,12 +75,12 @@
 }
 
 .link[aria-current] {
-    color: white;
-    background-color: #0066cc;
-    font-weight: 600;
+    color: var(--accent);
+    background-color: var(--accent-soft);
+    font-weight: 650;
 }
 
-.link[aria-current] > :global(.anticon) {
+.link:is(:hover, [aria-current]) > :global(.anticon) {
     color: inherit;
 }
 
@@ -77,8 +91,9 @@
 
 .shortcuts { display: none; }
 .workspace { min-width: 0; }
+.workspace:focus { outline: none; }
 .workspace > :global(.min-h-screen) { background-color: transparent; }
-.workspace :global(.container) { scroll-margin-top: calc(var(--admin-header) + 10px); }
+.workspace > div > :global(.container) { min-width: 0; }
 
 /* Keep wide columns inside the table so the navigation stays in view. */
 .workspace :global(.ant-table-content) {
@@ -92,8 +107,9 @@
 }
 
 @media (width >= 1120px) and (height < 760px) {
-    .rail { padding-block: 12px; }
+    .rail { padding-block: 10px; }
     .menu { gap: 12px; }
+    .menu .link { min-height: 40px; }
 }
 
 @media (width < 1120px) {
@@ -146,13 +162,12 @@
         box-shadow: 0 1px 4px #0002, 0 0 0 1px var(--line);
     }
 
-    .segment .link[aria-current] > :global(.anticon) {
+    .segment .link:is(:hover, [aria-current]) > :global(.anticon) {
         color: var(--accent);
     }
 
-    .workspace :is([id], :focus-visible, :global(.container)) {
-        scroll-margin-top: calc(var(--admin-header) + 68px);
-    }
+    /* The site header already contributes to the root scroll padding. */
+    .workspace :is([id], :focus-visible, :global(.container)) { scroll-margin-top: 70px; }
 }
 
 @media (width < 600px) {
@@ -168,10 +183,16 @@
     }
 
     .segment { flex: 1; }
-    .segment .link { flex: 1 1 auto; overflow-wrap: normal; }
+    .segment .link { flex: 1 1 auto; min-width: 0; }
     .segment .link > :global(.anticon) { display: none; }
 }
 
+.rail .find {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    box-shadow: 0 -16px 0 8px var(--surface), 0 0 0 8px var(--surface);
+}
 .find {
     display: flex;
     align-items: center;
@@ -197,11 +218,8 @@
     border-radius: 10px;
 }
 .result small { color: var(--muted); font-size: 12px; }
-.result:first-child, .result:hover, .result:focus-visible { background: var(--soft); color: var(--accent); }
-.shell { background: var(--background); }
-.rail { padding-block-start: 16px; }
-.menu { gap: 18px; }
-.menu .link[aria-current] { background: color-mix(in srgb, var(--accent) 11%, transparent); color: var(--accent); }
+.menu:has(input:focus) .result:first-child, .result:hover, .result:focus-visible { background: var(--soft); color: var(--accent); }
+
 .workspace > :global(.container),
 .workspace > div > :global(.container),
 .workspace[data-admin-page=automation] > div > div {
@@ -209,8 +227,9 @@
     padding: clamp(16px, 2.2vw, 36px);
     margin-inline: auto;
 }
-.workspace :global(h2.ant-typography), .workspace h1 {
-    font-size: clamp(24px, 2vw, 32px) !important;
+.workspace h1, .workspace :global(h1.ant-typography) {
+    font-size: clamp(24px, 2vw, 32px);
+    color: var(--foreground);
     letter-spacing: -.03em;
     line-height: 1.25;
     font-weight: 680;
@@ -222,11 +241,58 @@
 .workspace :global(.ant-card-head-title) { white-space: normal; overflow-wrap: anywhere; }
 .workspace :global(.ant-table-thead) > tr > th { color: var(--muted); font-size: 13px; background: var(--background); }
 .workspace :global(.ant-table-cell) { overflow-wrap: anywhere; }
+.workspace :global(.ant-table-cell) a { color: var(--accent); }
+.workspace :global(.ant-table-cell) :global(.ant-tag) { margin-inline-end: 0; white-space: normal; }
 .workspace :global(.ant-table-cell) :global(.ant-btn-text):hover:not(:disabled) { background: var(--soft); }
 .workspace :global(.ant-btn) { touch-action: manipulation; }
 .workspace :global(.ant-btn-primary):not(:disabled) { font-weight: 600; }
 .workspace :global(.ant-btn):focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
-.workspace :global(.ant-btn-link) { color: var(--accent); }
+.workspace :global(.ant-btn-link:not(.ant-btn-dangerous):not(:disabled)) { color: var(--accent); }
+/* The search stays above paired select controls on a phone. */
+.workspace [data-admin-filters] {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 16px;
+}
+.workspace [data-admin-filters] > :global(.ant-input-search) { flex: 1 1 290px; min-width: 0; max-width: 480px; }
+.workspace [data-admin-filters] > :global(.ant-select) { flex: 0 1 158px; width: 158px; }
+.workspace [data-admin-filters] :global(.ant-input-search-button) { min-width: 42px; }
+.workspace [data-batch-actions] {
+    position: sticky;
+    top: calc(var(--admin-header) + 8px);
+    z-index: 5;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    margin-bottom: 12px;
+    background: var(--surface);
+    box-shadow: 0 4px 16px #0d335415;
+}
+.workspace [data-batch-actions] > :global(.ant-btn-link) { margin-inline-end: auto; padding-inline: 4px; }
+@media (width < 1120px) {
+    .workspace [data-batch-actions] { top: calc(var(--admin-header) + 68px); }
+}
+@media (width < 768px) {
+    .workspace [data-admin-filters] {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+    }
+    .workspace [data-admin-filters] > :global(.ant-input-search) { grid-column: 1 / -1; max-width: none; }
+    .workspace [data-admin-filters] > :global(.ant-select) { width: 100%; min-height: 42px; }
+    .workspace [data-admin-filters] > :global(.ant-btn) { min-height: 42px; }
+    .workspace [data-batch-actions] { gap: 6px; padding: 6px 8px; }
+    .workspace [data-batch-actions] :global(.ant-btn) { padding-inline: 7px; flex: 1 1 auto; }
+}
+@media (height < 520px) {
+    .workspace [data-batch-actions] { position: static; }
+}
 .workspace :global(.ant-tabs.adminSections) > :global(.ant-tabs-nav) {
     margin: 0 0 20px;
     padding: 4px;
@@ -288,6 +354,9 @@
     .workspace :global(.ant-btn) { max-width: 100%; height: auto; min-height: 40px; white-space: normal; overflow-wrap: anywhere; }
     .workspace :global(.ant-table-cell) :global(.ant-btn) { min-height: 44px; }
     .workspace :global(.ant-input-search), .workspace :global(.ant-select) { max-width: 100%; }
+    .workspace :global(.ant-input-number-input) { font-size: 16px; }
+    .workspace :global(.ant-pagination) { gap: 4px; justify-content: center; }
+    .workspace :global(.ant-pagination-total-text) { flex-basis: 100%; text-align: center; margin-inline: 0; }
     .workspace :global(.adminSections) > :global(.ant-tabs-nav) :global(.ant-tabs-nav-list) {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(min(100%, 100px), 1fr));

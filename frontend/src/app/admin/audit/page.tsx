@@ -4,6 +4,7 @@ import { useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import LibraryTable from '@/components/admin/LibraryTable';
+import { LinkStatusTag, ResourceFilters } from '@/components/admin/ResourceFilters';
 import MovieShortcuts, { readMovieId } from '@/components/admin/MovieShortcuts';
 import useAdminPage from '@/components/admin/useAdminPage';
 import {
@@ -65,7 +66,7 @@ function LibraryPage({ movieId }: { movieId?: string }) {
     const { t } = useTranslation();
     const [page, setPage] = useState(1);
     const [statusFilter, setStatusFilter] = useState<number | undefined>();
-    const [linkStatusFilter, setLinkStatusFilter] = useState<string | undefined>();
+    const [filters, setFilters] = useState<ResourceFilters>({});
     const [typeFilter, setTypeFilter] = useState<string | undefined>();
     const [keyword, setKeyword] = useState('');
     const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
@@ -78,7 +79,8 @@ function LibraryPage({ movieId }: { movieId?: string }) {
     const query = new URLSearchParams({ page: String(page), size: '20' });
     if (movieId) query.set('movieId', movieId);
     if (statusFilter !== undefined && statusFilter !== -1) query.set('status', String(statusFilter));
-    if (linkStatusFilter) query.set('linkStatus', linkStatusFilter);
+    if (filters.linkStatus) query.set('linkStatus', filters.linkStatus);
+    if (filters.provider) query.set('provider', filters.provider);
     if (typeFilter) query.set('type', typeFilter);
     if (keyword) query.set('keyword', keyword);
     const { records: resources, total, loading, failed, refresh: fetchResources } =
@@ -224,13 +226,6 @@ function LibraryPage({ movieId }: { movieId?: string }) {
         return <Tag>{t('unknown')}</Tag>;
     };
 
-    const linkStatusTag = (status?: string) => {
-        if (status === 'NORMAL') return <Tag color="green">{t('normal')}</Tag>;
-        if (status === 'SUSPECTED_INVALID') return <Tag color="orange">{t('suspectedInvalid')}</Tag>;
-        if (status === 'INVALID') return <Tag color="red">{t('invalid')}</Tag>;
-        return <Tag>{t('unknown')}</Tag>;
-    };
-
     const ellipsisText = (value?: string) => (
         <Tooltip title={value || undefined}>
             <span className="block truncate">{value || '-'}</span>
@@ -294,8 +289,8 @@ function LibraryPage({ movieId }: { movieId?: string }) {
         { title: t('subtitle'), dataIndex: 'subtitle', width: 110, render: ellipsisText },
         { title: t('fileSize'), dataIndex: 'fileSize', width: 100, render: ellipsisText },
         { title: t('versionNote'), dataIndex: 'versionNote', width: 190, render: ellipsisText },
-        { title: t('status'), dataIndex: 'auditStatus', width: 100, render: auditStatusTag },
-        { title: t('linkStatus'), dataIndex: 'linkStatus', width: 140, render: linkStatusTag },
+        { title: t('adminTools.auditStatus'), dataIndex: 'auditStatus', width: 100, render: auditStatusTag },
+        { title: t('linkStatus'), dataIndex: 'linkStatus', width: 140, render: value => <LinkStatusTag value={value} /> },
         { title: t('reportCount'), dataIndex: 'reportCount', width: 90 },
         {
             title: t('submitted'),
@@ -306,10 +301,10 @@ function LibraryPage({ movieId }: { movieId?: string }) {
         {
             title: t('actions'),
             key: 'actions',
-            width: 260,
+            width: 290,
             fixed: 'right',
             render: (_: unknown, record) => (
-                <Space size={2}>
+                <Space size={4} wrap>
                     <Tooltip title={t('viewDetails')}>
                         <Button type="text" icon={<EyeOutlined />} aria-label={t('viewDetails')} onClick={() => router.push(`/movie/${encodeURIComponent(record.movieId)}`)} />
                     </Tooltip>
@@ -327,42 +322,31 @@ function LibraryPage({ movieId }: { movieId?: string }) {
                     </Tooltip>
                     {record.auditStatus === 0 && (
                         <>
-                            <Tooltip title={t('approve')}>
-                                <Button type="text" icon={<CheckOutlined />} aria-label={t('approve')} onClick={() => perform(() => handleAudit(record.id, 1))} />
-                            </Tooltip>
-                            <Tooltip title={t('reject')}>
-                                <Button type="text" danger icon={<CloseOutlined />} aria-label={t('reject')} onClick={() => perform(() => handleAudit(record.id, 2))} />
-                            </Tooltip>
+                            <Button type="primary" size="small" icon={<CheckOutlined />} onClick={() => perform(() => handleAudit(record.id, 1))}>
+                                {t('approve')}
+                            </Button>
+                            <Button size="small" danger icon={<CloseOutlined />} onClick={() => perform(() => handleAudit(record.id, 2))}>
+                                {t('reject')}
+                            </Button>
                         </>
                     )}
-                    <Tooltip title={t('markNormal')}>
-                        <Button
-                            type="text"
-                            icon={<CheckCircleOutlined />}
-                            disabled={record.linkStatus === 'NORMAL'} aria-label={t('markNormal')}
-                            onClick={() => perform(() => handleLinkStatus(record.id, 'NORMAL'))}
-                        />
-                    </Tooltip>
-                    <Tooltip title={t('markInvalid')}>
-                        <Button
-                            type="text"
-                            danger
-                            icon={<StopOutlined />}
-                            disabled={record.linkStatus === 'INVALID'} aria-label={t('markInvalid')}
-                            onClick={() => perform(() => handleLinkStatus(record.id, 'INVALID'))}
-                        />
-                    </Tooltip>
+                    {record.linkStatus !== 'NORMAL' && (
+                        <Button size="small" icon={<CheckCircleOutlined />} onClick={() => perform(() => handleLinkStatus(record.id, 'NORMAL'))}>
+                            {t('markNormal')}
+                        </Button>
+                    )}
+                    {record.linkStatus !== 'INVALID' && (
+                        <Button size="small" danger icon={<StopOutlined />} onClick={() => perform(() => handleLinkStatus(record.id, 'INVALID'))}>
+                            {t('markInvalid')}
+                        </Button>
+                    )}
                     {(record.linkStatus === 'INVALID' || record.linkStatus === 'SUSPECTED_INVALID') && (
-                        <Tooltip title={t('repairInvalidResource')}>
-                            <Button
-                                type="text"
-                                icon={<ReloadOutlined />}
-                                aria-label={t('repairInvalidResource')}
-                                loading={repairingResourceId === record.id}
-                                disabled={repairingResourceId !== null && repairingResourceId !== record.id}
-                                onClick={() => perform(() => handleRepairInvalid(record.id))}
-                            />
-                        </Tooltip>
+                        <Button size="small" icon={<ReloadOutlined />}
+                            loading={repairingResourceId === record.id}
+                            disabled={repairingResourceId !== null && repairingResourceId !== record.id}
+                            onClick={() => perform(() => handleRepairInvalid(record.id))}>
+                            {t('repairInvalidResource')}
+                        </Button>
                     )}
                     <Popconfirm
                         title={t('deleteResourceTitle')}
@@ -388,7 +372,7 @@ function LibraryPage({ movieId }: { movieId?: string }) {
                 <Card>
                     <div className="mb-5 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
                         <div>
-                            <Title level={2} className="!mb-1">{t('resourceManagement')}</Title>
+                            <Title level={1} className="!mb-1">{t('resourceManagement')}</Title>
                             <Text type="secondary">{t('resourceManagementHint')}</Text>
                         </div>
                         <Space wrap>
@@ -414,85 +398,53 @@ function LibraryPage({ movieId }: { movieId?: string }) {
                         <Link className="text-sm text-[var(--accent)]" href="/admin/audit">{t('filmTools.allResources')}</Link>
                         {!target && !scopedMovie.loading && <span role="alert">{t('filmTools.unavailable')}</span>}
                     </div>}
-                    <div className="mb-4 grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center">
-                        <Select
-                            placeholder={t('filterByStatus')}
-                            className="w-full sm:!w-[150px]"
-                            allowClear
-                            value={statusFilter}
-                            onChange={(value) => {
-                                setStatusFilter(value);
-                                resetPage();
-                            }}
-                        >
-                            <Option value={-1}>{t('all')}</Option>
-                            <Option value={0}>{t('pending')}</Option>
-                            <Option value={1}>{t('approved')}</Option>
-                            <Option value={2}>{t('rejected')}</Option>
-                        </Select>
-                        <Select
-                            placeholder={t('linkStatus')}
-                            className="w-full sm:!w-[180px]"
-                            allowClear
-                            value={linkStatusFilter}
-                            onChange={(value) => {
-                                setLinkStatusFilter(value);
-                                resetPage();
-                            }}
-                        >
-                            <Option value="NORMAL">{t('normal')}</Option>
-                            <Option value="SUSPECTED_INVALID">{t('suspectedInvalid')}</Option>
-                            <Option value="INVALID">{t('invalid')}</Option>
-                        </Select>
-                        <Select
-                            placeholder={t('filterByResourceType')}
-                            className="w-full sm:!w-[160px]"
-                            allowClear
-                            value={typeFilter}
-                            onChange={(value) => {
-                                setTypeFilter(value);
-                                resetPage();
-                            }}
-                        >
-                            <Option value="DISK">{t('resourceTypeDisk')}</Option>
-                            <Option value="MAGNET">{t('resourceTypeMagnet')}</Option>
-                            <Option value="TORRENT">{t('resourceTypeTorrent')}</Option>
-                            <Option value="ONLINE">{t('resourceTypeOnline')}</Option>
-                        </Select>
+                    <div data-admin-filters role="group" aria-label={t('filters')}>
                         <Search
                             key={keyword}
                             defaultValue={keyword}
                             aria-label={t('searchResources')}
                             placeholder={t('searchResources')}
-                            onSearch={(value) => {
-                                setKeyword(value.trim());
-                                resetPage();
-                            }}
-                            className="w-full sm:!w-[360px]"
+                            onSearch={value => { setKeyword(value.trim()); resetPage(); }}
                             allowClear
                             enterButton
                         />
-
-                        {(keyword || statusFilter !== undefined || typeFilter || linkStatusFilter) &&
+                        <Select aria-label={t('adminTools.auditStatus')} placeholder={t('adminTools.auditStatus')}
+                            allowClear value={statusFilter} onChange={value => { setStatusFilter(value); resetPage(); }}>
+                            <Option value={-1}>{t('all')}</Option>
+                            <Option value={0}>{t('pending')}</Option>
+                            <Option value={1}>{t('approved')}</Option>
+                            <Option value={2}>{t('rejected')}</Option>
+                        </Select>
+                        <ResourceFilters value={filters} onChange={next => { setFilters(next); resetPage(); }} />
+                        <Select aria-label={t('filterByResourceType')} placeholder={t('resourceType')}
+                            allowClear value={typeFilter} onChange={value => { setTypeFilter(value); resetPage(); }}>
+                            <Option value="DISK">{t('resourceTypeDisk')}</Option>
+                            <Option value="MAGNET">{t('resourceTypeMagnet')}</Option>
+                            <Option value="TORRENT">{t('resourceTypeTorrent')}</Option>
+                            <Option value="ONLINE">{t('resourceTypeOnline')}</Option>
+                        </Select>
+                        {(keyword || statusFilter !== undefined || typeFilter || filters.linkStatus || filters.provider) && (
                             <Button onClick={() => {
                                 setKeyword(''); setTypeFilter(undefined); setStatusFilter(undefined);
-                                setLinkStatusFilter(undefined); resetPage();
-                            }}>{t('clearFilters')}</Button>}
-                        {selectedRowKeys.length > 0 && !loading && !failed && (
-                            <>
-                                <Text type="secondary">{t('selectedCount', { count: selectedRowKeys.length })}</Text>
-                                <Button onClick={() => setSelectedRowKeys([])}>{t('clearSelection')}</Button>
-                                <Button type="primary" disabled={saving} onClick={() => handleBatchAudit(1)}>{t('batchApprove')}</Button>
-                                <Button disabled={saving} onClick={() => handleBatchAudit(2)}>{t('batchReject')}</Button>
-                                <Button disabled={saving} danger onClick={handleBatchDelete}>{t('batchDelete')}</Button>
-                            </>
+                                setFilters({}); resetPage();
+                            }}>{t('clearFilters')}</Button>
                         )}
                     </div>
+                    {selectedRowKeys.length > 0 && !loading && !failed && (
+                        <div data-batch-actions>
+                            <Text>{t('selectedCount', { count: selectedRowKeys.length })}</Text>
+                            <Button type="link" disabled={saving} onClick={() => setSelectedRowKeys([])}>{t('clearSelection')}</Button>
+                            <Button type="primary" disabled={saving} onClick={() => handleBatchAudit(1)}>{t('batchApprove')}</Button>
+                            <Button disabled={saving} onClick={() => handleBatchAudit(2)}>{t('batchReject')}</Button>
+                            <Button disabled={saving} danger onClick={handleBatchDelete}>{t('batchDelete')}</Button>
+                        </div>
+                    )}
 
                     <LibraryTable<AdminResource>
-                        highlights={['movieTitle', 'name', 'provider', 'auditStatus', 'linkStatus']}
+                        highlights={['movieTitle', 'name', 'provider', 'auditStatus', 'linkStatus', 'reportCount']}
+                        primaryFields={{ movieTitle: '22%', name: '20%', provider: '10%', auditStatus: '10%', linkStatus: '12%', actions: '26%' }}
                         error={failed ? t('resourcesLoadFailed') : undefined} retry={fetchResources}
-                        rowSelection={{ selectedRowKeys, onChange: setSelectedRowKeys }}
+                        rowSelection={{ selectedRowKeys, onChange: setSelectedRowKeys, getCheckboxProps: () => ({ disabled: saving }) }}
                         columns={columns}
                         dataSource={resources}
                         rowKey="id"

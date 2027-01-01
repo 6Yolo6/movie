@@ -1,100 +1,61 @@
 'use client';
 
-import { AccountGate, AccountPage } from '@/components/AccountPage';
+import { AccountGate, AccountPage, useAccountHydrated } from '@/components/AccountPage';
 import { useTranslation } from 'react-i18next';
-import { Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { App, Alert, Button, Card, Input, QRCode, Tag, Typography } from 'antd';
+import { Suspense, useEffect, useRef, useState, useEffectEvent } from 'react';
+import { Alert, Button, Input, Popconfirm, Tag } from 'antd';
 import type { InputRef } from 'antd';
-import { ArrowLeftOutlined, ArrowRightOutlined, QrcodeOutlined, SearchOutlined, SendOutlined } from '@ant-design/icons';
+import { CloudOutlined, DeleteOutlined, LinkOutlined, SearchOutlined, SendOutlined } from '@ant-design/icons';
 import { api, readApiError } from '../../lib/api';
-import { MAX_SEARCH_TURNS, expireSearchTurn, parseSearchReply, readSearchHistory, safeSearchLinks, stripSearchUrls } from '../../lib/resourceSearch';
-import type { SearchLink, SearchTurn } from '../../lib/resourceSearch';
+import { MAX_SEARCH_TURNS, expireSearchTurn, readSearchHistory, searchResult, stripSearchUrls } from '../../lib/resourceSearch';
+import type { SearchLink, SearchMode, SearchTurn } from '../../lib/resourceSearch';
 import { useSearchParams } from 'next/navigation';
 import { useAuthStore } from '../../store/authStore';
 
-interface SearchJob { jobId: string; status: string; reply?: string; links?: SearchLink[]; message?: string; expiresAt?: number; }
+import QueryExamples from '@/components/QueryExamples';
+import styles from '@/components/Conversation.module.css';
+import SearchReply from './SearchReply';
 
-function ResourceLinks({ links }: { links: SearchLink[] }) {
-    const groups = [
-        { type: 'DISK', title: '网盘资源', action: '打开网盘链接' },
-        { type: 'MAGNET', title: '磁力资源', action: '打开磁力链接' },
-        { type: 'TORRENT', title: '种子资源', action: '打开种子资源' },
-        { type: 'ONLINE', title: '在线资源', action: '打开资源链接' },
-    ];
-    return <div className="mt-4 space-y-4">
-        {groups.map(group => {
-            const items = links.filter(link => (link.type || 'DISK') === group.type);
-            if (!items.length) return null;
-            return <section key={group.type} data-testid={`resource-links-${group.type.toLowerCase()}`}>
-                <Typography.Title level={5}>{group.title}</Typography.Title>
-                {group.type === 'TORRENT' && <p className="text-xs text-[var(--muted)]">仅种子/磁力文件，不含视频；可通过对应客户端下载。</p>}
-                <div className="grid gap-3 sm:grid-cols-2">
-                    {items.map(link => {
-                        const url = new URL(link.url);
-                        const app = url.hostname === 'pan.quark.cn' ? '夸克 App' : url.hostname === 'pan.xunlei.com' ? '迅雷 App' : url.hostname === 'pan.baidu.com' ? '百度网盘 App' : '对应手机 App';
-                        const magnet = url.protocol === 'magnet:';
-                        return <div key={link.url} data-testid="resource-qr-card" className="flex min-w-0 flex-col items-center rounded-xl border border-blue-100 bg-blue-50/50 p-4 text-center dark:border-blue-950 dark:bg-blue-950/20">
-                            <div className="mb-3 flex max-w-full items-center gap-2"><QrcodeOutlined className="shrink-0 text-blue-500" /><Typography.Text strong className="break-words">{stripSearchUrls(link.name) || group.title}</Typography.Text></div>
-                            {new TextEncoder().encode(link.url).length <= 1000
-                                ? <div className="rounded-xl bg-white p-2" aria-label={`${group.title}二维码`}><QRCode value={link.url} size={180} errorLevel="M" color="#111827" bgColor="#ffffff" /></div>
-                                : <Alert type="info" showIcon title="地址较长，请使用下方链接打开" />}
-                            <p className="mb-0 mt-3 text-sm font-medium text-blue-600 dark:text-blue-400">{magnet ? '请使用支持磁力下载的客户端打开' : `可使用${app}扫一扫，或点击下方链接`}</p>
-                            <a href={link.url} target="_blank" rel="noopener noreferrer" className="mt-3 flex min-h-11 items-center text-sm font-medium text-blue-600 underline dark:text-blue-400">{group.action}</a>
-                            <a href={link.url} target="_blank" rel="noopener noreferrer" className="mt-1 max-w-full break-all text-xs text-[var(--muted)] underline dark:text-slate-400">{link.url}</a>
-                        </div>;
-                    })}
-                </div>
-            </section>;
-        })}
-        {links.some(link => link.type === 'DISK') && <p className="text-xs text-[var(--muted)]">请及时转存到自己的网盘；临时资源会按回复中的期限清理，链接以实际访问结果为准。</p>}
-    </div>;
+interface SearchJob {
+    jobId: string;
+    status: string;
+    mode?: SearchMode;
+    reply?: string;
+    links?: SearchLink[];
+    message?: string;
+    expiresAt?: number;
+    current?: number;
+    pages?: number;
 }
 
-function SearchReply({ turn, active, busy, onAction }: {
-    turn: SearchTurn; active: boolean; busy: boolean;
-    onAction: (command: string, label: string) => void;
-}) {
-    const reply = parseSearchReply(turn.reply);
-    return <div className="min-w-0">
-        <div className="space-y-2">
-            {reply.parts.map((part, index) => part.type === 'text'
-                ? <div key={index} className="whitespace-pre-wrap break-words text-sm leading-7 text-slate-700 dark:text-slate-200">{part.text.trim()}</div>
-                : <button key={index} type="button" data-command={part.command}
-                    disabled={!active || busy}
-                    onClick={() => onAction(part.command, `选择${part.kind === 'movie' ? '影片' : '资源'} ${part.command}：${part.title}`)}
-                    className="group flex w-full items-center gap-3 rounded-xl border border-slate-200 bg-white p-3 text-left transition-colors enabled:hover:border-blue-400 enabled:hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-blue-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:enabled:hover:bg-blue-950/30">
-                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-xs font-semibold text-blue-600 dark:bg-blue-950">{part.command}</span>
-                    <span className="min-w-0 flex-1 break-words text-sm font-medium text-slate-800 dark:text-slate-100">{part.title}</span>
-                    {part.badge && <Tag className="!m-0 shrink-0" color={part.badge === '夸克' ? 'blue' : part.badge === '迅雷' ? 'cyan' : part.badge === '百度' ? 'geekblue' : 'default'}>{part.badge}</Tag>}
-                    <ArrowRightOutlined className="shrink-0 text-slate-400" />
-                </button>)}
-        </div>
-        <ResourceLinks links={turn.links} />
-        {(reply.hasMoreResources || (reply.page && reply.page.total > 1)) && <div className="mt-4 flex flex-wrap items-center gap-2">
-            {reply.hasMoreResources && <Button data-command="资源" disabled={!active || busy} onClick={() => onAction('资源', reply.libraryFirst ? '搜索其他资源' : '查看其他资源')}>{reply.libraryFirst ? '搜索其他资源' : '查看其他资源'}</Button>}
-            {reply.page && reply.page.total > 1 && <>
-                <Button size="small" data-command="上一页" icon={<ArrowLeftOutlined />} disabled={!active || busy || reply.page.current <= 1} onClick={() => onAction('上一页', '上一页资源')}>上一页</Button>
-                <span className="px-1 text-xs text-[var(--muted)]">第 {reply.page.current} / {reply.page.total} 页</span>
-                <Button size="small" data-command="下一页" icon={<ArrowRightOutlined />} disabled={!active || busy || reply.page.current >= reply.page.total} onClick={() => onAction('下一页', '下一页资源')}>下一页</Button>
-            </>}
-        </div>}
-        {(reply.hasMoreResources || reply.parts.some(part => part.type === 'choice' && part.kind === 'resource')) && <div className="mt-3 flex flex-wrap items-center gap-2" aria-label="按网盘筛选资源">
-            <span className="text-xs text-[var(--muted)]">筛选网盘：</span>
-            {['夸克', '迅雷', '百度'].map(provider => <Button key={provider} size="small" data-command={provider} disabled={!active || busy}
-                onClick={() => onAction(provider, `筛选${provider}资源`)}>{provider}</Button>)}
-        </div>}
-        {(reply.hasChoices || reply.hasMoreResources) && <p className="mt-3 text-xs text-[var(--muted)]">{active ? '点击候选即可继续，也可以在下方输入序号或新片名。' : '历史候选仅供查看，请使用最新回复；刷新后可重新搜索片名。'}</p>}
-    </div>;
+interface SearchProps {
+    userId: number;
+    entryKeyword: string;
+    initialMode: SearchMode;
+    autoSearch: boolean;
 }
 
-function SearchConversation({ userId, entryKeyword = '', autoSearch = false }: { userId: number; entryKeyword?: string; autoSearch?: boolean }) {
-    const { message } = App.useApp();
+function updateAddress(mode: SearchMode) {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('auto');
+    if (mode === 'MAGNET') url.searchParams.set('mode', 'magnet');
+    else url.searchParams.delete('mode');
+    if (url.href !== window.location.href) window.history.replaceState(null, '', url);
+}
+
+function SearchConversation({ userId, entryKeyword, initialMode, autoSearch }: SearchProps) {
+    const { t } = useTranslation();
+    const localize = useEffectEvent((key: string) => t('discovery.' + key));
     const [keyword, setKeyword] = useState(entryKeyword);
     const [loading, setLoading] = useState(false);
-    const [jobId, setJobId] = useState<string | null>(null);
+    const [mode, setMode] = useState(initialMode);
+    const [pendingJob, setPendingJob] = useState<{ id: string; mode?: SearchMode } | null>(null);
     const [turns, setTurns] = useState<SearchTurn[]>([]);
     const [ready, setReady] = useState(false);
-    const [activeReplyId, setActiveReplyId] = useState<string | null>(null);
+    const [activeReplies, setActiveReplies] = useState<Partial<Record<SearchMode, string>>>({});
+    const activeReplyId = activeReplies[mode];
+    const magnets = mode === 'MAGNET';
+    const lastTitle = useRef('');
     const [progress, setProgress] = useState('');
     const [sendError, setSendError] = useState('');
     const inputRef = useRef<InputRef>(null);
@@ -114,8 +75,16 @@ function SearchConversation({ userId, entryKeyword = '', autoSearch = false }: {
             const saved = sessionStorage.getItem(storageKey);
             const pending = saved && /^[a-zA-Z0-9-]{1,100}$/.test(saved) ? saved : null;
             setTurns(history.map(turn => expireSearchTurn(turn.status === 'pending' && turn.id !== pending
-                ? { ...turn, status: 'error', reply: '任务状态已失效，请重新搜索。' } : turn)));
-            if (pending) { setJobId(pending); setLoading(true); busy.current = true; }
+                ? { ...turn, status: 'error', reply: localize('expired') } : turn)));
+            if (pending) {
+                const savedMode = history.find(turn => turn.id === pending)?.mode;
+                if (savedMode) setMode(savedMode);
+                setPendingJob({ id: pending, mode: savedMode });
+                setLoading(true);
+                busy.current = true;
+                autoSearchHandled.current = true;
+                if (savedMode) updateAddress(savedMode);
+            }
         } catch { /* Session storage is optional. */ }
         setReady(true);
         return () => { alive.current = false; postController.current?.abort(); };
@@ -127,50 +96,75 @@ function SearchConversation({ userId, entryKeyword = '', autoSearch = false }: {
         catch { /* Do not interrupt a search when storage is full/disabled. */ }
     }, [turns, ready, historyKey]);
 
+    const visibleTurns = turns.filter(turn => turn.mode === mode);
+    const latest = visibleTurns.at(-1);
     useEffect(() => {
         const panel = scrollRef.current;
-        if (panel) panel.scrollTop = panel.scrollHeight;
-    }, [turns, loading]);
+        const last = panel?.lastElementChild;
+        if (!panel || !last) return;
+        // Long replies should open on the first choice, even after a pending row grows.
+        panel.scrollTop += last.getBoundingClientRect().top - panel.getBoundingClientRect().top
+            - parseFloat(getComputedStyle(panel).paddingTop);
+    }, [latest?.id, latest?.status]);
 
     useEffect(() => {
-        if (!jobId) return;
+        if (!pendingJob) return;
+        const jobId = pendingJob.id;
         let stopped = false;
         let timer: ReturnType<typeof setTimeout>;
         const controller = new AbortController();
-        const finish = (status: 'done' | 'error', reply: string, links: SearchLink[] = [], expiresAt?: number) => {
+        const finish = (status: 'done' | 'error', reply: string, job?: SearchJob) => {
             if (stopped) return;
+            const resultMode = pendingJob.mode ?? job?.mode ?? 'DISK';
+            const fallbackLabel = localize('lastRequest');
+            const result = searchResult(resultMode, job ?? {});
+            setMode(resultMode);
+            updateAddress(resultMode);
             setTurns(current => {
                 const existing = current.find(turn => turn.id === jobId);
-                const result: SearchTurn = expireSearchTurn({ id: jobId, command: existing?.command || '', label: existing?.label || '继续上次请求', createdAt: existing?.createdAt || Date.now(), status, reply, links, expiresAt });
-                return (existing ? current.map(turn => turn.id === jobId ? result : turn) : [...current, result]).slice(-MAX_SEARCH_TURNS);
+                const resolved = expireSearchTurn({
+                    id: jobId, mode: resultMode, command: existing?.command || '', label: existing?.label || fallbackLabel,
+                    createdAt: existing?.createdAt || Date.now(), status, reply, ...result,
+                });
+                return (existing ? current.map(turn => turn.id === jobId ? resolved : turn) : [...current, resolved]).slice(-MAX_SEARCH_TURNS);
             });
-            setActiveReplyId(status === 'done' ? jobId : null);
+            setActiveReplies(current => ({ ...current, [resultMode]: status === 'done' ? jobId : undefined }));
             try { sessionStorage.removeItem(storageKey); } catch { /* Optional persistence. */ }
-            setJobId(null); setLoading(false); busy.current = false; setProgress('');
+            setPendingJob(null);
+            setLoading(false);
+            busy.current = false;
+            setProgress('');
         };
         const poll = async () => {
             try {
                 const response = await api(`/api/resource-search/jobs/${encodeURIComponent(jobId)}`, { signal: controller.signal });
                 if (stopped) return;
                 if ([404, 401, 403].includes(response.status)) {
-                    finish('error', await readApiError(response, '任务不可用，请重新搜索'));
+                    finish('error', await readApiError(response, localize('expired')));
                     return;
                 }
                 if (!response.ok) throw new Error('poll unavailable');
                 const job: SearchJob = await response.json();
                 if (stopped) return;
-                if (job.status === 'SUCCEEDED') { finish('done', job.reply || '处理完成，暂无更多回复。', safeSearchLinks(job.links), job.expiresAt); return; }
-                if (job.status === 'FAILED') { finish('error', job.message || '搜索暂时不可用，请重新搜索。'); return; }
-                setProgress(job.status === 'QUEUED' ? '请求已收到，正在排队…' : '正在查询来源或处理转存，请稍候…');
+                const returnedMode = job.mode ?? 'DISK';
+                if (job.jobId !== jobId || (pendingJob.mode && pendingJob.mode !== returnedMode)
+                    || (returnedMode !== 'DISK' && returnedMode !== 'MAGNET')) {
+                    finish('error', localize('expired'));
+                    return;
+                }
+                if (job.status === 'SUCCEEDED') { finish('done', job.reply || localize('empty'), job); return; }
+                if (job.status === 'FAILED') { finish('error', job.message || localize('unavailable'), job); return; }
+                const running = returnedMode === 'MAGNET' ? 'magnetProgress' : 'progress';
+                setProgress(localize(job.status === 'QUEUED' ? 'queuing' : running));
             } catch {
                 if (stopped) return;
-                setProgress('连接暂时中断，正在恢复结果；不会重复启动转存。');
+                setProgress(localize('reconnect'));
             }
             if (!stopped) timer = setTimeout(poll, 2000);
         };
         void poll();
         return () => { stopped = true; clearTimeout(timer); controller.abort(); };
-    }, [jobId, storageKey]);
+    }, [pendingJob, storageKey]);
 
     useEffect(() => {
         const nextExpiry = Math.min(...turns.map(turn => turn.expiresAt ?? Infinity));
@@ -184,37 +178,46 @@ function SearchConversation({ userId, entryKeyword = '', autoSearch = false }: {
     const submit = async (command?: string, label?: string) => {
         if (busy.current || !ready) return;
         const value = (command ?? keyword).trim();
-        if (!value) { inputRef.current?.focus(); message.warning('请输入片名、资料指令或点击上方候选'); return; }
+        if (!value) { inputRef.current?.focus(); return; }
         busy.current = true; setLoading(true); setSendError('');
         const controller = new AbortController(); postController.current = controller;
         try {
             const response = await api('/api/resource-search/query', {
-                method: 'POST', body: JSON.stringify({ keyword: value }), signal: controller.signal,
+                method: 'POST',
+                body: JSON.stringify({ keyword: value, mode, previousJobId: activeReplyId ?? null }),
+                signal: controller.signal,
             });
             if (!alive.current) return;
             if (!response.ok) {
-                const error = await readApiError(response, '提交失败，请稍后重试');
+                const error = await readApiError(response, t('discovery.submitError'));
                 if (!alive.current) return;
+                if (response.status === 409 && command) {
+                    setActiveReplies(current => ({ ...current, [mode]: undefined }));
+                }
                 setSendError(error); setLoading(false); busy.current = false;
                 return;
             }
             const job: SearchJob = await response.json();
             if (!alive.current) return;
-            if (!job.jobId) throw new Error('missing job');
+            if (!job.jobId || (job.mode ?? 'DISK') !== mode) throw new Error('unexpected job');
             // Clear only the submitted draft. Text typed while the request was in flight is preserved.
-            if (command === undefined) setKeyword(current => current.trim() === value ? '' : current);
-            setActiveReplyId(null);
+            if (command === undefined) {
+                setKeyword(current => current.trim() === value ? '' : current);
+                if (!/^(?:\d{1,2}|资源|上一页|下一页|百度|迅雷|夸克)$/.test(value)) lastTitle.current = value;
+            }
+            setActiveReplies(current => ({ ...current, [mode]: undefined }));
             setTurns(current => current.some(turn => turn.id === job.jobId) ? current : [...current, {
-                id: job.jobId, command: value, label: label || value, status: 'pending' as const,
+                id: job.jobId, mode, command: value, label: label || value, status: 'pending' as const,
                 reply: '', links: [], createdAt: Date.now(),
             }].slice(-MAX_SEARCH_TURNS));
             try { sessionStorage.setItem(storageKey, job.jobId); } catch { /* Optional persistence. */ }
-            setProgress('请求已收到，正在获取结果…'); setJobId(job.jobId);
+            setProgress(t('discovery.posting'));
+            setPendingJob({ id: job.jobId, mode });
             inputRef.current?.focus({ preventScroll: true });
         } catch {
             if (!alive.current) return;
-            setActiveReplyId(null);
-            setSendError('提交结果未确认，输入内容已保留。若已提交过资源序号，请先重新搜索片名，不要重复转存。');
+            setActiveReplies(current => ({ ...current, [mode]: undefined }));
+            setSendError(t(magnets ? 'discovery.submitError' : 'discovery.unknownError'));
             setLoading(false); busy.current = false;
         }
     };
@@ -228,70 +231,114 @@ function SearchConversation({ userId, entryKeyword = '', autoSearch = false }: {
         const timer = setTimeout(() => {
             autoSearchHandled.current = true;
             // Consume this navigation once. Reloading must not submit another job.
-            const url = new URL(window.location.href);
-            url.searchParams.delete('auto');
-            window.history.replaceState(null, '', url);
+            updateAddress(mode);
             if (!busy.current) void submitRef.current();
         }, 0);
         return () => clearTimeout(timer);
-    }, [ready, autoSearch, entryKeyword]);
+    }, [ready, autoSearch, entryKeyword, mode]);
 
-    const latest = turns[turns.length - 1];
-    return <AccountPage title="搜索影视与资料" description="直接输入片名查找影视资源。资料转存成功后，请在临时分享到期前保存。">
-        <Card variant="borderless" styles={{ body: { padding: 0 } }} className="overflow-hidden !rounded-[20px]">
-            <div ref={scrollRef} data-testid="search-conversation" className="space-y-6 overflow-y-auto overscroll-contain p-4 sm:p-6" style={{ minHeight: 260, maxHeight: 'min(65dvh, 760px)' }}>
-                {!turns.length && !loading && <div className="flex min-h-56 flex-col items-center justify-center gap-3 text-center">
-                    <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-50 text-2xl text-blue-500 dark:bg-blue-950"><SearchOutlined /></div>
-                    <Typography.Text strong>想找什么资源？</Typography.Text>
-                    <p className="max-w-sm text-sm leading-6 text-[var(--muted)]">影视可输入「星际穿越」，有多个候选时点击选择。<br />资料可输入「考公 行测」「考研 数学」「电子书 红楼梦」或「资料 Python」。</p>
-                </div>}
-                {turns.map((turn, index) => <section key={turn.id} data-testid="search-turn" aria-label={`第 ${index + 1} 次请求`}>
-                    <div className="mb-3 flex justify-end"><div className="max-w-[90%] break-words rounded-2xl rounded-tr-sm bg-blue-600 px-4 py-2.5 text-sm leading-6 text-white">{turn.label}</div></div>
-                    <div className="rounded-2xl rounded-tl-sm bg-[var(--background)] p-4">
-                        <div className="mb-2 flex items-center gap-2 text-xs font-medium text-[var(--muted)]"><SearchOutlined />资源助手{turn.status === 'done' && turn.id === activeReplyId && <Tag color="green" className="!m-0">最新回复</Tag>}</div>
-                        {turn.status === 'pending' ? <div className="flex items-center gap-2 py-2 text-sm text-[var(--muted)]"><span className="h-2 w-2 animate-pulse rounded-full bg-blue-500" />{progress || '正在处理…'}</div>
-                            : turn.status === 'error' ? <Alert type="warning" showIcon title="这次请求未完成" description={stripSearchUrls(turn.reply)} />
-                                : <SearchReply turn={turn} active={turn.id === activeReplyId && turn.id === latest?.id} busy={loading} onAction={(command, label) => void submit(command, label)} />}
+    const active = !!latest || loading;
+    const switchMode = (next: SearchMode) => {
+        if (busy.current || mode === next) return;
+        if (!keyword.trim()) setKeyword(lastTitle.current);
+        setSendError('');
+        setMode(next);
+        updateAddress(next);
+    };
+    const clear = () => {
+        if (busy.current) return;
+        setTurns(current => current.filter(turn => turn.mode !== mode));
+        lastTitle.current = '';
+        setSendError('');
+        setActiveReplies(current => ({ ...current, [mode]: undefined }));
+        inputRef.current?.focus();
+    };
+    return (
+        <AccountPage publicPage title={t('discovery.searchTitle')}
+            description={t(magnets ? 'discovery.magnetInstruction' : 'discovery.instruction')}>
+            <div className={[styles.panel, active ? styles.active : ''].join(' ')}>
+                <div className={styles.searchBar}>
+                    <div className={styles.modes} role="radiogroup" aria-label={t('resourceType')}>
+                        {(['DISK', 'MAGNET'] as const).map(type => (
+                            <label key={type}>
+                                <input type="radio" name="resourceMode" value={type} checked={mode === type}
+                                    onChange={() => switchMode(type)} disabled={!ready || loading} />
+                                <span>{type === 'MAGNET' ? <LinkOutlined aria-hidden /> : <CloudOutlined aria-hidden />}
+                                    {t('discovery.' + type)}
+                                </span>
+                            </label>
+                        ))}
                     </div>
-                </section>)}
-                {loading && !turns.some(turn => turn.status === 'pending') && <p className="text-sm text-[var(--muted)]">{progress || '正在提交…'}</p>}
-            </div>
-            <div className="border-t border-[var(--line)] p-4 sm:p-5">
-                {sendError && <Alert className="mb-3" type="warning" showIcon title={sendError} closable onClose={() => setSendError('')} />}
-                <div className="flex items-center gap-2">
-                    <Input ref={inputRef} value={keyword} onChange={event => setKeyword(event.target.value)}
-                        onPressEnter={event => { if (!event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); void submit(); } }}
-                        aria-label="影片名或回复" name="query" allowClear size="large" autoComplete="off" maxLength={80}
-                        placeholder={loading ? '可以先写下一条，当前任务完成后发送' : turns.length ? '回复序号，或输入片名、资料指令…' : '输入片名或资料指令…'} />
-                    <Button type="primary" size="large" icon={<SendOutlined />} loading={loading} disabled={!ready || !keyword.trim()} onClick={() => void submit()} className="shrink-0">发送</Button>
+                    {latest && <Popconfirm title={t('discovery.clearConfirm', { type: t('discovery.' + mode) })}
+                        onConfirm={clear} disabled={loading} okText={t('library.clearChat')} cancelText={t('cancel')}>
+                        <Button type="text" disabled={loading} icon={<DeleteOutlined aria-hidden />} className={styles.clear}
+                            aria-label={t('library.clearChat')} title={t('library.clearChat')}>
+                            <span>{t('library.clearChat')}</span>
+                        </Button>
+                    </Popconfirm>}
                 </div>
-                <p role="status" aria-live="polite" className="mb-0 mt-2 text-xs leading-5 text-[var(--muted)]">{loading ? progress || '正在提交…' : '发送后自动清空输入框 · 按 Enter 发送 · 历史回复保留在当前标签页'}</p>
+                <div ref={scrollRef} data-testid="search-conversation" role="log" aria-label={t('discovery.history')}
+                    className={[styles.thread, styles.history].join(' ')} tabIndex={active ? 0 : undefined}>
+                    {visibleTurns.map((turn, index) => <section key={turn.id} data-testid="search-turn" aria-label={t('discovery.turn', { count: index + 1 })}>
+                        <div className={styles.question}>{turn.label}</div>
+                        <div className={styles.reply}>
+                            <h2 className={styles.replyHeading}>
+                                <SearchOutlined aria-hidden />{t('discovery.assistant')}
+                                {turn.status === 'done' && turn.id === activeReplyId && <Tag color="green">{t('discovery.latest')}</Tag>}
+                            </h2>
+                            {turn.status === 'pending' && <p className={styles.hint}>{progress || t('discovery.posting')}</p>}
+                            {turn.status === 'error' && <Alert type="warning" showIcon title={t('discovery.failed')} description={stripSearchUrls(turn.reply)} />}
+                            {turn.status === 'done' && <SearchReply turn={turn} active={turn.id === activeReplyId && turn.id === latest?.id}
+                                busy={loading} onAction={(command, label) => void submit(command, label)} />}
+                        </div>
+                    </section>)}
+                </div>
+                <div className={styles.composer}>
+                    {sendError && <Alert className="!mb-3" type="warning" showIcon title={sendError} closable onClose={() => setSendError('')} />}
+                    <div className={styles.editor}>
+                        <Input ref={inputRef} value={keyword} onChange={event => setKeyword(event.target.value)}
+                            onPressEnter={event => {
+                                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                                event.preventDefault();
+                                void submit();
+                            }}
+                            aria-label={t('discovery.input')} name="query" allowClear size="large" variant="borderless"
+                            autoComplete="off" maxLength={80} enterKeyHint="send"
+                            placeholder={t(loading ? 'discovery.draft' : magnets ? 'discovery.magnetInput' : active ? 'discovery.reply' : 'discovery.search')} />
+                        <Button type="primary" size="large" icon={<SendOutlined aria-hidden />} loading={loading}
+                            disabled={!ready || !keyword.trim()} onClick={() => void submit()}>{t('aiSend')}</Button>
+                    </div>
+                    <p role="status" className={styles.hint}>{loading ? progress || t('discovery.posting') : t('discovery.hint')}</p>
+                </div>
+                {!active && <QueryExamples examples={magnets ? [
+                    [t('discovery.film'), '星际穿越'], [t('discovery.year'), '沙丘 2021'], [t('discovery.season'), '权力的游戏 第八季'],
+                ] : [
+                    [t('discovery.film'), '星际穿越'], [t('discovery.material'), '考研 数学'], [t('discovery.books'), '电子书 红楼梦'],
+                ]} choose={value => { setKeyword(value); inputRef.current?.focus(); }} />}
             </div>
-        </Card>
-    </AccountPage>;
+        </AccountPage>
+    );
 }
-
-const subscribeHydration = () => () => {};
-const clientHydration = () => true;
-const serverHydration = () => false;
 
 function ResourceSearchContent() {
     const { user } = useAuthStore();
     const { t } = useTranslation();
-    const mounted = useSyncExternalStore(subscribeHydration, clientHydration, serverHydration);
+    const mounted = useAccountHydrated();
     const searchParams = useSearchParams();
-    const entryKeyword = (searchParams.get('q') || '').trim().slice(0, 120);
+    const entryKeyword = (searchParams.get('q') || '').trim().slice(0, 80);
     const autoSearch = entryKeyword.length > 0 && searchParams.get('auto') === '1';
-    if (!mounted) return <main className="mx-auto max-w-4xl px-4 py-10" aria-busy="true">正在加载资源搜索…</main>;
+    if (!mounted) return <main className="mx-auto max-w-4xl px-4 py-10" aria-busy="true">{t('discovery.wait')}</main>;
     if (!user) {
         const returnPath = `/resource-search${searchParams.size ? `?${searchParams.toString()}` : ''}`;
         return <AccountGate testId="resource-search-login" title={t('navSearchResources')}
             description={t('resourceSearchLoginRequired')} leading={<SearchOutlined aria-hidden />}
             href={'/login?redirect=' + encodeURIComponent(returnPath)} action={t('loginSubmit')} />;
     }
-    return <SearchConversation key={`${user.id}:${entryKeyword}`} userId={user.id} entryKeyword={entryKeyword} autoSearch={autoSearch} />;
+    const initialMode = searchParams.get('mode') === 'magnet' ? 'MAGNET' : 'DISK';
+    return <SearchConversation initialMode={initialMode} key={`${user.id}:${entryKeyword}`} userId={user.id} entryKeyword={entryKeyword} autoSearch={autoSearch} />;
 }
 
 export default function ResourceSearchPage() {
-    return <Suspense fallback={<main className="mx-auto max-w-4xl px-4 py-10" aria-busy="true">正在加载资源搜索…</main>}><ResourceSearchContent /></Suspense>;
+    const { t } = useTranslation();
+    return <Suspense fallback={<main className="mx-auto max-w-4xl px-4 py-10" aria-busy="true">{t('discovery.wait')}</main>}><ResourceSearchContent /></Suspense>;
 }

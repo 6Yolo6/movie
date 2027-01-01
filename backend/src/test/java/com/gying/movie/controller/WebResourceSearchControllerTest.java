@@ -32,13 +32,93 @@ class WebResourceSearchControllerTest {
         assertEquals(202, response.getStatusCode().value());
         String id = (String) response.getBody().get("jobId");
         assertTrue(started.await(2, TimeUnit.SECONDS));
+        assertEquals("DISK", response.getBody().get("mode"));
         assertEquals(id, controller.query(Map.of("keyword", "1"), "owner").getBody().get("jobId"));
+        assertEquals(id, controller.query(Map.of("keyword", "movie", "mode", "DISK"), "owner").getBody().get("jobId"));
+        assertEquals(409, assertThrows(ResponseStatusException.class, () -> controller.query(
+                Map.of("keyword", "movie", "mode", "MAGNET"), "owner")).getStatusCode().value());
+        assertEquals(409, assertThrows(ResponseStatusException.class, () -> controller.query(
+                Map.of("keyword", "other", "mode", "DISK"), "owner")).getStatusCode().value());
         assertEquals(404, assertThrows(ResponseStatusException.class, () -> controller.getJob(id, "other")).getStatusCode().value());
         release.countDown();
         Map<String, Object> job = completed(id);
+        assertEquals("DISK", job.get("mode"));
         assertEquals("SUCCEEDED", job.get("status"));
         assertTrue(job.get("links").toString().contains("pan.quark.cn"));
         verify(service, times(1)).search(anyString(), anyString());
+    }
+
+    @Test void magnetJobsAreStructuredAndOnlyRepeatTheSameQuery() throws Exception {
+        when(auth.requireUser("owner")).thenReturn(new AuthUser(1L, "fixture", "USER"));
+        CountDownLatch started = new CountDownLatch(1), release = new CountDownLatch(1);
+        String url = "magnet:?xt=urn:btih:" + "a1".repeat(20) + "&dn=film";
+        when(service.searchMagnets("片名", "web:1")).thenAnswer(call -> {
+            started.countDown();
+            assertTrue(release.await(5, TimeUnit.SECONDS));
+            return new IQqBotService.MagnetSearchReply("片名：片名\n当前第 2/2 页",
+                    java.util.List.of(new IQqBotService.MagnetLink("电影 4K", url)), 2, 2);
+        });
+        Map<String, Object> query = Map.of("keyword", "片名", "mode", "MAGNET");
+        var submitted = controller.query(query, "owner").getBody();
+        String id = (String) submitted.get("jobId");
+        assertEquals("MAGNET", submitted.get("mode"));
+        try {
+            assertTrue(started.await(2, TimeUnit.SECONDS));
+            assertEquals(id, controller.query(query, "owner").getBody().get("jobId"));
+            assertEquals(409, assertThrows(ResponseStatusException.class, () -> controller.query(
+                    Map.of("keyword", "片名"), "owner")).getStatusCode().value());
+            assertEquals(409, assertThrows(ResponseStatusException.class, () -> controller.query(
+                    Map.of("keyword", "其他片名", "mode", "MAGNET"), "owner")).getStatusCode().value());
+        } finally {
+            release.countDown();
+        }
+        var job = completed(id);
+        assertEquals("SUCCEEDED", job.get("status"));
+        assertEquals("MAGNET", job.get("mode"));
+        assertEquals(2, job.get("current"));
+        assertEquals(2, job.get("pages"));
+        assertEquals(java.util.List.of(Map.of("name", "电影 4K", "type", "MAGNET", "url", url)), job.get("links"));
+        verify(service).searchMagnets("片名", "web:1");
+        verifyNoMoreInteractions(service);
+    }
+
+    @Test void followUpsUseTheLatestReplyForThisUserAndMode() throws Exception {
+        when(auth.requireUser("owner")).thenReturn(new AuthUser(1L, "fixture", "USER"));
+        when(auth.requireUser("other")).thenReturn(new AuthUser(2L, "other", "USER"));
+        when(service.searchMagnets(anyString(), eq("web:1"))).thenReturn(new IQqBotService.MagnetSearchReply("候选"));
+        when(service.search(anyString(), eq("web:1"))).thenReturn(new IQqBotService.SearchReply("候选"));
+        String first = (String) controller.query(Map.of("keyword", "甲片", "mode", "MAGNET"), "owner").getBody().get("jobId");
+        completed(first);
+        String disk = (String) controller.query(Map.of("keyword", "网盘", "mode", "DISK"), "owner").getBody().get("jobId");
+        completed(disk);
+        String second = (String) controller.query(Map.of("keyword", "乙片", "mode", "MAGNET", "previousJobId", first),
+                "owner").getBody().get("jobId");
+        completed(second);
+        for (String command : java.util.List.of("1", "下一页", "搜 《1》")) {
+            var obsolete = Map.<String, Object>of("keyword", command, "mode", "MAGNET", "previousJobId", first);
+            assertEquals(409, assertThrows(ResponseStatusException.class, () -> controller.query(obsolete, "owner")).getStatusCode().value());
+        }
+        var choice = Map.<String, Object>of("keyword", "1", "mode", "MAGNET", "previousJobId", second);
+        assertEquals(409, assertThrows(ResponseStatusException.class, () -> controller.query(choice, "other")).getStatusCode().value());
+        completed((String) controller.query(choice, "owner").getBody().get("jobId"));
+        assertEquals(409, assertThrows(ResponseStatusException.class, () -> controller.query(choice, "owner")).getStatusCode().value());
+        var filter = Map.<String, Object>of("keyword", "百度", "mode", "DISK", "previousJobId", disk);
+        completed((String) controller.query(filter, "owner").getBody().get("jobId"));
+        assertEquals(409, assertThrows(ResponseStatusException.class, () -> controller.query(filter, "owner")).getStatusCode().value());
+        verify(service).searchMagnets("1", "web:1");
+        verify(service, never()).searchMagnets("下一页", "web:1");
+        verify(service).search("百度", "web:1");
+    }
+
+    @Test void rejectsUnknownModesAndDirectLinksBeforeQueueing() {
+        when(auth.requireUser("owner")).thenReturn(new AuthUser(1L, "fixture", "USER"));
+        assertEquals(400, assertThrows(ResponseStatusException.class, () -> controller.query(
+                Map.of("keyword", "1", "mode", "invalid"), "owner")).getStatusCode().value());
+        for (String keyword : java.util.List.of("magnet:?xt=urn:btih:invalid", "https://example.invalid/", "片名\n1")) {
+            assertEquals(400, assertThrows(ResponseStatusException.class, () -> controller.query(
+                    Map.of("keyword", keyword, "mode", "MAGNET"), "owner")).getStatusCode().value());
+        }
+        verifyNoInteractions(service);
     }
 
     @Test void failureIsPollableAndDoesNotLeakUpstreamBody() throws Exception {

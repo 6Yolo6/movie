@@ -137,7 +137,7 @@ export function MonitoringLogs({ query, onQuery, data, loading, error, updatedAt
     return <Card id="monitoring-logs" className="min-w-0 scroll-mt-20 !rounded-2xl" styles={{ body: { padding: 20 } }}>
         <h2 className="text-base font-semibold">{t('monitoring.logsTitle')}</h2>
         <p className="mt-1 mb-2 text-xs leading-5 text-slate-400 dark:text-zinc-500">{t('monitoring.logsSubtitle')}</p>
-        <Tabs activeKey={query.type} onChange={type => onQuery({ type: type as LogKey, q: '', status: 'all', page: 1, size: query.size })}
+        <Tabs className="adminSections" activeKey={query.type} onChange={type => onQuery({ type: type as LogKey, q: '', status: 'all', page: 1, size: query.size })}
             items={LOG_KEYS.map(key => ({ key, label: t(`monitoring.logs.${key}.title`), children: key === query.type ? content : null }))} />
     </Card>;
 }

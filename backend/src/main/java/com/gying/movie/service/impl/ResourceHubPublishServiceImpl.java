@@ -65,14 +65,27 @@ public class ResourceHubPublishServiceImpl implements IResourceHubPublishService
 
     @Override
     public ResourceHubPublishResult publishDiscovery(Long discoveryResultId) {
+        return publishDiscovery(discoveryResultId, null);
+    }
+
+    @Override
+    public ResourceHubPublishResult publishDiscovery(Long discoveryResultId, ResourceDiscoveryResult expectedSelection) {
         ensureEnabled();
         ResourceDiscoveryResult discovery = discoveryResultService.getById(discoveryResultId);
         if (discovery == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Discovery result not found");
         }
+        if (expectedSelection == null && ResourceDiscoveryServiceImpl.MANUAL_SOURCE.equals(discovery.getSource())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "请先在本片手工链接中选择并确认要转存的版本");
+        }
+        if (expectedSelection != null && (!expectedSelection.equals(discovery)
+                || !Objects.equals(discoveryResultId, discovery.getId()) || !"DISCOVERED".equals(discovery.getStatus())
+                || discovery.getResourceLinkId() != null || !hasText(discovery.getShareUrl()))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "候选或自有分享已变化，请刷新后核对");
+        }
         ResourceHubPublishResult result = new ResourceHubPublishResult();
         result.setDiscoveryResultId(discoveryResultId);
-        publishOne(discovery, result);
+        publishOne(discovery, result, expectedSelection != null);
         return result;
     }
 
@@ -81,23 +94,19 @@ public class ResourceHubPublishServiceImpl implements IResourceHubPublishService
         ensureEnabled();
         int safeLimit = Math.min(Math.max(limit <= 0 ? DEFAULT_LIMIT : limit, 1), MAX_LIMIT);
         List<ResourceDiscoveryResult> discoveries = discoveryResultService.list(
-                new QueryWrapper<ResourceDiscoveryResult>()
-                        .and(q -> q.isNull("source_ref").or().notLikeRight("source_ref", BaiduTemporaryScope.DISCOVERY_PREFIX))
-                        .and(q -> q.isNull("source").or().ne("source", ResourceDiscoveryServiceImpl.ORIGINAL_LINK_SOURCE))
-                        .eq("status", "DISCOVERED")
+                ResourceDiscoveryServiceImpl.automaticDiscoveries()
                         .isNotNull("share_url")
-                        .isNull("resource_link_id")
                         .orderByDesc("confidence")
                         .orderByAsc("updated_at")
                         .last("LIMIT " + safeLimit));
         ResourceHubPublishResult result = new ResourceHubPublishResult();
         for (ResourceDiscoveryResult discovery : discoveries) {
-            publishOne(discovery, result);
+            publishOne(discovery, result, false);
         }
         return result;
     }
 
-    private void publishOne(ResourceDiscoveryResult discovery, ResourceHubPublishResult result) {
+    private void publishOne(ResourceDiscoveryResult discovery, ResourceHubPublishResult result, boolean selectedOnly) {
         if (ResourceDiscoveryServiceImpl.isOriginalLinkSource(discovery.getSource())) {
             result.setFailed(result.getFailed() + 1);
             addError(result, "discovery " + discovery.getId() + ": QQ_ORIGINAL_LINK_DISCOVERY_NOT_PUBLISHABLE");
@@ -145,7 +154,14 @@ public class ResourceHubPublishServiceImpl implements IResourceHubPublishService
             String type = normalizeType(discovery.getResourceType());
             String provider = normalizeProvider(type, discovery.getProvider());
             validateUrl(type, url, provider);
-            ResourceLink existing = findExistingResource(discovery.getMovieId(), url, urlHash, discovery.getOriginalUrl());
+            ResourceLink existing = findExistingResource(discovery.getMovieId(), url, urlHash, discovery.getOriginalUrl(), selectedOnly);
+            if (selectedOnly && existing != null && (!"RESOURCE_HUB".equals(existing.getSource())
+                    || !"DISK".equals(existing.getType()) || !provider.equals(existing.getProvider())
+                    || existing.getDeletedAt() != null || (existing.getReportCount() != null && existing.getReportCount() > 0)
+                    || !discovery.getMovieId().equals(existing.getMovieId())
+                    || !discovery.getOriginalUrl().equals(existing.getSourceUrl()))) {
+                throw new IllegalStateException("自有分享已关联其他来源，请在资源列表核对");
+            }
             LocalDateTime now = LocalDateTime.now();
             if (discovery.getResourceLinkId() != null) {
                 ResourceLink linked = resourceLinkService.getById(discovery.getResourceLinkId());
@@ -184,14 +200,14 @@ public class ResourceHubPublishServiceImpl implements IResourceHubPublishService
             link.setProvider(provider);
             link.setUrl(url);
             link.setUrlHash(urlHash);
-            link.setCode(("DISK".equals(type) || "TORRENT".equals(type)) ? trim(discovery.getCode(), 50) : null);
+            link.setCode(publishedCode(discovery, type));
             link.setUploaderId(null);
             link.setAuditStatus(resourceHubProperties.isAutoApprove() ? 1 : 0);
             link.setStatus("ACTIVE");
             link.setLinkStatus("NORMAL");
             link.setReportCount(0);
             link.setSource("RESOURCE_HUB");
-            link.setSourceRef(trim(discovery.getSourceRef(), 100));
+            link.setSourceRef(publishedReference(discovery));
             link.setSourceUrl(firstText(discovery.getOriginalUrl(), url));
             link.setAutoCollected(true);
             link.setValidatedAt(now);
@@ -346,11 +362,12 @@ public class ResourceHubPublishServiceImpl implements IResourceHubPublishService
         return quarkTransferTaskService.getOne(new QueryWrapper<QuarkTransferTask>()
                 .eq("movie_id", discovery.getMovieId())
                 .eq("original_url_hash", discovery.getOriginalUrlHash())
+                .notExists(ResourceHubWorkerServiceImpl.SELECTED_TRANSFER)
                 .orderByDesc("updated_at")
                 .last("LIMIT 1"), false);
     }
 
-    private ResourceLink findExistingResource(String movieId, String url, String urlHash, String sourceUrl) {
+    private ResourceLink findExistingResource(String movieId, String url, String urlHash, String sourceUrl, boolean selectedOnly) {
         ResourceLink existing = resourceLinkService.getOne(new QueryWrapper<ResourceLink>()
                 .and(q -> q.isNull("source").or().ne("source", BaiduTemporaryScope.RESOURCE_SOURCE))
                 .eq("movie_id", movieId)
@@ -374,23 +391,27 @@ public class ResourceHubPublishServiceImpl implements IResourceHubPublishService
                     .and(q -> q.isNull("source").or().ne("source", BaiduTemporaryScope.RESOURCE_SOURCE))
                     .eq("movie_id", movieId)
                     .eq("source_url", sourceUrl)
+                    .eq(selectedOnly, "source", "RESOURCE_HUB")
+                    .isNull(selectedOnly, "deleted_at")
                     .orderByDesc("updated_at")
                     .last("LIMIT 1"), false);
             if (existing != null && !isTemporaryResource(existing)) {
                 return existing;
             }
         }
-        existing = resourceLinkService.getOne(new QueryWrapper<ResourceLink>()
-                .and(q -> q.isNull("source").or().ne("source", BaiduTemporaryScope.RESOURCE_SOURCE))
-                .eq("movie_id", movieId)
-                .eq("source", "RESOURCE_HUB")
-                .eq("provider", "QUARK")
-                .and(w -> w.ne("status", "ACTIVE")
-                        .or().in("link_status", List.of("INVALID", "SUSPECTED_INVALID")))
-                .orderByDesc("updated_at")
-                .last("LIMIT 1"), false);
-        if (existing != null && !isTemporaryResource(existing)) {
-            return existing;
+        if (!selectedOnly) {
+            existing = resourceLinkService.getOne(new QueryWrapper<ResourceLink>()
+                    .and(q -> q.isNull("source").or().ne("source", BaiduTemporaryScope.RESOURCE_SOURCE))
+                    .eq("movie_id", movieId)
+                    .eq("source", "RESOURCE_HUB")
+                    .eq("provider", "QUARK")
+                    .and(w -> w.ne("status", "ACTIVE")
+                            .or().in("link_status", List.of("INVALID", "SUSPECTED_INVALID")))
+                    .orderByDesc("updated_at")
+                    .last("LIMIT 1"), false);
+            if (existing != null && !isTemporaryResource(existing)) {
+                return existing;
+            }
         }
         existing = resourceLinkService.getOne(new QueryWrapper<ResourceLink>()
                 .and(q -> q.isNull("source").or().ne("source", BaiduTemporaryScope.RESOURCE_SOURCE))
@@ -410,6 +431,17 @@ public class ResourceHubPublishServiceImpl implements IResourceHubPublishService
 
     private boolean isTemporaryResource(ResourceLink resource) {
         return resource != null && BaiduTemporaryScope.RESOURCE_SOURCE.equalsIgnoreCase(resource.getSource());
+    }
+
+    // A manual origin's local ID and extraction code belong to the source, not the new share.
+    private String publishedReference(ResourceDiscoveryResult discovery) {
+        return ResourceDiscoveryServiceImpl.MANUAL_SOURCE.equals(discovery.getSource())
+                ? null : trim(discovery.getSourceRef(), 100);
+    }
+
+    private String publishedCode(ResourceDiscoveryResult discovery, String type) {
+        if (ResourceDiscoveryServiceImpl.MANUAL_SOURCE.equals(discovery.getSource())) return null;
+        return ("DISK".equals(type) || "TORRENT".equals(type)) ? trim(discovery.getCode(), 50) : null;
     }
 
     private void updateResourceLink(ResourceLink link,
@@ -432,12 +464,12 @@ public class ResourceHubPublishServiceImpl implements IResourceHubPublishService
         link.setProvider(provider);
         link.setUrl(url);
         link.setUrlHash(urlHash);
-        link.setCode(("DISK".equals(type) || "TORRENT".equals(type)) ? trim(discovery.getCode(), 50) : null);
+        link.setCode(publishedCode(discovery, type));
         link.setAuditStatus(resourceHubProperties.isAutoApprove() ? 1 : link.getAuditStatus());
         link.setStatus("ACTIVE");
         link.setLinkStatus("NORMAL");
         link.setSource("RESOURCE_HUB");
-        link.setSourceRef(trim(discovery.getSourceRef(), 100));
+        link.setSourceRef(publishedReference(discovery));
         link.setSourceUrl(firstText(discovery.getOriginalUrl(), link.getSourceUrl(), url));
         link.setAutoCollected(true);
         link.setValidatedAt(now);
@@ -453,6 +485,7 @@ public class ResourceHubPublishServiceImpl implements IResourceHubPublishService
         resourceLinkService.update(new UpdateWrapper<ResourceLink>()
                 .eq("id", link.getId())
                 .set("code", link.getCode())
+                .set(ResourceDiscoveryServiceImpl.MANUAL_SOURCE.equals(discovery.getSource()), "source_ref", null)
                 .set("deleted_at", null)
                 .set("last_check_error", null)
                 .set("reject_reason", null)

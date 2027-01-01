@@ -652,13 +652,37 @@ class ResourceHubWorkerServiceImplTest {
         Mockito.verifyNoInteractions(f.baiduRunner, f.publish); verify(f.baiduTasks, never()).updateById(any());
     }
 
+    @Test
+    void forcedBatchRetryCannotReuseATaskFromAManualSearchOrPublishIt() {
+        var f = new BaiduRetryFixture();
+        var candidate = f.candidate();
+        candidate.setTaskId(82L);
+        var search = new ResourceHubTask();
+        search.setSource("AUTO"); search.setTaskType("RESOURCE_DISCOVERY");
+        search.setPayload("{\"source\":\"AUTO\",\"deferTransfer\":true}");
+        when(f.searches.getById(82L)).thenReturn(search);
+        when(f.discoveries.list(any(Wrapper.class))).thenAnswer(call -> {
+            var query = (com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<?>) call.getArgument(0);
+            org.junit.jupiter.api.Assertions.assertTrue(query.getSqlSegment().contains("$.deferTransfer"));
+            return List.of(candidate);
+        });
+        assertEquals(0, f.service.retryDiscoveredTransfers(true).get("checked"));
+        Mockito.verifyNoInteractions(f.baiduTasks, f.baiduRunner, f.publish);
+    }
+
     @Test void permanentFallbackStillTransfersAndPublishesItsOwnShare() {
         var f = new BaiduRetryFixture(); var task = new com.gying.movie.entity.BaiduTransferTask(); task.setId(88L);
         task.setStatus("SUCCEEDED"); task.setShareUrl("https://pan.baidu.com/s/1owned");
         when(f.discoveries.list(any(Wrapper.class))).thenAnswer(call -> { permanentDiscoveryQuery(call.getArgument(0)); return List.of(f.candidate()); });
         when(f.baiduTasks.getOne(any(), eq(false))).thenAnswer(call -> {
             Wrapper<?> query = call.getArgument(0); permanentTaskQuery(query);
-            return query.getSqlSegment().contains("discovery_result_id") ? null : task;
+            String condition = query.getSqlSegment();
+            if (condition.contains("discovery_result_id =")) return null;
+            if (condition.contains("original_url_hash")) {
+                assertTrue(condition.contains("NOT EXISTS"));
+                assertTrue(condition.contains("$.deferTransfer"));
+            }
+            return task;
         });
         when(f.baiduRunner.submitOne(88L)).thenReturn(new QuarkTransferRunResult());
         var published = new ResourceHubPublishResult(); published.setPublished(1);
@@ -668,6 +692,7 @@ class ResourceHubWorkerServiceImplTest {
     }
 
     private static class BaiduRetryFixture {
+        final IResourceHubTaskService searches = mock(IResourceHubTaskService.class);
         final ResourceHubProperties properties = new ResourceHubProperties();
         final com.gying.movie.service.IResourceDiscoveryResultService discoveries = mock(com.gying.movie.service.IResourceDiscoveryResultService.class);
         final com.gying.movie.service.IBaiduTransferTaskService baiduTasks = mock(com.gying.movie.service.IBaiduTransferTaskService.class);
@@ -677,7 +702,7 @@ class ResourceHubWorkerServiceImplTest {
         BaiduRetryFixture() {
             properties.setEnabled(true); properties.getBaidu().setEnabled(true); properties.getBaidu().setShareEnabled(true);
             properties.getBaidu().setVideoEnabled(true); properties.getWorker().setDiscoveredRetryDelayMs(0);
-            service = new ResourceHubWorkerServiceImpl(properties, mock(IResourceHubTaskService.class), mock(ITmdbMetadataSyncService.class),
+            service = new ResourceHubWorkerServiceImpl(properties, searches, mock(ITmdbMetadataSyncService.class),
                     mock(IGyingMetadataSyncService.class), mock(IResourceDiscoveryService.class), mock(IQuarkTransferRunnerService.class), publish,
                     mock(IResourceHubConfigService.class));
             org.springframework.test.util.ReflectionTestUtils.setField(service, "discoveryResultService", discoveries);

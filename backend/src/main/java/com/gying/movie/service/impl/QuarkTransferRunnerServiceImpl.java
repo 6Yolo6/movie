@@ -22,6 +22,7 @@ import com.gying.movie.service.IResourceHubTaskService;
 import com.gying.movie.service.ISysConfigService;
 import com.gying.movie.utils.DriveTransferPolicy;
 import com.gying.movie.utils.SeasonSearchUtils;
+import com.gying.movie.utils.ShareCodeUtils;
 import com.gying.movie.utils.ResourceNamingUtils;
 import com.gying.movie.utils.QqTransferMarker;
 import java.time.LocalDateTime;
@@ -94,6 +95,7 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
         int safeLimit = Math.min(Math.max(limit <= 0 ? DEFAULT_LIMIT : limit, 1), MAX_LIMIT);
         List<QuarkTransferTask> tasks = quarkTransferTaskService.list(new QueryWrapper<QuarkTransferTask>()
                 .eq("status", "PENDING")
+                .notExists(ResourceHubWorkerServiceImpl.SELECTED_TRANSFER)
                 .orderByAsc("created_at")
                 .last("LIMIT " + safeLimit));
         if (resourceHubProperties.getQuark().isShareEnabled() && tasks.size() < safeLimit) {
@@ -101,18 +103,28 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
             tasks.addAll(quarkTransferTaskService.list(new QueryWrapper<QuarkTransferTask>()
                     .eq("status", "SUBMITTED")
                     .isNull("share_url")
+                    .notExists(ResourceHubWorkerServiceImpl.SELECTED_TRANSFER)
                     .orderByAsc("updated_at")
                     .last("LIMIT " + remaining)));
         }
         QuarkTransferRunResult result = new QuarkTransferRunResult();
         for (QuarkTransferTask task : tasks) {
-            submit(task, result);
+            submit(task, result, false);
         }
         return result;
     }
 
     @Override
     public QuarkTransferRunResult submitOne(Long taskId) {
+        return submitOne(taskId, false);
+    }
+
+    @Override
+    public QuarkTransferRunResult submitSelected(Long taskId) {
+        return submitOne(taskId, true);
+    }
+
+    private QuarkTransferRunResult submitOne(Long taskId, boolean selectedOnly) {
         ensureEnabled();
         QuarkTransferTask task = quarkTransferTaskService.getById(taskId);
         if (task == null) {
@@ -120,11 +132,15 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
         }
         QuarkTransferRunResult result = new QuarkTransferRunResult();
         result.setTaskId(taskId);
-        submit(task, result);
+        submit(task, result, selectedOnly);
         return result;
     }
 
-    private void submit(QuarkTransferTask task, QuarkTransferRunResult result) {
+    private void submit(QuarkTransferTask task, QuarkTransferRunResult result, boolean selectedOnly) {
+        if (selectedOnly && (!"PENDING".equals(task.getStatus()) || task.getRequestPayload() != null
+                || task.getShareUrl() != null || task.getSavedPath() != null || !Integer.valueOf(0).equals(task.getAttempts()))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "所选版本已处理，请刷新转存记录");
+        }
         boolean alreadySubmitted = "SUBMITTED".equalsIgnoreCase(task.getStatus());
         if (!"PENDING".equalsIgnoreCase(task.getStatus())
                 && !"FAILED".equalsIgnoreCase(task.getStatus())
@@ -135,6 +151,7 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
         LocalDateTime now = LocalDateTime.now();
         boolean qqTemporary = QqTransferMarker.isTemporary(task.getRequestPayload());
         boolean previousExecution = task.getSavedPath() != null && !task.getSavedPath().isBlank();
+        String manualCode = null;
         try {
             MovieMetadata movie = movieService.getById(task.getMovieId());
             boolean originalLinksOnly = qqTemporary && sysConfig != null
@@ -184,7 +201,7 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
             // A new pre-write refusal cannot erase the uncertainty of an older execution.
             boolean mayHaveWrittenPreviously = initialOwner != null && !"VERIFICATION".equals(initialState);
             if (alreadySubmitted || qqTemporary && "TRANSFER_COMPLETE".equals(QqTransferMarker.quarkExecutionState(task.getRequestPayload()))) {
-                if (ensureOwnShareUrl(task, result)) result.setSubmitted(result.getSubmitted() + 1);
+                if (ensureOwnShareUrl(task, result, selectedOnly)) result.setSubmitted(result.getSubmitted() + 1);
                 return;
             }
             task.setStatus("RUNNING");
@@ -196,7 +213,9 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
 
             boolean accountBoundQq = qqTemporary && (initialOwner != null || !previousExecution || initialState != null);
             QuarkAutoSaveClient source = accountBoundQq ? quarkAutoSaveClient.forQqTransfer(blockedKeywords()) : quarkAutoSaveClient;
-            String transferShareUrl = task.getOriginalUrl();
+            manualCode = selectedOnly ? selectedManualCode(task, discovery) : null;
+            String transferShareUrl = manualCode == null ? task.getOriginalUrl()
+                    : MaterialSearchService.normalize("QUARK", task.getOriginalUrl(), manualCode);
             boolean seasonTransfer = isSeasonTransfer(movie);
             boolean recursiveTransfer = seasonTransfer;
             boolean collectionTransfer = seasonTransfer && discovery != null
@@ -240,6 +259,7 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
             }
             String taskName = buildTaskName(movie, task);
             String savePath = buildSavePath(movie, task);
+            if (selectedOnly) savePath += "-" + task.getDiscoveryResultId();
             String updateSubdir = recursiveTransfer ? ".*" : null;
 
             Map<String, Object> requestPayload = resolveRequestPayload(task,
@@ -247,7 +267,14 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
                     transferShareUrl,
                     savePath,
                     updateSubdir);
-            task.setRequestPayload(writePayload(requestPayload));
+            // Only the one-shot client request needs the source code. Keep the selected directory in the record.
+            if (manualCode != null) {
+                var recorded = new LinkedHashMap<>(requestPayload);
+                recorded.put("shareurl", transferShareUrl.replace("?pwd=" + manualCode, ""));
+                task.setRequestPayload(writePayload(recorded));
+            } else {
+                task.setRequestPayload(writePayload(requestPayload));
+            }
             if (qqTemporary && !previousExecution && QqTransferMarker.quarkAccountId(task.getRequestPayload()) == null) {
                 requestPayload.put(QqTransferMarker.QUARK_EXECUTION_STATE, "VERIFICATION");
                 persistQqExecution(task, requestPayload);
@@ -257,7 +284,7 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
             }
 
             task.setSavedPath(savePath);
-            boolean oneShot = qqTemporary || isWeeklyOneShot(task.getRequestPayload());
+            boolean oneShot = selectedOnly || qqTemporary || isWeeklyOneShot(task.getRequestPayload());
             if (oneShot && !resourceHubProperties.getQuark().isRunImmediately()) {
                 throw new IllegalStateException("One-shot Quark transfer requires immediate execution");
             }
@@ -292,7 +319,7 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
                         : owner == null ? quarkAutoSaveClient.runTaskNow(requestPayload)
                         : quarkAutoSaveClient.runTaskNow(requestPayload, owner);
                 if (qqTemporary && owner != null) owner = QqTransferMarker.quarkAccountId(task.getRequestPayload());
-                task.setResponsePayload(writeResponsePayload(response, runOutput));
+                task.setResponsePayload(writeResponsePayload(response, redactSourceCode(runOutput, manualCode)));
                 String runError = detectRunError(runOutput);
                 if (runError != null) throw new IllegalStateException(runError);
                 if (qqTemporary && owner != null && !hasQqTransferCompletion(runOutput)) {
@@ -310,19 +337,36 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
                 throw new IllegalStateException("QQ_QUARK_PROGRESS_NOT_PERSISTED: cannot save transfer completion");
             }
             if (!qqTemporary) quarkTransferTaskService.updateById(task);
-            if (ensureOwnShareUrl(task, result)) result.setSubmitted(result.getSubmitted() + 1);
+            if (ensureOwnShareUrl(task, result, selectedOnly)) result.setSubmitted(result.getSubmitted() + 1);
         } catch (Exception e) {
             task.setStatus("FAILED");
-            task.setLastError(trim(e.getMessage(), 1000));
+            String error = redactSourceCode(e.getMessage(), manualCode);
+            task.setLastError(trim(error, 1000));
             task.setFinishedAt(LocalDateTime.now());
             task.setUpdatedAt(LocalDateTime.now());
             quarkTransferTaskService.updateById(task);
             markDiscoveryFailed(task, task.getLastError(), task.getUpdatedAt());
             DirectoryReview.capture(task.getDiscoveryResultId(), task.getUpdatedAt(), e);
-            enqueuePansouFallback(task);
+            if (!selectedOnly) enqueuePansouFallback(task);
             result.setFailed(result.getFailed() + 1);
-            addError(result, "task " + task.getId() + ": " + e.getMessage());
+            addError(result, "task " + task.getId() + ": " + error);
         }
+    }
+
+    private static String selectedManualCode(QuarkTransferTask task, ResourceDiscoveryResult row) {
+        if (row == null || !ResourceDiscoveryServiceImpl.MANUAL_SOURCE.equals(row.getSource())) return null;
+        String code = ShareCodeUtils.sanitize(row.getCode());
+        if (code == null) return null;
+        if (!"QUARK".equals(row.getProvider()) || !task.getDiscoveryResultId().equals(row.getId())
+                || !task.getMovieId().equals(row.getMovieId()) || !task.getOriginalUrl().equals(row.getOriginalUrl())
+                || !task.getOriginalUrl().startsWith("https://pan.quark.cn/s/")) {
+            throw new IllegalStateException("夸克手工来源变更，请重新选择版本");
+        }
+        return code;
+    }
+
+    private static String redactSourceCode(String text, String code) {
+        return text == null || code == null ? text : text.replace(code, "[redacted]");
     }
 
     private String prepareQqExecutionAccount(QuarkTransferTask task, Map<String, Object> payload, boolean[] backupSelected) {
@@ -440,10 +484,10 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
         }
     }
 
-    private boolean ensureOwnShareUrl(QuarkTransferTask task, QuarkTransferRunResult result) {
+    private boolean ensureOwnShareUrl(QuarkTransferTask task, QuarkTransferRunResult result, boolean selectedOnly) {
         try {
             String shareUrl = quarkShareService.ensureShareUrl(task);
-            if (QqTransferMarker.isTemporary(task.getRequestPayload()) && resourceHubProperties.getQuark().isShareEnabled()
+            if ((selectedOnly || QqTransferMarker.isTemporary(task.getRequestPayload())) && resourceHubProperties.getQuark().isShareEnabled()
                     && (shareUrl == null || shareUrl.isBlank()) && (task.getShareUrl() == null || task.getShareUrl().isBlank())) {
                 throw new IllegalStateException("QUARK_SHARE_RESULT_UNCONFIRMED: no usable own share was returned");
             }
@@ -457,7 +501,7 @@ public class QuarkTransferRunnerServiceImpl implements IQuarkTransferRunnerServi
             task.setUpdatedAt(now);
             quarkTransferTaskService.updateById(task);
             markDiscoveryFailed(task, error, now);
-            enqueuePansouFallback(task);
+            if (!selectedOnly) enqueuePansouFallback(task);
             result.setFailed(result.getFailed() + 1);
             addError(result, "task " + task.getId() + " share: " + e.getMessage());
             return false;

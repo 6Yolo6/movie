@@ -10,10 +10,9 @@ export function registerAuthTokenGetter(getter: () => string | null): void {
     authTokenGetter = getter;
 }
 
-function readPersistedAuthToken(): string | null {
-    if (typeof window === 'undefined') {
-        return null;
-    }
+// An unavailable store cannot confirm a sign-out. An accessible but cleared store can.
+function readPersistedAuthToken(): string | null | undefined {
+    if (typeof window === 'undefined') return undefined;
 
     try {
         const raw = window.localStorage.getItem(AUTH_STORAGE_KEY);
@@ -25,7 +24,7 @@ function readPersistedAuthToken(): string | null {
         const token = persisted?.state?.token;
         return typeof token === 'string' && token.trim() ? token : null;
     } catch {
-        return null;
+        return undefined;
     }
 }
 
@@ -34,7 +33,14 @@ function getAuthToken(): string | null {
         const token = authTokenGetter();
         return typeof token === 'string' && token.trim() ? token : null;
     }
-    return readPersistedAuthToken();
+    return readPersistedAuthToken() ?? null;
+}
+
+// Zustand updates this tab immediately. A different tab may have changed the persisted login since the request began.
+export function isCurrentAuthToken(token: string | null): boolean {
+    if (getAuthToken() !== token) return false;
+    const persisted = readPersistedAuthToken();
+    return persisted === undefined || persisted === token;
 }
 
 export async function api(path: string, options: RequestInit = {}): Promise<Response> {
@@ -62,7 +68,11 @@ export async function api(path: string, options: RequestInit = {}): Promise<Resp
     });
 
     if (response.status === 401 && typeof window !== 'undefined' && !path.startsWith('/api/auth/login')) {
-        window.localStorage.removeItem(AUTH_STORAGE_KEY);
+        // A request may finish after logout, an account switch, or a login in another tab.
+        const current = getAuthToken();
+        if (options.signal?.aborted || headers.get('Authorization') !== (current ? `Bearer ${current}` : null)
+            || !isCurrentAuthToken(current)) return response;
+        try { window.localStorage.removeItem(AUTH_STORAGE_KEY); } catch { /* Storage may be disabled. */ }
         window.dispatchEvent(new Event('auth:unauthorized'));
 
         if (!window.location.pathname.startsWith('/login')) {

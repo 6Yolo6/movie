@@ -61,7 +61,7 @@ function FavoriteAction({ movieId, signedIn }: { movieId: string; signedIn: bool
         pending.current = controller;
         setSaving(true);
         try {
-            const response = await api('/api/favorites/toggle' + query, { method: 'POST', signal: controller.signal });
+            const response = await api('/api/favorites/toggle' + query + '&favorited=' + !favorite?.favorited, { method: 'POST', signal: controller.signal });
             if (!response.ok) {
                 const reason = await readApiError(response, t('operationFailed'));
                 if (!controller.signal.aborted) {
@@ -94,7 +94,7 @@ function FavoriteAction({ movieId, signedIn }: { movieId: string; signedIn: bool
             aria-pressed={signedIn && !failed ? favorite?.favorited : undefined}
             aria-disabled={busy} aria-busy={busy} title={!signedIn ? t('loginRequired') : undefined}>
             <Icon aria-hidden />
-            {t('favorite')}{failed ? ' ' + t('retry') : favorite?.count ? ' ' + favorite.count : ''}
+            {t(favorite?.favorited && !failed ? 'library.saved' : 'favorite')}{failed ? ' ' + t('retry') : favorite?.count ? ' ' + favorite.count : ''}
         </button>
     );
 }

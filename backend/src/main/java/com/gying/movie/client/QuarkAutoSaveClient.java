@@ -964,11 +964,17 @@ public class QuarkAutoSaveClient {
         return result;
     }
 
+    private static final String MEDIA_TECHNICAL_TOKENS = "(?:[0-9]{3,4}\\s*[x×]\\s*[0-9]{3,4}|4320p|2160p|1080[pi]|720p|480p|4k|8k"
+            + "|web[. _-]*dl|web[. _-]*rip|bluray|blu[. _-]*ray|remux|hdtv|uhd|sdr|hdr10\\+?|hdr|hevc|avc|h[. _-]?26[45]|x26[45]"
+            + "|aac(?:[. _-]*[257]\\.[01])?|eac3|ac3|ddp?(?:[. _-]*[257]\\.[01])?|dts(?:[. _-]*hd)?(?:[. _-]*ma)?(?:[. _-]*[257]\\.[01])?"
+            + "|高码率|高码|高清|超清|蓝光|芒臻|臻彩max|臻彩|杜比视界|国语|粤语|英语|韩语|日语|中字|中文字幕|中英双字|中英字幕|双语|内封字幕|软字幕|硬字幕|简体|繁体)";
+    private static final Pattern MEDIA_TECHNICAL = Pattern.compile(MEDIA_TECHNICAL_TOKENS, Pattern.CASE_INSENSITIVE);
+    // Do not consume an audio token inside a movie name, e.g. DD in Maddy.
+    private static final Pattern MOVIE_RELEASE_TECHNICAL = Pattern.compile("(?i)(?<![a-z])(?:" + MEDIA_TECHNICAL_TOKENS
+            + "|atmos|truehd|dv|dolby[. _-]*vision|hq|[0-9]{1,3}fps|[0-9]{1,2}bit)(?![a-z])");
+
     private String stripMediaTechnicalTokens(String value) {
-        return value.replaceAll("(?i)(?:[0-9]{3,4}\\s*[x×]\\s*[0-9]{3,4}|4320p|2160p|1080[pi]|720p|480p|4k|8k"
-                + "|web[. _-]*dl|web[. _-]*rip|bluray|blu[. _-]*ray|remux|hdtv|uhd|sdr|hdr10\\+?|hdr|hevc|avc|h[. _-]?26[45]|x26[45]"
-                + "|aac(?:[. _-]*[257]\\.[01])?|eac3|ac3|ddp?(?:[. _-]*[257]\\.[01])?|dts(?:[. _-]*hd)?(?:[. _-]*ma)?(?:[. _-]*[257]\\.[01])?"
-                + "|高码率|高码|高清|超清|蓝光|芒臻|臻彩max|臻彩|杜比视界|国语|粤语|英语|韩语|日语|中字|中文字幕|中英双字|中英字幕|双语|内封字幕|软字幕|硬字幕|简体|繁体)", " ");
+        return MEDIA_TECHNICAL.matcher(value).replaceAll(" ");
     }
 
     private MediaDateEvidence stripMediaDates(String value, Integer expectedYear) {
@@ -1980,7 +1986,8 @@ public class QuarkAutoSaveClient {
         }
         if (selected == null && scan.complete && !sourceCollection && year != null && year.equals(sourceYear)
                 && namesMovieTarget(sourceTitle, expectedTitles)) {
-            selected = translatedMovie(scan, tmdbId, year, expectedTitles);
+            selected = verifiedSingleMovieRelease(scan, sourceTitle, year, titleCn, titleEn);
+            if (selected == null) selected = translatedMovie(scan, tmdbId, year, expectedTitles);
         }
         if (selected == null && scan.complete && directoryAi != null) {
             selected = selectMovieDirectoryWithAi(scan, titleCn, titleEn, aliases, year, sourceTitle, expectedTitles);
@@ -1991,6 +1998,144 @@ public class QuarkAutoSaveClient {
             throw scan.failure("Quark source target movie directory could not be identified; scope=" + reason, reason);
         }
         return selected;
+    }
+
+    // A dated source can supply a missing release year, but the selected tree must prove the
+    // complete primary title independently. Never borrow evidence from another share or sibling.
+    private MovieShareSelection verifiedSingleMovieRelease(MovieDirectoryScan scan, String sourceTitle,
+            int year, String titleCn, String titleEn) {
+        Set<String> primaryTitles = movieDirectoryTitles(titleCn, titleEn, null);
+        if (scan.televisionObserved || !scan.conflictingYears.isEmpty()
+                || !namesMovieTarget(sourceTitle, primaryTitles)
+                || !mediaHeaderYearMatches(sourceTitle, primaryTitles, year)) return null;
+        List<MovieDirectorySnapshot> matches = new ArrayList<>();
+        int videoCount = 0;
+        for (MovieDirectorySnapshot directory : scan.directories) {
+            if (directory.collectionParent() || hasNestedDirectories(directory.list())) continue;
+            List<String> videos = directVideoNames(directory.list());
+            if (videos.isEmpty() || videos.size() > 16) continue;
+            List<MovieDirectorySnapshot> path = observedMoviePath(scan, directory);
+            if (!matchesSingleMovieRelease(path, videos, primaryTitles, year)
+                    && !matchesSubtitledMovieRelease(path, titleCn, titleEn, year)) continue;
+            videoCount += videos.size();
+            if (videoCount > 16) return null;
+            matches.add(directory);
+        }
+        if (matches.isEmpty()) return null;
+        if (matches.size() == 1) {
+            MovieDirectorySnapshot selected = matches.get(0);
+            verifyMoviePathUnchanged(scan, selected);
+            return new MovieShareSelection(selected.shareUrl(), selected.shareUrl().contains("#/list/share/"));
+        }
+        // Only combine editions when every entry under the original anchor is a proven movie leaf.
+        MovieDirectorySnapshot anchor = scan.directories.get(0);
+        if (anchor.list().size() != matches.size() || matches.stream().anyMatch(directory ->
+                !anchor.shareUrl().equals(directory.parentShareUrl()))) return null;
+        verifyMovieDirectoriesUnchanged(scan.directories);
+        return new MovieShareSelection(anchor.shareUrl(), true);
+    }
+
+    private static final Pattern MOVIE_FOLDER_DATE = Pattern.compile("【([0-9]{4}-[0-9]{2}-[0-9]{2})】$");
+
+    // Initials alone are ambiguous. Require a full dated Chinese title at every level and an
+    // English subtitle whose release suffix is identical to that of the only video.
+    private boolean matchesSubtitledMovieRelease(List<MovieDirectorySnapshot> path, String titleCn,
+            String titleEn, int year) {
+        if (path.size() < 2 || titleEn == null) return false;
+        String leaf = mediaText(path.get(0).name()).strip();
+        if (!matchesDatedMovieFolder(leaf, normalizeDirectoryTitle(titleCn), year)) return false;
+        for (int i = 1; i < path.size(); i++) {
+            MovieDirectorySnapshot parent = path.get(i);
+            if (parent.list().size() != 1) return false;
+            if (parent.parentShareUrl() != null && !sameMovieFolderCopy(parent.name(), leaf, year)) return false;
+        }
+        JsonNode files = path.get(0).list();
+        if (files.size() != 2) return false;
+        int videoIndex = isVideoFile(files.get(0).path("file_name").asText()) ? 0 : 1;
+        JsonNode video = files.get(videoIndex);
+        JsonNode subtitle = files.get(1 - videoIndex);
+        long subtitleSize = subtitle.path("size").asLong();
+        if (subtitleSize <= 0 || subtitleSize > 4L * 1024 * 1024 || subtitleSize >= video.path("size").asLong()) return false;
+        return matchesMovieSubtitle(video.path("file_name").asText(), subtitle.path("file_name").asText(), titleEn, year);
+    }
+
+    private boolean matchesDatedMovieFolder(String label, String title, int year) {
+        if (label.length() > 220) return false;
+        Matcher release = DIRECTORY_YEAR_PATTERN.matcher(label);
+        if (!release.find() || Integer.parseInt(release.group()) != year
+                || !isQualityDescription(label.substring(release.end()))) return false;
+        String heading = normalizeDirectoryTitle(label.substring(0, release.start()));
+        // Only remove a single repeated separator between every pair of Chinese characters.
+        return heading.matches("\\p{IsHan}([a-z])\\p{IsHan}(?:\\1\\p{IsHan}){2,22}")
+                && title.equals(heading.replaceAll("[a-z]", ""));
+    }
+
+    private boolean sameMovieFolderCopy(String name, String leaf, int year) {
+        if (name.length() > 240) return false;
+        String label = mediaText(name).strip();
+        if (label.equals(leaf)) return true;
+        Matcher note = MOVIE_FOLDER_DATE.matcher(label);
+        if (!note.find() || !label.substring(0, note.start()).strip().equals(leaf)) return false;
+        try {
+            java.time.LocalDate date = java.time.LocalDate.parse(note.group(1));
+            return date.getYear() >= year && !date.isAfter(java.time.LocalDate.now());
+        } catch (java.time.DateTimeException invalid) {
+            return false;
+        }
+    }
+
+    private boolean matchesMovieSubtitle(String video, String subtitle, String titleEn, int year) {
+        if (video.length() > 220 || subtitle.length() > 240
+                || !subtitle.matches("(?i).+\\.(?:srt|ass|ssa|vtt)")) return false;
+        String english = foldDirectoryText(titleEn).strip().replaceAll("[\\s._-]+", ".");
+        if (!english.matches("[A-Za-z]+(?:\\.[A-Za-z]+){2,11}")) return false;
+        String initials = english.replaceAll("([A-Za-z])[A-Za-z]*", "$1");
+        String prefix = initials + "." + year + ".";
+        String stem = video.substring(0, video.lastIndexOf('.'));
+        if (!stem.regionMatches(true, 0, prefix, 0, prefix.length())) return false;
+        String expectedSubtitle = english + stem.substring(initials.length());
+        if (!subtitle.substring(0, subtitle.lastIndexOf('.')).equalsIgnoreCase(expectedSubtitle)) return false;
+        String edition = stem.substring(prefix.length());
+        if (SeasonSearchUtils.hasSeasonMarker(edition)) return false;
+        String technical = edition.replaceFirst("(?i)-[a-z][a-z0-9]{1,11}$", "");
+        return technical.matches("(?i)(?:4320p|2160p|1080[pi]|720p|4k|8k)\\..+")
+                && MOVIE_RELEASE_TECHNICAL.matcher(technical).replaceAll(" ").matches("[\\s\\p{P}\\p{S}]*");
+    }
+
+    private boolean matchesSingleMovieRelease(List<MovieDirectorySnapshot> path, List<String> videos,
+            Set<String> titles, int year) {
+        boolean identified = false;
+        for (MovieDirectorySnapshot folder : path) {
+            String name = folder.name();
+            if (name.isBlank()) continue;
+            if (!compatibleMovieLabel(name, titles, year)) return false;
+            if (matchesMovieReleaseStem(name, titles)) identified = true;
+            else if (!isQualityDescription(DIRECTORY_YEAR_PATTERN.matcher(mediaText(name)).replaceAll(" "))) return false;
+        }
+        for (String video : videos) {
+            if (!compatibleMovieLabel(video, titles, year)) return false;
+            if (isPureQualityOrEditionMovieVideo(video, year)) continue;
+            if (!matchesMovieReleaseStem(video.substring(0, video.lastIndexOf('.')), titles)) return false;
+            identified = true;
+        }
+        return identified;
+    }
+
+    private boolean compatibleMovieLabel(String name, Set<String> titles, int year) {
+        if (name.length() > 220 || MOVIE_COLLECTION_PATTERN.matcher(name).find()) return false;
+        String spaced = mediaText(name).replaceAll("[\\p{P}\\p{S}]+", " ");
+        return !conflictsWithMovie(spaced, titles, year) && mediaHeaderYearMatches(name, titles, year);
+    }
+
+    private boolean matchesMovieReleaseStem(String name, Set<String> titles) {
+        String label = MOVIE_RELEASE_TECHNICAL.matcher(mediaText(name)).replaceAll(" ");
+        // A number in the primary title (e.g. Blade Runner 2049) is not the release date.
+        String extra = DIRECTORY_YEAR_PATTERN.matcher(stripMediaTitles(label, titles)).replaceAll(" ");
+        if (namesMovieTarget(label, titles) && extra.matches("[\\s\\p{P}\\p{S}]*")) return true;
+        String spelling = DIRECTORY_YEAR_PATTERN.matcher(label).replaceAll(" ").trim();
+        if (titles.contains(normalizeDirectoryTitle(spelling))) return true;
+        return titles.stream().anyMatch(title -> com.gying.movie.utils.ObfuscatedTitleMatcher.matchesMixedSpelling(spelling, title)
+                || com.gying.movie.utils.ObfuscatedTitleMatcher.matches(spelling, title));
     }
 
     // Original-language metadata can differ from the English title used in distribution.
@@ -2270,6 +2415,8 @@ public class QuarkAutoSaveClient {
         Matcher years = DIRECTORY_YEAR_PATTERN.matcher(text);
         while (years.find()) if (year == null || Integer.parseInt(years.group()) != year) return false;
         text = DIRECTORY_YEAR_PATTERN.matcher(text).replaceAll(" ");
+        // A second encode can have just its bit depth, audio and embedded subtitle labels.
+        text = text.replaceAll("(?i)(?<![a-z0-9])(?:8|10|12)bit(?![a-z0-9])|内封(?:中英双字|中英字幕|中文字幕|中字)", " ");
         text = stripMediaTechnicalTokens(text)
                 .replaceAll("(?i)(?<![a-z])(?:dv|dolby[. _-]*vision|hq|[0-9]{1,3}fps)(?![a-z])", " ")
                 .replaceAll("[\\s\\p{P}\\p{S}]+", "");
@@ -2290,7 +2437,11 @@ public class QuarkAutoSaveClient {
     }
 
     private void verifyMoviePathUnchanged(MovieDirectoryScan scan, MovieDirectorySnapshot selected) {
-        for (MovieDirectorySnapshot observed : observedMoviePath(scan, selected)) {
+        verifyMovieDirectoriesUnchanged(observedMoviePath(scan, selected));
+    }
+
+    private void verifyMovieDirectoriesUnchanged(List<MovieDirectorySnapshot> directories) {
+        for (MovieDirectorySnapshot observed : directories) {
             JsonNode fresh = getShareDetailData(observed.shareUrl()).path("list");
             if (!fresh.isArray() || !directoryInventory(observed.list()).equals(directoryInventory(fresh))) {
                 throw new IllegalStateException("Quark source target movie directory could not be identified; scope=CHANGED");

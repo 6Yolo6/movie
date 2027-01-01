@@ -15,6 +15,7 @@ import com.gying.movie.service.IXunleiTransferRunnerService;
 import com.gying.movie.service.IXunleiTransferTaskService;
 import com.gying.movie.service.IMovieMetadataService;
 import com.gying.movie.service.IResourceDiscoveryResultService;
+import com.gying.movie.service.IResourceHubTaskService;
 import com.gying.movie.service.IResourceLinkService;
 import com.gying.movie.utils.ResourceHubHashUtils;
 import com.gying.movie.utils.ResourceNamingUtils;
@@ -38,6 +39,8 @@ public class XunleiTransferRunnerServiceImpl implements IXunleiTransferRunnerSer
     private final IResourceLinkService linkService;
     @Autowired(required = false)
     private IMovieMetadataService movieService;
+    @Autowired
+    private IResourceHubTaskService searchTasks;
     private final Set<Long> runningTaskIds = ConcurrentHashMap.newKeySet();
 
     public XunleiTransferRunnerServiceImpl(ResourceHubProperties properties, XunleiClient client,
@@ -56,6 +59,7 @@ public class XunleiTransferRunnerServiceImpl implements IXunleiTransferRunnerSer
                 : List.of("PENDING", "FAILED");
         List<XunleiTransferTask> tasks = taskService.list(new QueryWrapper<XunleiTransferTask>()
                 .in("status", statuses)
+                .notExists(ResourceHubWorkerServiceImpl.SELECTED_TRANSFER)
                 // Filter BEFORE LIMIT: capped historical failures must never hide fresh tasks.
                 .and(query -> query.ne("status", "FAILED")
                         .or(retry -> retry.isNull("attempts").or().lt("attempts", MAX_TRANSFER_ATTEMPTS)))
@@ -310,7 +314,8 @@ public class XunleiTransferRunnerServiceImpl implements IXunleiTransferRunnerSer
         if (!hasText(title) && discovery != null) {
             title = discovery.getTitle();
         }
-        return transferPath(properties, task, title);
+        return ResourceDiscoveryServiceImpl.selectionFolder(transferPath(properties, task, title),
+                discovery, searchTasks, RESTORE_MAPPER);
     }
 
     static String transferPath(ResourceHubProperties properties, XunleiTransferTask task, String title) {

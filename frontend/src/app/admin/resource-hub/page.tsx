@@ -40,6 +40,10 @@ import { useTranslation } from 'react-i18next';
 import { api, readApiError } from '@/lib/api';
 import { useAuthStore } from '@/store/authStore';
 import LibraryTable from '@/components/admin/LibraryTable';
+import { readMovieId } from '@/components/admin/MovieShortcuts';
+import useAdminPage from '@/components/admin/useAdminPage';
+import type { MovieMetadata } from '@/types';
+import MovieDiscoveryPanel, { type DiscoveryCandidate, type DiscoveryFormValues, type DiscoverySummary, type SaveOutcome } from './MovieDiscoveryPanel';
 import CopyableError from '@/components/admin/CopyableError';
 import MetadataCrawlRanges from '@/components/admin/MetadataCrawlRanges';
 import DriveWorkflowSettings from '@/components/admin/DriveWorkflowSettings';
@@ -285,14 +289,6 @@ interface TmdbFormValues {
     runNow: boolean;
 }
 
-interface DiscoveryFormValues {
-    movieTitle: string;
-    keyword?: string;
-    maxResults: number;
-    refresh: boolean;
-    runNow: boolean;
-}
-
 const TMDB_SOURCE_KEYS = [
     'TRENDING_MOVIE_DAY',
     'TRENDING_TV_DAY',
@@ -406,6 +402,13 @@ export default function ResourceHubAdminPage() {
     const [xunleiCredentialForm] = Form.useForm<XunleiCredentialFormValues>();
     const [tmdbForm] = Form.useForm<TmdbFormValues>();
     const [discoveryForm] = Form.useForm<DiscoveryFormValues>();
+    const [manualMovieId, setManualMovieId] = useState<string | null>();
+    const scoped = manualMovieId !== undefined;
+    const [manualOrigin, setManualOrigin] = useState(false);
+    const lookup = useAdminPage<MovieMetadata>(manualMovieId ? '/api/admin/movies/' + encodeURIComponent(manualMovieId) : '',
+        manualMovieId ? token : null, true);
+    const selectedMovie = lookup.records.find(movie => movie?.id === manualMovieId && movie?.status === 'ACTIVE' && !movie.deletedAt);
+    const [found, setFound] = useState<DiscoverySummary>();
 
     const [overview, setOverview] = useState<Overview | null>(null);
     const [loading, setLoading] = useState(true);
@@ -462,6 +465,10 @@ export default function ResourceHubAdminPage() {
         if (!target && tab && ['dashboard', 'automation', 'manual', 'drive-workflows', 'discoveries', 'missing-resources'].includes(tab)) {
             setActiveTab(tab);
             setVisitedTabs(previous => ({ ...previous, [tab]: true }));
+            if (tab === 'manual') {
+                setManualMovieId(readMovieId(params));
+                setManualOrigin(params.get('source') === 'ADMIN_MANUAL');
+            }
             if (tab === 'discoveries') setDiscoveryMovieId((params.get('movieId') || '').trim().slice(0, 128));
         }
         if (!target && params.get('tab') === 'duplicates') {
@@ -513,6 +520,7 @@ export default function ResourceHubAdminPage() {
         const query = new URLSearchParams({ tab });
         if (movieId?.trim()) query.set('movieId', movieId.trim());
         if (tab === 'tasks' && status) query.set('status', status);
+        if (tab === 'manual' && manualOrigin && movieId) query.set('source', 'ADMIN_MANUAL');
         window.history.replaceState(null, '', window.location.pathname + '?' + query);
     };
     const taskReview = review?.tab === 'tasks' ? review : null;
@@ -1197,26 +1205,32 @@ export default function ResourceHubAdminPage() {
     };
 
     const submitDiscovery = async (values: DiscoveryFormValues) => {
+        if (scoped && (!selectedMovie || selectedMovie.id !== values.movieTitle)) return;
         if (!beginAction('discover')) return;
+        setFound(undefined);
         try {
+            const body = scoped ? {
+                movieId: manualMovieId, keyword: values.source === 'ADMIN_MANUAL' ? undefined : values.keyword,
+                maxResults: values.maxResults,
+                source: values.source, deferTransfer: true, runNow: true,
+            } : { ...values, source: 'PANSOU' };
             const data = await requestJson<DiscoveryPipelineJob>('/api/admin/resource-hub/discover', {
-                method: 'POST',
-                body: JSON.stringify({ ...values, source: 'PANSOU' }),
+                method: 'POST', body: JSON.stringify(body),
             });
-            if (values.runNow) {
-                if (!data.jobId) {
-                    throw new Error(t('operationFailed'));
+            if (body.runNow) {
+                if (data.status === 'RUNNING') message.info(t('resourceHubDiscoveryStarted'));
+                const job = await waitForDiscoveryJob(data, 240);
+                if (job.status === 'RUNNING') {
+                    message.info(t('resourceHubScopedPending'));
+                    return;
                 }
-                message.info(t('resourceHubDiscoveryStarted'));
-                let job = data;
-                for (let attempt = 0; attempt < 240 && job.status === 'RUNNING'; attempt++) {
-                    await new Promise((resolve) => setTimeout(resolve, 2000));
-                    job = await requestJson<DiscoveryPipelineJob>(`/api/admin/resource-hub/discover/jobs/${data.jobId}`);
-                }
-                if (job.status === 'FAILED') {
-                    throw new Error(t('resourceHubDiscoveryFailed'));
-                }
+                if (job.status !== 'SUCCEEDED') throw new Error(t('resourceHubDiscoveryFailed'));
                 const discovery = (job.result?.discovery || {}) as Record<string, number>;
+                if (scoped) {
+                    if (!job.taskId || !Number.isSafeInteger(job.taskId)) throw new Error(t('resourceHubDiscoveryFailed'));
+                    setFound({ taskId: job.taskId, discovered: discovery.discovered || 0, duplicate: discovery.duplicate || 0 });
+                    return;
+                }
                 const published = (job.result?.published || {}) as Record<string, number>;
                 message.success(t('resourceHubDiscoveryRunDoneWithCounts', {
                     discovered: discovery.discovered || 0,
@@ -1231,6 +1245,31 @@ export default function ResourceHubAdminPage() {
             await refreshCurrent.current();
         } catch (error) {
             message.error(error instanceof Error ? error.message : t('resourceHubDiscoveryTaskFailed'));
+        } finally {
+            endAction();
+        }
+    };
+
+    const saveSelected = async ({ id, movieId, taskId, provider }: DiscoveryCandidate): Promise<SaveOutcome> => {
+        if (movieId !== selectedMovie?.id || taskId !== found?.taskId || !beginAction('save-' + id)) return 'failed';
+        try {
+            const started = await requestJson<DiscoveryPipelineJob>('/api/admin/resource-hub/discoveries/' + id + '/save-selected', {
+                method: 'POST', body: JSON.stringify({ movieId, taskId, provider, confirmed: true }),
+            });
+            const job = await waitForDiscoveryJob(started, 240);
+            if (job.taskId !== taskId || job.result?.discoveryResultId !== id) return 'pending';
+            if (job.status === 'FAILED') {
+                if (job.errors?.[0]) message.error(job.errors[0]);
+                return 'failed';
+            }
+            const saved = job.result.published as Record<string, number> | undefined;
+            if (job.status !== 'SUCCEEDED' || !saved || saved.discoveryResultId !== id || saved.failed
+                || !(saved.published || saved.updated)) return 'pending';
+            await refreshCurrent.current();
+            return job.result.requiresReview ? 'review' : 'saved';
+        } catch (error) {
+            if (error instanceof Error) message.error(error.message);
+            return 'pending';
         } finally {
             endAction();
         }
@@ -1344,8 +1383,11 @@ export default function ResourceHubAdminPage() {
             fixed: screens.md ? 'right' : false,
             width: 260,
             render: (_: unknown, record) => {
-                const canPublish = record.status === 'DISCOVERED'
-                    || record.status === 'FAILED';
+                const canPublish = record.status === 'DISCOVERED' || record.status === 'FAILED';
+                if (record.source === 'ADMIN_MANUAL' && canPublish) {
+                    return <Button size="small" href={'/admin/resource-hub?tab=manual&source=ADMIN_MANUAL&movieId='
+                        + encodeURIComponent(record.movieId)}>{t('resourceHubScopedManual')}</Button>;
+                }
                 const shouldRetryTransfer = !record.shareUrl
                     || record.status === 'FAILED';
                 return (
@@ -1473,7 +1515,18 @@ export default function ResourceHubAdminPage() {
     const workerEffective = Boolean(overview?.enabled && overview?.worker.enabled);
 
     // Locale and admin session are client-side; keep the first render identical to SSR.
-    if (!hydrated) return <main className="container mx-auto px-4 py-8" aria-busy="true" />;
+    if (!hydrated) return <div className="container mx-auto px-4 py-8" aria-busy="true" />;
+
+    const filmSearch = selectedMovie
+        ? <MovieDiscoveryPanel key={selectedMovie.id} movie={selectedMovie} found={found}
+            manual={manualOrigin} runningAction={runningAction} onSearch={submitDiscovery}
+            onChange={() => setFound(undefined)} onSave={saveSelected} />
+        : lookup.loading ? <Card loading />
+        : <Alert type="error" showIcon title={t(manualMovieId ? 'resourceHubScopedMissing' : 'filmTools.invalid')}
+            action={<Space wrap>
+                {manualMovieId && <Button onClick={lookup.refresh}>{t('retry')}</Button>}
+                <Button href="/admin/resource-hub?tab=manual">{t('resourceHubManual')}</Button>
+            </Space>} />;
 
     return (
         <div className="min-h-screen bg-[#f5f7fa] dark:bg-black">
@@ -1482,7 +1535,7 @@ export default function ResourceHubAdminPage() {
                     <div className="flex items-center gap-3">
                         <CloudSyncOutlined className="text-3xl text-blue-500" />
                         <div>
-                            <Title level={2} className="!mb-1">{t('resourceHubTitle')}</Title>
+                            <Title level={1} className="!mb-1">{t('resourceHubTitle')}</Title>
                             <Text type="secondary">{t('resourceHubHint')}</Text>
                         </div>
                     </div>
@@ -1507,7 +1560,8 @@ export default function ResourceHubAdminPage() {
                     onChange={(key) => {
                         if (review) clearReview();
                         updateLocation(key, key === 'tasks' && !taskReview ? taskMovieId : key === 'discoveries' && !discoveryReview
-                            ? discoveryMovieId : key === 'duplicates' ? duplicateMovieId : '', taskReview ? undefined : taskStatus);
+                            ? discoveryMovieId : key === 'duplicates' ? duplicateMovieId
+                            : key === 'manual' ? manualMovieId || '' : '', taskReview ? undefined : taskStatus);
                         setActiveTab(key);
                         setVisitedTabs((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
                     }}
@@ -1876,7 +1930,7 @@ export default function ResourceHubAdminPage() {
                         {
                             key: 'manual',
                             label: t('resourceHubManual'),
-                            children: (
+                            children: scoped ? filmSearch : (
                                 <Row gutter={[16, 16]}>
                                     <Col xs={24} lg={12}>
                                         <Card title={t('resourceHubTmdbManualTitle')}>

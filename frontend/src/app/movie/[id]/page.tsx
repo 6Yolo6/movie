@@ -1,5 +1,5 @@
 import { notFound } from 'next/navigation';
-import Link from 'next/link';
+import PageNotice from '@/components/PageNotice';
 import { connection } from 'next/server';
 import { MovieDetailDTO } from '@/types';
 import MovieDetailClient from './MovieDetailClient';
@@ -16,7 +16,7 @@ const API_BASE = process.env.INTERNAL_API_URL
 
 async function getMovie(id: string): Promise<{ data: MovieDetailDTO | null; status: number }> {
     try {
-        const res = await fetch(`${API_BASE}/api/movies/${id}`, {
+        const res = await fetch(`${API_BASE}/api/movies/${encodeURIComponent(id)}`, {
             next: { revalidate: 60 },
         });
 
@@ -40,22 +40,8 @@ export default async function MoviePage({ params }: { params: Promise<{ id: stri
             return notFound();
         }
         await connection();
-        return (
-            <div className="min-h-screen flex flex-col items-center justify-center bg-gray-50 dark:bg-black">
-                <div className="text-6xl mb-4">⚠️</div>
-                <h1 className="text-2xl font-bold text-gray-800 dark:text-gray-200 mb-2">
-                    Service Unavailable
-                </h1>
-                <p className="text-gray-500 dark:text-gray-400 mb-6">
-                    {status === -1
-                        ? 'Backend server is not reachable. Please try again later.'
-                        : `Server returned an error (${status}). Please try again later.`
-                    }
-                </p>
-                <Link href="/" className="text-blue-600 hover:underline">Back to Home</Link>
-            </div>
-        );
+        return <PageNotice title="library.unavailable" />;
     }
 
-    return <MovieDetailClient data={data} />;
+    return <MovieDetailClient key={data.movie.id} data={data} />;
 }

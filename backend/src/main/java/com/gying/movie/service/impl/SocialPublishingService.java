@@ -6,18 +6,22 @@ import com.gying.movie.entity.SocialPostLog;
 import com.gying.movie.entity.SocialPublishTarget;
 import com.gying.movie.service.ISocialPostLogService;
 import com.gying.movie.service.ISocialPublishTargetService;
+import com.gying.movie.utils.ResourceHubHashUtils;
 import jakarta.annotation.PreDestroy;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -45,7 +49,13 @@ public class SocialPublishingService {
     private static final String WEIBO_MANUAL_QUEUE = """
             SELECT 1 FROM resource_link r WHERE r.id = social_post_log.resource_link_id AND r.source = 'GYING_PUBLISHED'
             """;
-    private static final List<String> ACTIVE_QUEUE = List.of("PENDING", "PREPARE_FAILED", "PREPARING", "PUBLISHING");
+    public static final List<String> ACTIVE_QUEUE = List.of("PENDING", "PREPARE_FAILED", "PREPARING", "PUBLISHING");
+    private static final String BEFORE_PUBLICATION = "Failed before publication: ";
+    private static final DateTimeFormatter ATTEMPT_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final Pattern TIEBA_REVIEW = Pattern.compile(
+            "已提交|已发布|已发出|已发帖|发送成功|提交成功|发布成功|清理|未确认|无法确认|结果未知|不确定|待核实|审核中|回执"
+                    + "|receipt|submitted|published|outcome|unclear|manual verification|tieba[.]baidu[.]com/p/",
+            Pattern.CASE_INSENSITIVE);
     // A single Tieba account owns the cooldown even when multiple forums are due.
     private volatile boolean waitingForTieba;
     private final Set<Long> activeTargets = ConcurrentHashMap.newKeySet();
@@ -157,8 +167,79 @@ public class SocialPublishingService {
         throw new ResponseStatusException(HttpStatus.CONFLICT, reason);
     }
 
-    boolean hasActiveQueue(Long targetId) {
-        return ownedQueueSize(targetId) > 0;
+    public record QueueItem(Long logId, Long targetId, String movieId, String title, Long resourceId, String forum,
+            String status, boolean needsReview, boolean discardable, String version) {}
+
+    QueueItem activeQueue(SocialPublishTarget target) {
+        var log = logService.getOne(new QueryWrapper<SocialPostLog>().eq("target_id", target.getId())
+                .in("status", ACTIVE_QUEUE).orderByAsc("created_at", "id").last("LIMIT 1"), false);
+        return log == null ? null : queueItem(log, target);
+    }
+
+    // Reuse the exact same eligibility rule for the flow, the log list and the confirmed write.
+    public static QueueItem queueItem(SocialPostLog log, SocialPublishTarget target) {
+        boolean tieba = "TIEBA".equals(log.getPlatform());
+        boolean bound = target != null && log.getTargetId() != null && log.getTargetId().equals(target.getId())
+                && Objects.equals(log.getPlatform(), target.getPlatform());
+        String forum = tieba && bound ? target.getTargetRef() : null;
+        String error = Objects.toString(log.getErrorMessage(), "");
+        boolean review = !bound || "UNKNOWN".equals(log.getStatus()) || AutomationCenterService.uncertainAttempt(error)
+                || isRetryable(log.getStatus()) && (log.getPostedAt() != null || log.getExternalUrl() != null)
+                || tieba && (forum == null || forum.isBlank() || !"default".equals(target.getAccountKey())
+                        || TIEBA_REVIEW.matcher(error).find());
+        String detail = error.startsWith(DAILY_MARKER) ? error.substring(DAILY_MARKER.length()) : error;
+        boolean versioned = tieba && bound && log.getId() != null && log.getResourceLinkId() != null
+                && log.getMovieId() != null && !log.getMovieId().isBlank()
+                && log.getUpdatedAt() != null && target.getUpdatedAt() != null;
+        boolean discardable = versioned && !review && "PREPARE_FAILED".equals(log.getStatus())
+                && detail.startsWith(BEFORE_PUBLICATION) && !detail.substring(BEFORE_PUBLICATION.length()).isBlank();
+        String version = versioned ? ResourceHubHashUtils.sha256(log.getId() + "/" + log.getTargetId() + "/"
+                + log.getMovieId() + "/" + log.getResourceLinkId() + "/" + log.getStatus() + "/" + log.getUpdatedAt()
+                + "\n" + forum + "\n" + log.getTitle() + "\n" + error + "\n" + target.getUpdatedAt()) : null;
+        return new QueueItem(log.getId(), log.getTargetId(), log.getMovieId(), log.getTitle(), log.getResourceLinkId(),
+                forum, log.getStatus(), review, discardable, version);
+    }
+
+    // Retain the JSON value type so that strings or numeric values cannot imply consent.
+    public record DiscardTiebaDraft(Long targetId, String movieId, Long resourceId, String confirmedForum,
+            String version, Object confirmedDiscard) {}
+
+    public synchronized Map<String, Object> discardTiebaDraft(Long logId, DiscardTiebaDraft input) {
+        if (input == null || !Boolean.TRUE.equals(input.confirmedDiscard()) || logId == null || logId <= 0
+                || input.targetId() == null || input.targetId() <= 0 || input.resourceId() == null || input.resourceId() <= 0
+                || input.movieId() == null || input.movieId().isBlank() || input.version() == null || input.version().isBlank()
+                || input.confirmedForum() == null || input.confirmedForum().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请确认要放弃的贴吧草稿和目标吧名");
+        }
+        return withTarget(input.targetId(), () -> {
+            var target = targetService.getById(input.targetId());
+            var log = logService.getById(logId);
+            var item = log == null ? null : queueItem(log, target);
+            if (item == null || !item.discardable() || !logId.equals(item.logId())
+                    || !input.targetId().equals(item.targetId()) || !input.movieId().equals(item.movieId())
+                    || !input.resourceId().equals(item.resourceId()) || !input.confirmedForum().equals(item.forum())
+                    || !input.version().equals(item.version())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "草稿或目标已变化，请刷新后核对");
+            }
+            // The publisher excludes this terminal marker from the shared forum cooldown.
+            // An atomic compare-and-set competes with its PREPARING claim, including in another process.
+            int changed = jdbcTemplate.update("""
+                    UPDATE social_post_log l JOIN social_publish_target t ON t.id = l.target_id
+                    SET l.status = 'FAILED', l.error_message = LEFT(CONCAT(
+                        '[TIEBA_NOT_POSTED] 管理员放弃未提交的草稿，不再重试。原记录时间 ', ?, ' ', l.error_message), 1000),
+                        l.updated_at = NOW()
+                    WHERE l.id = ? AND l.target_id = ? AND l.resource_link_id = ? AND BINARY l.movie_id = BINARY ?
+                      AND BINARY l.platform = 'TIEBA' AND BINARY l.status = 'PREPARE_FAILED'
+                      AND l.posted_at IS NULL AND l.external_url IS NULL AND l.updated_at = ?
+                      AND BINARY l.error_message = BINARY ? AND BINARY l.title <=> BINARY ?
+                      AND BINARY t.platform = 'TIEBA' AND BINARY t.account_key = 'default'
+                      AND BINARY t.target_ref = BINARY ? AND t.updated_at = ?
+                    """, ATTEMPT_TIME.format(log.getUpdatedAt()), logId, input.targetId(), input.resourceId(),
+                    input.movieId(), log.getUpdatedAt(), log.getErrorMessage(), log.getTitle(),
+                    input.confirmedForum(), target.getUpdatedAt());
+            if (changed != 1) throw new ResponseStatusException(HttpStatus.CONFLICT, "草稿状态已变化，请刷新后核对");
+            return Map.of("status", "FAILED", "logId", logId);
+        });
     }
 
     // Share the scheduled target lock and the forum cooldown with the original entry points.
@@ -186,7 +267,7 @@ public class SocialPublishingService {
                         return publisherClient.publishReviewedTieba(log.getId(), Map.of(
                                 "confirmedNotPosted", true, "confirmedForum", input.confirmedForum(),
                                 "targetId", choice.targetId(), "resourceId", choice.resourceId(), "movieId", movie.getId(),
-                                "expectedUpdatedAt", log.getUpdatedAt().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))));
+                                "expectedUpdatedAt", ATTEMPT_TIME.format(log.getUpdatedAt())));
                     }
                     checkTiebaPost(requireTarget(choice.targetId()), input.confirmedForum());
                     return dispatchSelected(input, movie);

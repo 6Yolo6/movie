@@ -131,6 +131,13 @@ class BaiduTransferRunnerServiceImplTest {
         when(movies.getById("movie1")).thenReturn(movie); task.setMovieId("movie1"); task.setSavedPath(null);
         props.getBaidu().setSavePath("/GYing Resource Hub");
         assertEquals("/GYing Resource Hub/mv/【剧情科幻动作】雷霆特攻队_ 4K 中文字幕 (2025)（movie1）", runner.transferPath(task, discovery));
+        var searches = mock(com.gying.movie.service.IResourceHubTaskService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(runner, "searchTasks", searches);
+        var search = new com.gying.movie.entity.ResourceHubTask();
+        search.setTaskType("RESOURCE_DISCOVERY"); search.setSource("PANSOU"); search.setPayload("{\"deferTransfer\":true}");
+        when(searches.getById(8L)).thenReturn(search);
+        discovery.setTaskId(8L); discovery.setId(9L);
+        assertTrue(runner.transferPath(task, discovery).endsWith("-9"));
         task.setSavedPath("/original/第1季");
         assertEquals(task.getSavedPath(), runner.transferPath(task, discovery));
         verifyNoInteractions(client);
@@ -261,6 +268,7 @@ class BaiduTransferRunnerServiceImplTest {
         verify(client, never()).verifyDestination(any()); verify(client, never()).transfer(any()); verify(client, never()).createOwnShare(any());
         var query = org.mockito.ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.query.QueryWrapper.class);
         verify(tasks).list(query.capture()); assertTrue(query.getValue().getSqlSegment().contains("scope_key"));
+        assertTrue(query.getValue().getSqlSegment().contains("$.deferTransfer"));
         assertTrue(query.getValue().getParamNameValuePairs().containsValue("PERMANENT"));
     }
 

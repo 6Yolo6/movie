@@ -1,14 +1,14 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import dynamic from 'next/dynamic';
-import { Tag, Typography, Button, Space, Tabs, Modal, Form, Input, Select, App, Divider, Tooltip, MenuProps, Popconfirm } from 'antd';
+import ResourceBrowser from './ResourceBrowser';
+import { Tag, Typography, Button, Space, Modal, Form, Input, Select, App, Divider, Tooltip, MenuProps, Popconfirm } from 'antd';
 import type { InputRef } from 'antd';
 import { DownloadOutlined, CloudUploadOutlined, CopyOutlined, CheckOutlined, WarningOutlined, EditOutlined, SearchOutlined } from '@ant-design/icons';
 import { MovieDetailDTO, MovieMetadata, ResourceLink } from '@/types';
 import { useAuthStore } from '@/store/authStore';
-import { api, readApiError } from '@/lib/api';
-import { groupResources, resourceCreatedDate } from '@/lib/resourceCategories';
+import { api, apiJson, readApiError } from '@/lib/api';
+import { resourceCreatedDate } from '@/lib/resourceCategories';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import MovieShortcuts from '@/components/admin/MovieShortcuts';
@@ -19,7 +19,7 @@ import RelatedMovies from '@/components/RelatedMovies';
 import { useTranslation } from 'react-i18next';
 import { inferResourceProvider, insertQuickParam, materializeQuickParam, normalizeResourceUrlWithCode, parseResourceQuickParams, readResourceClipboard, RESOURCE_QUICK_PARAMS } from '@/lib/resourceForm';
 
-const CommentSection = dynamic(() => import('@/components/CommentSection'), { ssr: false });
+type Season = Pick<MovieMetadata, 'id' | 'season' | 'titleCn' | 'titleEn'>;
 
 const { Text } = Typography;
 const { Option } = Select;
@@ -38,6 +38,11 @@ interface ResourceFormValues {
 }
 
 export default function MovieDetailClient({ data }: { data: MovieDetailDTO }) {
+    const userId = useAuthStore(state => state.user?.id);
+    return <MovieDetails key={userId} data={data} />;
+}
+
+function MovieDetails({ data }: { data: MovieDetailDTO }) {
     const { movie, resources } = data;
     const { user, token } = useAuthStore();
     const hydrated = useAccountHydrated();
@@ -63,6 +68,9 @@ export default function MovieDetailClient({ data }: { data: MovieDetailDTO }) {
     const formConfigLoadedRef = useRef(false);
     const [bindCandidates, setBindCandidates] = useState<{ value: string; label: string }[]>([]);
     const [bindLoading, setBindLoading] = useState(false);
+    const [bindFailed, setBindFailed] = useState(false);
+    const bindRequest = useRef<AbortController | null>(null);
+    useEffect(() => () => bindRequest.current?.abort(), [isModalOpen]);
     const isP2PType = resourceType === 'MAGNET' || resourceType === 'TORRENT';
 
     useEffect(() => {
@@ -89,19 +97,27 @@ export default function MovieDetailClient({ data }: { data: MovieDetailDTO }) {
 
     const loadBindCandidates = useCallback(async (keyword = '') => {
         if (!movie.seriesName && !movie.tmdbId) return;
+        bindRequest.current?.abort();
+        const controller = new AbortController();
+        bindRequest.current = controller;
         setBindLoading(true);
+        setBindFailed(false);
         try {
             const query = new URLSearchParams({ movieId: movie.id, limit: '50' });
             if (keyword.trim()) query.set('keyword', keyword.trim());
-            const response = await api(`/api/resources/bind-candidates?${query}`);
-            if (!response.ok) return;
-            const items = await response.json();
+            const items = await apiJson<MovieMetadata[]>('/api/resources/bind-candidates?' + query, { signal: controller.signal });
+            if (controller.signal.aborted) return;
             setBindCandidates((items || []).map((item: { id: string; titleCn?: string; titleEn?: string; season?: number; year?: number }) => ({
                 value: item.id,
                 label: `${item.titleCn || item.titleEn || item.id}${item.season ? ` S${item.season}` : ''}${item.year ? ` (${item.year})` : ''} - ${item.id}`,
             })));
+        } catch {
+            if (!controller.signal.aborted) {
+                setBindFailed(true);
+                setBindCandidates([]);
+            }
         } finally {
-            setBindLoading(false);
+            if (!controller.signal.aborted) setBindLoading(false);
         }
     }, [movie.id, movie.seriesName, movie.tmdbId]);
 
@@ -135,7 +151,7 @@ export default function MovieDetailClient({ data }: { data: MovieDetailDTO }) {
         if (!token || !movie.id) return;
         const controller = new AbortController();
         let active = true;
-        api(`/api/resources/mine?movieId=${movie.id}&page=1&size=100`, {
+        api(`/api/resources/mine?movieId=${encodeURIComponent(movie.id)}&page=1&size=100`, {
             headers: { Authorization: `Bearer ${token}` },
             signal: controller.signal,
         })
@@ -155,27 +171,27 @@ export default function MovieDetailClient({ data }: { data: MovieDetailDTO }) {
         return () => { active = false; controller.abort(); };
     }, [movie.id, token, resources]);
 
-    const [relatedSeasons, setRelatedSeasons] = useState<MovieMetadata[]>([]);
+    const [relatedSeasons, setRelatedSeasons] = useState<Season[]>([]);
+    const [seasonFailed, setSeasonFailed] = useState(false);
+    const [seasonRetry, setSeasonRetry] = useState(0);
 
-    React.useEffect(() => {
-        if (movie.seriesName) {
-            api(`/api/movies/series?name=${encodeURIComponent(movie.seriesName)}`)
-                .then(res => res.json())
-                .then((data: MovieMetadata[]) => {
-                    // Sort by season
-                    if (Array.isArray(data)) {
-                        setRelatedSeasons(data.sort((a, b) => (a.season || 0) - (b.season || 0)));
-                    }
-                })
-                .catch(console.error);
-        }
-    }, [movie.seriesName]);
+    useEffect(() => {
+        if (!movie.seriesName) return;
+        const controller = new AbortController();
+        const query = new URLSearchParams({ name: movie.seriesName, view: 'seasons' });
+        apiJson<Season[]>('/api/movies/series?' + query, { signal: controller.signal })
+            .then(items => {
+                if (!controller.signal.aborted) setRelatedSeasons(items.sort((a, b) => (a.season || 0) - (b.season || 0)));
+            })
+            .catch(() => { if (!controller.signal.aborted) setSeasonFailed(true); });
+        return () => controller.abort();
+    }, [movie.seriesName, seasonRetry]);
 
     const seasonItems: MenuProps['items'] = relatedSeasons.map(s => ({
         key: s.id,
         label: (
-            <Link href={`/movie/${s.id}`} className={`flex justify-between items-center gap-4 ${s.id === movie.id ? 'text-blue-500 font-bold' : ''}`}>
-                <span>{s.season ? (i18n.language === 'zh' ? `第 ${s.season} ${t('season')}` : `${t('season')} ${s.season}`) : s.titleCn}</span>
+            <Link href={`/movie/${encodeURIComponent(s.id)}`} prefetch={false} aria-current={s.id === movie.id ? 'page' : undefined} className={`flex justify-between items-center gap-4 ${s.id === movie.id ? 'text-blue-500 font-bold' : ''}`}>
+                <span>{s.season ? (i18n.language === 'zh' ? `第 ${s.season} ${t('season')}` : `${t('season')} ${s.season}`) : s.titleCn || s.titleEn || s.id}</span>
                 {s.id === movie.id && <CheckOutlined />}
             </Link>
         )
@@ -194,19 +210,6 @@ export default function MovieDetailClient({ data }: { data: MovieDetailDTO }) {
             return (b.createdAt || '').localeCompare(a.createdAt || '');
         });
     }, [resourceItems, user?.id]);
-
-    // Group Disk Resources by Provider
-    const resourceGroups = useMemo(() => groupResources(sortedResourceItems), [sortedResourceItems]);
-    const { disk: diskResources, p2p: p2pResources, online: onlineResources, other: otherResources } = resourceGroups;
-    const groupedDiskResources = useMemo(() => {
-        const groups: Record<string, ResourceLink[]> = {};
-        diskResources.forEach(r => {
-            const p = r.provider?.trim().toUpperCase() || 'OTHER';
-            if (!groups[p]) groups[p] = [];
-            groups[p].push(r);
-        });
-        return groups;
-    }, [diskResources]);
 
     const logResourceOperation = (item: ResourceLink, operationType: 'COPY' | 'SHARE') => {
         fetch('/api/monitoring/resource-operation', {
@@ -253,7 +256,7 @@ export default function MovieDetailClient({ data }: { data: MovieDetailDTO }) {
 
     const handleSubmit = async (values: ResourceFormValues) => {
         if (!token) {
-            message.error(t('loginToComment', { interpolation: { escapeValue: false } })); // Reusing translation key for login prompt
+            message.error(t('loginRequired'));
             return;
         }
         setSubmitting(true);
@@ -444,40 +447,11 @@ export default function MovieDetailClient({ data }: { data: MovieDetailDTO }) {
         </article>
     );
 
-    const magnetResources = p2pResources.filter(item => item.type?.trim().toUpperCase() === 'MAGNET');
-    const torrentResources = p2pResources.filter(item => item.type?.trim().toUpperCase() === 'TORRENT');
-
-    const resourceTabLabel = (category: string, label: string, count: number) => (
-        <span className="inline-flex items-center gap-2" data-resource-tab={category} data-resource-count={count}
-            aria-label={t('resourceCategoryCount', { category: label, count })}>
-            <span>{label}</span>
-            <span className={styles.count}>{count}</span>
-        </span>
-    );
-
-    const renderList = (items: ResourceLink[], emptyMessage?: string) => (
-        items.length ? <div className={styles.list}>{items.map(renderResourceCard)}</div> :
-            <p className={styles.empty}>{emptyMessage}</p>
-    );
-
-    const diskTabItems = Object.keys(groupedDiskResources).map(providerKey => ({
-        key: providerKey,
-        label: resourceTabLabel(`provider-${providerKey}`, providers[providerKey] || providerKey, groupedDiskResources[providerKey].length),
-        children: renderList(groupedDiskResources[providerKey])
-    }));
-
-    if (diskTabItems.length > 1) {
-        diskTabItems.unshift({
-            key: 'ALL',
-            label: resourceTabLabel('provider-ALL', t('all'), diskResources.length),
-            children: renderList(diskResources)
-        });
-    }
-
     const searchHref = `/resource-search?q=${encodeURIComponent(movie.titleCn?.trim() || movie.titleEn?.trim() || movie.id)}&auto=1`;
     return (
         <main className={`page-frame ${styles.page}`}>
-            <MovieOverview key={movie.id} movie={movie} seasonItems={seasonItems}
+            <MovieOverview movie={movie} seasonItems={seasonItems}
+                retrySeasons={seasonFailed ? () => { setSeasonFailed(false); setSeasonRetry(n => n + 1); } : undefined}
                 searchHref={sortedResourceItems.length ? undefined : searchHref} />
             {hydrated && user?.role === 'ADMIN' && (
                 <nav aria-label={t('adminNav.title')} className="mt-3 flex flex-wrap items-center gap-x-5 px-1">
@@ -486,7 +460,7 @@ export default function MovieDetailClient({ data }: { data: MovieDetailDTO }) {
                 </nav>
             )}
             <div className={styles.content}>
-                <MovieInfo key={movie.id} movie={movie} />
+                <MovieInfo movie={movie} />
                 <section id="movie-resources" tabIndex={-1} className={styles.resources} aria-labelledby="resource-heading">
                     <header>
                         <h2 id="resource-heading">{t('downloadResources')}</h2>
@@ -497,44 +471,7 @@ export default function MovieDetailClient({ data }: { data: MovieDetailDTO }) {
                             </Button>
                         )}
                     </header>
-                    <Tabs
-                        defaultActiveKey={diskResources.length ? 'disk' : p2pResources.length ? 'p2p' : onlineResources.length ? 'online' : otherResources.length ? 'other' : 'disk'}
-                        className={styles.tabs}
-                        items={[
-                            {
-                                key: 'disk',
-                                label: resourceTabLabel('disk', t('cloudDisk'), diskResources.length),
-                                children: diskResources.length
-                                    ? <Tabs items={diskTabItems} size="small" className={styles.filters} />
-                                    : <p className={styles.empty}>{t('noDisk')}</p>
-                            },
-                            {
-                                key: 'p2p',
-                                label: resourceTabLabel('p2p', t('magnetTorrent'), p2pResources.length),
-                                children: (
-                                    <Tabs key={movie.id} defaultActiveKey={magnetResources.length ? 'magnet' : torrentResources.length ? 'torrent' : 'magnet'} size="small" className={styles.filters} items={[
-                                        { key: 'magnet', label: resourceTabLabel('magnet', t('magnet'), magnetResources.length), children: renderList(magnetResources, t('noMagnetResources')) },
-                                        { key: 'torrent', label: resourceTabLabel('torrent', t('torrent'), torrentResources.length), children: renderList(torrentResources, t('noTorrentResources')) },
-                                    ]} />
-                                )
-                            },
-                            ...(onlineResources.length ? [{
-                                key: 'online',
-                                label: resourceTabLabel('online', t('onlinePlay'), onlineResources.length),
-                                children: renderList(onlineResources),
-                            }] : []),
-                            ...(otherResources.length ? [{
-                                key: 'other',
-                                label: resourceTabLabel('other', t('resourceOtherCategory'), otherResources.length),
-                                children: renderList(otherResources),
-                            }] : []),
-                            {
-                                key: 'comments',
-                                label: t('comments'),
-                                children: <CommentSection relateId={movie.id} />,
-                            }
-                        ]}
-                    />
+                    <ResourceBrowser movieId={movie.id} items={sortedResourceItems} providers={providers} renderCard={renderResourceCard} />
                     {sortedResourceItems.length === 0 && (
                         <div data-testid="search-movie-resource-cta" className={styles.search}>
                             <Text type="secondary">{t('noResourceForMovie')}</Text>
@@ -550,13 +487,14 @@ export default function MovieDetailClient({ data }: { data: MovieDetailDTO }) {
                 </section>
             </div>
 
-            <RelatedMovies key={movie.id} movieId={movie.id} />
+            <RelatedMovies movieId={movie.id} />
 
             {/* Upload Modal */}
             <Modal
                 title={<span className="text-lg font-bold">{editingResource ? t('editResource') : t('shareResource')}</span>}
                 open={isModalOpen}
                 onCancel={() => {
+                    if (submitting) return;
                     setIsModalOpen(false);
                     setEditingResource(null);
                 }}
@@ -567,6 +505,7 @@ export default function MovieDetailClient({ data }: { data: MovieDetailDTO }) {
                     form={form}
                     layout="vertical"
                     onFinish={handleSubmit}
+                    scrollToFirstError={{ behavior: 'instant', block: 'center', focus: true }}
                     requiredMark={false}
                     initialValues={{ type: 'DISK', provider: 'BAIDU' }}
                 >
@@ -609,6 +548,7 @@ export default function MovieDetailClient({ data }: { data: MovieDetailDTO }) {
                             filterOption={false}
                             loading={bindLoading}
                             options={bindCandidates}
+                            notFoundContent={bindFailed ? t('library.bindFailed') : undefined}
                             onSearch={loadBindCandidates}
                             onFocus={() => loadBindCandidates()}
                             placeholder={t('resourceBindSeriesPlaceholder')}

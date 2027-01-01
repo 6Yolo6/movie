@@ -2,6 +2,7 @@ package com.gying.movie.utils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -9,6 +10,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class SeasonSearchUtilsTest {
@@ -22,6 +24,27 @@ class SeasonSearchUtilsTest {
         assertEquals(
                 List.of("密室大逃脱第七季", "密室大逃脱 第7季", "密室大逃脱7", "密室大逃脱 S07"),
                 SeasonSearchUtils.searchVariants("密室大逃脱", "密室大逃脱第七季"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Cars 2", "AVENGERS 5", "Enola Holmes 3", "Ocean's 8"})
+    void sequelNumbersAfterAnEnglishWordStayInTheFilmTitle(String title) {
+        assertNull(SeasonSearchUtils.parse(title));
+        assertEquals(title, SeasonSearchUtils.baseTitle(title));
+        assertFalse(SeasonSearchUtils.hasSeasonMarker(title + " 1080p"));
+        int number = Integer.parseInt(title.substring(title.lastIndexOf(' ') + 1));
+        assertFalse(SeasonSearchUtils.coversSeason(title, number));
+        assertFalse(Pattern.compile(SeasonSearchUtils.subdirectoryPattern(number)).matcher(title).find());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"Friends S02, Friends", "Friends s 2, Friends", "FriendsS02, Friends", "Friends Season 2, Friends",
+            "FriendsSeason 2, Friends", "权力的游戏S2, 权力的游戏", "星桥 S 02, 星桥"})
+    void acceptsExplicitSecondSeasonMarkers(String title, String base) {
+        assertEquals(new SeasonSearchUtils.SeasonQuery(base, 2), SeasonSearchUtils.parse(title));
+        assertTrue(SeasonSearchUtils.hasSeasonMarker(title));
+        assertTrue(SeasonSearchUtils.coversSeason(title, 2));
+        assertTrue(Pattern.compile(SeasonSearchUtils.subdirectoryPattern(2)).matcher(title).find());
     }
 
     @Test

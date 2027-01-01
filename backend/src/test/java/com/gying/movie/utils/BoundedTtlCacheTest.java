@@ -94,7 +94,7 @@ class BoundedTtlCacheTest {
     }
 
     @Test
-    void invalidationDuringInflightLoadPreventsStaleCacheWrite() throws Exception {
+    void invalidateAllDetachesOldLoadsAndPreventsStaleCacheWrites() throws Exception {
         BoundedTtlCache<String, String> cache = new BoundedTtlCache<>(Duration.ofSeconds(30), 16);
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
@@ -111,12 +111,30 @@ class BoundedTtlCacheTest {
             }));
             assertTrue(entered.await(5, TimeUnit.SECONDS));
             cache.invalidateAll();
+            assertEquals("fresh", cache.getOrCompute("movie-list", () -> "fresh"));
             release.countDown();
             assertEquals("stale", inflight.get(5, TimeUnit.SECONDS));
-            assertNull(cache.get("movie-list"));
+            assertEquals("fresh", cache.get("movie-list"));
         } finally {
+            release.countDown();
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    void invalidatingOneKeyDiscardsOnlyItsOwnQueuedRefresh() throws Exception {
+        var cache = new BoundedTtlCache<String, String>(Duration.ofMillis(50), 16);
+        List<Runnable> queued = new ArrayList<>();
+        cache.put("home", "old-home");
+        cache.put("series", "old-series");
+        Thread.sleep(70);
+        Duration window = Duration.ofSeconds(5);
+        assertEquals("old-home", cache.getOrComputeAsyncRefresh("home", window, () -> "late-home", queued::add));
+        assertEquals("old-series", cache.getOrComputeAsyncRefresh("series", window, () -> "new-series", queued::add));
+        cache.invalidate("home");
+        queued.forEach(Runnable::run);
+        assertNull(cache.get("home"));
+        assertEquals("new-series", cache.get("series"));
     }
 
     @Test
@@ -182,6 +200,7 @@ class BoundedTtlCacheTest {
         cache.put("swr-key", "v1");
         Thread.sleep(45);
 
+        assertNull(cache.peekFresh("swr-key"));
         assertEquals(0, cache.purgeExpired(Duration.ofSeconds(5)));
         assertEquals(1, cache.size());
 

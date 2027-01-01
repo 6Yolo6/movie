@@ -9,7 +9,9 @@ const resources = page => `片名：测试影片 第二季 (2025)\n类型：剧�
 (async () => {
     const browser = await puppeteer.launch({executablePath:process.env.BROWSER_EXECUTABLE,headless:true});
     try {
-        const page = await browser.newPage(); await page.setViewport({width:1280,height:1000});
+        const page = await browser.newPage();
+        await page.evaluateOnNewDocument(() => localStorage.setItem('i18nextLng', 'zh'));
+        await page.setViewport({width:1280,height:1000});
         const errors=[]; page.on('pageerror', e=>errors.push(e.message));
         await page.evaluateOnNewDocument(() => localStorage.setItem('auth-storage',JSON.stringify({state:{token:'fixture-only',user:{id:1,username:'fixture',role:'USER'}},version:0})));
         const requests=[]; const jobs=new Map(); let releaseFirst=false; let baiduMode=false;
@@ -36,7 +38,7 @@ const resources = page => `片名：测试影片 第二季 (2025)\n类型：剧�
             }
             return respond(url.pathname.includes('unread-count')?{count:0}:{});
         });
-        const input='input[maxlength="80"]';
+        const input='main input[name="query"]';
         const wait=async predicate=>{for(let i=0;i<200;i++){if(predicate())return;await new Promise(r=>setTimeout(r,50));}throw Error('Timed out');};
         const clickChoice=async command=>{
             const selector=`button[data-command="${command}"]:not([disabled])`;
@@ -44,10 +46,10 @@ const resources = page => `片名：测试影片 第二季 (2025)\n类型：剧�
         };
         await page.goto(base+'/resource-search');await page.waitForSelector(input);
         await page.type(input,'测试电影');
-        await page.evaluate(()=>document.querySelector('input[maxlength="80"]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:229,isComposing:true,bubbles:true})));
+        await page.evaluate(()=>document.querySelector('main input[name="query"]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:229,isComposing:true,bubbles:true})));
         assert.equal(requests.length,0,'IME confirmation must not submit');
         await page.keyboard.press('Enter');await wait(()=>requests.length===1);
-        await page.waitForFunction(()=>document.querySelector('input[maxlength="80"]').value==='');
+        await page.waitForFunction(()=>document.querySelector('main input[name="query"]').value==='');
         await page.type(input,'下一部想找');await page.keyboard.press('Enter');
         assert.equal(requests.length,1,'busy Enter must not duplicate a job');
         releaseFirst=true;

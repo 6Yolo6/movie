@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { Alert, Button, Card, Skeleton, Switch, Tag, Tooltip } from 'antd';
-import { ApiOutlined, CloudUploadOutlined, EyeOutlined, LineChartOutlined, ReloadOutlined, SearchOutlined, TeamOutlined, WarningOutlined } from '@ant-design/icons';
+import { ApiOutlined, CloudUploadOutlined, EyeOutlined, ReloadOutlined, SearchOutlined, TeamOutlined, WarningOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { MetricCard, TrafficChart, HotSearchList, ResponseDistribution, SocialSummary } from '@/components/admin/MonitoringCharts';
 import { MonitoringLogs } from '@/components/admin/MonitoringLogs';
@@ -41,7 +41,7 @@ export default function MonitoringPage() {
 
     const showLogs = (type: LogKey, status: StatusFilter = 'all', q = '') => {
         setQuery(previous => ({ ...previous, type, q, status, page: 1 }));
-        document.getElementById('monitoring-logs')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        document.getElementById('monitoring-logs')?.scrollIntoView({ block: 'start' });
     };
     const data = overview.data;
     const metrics = [
@@ -53,13 +53,11 @@ export default function MonitoringPage() {
         { title: 'serverErrors', value: data?.serverErrorsToday, hint: 'errorsHint', icon: <WarningOutlined />, danger: true },
     ];
     const placeholder = overview.loading ? <Skeleton active paragraph={{ rows: 4 }} /> : <div className="py-8 text-center text-sm text-slate-400">{t('monitoring.notUpdated')}</div>;
-    return <main className="mx-auto min-w-0 max-w-[1440px] space-y-5 px-3 py-5 sm:px-6 lg:px-8 lg:py-8" data-monitoring-page>
+    return <div className="mx-auto min-w-0 max-w-[1440px] space-y-5 px-3 py-5 sm:px-6 lg:px-8 lg:py-8" data-monitoring-page>
         <header className="flex flex-col justify-between gap-5 xl:flex-row xl:items-end">
             <div className="min-w-0">
-                <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px] font-semibold tracking-widest text-blue-600 dark:text-blue-400"><LineChartOutlined /> {t('monitoring.eyebrow')}</div>
                 <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-zinc-100 sm:text-3xl">{t('monitoring.title')}</h1>
-                <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-500 dark:text-zinc-400">{t('monitoring.subtitle')}</p>
-                {data?.date && <p className="mt-1 text-xs text-slate-400 dark:text-zinc-500">{t('monitoring.today', { date: data.date })}</p>}
+                {data?.date && <p className="mt-1 text-sm text-[var(--muted)]">{t('monitoring.today', { date: data.date })}</p>}
             </div>
             <div className="flex flex-col gap-3 xl:items-end">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-zinc-400">
@@ -101,5 +99,5 @@ export default function MonitoringPage() {
         <MonitoringResources refreshToken={resourcesRefresh} />
         <MonitoringTransferFailures refreshToken={failuresRefresh} />
         <MonitoringLogs query={query} onQuery={setQuery} {...logs} onRetry={() => setLogsRefresh(value => value + 1)} />
-    </main>;
+    </div>;
 }

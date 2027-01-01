@@ -4,9 +4,18 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
 import com.baomidou.mybatisplus.core.incrementer.DefaultIdentifierGenerator;
 import com.baomidou.mybatisplus.core.toolkit.GlobalConfigUtils;
+import com.gying.movie.config.MybatisPlusConfig;
+import com.gying.movie.config.QqBotProperties;
 import com.gying.movie.entity.ResourceLink;
+import com.gying.movie.entity.ResourceReport;
+import com.gying.movie.mapper.MovieMetadataMapper;
 import com.gying.movie.mapper.ResourceLinkMapper;
+import com.gying.movie.mapper.ResourceReportMapper;
+import com.gying.movie.mapper.UserFavoriteMapper;
 import com.gying.movie.mapper.UserNotificationMapper;
+import com.gying.movie.security.RedisRateLimiter;
+import com.gying.movie.service.IQqBotService;
+import com.gying.movie.service.ResourceListFilter;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -22,7 +31,9 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import org.apache.ibatis.cache.CacheKey;
 import org.apache.ibatis.executor.Executor;
+import org.apache.ibatis.mapping.BoundSql;
 import org.apache.ibatis.mapping.Environment;
 import org.apache.ibatis.mapping.MappedStatement;
 import org.apache.ibatis.plugin.Interceptor;
@@ -51,8 +62,12 @@ import static org.junit.jupiter.api.Assertions.*;
 class QueryBoundaryMySqlTest {
     private static JdbcTemplate jdbc;
     private static DataSourceTransactionManager transactions;
+    private static MovieMetadataServiceImpl movies;
     private static ResourceLinkServiceImpl resources;
+    private static ResourceReportServiceImpl reports;
     private static UserNotificationServiceImpl notifications;
+    private static UserFavoriteServiceImpl favorites;
+    private static UserFavoriteMapper favoriteMapper;
     private static final Statements statements = new Statements();
 
     @BeforeAll
@@ -79,6 +94,19 @@ class QueryBoundaryMySqlTest {
         try (Connection connection = dataSource.getConnection()) {
             // Reuse the real notification schema/indexes, only after proving this DB is fresh.
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migration_notifications.sql"));
+            jdbc.execute("""
+                    CREATE TABLE movie_metadata (
+                        id VARCHAR(64) PRIMARY KEY, status VARCHAR(30), title_cn VARCHAR(255), title_en VARCHAR(500),
+                        tmdb_id BIGINT, tmdb_type VARCHAR(20), series_name VARCHAR(255), season INT, year INT,
+                        runtime VARCHAR(100), directors JSON, actors JSON, genres JSON, regions JSON, languages JSON,
+                        release_dates VARCHAR(500), aliases TEXT, category VARCHAR(20), poster_url VARCHAR(500),
+                        douban_score DECIMAL(3,1), imdb_score DECIMAL(3,1), tmdb_popularity DECIMAL(12,4),
+                        tmdb_vote_average DECIMAL(3,1), rt_score VARCHAR(50), summary TEXT, resource_status VARCHAR(30),
+                        tmdb_last_sync_at DATETIME, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, deleted_at DATETIME,
+                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='仅用于隔离查询边界测试'
+                    """);
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migration_favorites.sql"));
         }
         // Fixture-only resource table: all mapped columns, no application data or foreign references.
         jdbc.execute("""
@@ -95,6 +123,7 @@ class QueryBoundaryMySqlTest {
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
             COMMENT='仅用于隔离查询边界测试'
             """);
+        createListFixtures();
         MybatisConfiguration configuration = new MybatisConfiguration();
         // Fixed fixture node IDs avoid hostname/network discovery in the network-none namespace.
         GlobalConfigUtils.getGlobalConfig(configuration)
@@ -102,15 +131,246 @@ class QueryBoundaryMySqlTest {
         configuration.setMapUnderscoreToCamelCase(true);
         configuration.setEnvironment(new Environment("fixture", new SpringManagedTransactionFactory(), dataSource));
         configuration.addInterceptor(statements);
+        configuration.addInterceptor(new MybatisPlusConfig().mybatisPlusInterceptor());
         configuration.addMapper(ResourceLinkMapper.class);
+        configuration.addMapper(ResourceReportMapper.class);
         configuration.addMapper(UserNotificationMapper.class);
+        configuration.addMapper(MovieMetadataMapper.class);
+        configuration.addMapper(UserFavoriteMapper.class);
         var factory = new MybatisSqlSessionFactoryBuilder().build(configuration);
         var session = new SqlSessionTemplate(factory);
+        movies = new MovieMetadataServiceImpl();
+        ReflectionTestUtils.setField(movies, "baseMapper", session.getMapper(MovieMetadataMapper.class));
         resources = new ResourceLinkServiceImpl();
+        reports = new ResourceReportServiceImpl();
         notifications = new UserNotificationServiceImpl();
+        favoriteMapper = session.getMapper(UserFavoriteMapper.class);
+        favorites = new UserFavoriteServiceImpl(session.getMapper(MovieMetadataMapper.class));
+        ReflectionTestUtils.setField(favorites, "baseMapper", favoriteMapper);
         ReflectionTestUtils.setField(resources, "baseMapper", session.getMapper(ResourceLinkMapper.class));
+        ReflectionTestUtils.setField(reports, "baseMapper", session.getMapper(ResourceReportMapper.class));
         ReflectionTestUtils.setField(notifications, "baseMapper", session.getMapper(UserNotificationMapper.class));
         transactions = new DataSourceTransactionManager(dataSource);
+    }
+
+    @Test
+    void repeatedSavesSerializeAndChangeOnlyPopularityAndTheOwnersSelection() throws Exception {
+        jdbc.update("INSERT INTO movie_metadata(id,title_cn,popularity,updated_at) VALUES ('film','标题',17,'2020-01-01')");
+        TransactionTemplate tx = new TransactionTemplate(transactions);
+        tx.setIsolationLevel(TransactionTemplate.ISOLATION_READ_COMMITTED);
+        var workers = Executors.newFixedThreadPool(3);
+        var start = new CyclicBarrier(3);
+        try {
+            var saves = List.of(7L, 7L, 8L).stream().map(user -> workers.submit(() -> {
+                start.await(10, TimeUnit.SECONDS);
+                return tx.execute(status -> favorites.setFavorite(user, "film", true));
+            })).toList();
+            for (var saved : saves) assertTrue(saved.get(20, TimeUnit.SECONDS).favorited());
+        } finally {
+            workers.shutdownNow();
+            assertTrue(workers.awaitTermination(20, TimeUnit.SECONDS));
+        }
+        assertEquals(19, jdbc.queryForObject("SELECT popularity FROM movie_metadata WHERE id='film'", Integer.class));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM movie_metadata WHERE title_cn='标题' AND updated_at='2020-01-01'", Integer.class));
+        statements.clear();
+        Map<String, Number> state = favoriteMapper.favoriteState(7L, "film");
+        assertEquals(List.of("SELECT"), statements.snapshot());
+        assertEquals(2, state.get("cnt").longValue());
+        assertEquals(1, state.get("owned").longValue());
+        assertEquals(0, favoriteMapper.favoriteState(9L, "film").get("owned").longValue());
+        var requested = List.of("film", "FILM", "unrelated");
+        statements.clear();
+        assertEquals(Set.of("film", "FILM"), favoriteMapper.selectedMovieIds(7L, requested));
+        assertEquals(List.of("SELECT"), statements.snapshot());
+        assertTrue(favoriteMapper.selectedMovieIds(9L, requested).isEmpty());
+        assertFalse(tx.execute(status -> favorites.setFavorite(7L, "film", null)).favorited());
+        assertEquals(1, tx.execute(status -> favorites.setFavorite(7L, "film", false)).count());
+        assertEquals(18, jdbc.queryForObject("SELECT popularity FROM movie_metadata WHERE id='film'", Integer.class));
+        assertTrue(favoriteMapper.selectedMovieIds(7L, requested).isEmpty());
+        assertEquals(1, favoriteMapper.favoriteState(8L, "film").get("owned").longValue());
+    }
+
+    @Test
+    void failedPopularityUpdateRollsBackTheFavorite() {
+        jdbc.update("INSERT INTO movie_metadata(id,popularity) VALUES ('overflow',2147483647)");
+        TransactionTemplate tx = new TransactionTemplate(transactions);
+        assertThrows(ArithmeticException.class, () -> tx.execute(status -> favorites.setFavorite(11L, "overflow", true)));
+        assertEquals(0, favoriteMapper.favoriteState(11L, "overflow").get("cnt").longValue());
+    }
+
+    private static void createListFixtures() {
+        jdbc.execute("""
+                CREATE TABLE sys_user (id BIGINT PRIMARY KEY, username VARCHAR(100), nickname VARCHAR(50))
+                ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                """);
+        jdbc.execute("""
+                CREATE TABLE resource_report (
+                    id BIGINT PRIMARY KEY, resource_id BIGINT, user_id BIGINT, reason VARCHAR(255),
+                    status VARCHAR(20), created_at DATETIME, handled_at DATETIME
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                """);
+        jdbc.update("""
+                INSERT INTO sys_user VALUES (71,'uploader','甲上传者'),(72,'fallback',?),(73,'reporter','举报昵称')
+                """, " \t ");
+        jdbc.update("INSERT INTO movie_metadata(id,title_cn,title_en) VALUES ('list-film','远航','Orbit')");
+        jdbc.update("""
+                INSERT INTO resource_link
+                    (id,movie_id,name,type,provider,url,uploader_id,audit_status,status,link_status,created_at,deleted_at)
+                VALUES
+                    (501,'list-film','版本甲','DISK','QUARK','one',71,1,'ACTIVE','INVALID','2026-01-01',NULL),
+                    (502,'list-film','版本乙','DISK','QUARK','two',71,1,'ACTIVE','INVALID','2026-01-01',NULL),
+                    (503,'list-film','其他用户','DISK','QUARK','three',72,1,'ACTIVE','INVALID','2026-01-01',NULL),
+                    (504,'list-film','已删除','DISK','QUARK','four',71,1,'DELETED','INVALID','2026-01-02','2026-01-03'),
+                    (505,'list-missing','孤立资源','DISK','BAIDU','five',999,1,'ACTIVE','NORMAL','2026-01-01',NULL),
+                    (506,'list-film','待审核','DISK','BAIDU','six',71,0,'ACTIVE','NORMAL','2026-01-01',NULL)
+                """);
+        jdbc.update("""
+                INSERT INTO resource_report (id,resource_id,user_id,status,created_at) VALUES
+                    (601,501,73,'PENDING','2026-01-01'), (602,502,73,'PENDING','2026-01-01'),
+                    (603,505,73,'PENDING','2026-01-01'), (604,504,73,'HANDLED','2026-01-01'),
+                    (605,999,999,'PENDING','2026-01-02'), (606,998,73,'HANDLED','2026-01-02')
+                """);
+    }
+
+    @Test
+    void resourcePagesFilterAndJoinBeforeLimitingWithoutLeakingOtherOwnersOrDeletedRows() {
+        var search = new ResourceListFilter("INVALID", "QUARK", " Orbit ");
+        statements.clear();
+        var mine = resources.pageWithLabels(0, 0, search.mine(71L, 1, "list-film"));
+        assertEquals(List.of("SELECT", "SELECT"), statements.snapshot());
+        assertEquals(1, mine.getCurrent());
+        assertEquals(1, mine.getSize());
+        assertEquals(2, mine.getTotal());
+        assertEquals(1, mine.getRecords().size());
+        var row = mine.getRecords().get(0);
+        assertEquals(502L, row.getId());
+        assertEquals("远航", row.getMovieTitle());
+        assertEquals("甲上传者", row.getUploaderName());
+        assertEquals("two", row.getUrl());
+        assertEquals(501L, resources.pageWithLabels(2, 1, search.mine(71L, 1, "list-film")).getRecords().get(0).getId());
+
+        var admin = resources.pageWithLabels(1, 500, search.resources(1, null, "DISK", false));
+        assertEquals(100, admin.getSize());
+        assertEquals(List.of(503L, 502L, 501L), admin.getRecords().stream().map(ResourceLink::getId).toList());
+        assertEquals("fallback", admin.getRecords().get(0).getUploaderName());
+        var all = resources.pageWithLabels(1, 20, search.resources(null, null, null, true));
+        assertEquals(4, all.getTotal());
+        assertEquals(504L, all.getRecords().get(0).getId());
+        var missing = resources.pageWithLabels(1, 20, new ResourceListFilter(null, "", "孤立")
+                .resources(null, null, null, false)).getRecords().get(0);
+        assertNull(missing.getMovieTitle());
+        assertNull(missing.getUploaderName());
+    }
+
+    @Test
+    void reportPagesUseCombinedFiltersAndPreserveOrphanReportsAndHistoricalLabels() {
+        for (String keyword : List.of("远航", "uploader", "甲上传者", "reporter", "举报昵称")) {
+            var search = new ResourceListFilter("INVALID", "QUARK", keyword);
+            statements.clear();
+            var first = reports.pageWithLabels(1, 1, search.reports("PENDING"));
+            assertEquals(List.of("SELECT", "SELECT"), statements.snapshot());
+            assertEquals(2, first.getTotal());
+            assertEquals(1, first.getRecords().size());
+            var row = first.getRecords().get(0);
+            assertEquals(602L, row.getId());
+            assertEquals(502L, row.getResourceId());
+            assertEquals("版本乙", row.getResourceName());
+            assertEquals("远航", row.getMovieTitle());
+            assertEquals("甲上传者", row.getUploaderName());
+            assertEquals("reporter", row.getReporterName());
+            assertEquals("PENDING", row.getStatus());
+        }
+        var unfiltered = new ResourceListFilter(" ", null, "");
+        var pending = reports.pageWithLabels(1, 20, unfiltered.reports("PENDING"));
+        assertEquals(List.of(605L, 603L, 602L, 601L), pending.getRecords().stream().map(ResourceReport::getId).toList());
+        assertNull(pending.getRecords().get(0).getReporterName());
+        assertNull(pending.getRecords().get(0).getResourceName());
+        var reviewed = reports.pageWithLabels(1, 20, new ResourceListFilter(null, null, "reporter").reports("HANDLED"));
+        assertEquals(2, reviewed.getTotal());
+        assertNull(reviewed.getRecords().get(0).getMovieId());
+        assertEquals("已删除", reviewed.getRecords().get(1).getResourceName());
+        assertEquals(0, reports.pageWithLabels(1, 20, new ResourceListFilter("INVALID", "BAIDU", "")
+                .reports(null)).getTotal());
+    }
+
+    @Test
+    void magnetSearchUsesCorrelatedPublicLinksAndOnlyReturnsTheRequestedSeasonOncePerHash() {
+        // The public-link query also excludes expired cloud shares via these three joins.
+        jdbc.execute("""
+                CREATE TABLE qq_transfer_cleanup_job (
+                    provider VARCHAR(50), resource_link_id BIGINT, transfer_task_id BIGINT, status VARCHAR(32), delete_after DATETIME
+                ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+                """);
+        jdbc.execute("""
+                CREATE TABLE quark_transfer_task (id BIGINT PRIMARY KEY, share_url_hash VARCHAR(64), share_url VARCHAR(1000))
+                CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+                """);
+        jdbc.execute("CREATE TABLE xunlei_transfer_task LIKE quark_transfer_task");
+        jdbc.update("""
+                INSERT INTO movie_metadata(id,title_cn,category,season,year,status) VALUES
+                    ('bt-first','星桥','tv',1,2023,'ACTIVE'), ('bt-second','星桥','tv',2,2025,'ACTIVE'),
+                    ('bt-hidden','星桥','tv',2,2026,'ACTIVE')
+                """);
+        String prefix = "magnet:?xt=urn:btih:";
+        String current = prefix + "ab".repeat(20) + "&dn=latest";
+        String duplicate = prefix + "AB".repeat(20) + "&dn=previous";
+        String other = prefix + "cd".repeat(20);
+        // Any leaked row on bt-hidden would incorrectly force a same-season movie choice.
+        jdbc.update("""
+                INSERT INTO resource_link
+                    (movie_id,name,type,url,audit_status,status,link_status,source,deleted_at,created_at) VALUES
+                    ('bt-first','星桥 第1季','MAGNET',?,1,'ACTIVE','NORMAL',NULL,NULL,'2023-01-01'),
+                    ('bt-second','星桥 第2季 4K','MAGNET',?,1,'ACTIVE','NORMAL',NULL,NULL,'2025-02-01'),
+                    ('bt-second','星桥 第2季 旧版','MAGNET',?,1,'ACTIVE','NORMAL',NULL,NULL,'2025-01-01'),
+                    ('bt-second','星桥 第1季','MAGNET',?,1,'ACTIVE','NORMAL',NULL,NULL,'2025-03-01'),
+                    ('bt-second','种子文件','TORRENT',?,1,'ACTIVE','NORMAL',NULL,NULL,NULL),
+                    ('bt-hidden','临时','MAGNET',?,1,'ACTIVE','NORMAL','BAIDU_TEMP',NULL,NULL),
+                    ('bt-hidden','待审','MAGNET',?,0,'ACTIVE','NORMAL',NULL,NULL,NULL),
+                    ('bt-hidden','下架','MAGNET',?,1,'DELETED','NORMAL',NULL,NULL,NULL),
+                    ('bt-hidden','已删','MAGNET',?,1,'ACTIVE','NORMAL',NULL,'2026-01-01',NULL),
+                    ('bt-hidden','失效','MAGNET',?,1,'ACTIVE','INVALID',NULL,NULL,NULL),
+                    ('bt-hidden','种子','TORRENT',?,1,'ACTIVE','NORMAL',NULL,NULL,NULL),
+                    ('bt-hidden','归档','MAGNET','https://example.invalid/archive',1,'ACTIVE','NORMAL',NULL,NULL,NULL)
+                """, other, current, duplicate, other, other, other, other, other, other, other, other);
+
+        // The exact English title used to fall outside the 30 most popular hits for "the".
+        jdbc.batchUpdate("INSERT INTO movie_metadata(id,title_en,popularity,status) VALUES (?,?,999,'ACTIVE')",
+                java.util.stream.IntStream.range(0, 30).mapToObj(i -> new Object[]{"rank-" + i, "The Other " + i}).toList());
+        jdbc.update("""
+                INSERT INTO movie_metadata(id,title_cn,title_en,category,season,year,status) VALUES
+                    ('rank-hit','致命魔术','The Prestige','mv',NULL,2006,'ACTIVE'),
+                    ('rank-old','沙丘','Dune','mv',NULL,1984,'ACTIVE'),
+                    ('rank-new','沙丘','Dune','mv',NULL,2021,'ACTIVE'),
+                    ('rank-tv','权力的游戏 第8季',NULL,'tv',8,2019,'ACTIVE')
+                """);
+        jdbc.update("""
+                INSERT INTO resource_link(movie_id,name,type,url,audit_status,status,link_status)
+                SELECT id,COALESCE(title_cn,title_en),'MAGNET',?,1,'ACTIVE','NORMAL'
+                FROM movie_metadata WHERE id LIKE 'rank-%'
+                """, other);
+        var search = new QqBotServiceImpl(new QqBotProperties(), null, null, null, null, movies, resources,
+                null, null, null, null, null, null, null, null, null, null, null, null,
+                org.mockito.Mockito.mock(RedisRateLimiter.class));
+        try {
+            statements.clear();
+            var result = search.searchMagnets("星桥 第2季", "web:fixture");
+            assertEquals(List.of("SELECT", "SELECT"), statements.snapshot());
+            assertEquals(List.of(new IQqBotService.MagnetLink("星桥 第2季 4K", current)), result.links());
+            assertTrue(result.text().contains("2025"));
+            var choices = search.searchMagnets("星桥", "web:fixture");
+            assertTrue(choices.text().contains("第1季") && choices.text().contains("第2季"));
+            assertFalse(choices.text().contains("2026"));
+            assertTrue(choices.links().isEmpty());
+            var english = search.searchMagnets("The Prestige", "web:fixture");
+            assertEquals("致命魔术", english.links().get(0).name());
+            var edition = search.searchMagnets("沙丘 2021", "web:fixture");
+            assertEquals(1, edition.links().size());
+            assertTrue(edition.text().contains("2021"));
+            var series = search.searchMagnets("权力的游戏 第八季", "web:fixture");
+            assertEquals("权力的游戏 第8季", series.links().get(0).name());
+        } finally {
+            search.shutdownSearchExecutor();
+        }
     }
 
     @Test
@@ -265,7 +525,9 @@ class QueryBoundaryMySqlTest {
 
     @Intercepts({
         @Signature(type = Executor.class, method = "update", args = {MappedStatement.class, Object.class}),
-        @Signature(type = Executor.class, method = "query", args = {MappedStatement.class, Object.class, RowBounds.class, ResultHandler.class})
+        // MyBatis-Plus passes both COUNT and page queries through the six-argument overload.
+        @Signature(type = Executor.class, method = "query", args = {MappedStatement.class, Object.class,
+                RowBounds.class, ResultHandler.class, CacheKey.class, BoundSql.class})
     })
     static class Statements implements Interceptor {
         private final ConcurrentLinkedQueue<String> commands = new ConcurrentLinkedQueue<>();

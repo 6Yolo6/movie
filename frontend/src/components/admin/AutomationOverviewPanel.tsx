@@ -6,6 +6,7 @@ import { ArrowRightOutlined, LinkOutlined } from '@ant-design/icons';
 import { useSearchParams } from 'next/navigation';
 import { readMovieId } from './MovieShortcuts';
 import { useTranslation } from 'react-i18next';
+import type { PublishingControls } from '@/lib/socialPublishing';
 import { formatDateTime } from '@/lib/formatters';
 import AutomationFlow, { type MovieOption, type ChannelAction } from './AutomationFlow';
 import AccountHealth from './AccountHealth';
@@ -138,8 +139,8 @@ function resourceHubUrl(row: EventRow) {
     return '/admin/resource-hub?' + query;
 }
 
-export default function AutomationOverviewPanel({ request, revision: externalRevision, openTab }: {
-    request: Read; revision: number; openTab: (tab: string) => void;
+export default function AutomationOverviewPanel({ request, revision: externalRevision, openTab, publishing }: {
+    request: Read; revision: number; openTab: (tab: string) => void; publishing: PublishingControls;
 }) {
     const { t } = useTranslation();
     const screens = Grid.useBreakpoint();
@@ -209,6 +210,10 @@ export default function AutomationOverviewPanel({ request, revision: externalRev
                 {movie === null && <Alert type="warning" showIcon title={t('filmTools.invalid')} />}
                 <AutomationFlow key={movieId} movieId={movieId} recent={recent}
                     data={flow?.data} failed={flow?.failed} choose={setMovie} request={request} openTab={openTab}
+                    publishing={{
+                        showLogs: filters => { setMovie(movieId); publishing.showLogs(filters); },
+                        review: operation => { setMovie(movieId); publishing.review(operation); },
+                    }}
                     refresh={() => { setMovie(movieId); setUpdates(value => value + 1); }}
                     onOpen={row => setSelected(identity(row))} badge={badge} />
             </div>
@@ -308,7 +313,12 @@ export default function AutomationOverviewPanel({ request, revision: externalRev
                             {hubUrl && <Button type="primary" href={hubUrl}>
                                 {label(record.directoryReview ? 'reviewAction' : 'hub')} <ArrowRightOutlined />
                             </Button>}
-                            {tabs[record.domain] && <Button onClick={() => { setSelected(''); openTab(tabs[record.domain]); }}>
+                            {tabs[record.domain] && <Button onClick={() => {
+                                setSelected('');
+                                if (record.domain === 'SOCIAL_POST') {
+                                    publishing.showLogs({ platform: record.platform, targetId: record.targetId, logId: record.recordId });
+                                } else openTab(tabs[record.domain]);
+                            }}>
                                 {label('viewLog')} <ArrowRightOutlined />
                             </Button>}
                             {record.movieId && <Button type={tiebaFollowUp ? 'primary' : 'default'} onClick={() => {

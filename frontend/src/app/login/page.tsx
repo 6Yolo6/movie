@@ -1,13 +1,13 @@
 'use client';
 
 import { Suspense, useState } from 'react';
-import { Form, Input, Button, App } from 'antd';
+import { Alert, Form, Input, Button, App } from 'antd';
 import { UserOutlined, LockOutlined } from '@ant-design/icons';
 import { AccountAccess } from '@/components/AccountPage';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { authHref, safeRedirectPath } from './authRedirect';
 import { useAuthStore } from '@/store/authStore';
-import { api } from '@/lib/api';
+import { api, readApiError } from '@/lib/api';
 import { useTranslation } from 'react-i18next';
 
 interface LoginFormValues {
@@ -26,19 +26,19 @@ function LoginForm() {
     const { message } = App.useApp();
     const { t } = useTranslation();
     const [submitting, setSubmitting] = useState(false);
+    const [error, setError] = useState('');
 
     const onFinish = async (values: LoginFormValues) => {
         if (submitting) return;
+        setError('');
         setSubmitting(true);
         try {
             const res = await api('/api/auth/login', {
                 method: 'POST',
                 body: JSON.stringify(values),
             });
-            const data = await res.json();
-
             if (res.ok) {
-                // Fetch real user info first, then navigate
+                const data = await res.json();
                 const meRes = await api('/api/auth/me', {
                     headers: { 'Authorization': `Bearer ${data.token}` }
                 });
@@ -48,13 +48,13 @@ function LoginForm() {
                     message.success(t('loginSuccess'));
                     router.replace(safeRedirectPath(redirect));
                 } else {
-                    message.error(t('loginUserInfoFailed'));
+                    setError(t('loginUserInfoFailed'));
                 }
             } else {
-                message.error(data.message || data.error || t('loginFailed'));
+                setError(await readApiError(res, t('loginFailed')));
             }
         } catch {
-            message.error(t('networkError'));
+            setError(t('networkError'));
         } finally {
             setSubmitting(false);
         }
@@ -63,15 +63,16 @@ function LoginForm() {
     return (
         <AccountAccess title={t('accountSignIn')} prompt={t('loginNoAccount')}
             href={authHref('/register', redirect)} action={t('loginSignUp')}>
-            <Form onFinish={onFinish} size="large" layout="vertical" requiredMark={false} scrollToFirstError={{ focus: true }}>
-                <Form.Item name="username" rules={[{ required: true, message: t('loginUsernameRequired') }]}>
+            <Form onFinish={onFinish} onValuesChange={() => setError('')} size="large" layout="vertical" requiredMark={false} scrollToFirstError={{ focus: true }}>
+                <Form.Item name="username" label={t('loginIdentifier')} rules={[{ required: true, whitespace: true, message: t('loginUsernameRequired') }]}>
                     <Input name="username" aria-label={t('loginIdentifier')} prefix={<UserOutlined aria-hidden />}
-                        placeholder={t('loginIdentifier')} autoComplete="username" autoCapitalize="none" spellCheck={false} />
+                        autoComplete="username" autoCapitalize="none" spellCheck={false} />
                 </Form.Item>
-                <Form.Item name="password" rules={[{ required: true, message: t('loginPasswordRequired') }]}>
+                <Form.Item name="password" label={t('password')} rules={[{ required: true, message: t('loginPasswordRequired') }]}>
                     <Input.Password name="password" aria-label={t('password')} prefix={<LockOutlined aria-hidden />}
-                        placeholder={t('password')} autoComplete="current-password" />
+                        autoComplete="current-password" />
                 </Form.Item>
+                {error && <Alert type="error" showIcon title={error} />}
                 <Button type="primary" htmlType="submit" block loading={submitting}>
                     {t('loginSubmit')}
                 </Button>

@@ -2,23 +2,20 @@
 
 import React from 'react';
 import Link from 'next/link';
+import { accountLinks } from './accountLinks';
+import SearchDestinations from './SearchDestinations';
 import Image from 'next/image';
 import styles from './Navbar.module.css';
 import { Badge, Drawer, Input } from 'antd';
 import {
-    BellOutlined,
     CloudDownloadOutlined,
-    CloudUploadOutlined,
     ControlOutlined,
     DesktopOutlined,
     FireOutlined,
-    HeartOutlined,
     HomeOutlined,
     PlaySquareOutlined,
     RobotOutlined,
     SwapOutlined,
-    UserOutlined,
-    MailOutlined,
     UserAddOutlined,
     VideoCameraOutlined,
 } from '@ant-design/icons';
@@ -35,7 +32,7 @@ interface NavbarMobileDrawerProps {
     onClose: () => void;
     onSearch: (value: string) => void;
     loadHotSearches: () => Promise<void>;
-    hotKeywords: string[];
+    showHot: boolean;
     hotSearchPanel: React.ReactNode;
     user: DrawerUser | null;
     unreadCount: number;
@@ -57,13 +54,15 @@ function DrawerSearchInput({
     const searchParams = useSearchParams();
     const keyword = searchParams.get('keyword') || '';
 
+    const [draft, setDraft] = React.useState(keyword);
     return (
+        <>
         <Input.Search
             key={keyword}
             size="large"
             name="keyword" aria-label={t('searchMovies')} autoComplete="off"
             placeholder={t('searchMovies')}
-            defaultValue={keyword}
+            defaultValue={keyword} enterKeyHint="search" onChange={event => setDraft(event.target.value)}
             onSearch={(value, _, info) => {
                 if (!keyword && (info?.source === 'clear' || !value.trim())) return;
                 onSearch(value);
@@ -72,6 +71,8 @@ function DrawerSearchInput({
             onFocus={() => void loadHotSearches()}
             allowClear
         />
+        <SearchDestinations keyword={draft} close={onClose} />
+        </>
     );
 }
 
@@ -81,7 +82,7 @@ export default function NavbarMobileDrawer({
     onClose,
     onSearch,
     loadHotSearches,
-    hotKeywords,
+    showHot,
     hotSearchPanel,
     user,
     unreadCount,
@@ -106,15 +107,7 @@ export default function NavbarMobileDrawer({
         { href: '/resource-search', label: t('navSearchResources'), icon: <CloudDownloadOutlined /> },
         { href: '/ai-assistant', label: t('navAiAssistant'), icon: <RobotOutlined /> },
     ];
-    const accountLinks = user ? [
-        { href: '/profile', label: t('myProfile'), icon: <UserOutlined /> },
-        { href: '/notifications', label: t('notifications'), icon: <BellOutlined /> },
-        { href: '/favorites', label: t('myFavorites'), icon: <HeartOutlined /> },
-        ...((user.role === 'ADMIN' || user.role === 'PUBLISHER') ?
-            [{ href: '/my-resources', label: t('myResources'), icon: <CloudUploadOutlined /> }] : []),
-        { href: '/devices', label: t('loginDevices'), icon: <DesktopOutlined /> },
-        { href: '/invitations', label: t('invitationTitle'), icon: <MailOutlined /> },
-    ] : [{ href: '/register', label: t('signUp'), icon: <UserAddOutlined /> }];
+    const destinations = user ? accountLinks(t, user.role) : [{ href: '/register', label: t('signUp'), icon: <UserAddOutlined /> }];
     const linkItem = ({ href, label, icon }: typeof navLinks[number]) => (
         <Link key={href} href={href} prefetch={false} onClick={onClose} aria-current={active === href ? 'page' : undefined}>
             <span aria-hidden>{icon}</span>
@@ -147,7 +140,7 @@ export default function NavbarMobileDrawer({
                         loadHotSearches={loadHotSearches}
                     />
                 </React.Suspense>
-                {hotKeywords.length > 0 && (
+                {showHot && (
                     <div className="mt-3">{hotSearchPanel}</div>
                 )}
             </div>
@@ -155,7 +148,7 @@ export default function NavbarMobileDrawer({
             <nav className={styles.drawerLinks} aria-label={t('menu')}>
                 {navLinks.map(linkItem)}
                 <hr />
-                {accountLinks.map(linkItem)}
+                {destinations.map(linkItem)}
                 {user?.role === 'ADMIN' && (
                     <button type="button" onClick={onOpenSwitchModal}>
                         <SwapOutlined aria-hidden />{t('switchAccount')}

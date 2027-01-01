@@ -86,6 +86,125 @@ class QuarkTransferRunnerServiceImplTest {
         assertTrue(fallback.getValue().getPayload().contains("\"source\":\"PANSOU\""));
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"transfer", "share", "missing", "success"})
+    void selectedTaskRunsOnceInItsOwnFolderWithoutRegisteringOrSeekingAnotherSource(String outcome) {
+        var properties = new ResourceHubProperties();
+        properties.setEnabled(true);
+        var client = mock(QuarkAutoSaveClient.class);
+        var shares = mock(IQuarkShareService.class);
+        var tasks = mock(IQuarkTransferTaskService.class);
+        var discoveries = mock(IResourceDiscoveryResultService.class);
+        var hub = mock(IResourceHubTaskService.class);
+        var movies = mock(IMovieMetadataService.class);
+        var service = new QuarkTransferRunnerServiceImpl(properties, client, shares, tasks,
+                discoveries, hub, movies, new ObjectMapper());
+        var movie = new MovieMetadata();
+        movie.setId("film"); movie.setTitleCn("测试影片"); movie.setCategory("movie"); movie.setRegions(List.of("美国"));
+        var task = new QuarkTransferTask();
+        task.setId(900L); task.setDiscoveryResultId(901L); task.setMovieId(movie.getId());
+        task.setOriginalUrl("https://pan.quark.cn/s/source"); task.setStatus("PENDING"); task.setAttempts(0);
+        var row = new ResourceDiscoveryResult();
+        row.setId(task.getDiscoveryResultId()); row.setMovieId(movie.getId()); row.setSource("GYING");
+        row.setStatus("DISCOVERED"); row.setTitle(movie.getTitleCn());
+        when(movies.getById(movie.getId())).thenReturn(movie);
+        when(tasks.getById(task.getId())).thenReturn(task);
+        when(discoveries.getById(row.getId())).thenReturn(row);
+        when(client.resolveMovieShareUrl(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new QuarkAutoSaveClient.MovieShareSelection(task.getOriginalUrl(), false));
+        when(client.buildTaskPayload(any(), any(), any(), any())).thenReturn(new LinkedHashMap<>());
+        when(client.runTaskNow(any())).thenReturn("transfer".equals(outcome) ? "转存失败" : "ok");
+        if ("share".equals(outcome)) when(shares.ensureShareUrl(task)).thenThrow(new IllegalStateException("share failed"));
+        if ("success".equals(outcome)) when(shares.ensureShareUrl(task)).thenReturn("https://pan.quark.cn/s/owned");
+
+        var result = service.submitSelected(task.getId());
+
+        assertEquals("success".equals(outcome) ? 1 : 0, result.getSubmitted());
+        assertEquals("success".equals(outcome) ? 0 : 1, result.getFailed());
+        assertTrue(task.getSavedPath().endsWith("-901"));
+        verify(client).runTaskNow(any());
+        verify(client, never()).addTask(any());
+        verify(hub, never()).enqueue(any());
+        org.junit.jupiter.api.Assertions.assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> service.submitSelected(task.getId()));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "ADMIN_MANUAL, '', T1e2, ?pwd=T1e2, ok",
+            "ADMIN_MANUAL, ?pwd=T1e2, T1e2, ?pwd=T1e2, ok",
+            "ADMIN_MANUAL, '',, '', ok",
+            "ADMIN_MANUAL, '', T1e2, ?pwd=T1e2, 转存失败",
+            "ADMIN_MANUAL, ?pwd=K8n9, T1e2,, conflict",
+            "ADMIN_MANUAL, '', T1e2,, changed",
+            "GYING, '', T1e2, '', ok"
+    })
+    void selectedQuarkCodeOnlyTravelsToTheMatchingManualShare(
+            String source, String query, String code, String expectedQuery, String outcome) throws Exception {
+        var properties = new ResourceHubProperties();
+        properties.setEnabled(true);
+        var client = mock(QuarkAutoSaveClient.class);
+        var shares = mock(IQuarkShareService.class);
+        var tasks = mock(IQuarkTransferTaskService.class);
+        var discoveries = mock(IResourceDiscoveryResultService.class);
+        var movies = mock(IMovieMetadataService.class);
+        var mapper = new ObjectMapper();
+        var service = new QuarkTransferRunnerServiceImpl(properties, client, shares, tasks,
+                discoveries, mock(IResourceHubTaskService.class), movies, mapper);
+        var movie = new MovieMetadata();
+        movie.setId("film"); movie.setTitleCn("测试影片"); movie.setCategory("mv"); movie.setRegions(List.of("美国"));
+        String base = "https://pan.quark.cn/s/manual";
+        String folder = "#/list/share/selected";
+        var task = new QuarkTransferTask();
+        task.setId(1L); task.setDiscoveryResultId(2L); task.setMovieId(movie.getId());
+        task.setOriginalUrl(base + query); task.setStatus("PENDING"); task.setAttempts(0);
+        var row = new ResourceDiscoveryResult();
+        row.setId(task.getDiscoveryResultId()); row.setMovieId(movie.getId()); row.setSource(source);
+        row.setProvider("QUARK"); row.setCode(code); row.setTitle(movie.getTitleCn());
+        row.setOriginalUrl("changed".equals(outcome) ? base + "-other" : task.getOriginalUrl());
+        when(movies.getById(movie.getId())).thenReturn(movie);
+        when(tasks.getById(task.getId())).thenReturn(task);
+        when(discoveries.getById(row.getId())).thenReturn(row);
+        when(client.resolveMovieShareUrl(any(), any(), any(), any(), any(), any(), any()))
+                .thenAnswer(call -> new QuarkAutoSaveClient.MovieShareSelection(call.getArgument(0, String.class) + folder, true));
+        when(client.buildTaskPayload(any(), any(), any(), any()))
+                .thenAnswer(call -> Map.of("shareurl", call.getArgument(1, String.class)));
+        when(client.runTaskNow(any())).thenAnswer(call -> outcome + " " + call.getArgument(0, Map.class).get("shareurl"));
+        when(shares.ensureShareUrl(task)).thenReturn("https://pan.quark.cn/s/owned");
+
+        var result = service.submitSelected(task.getId());
+
+        assertEquals(base + query, task.getOriginalUrl());
+        assertEquals("ok".equals(outcome) ? 0 : 1, result.getFailed());
+        assertFalse(result.getErrors().toString().contains("T1e2"));
+        assertFalse(String.valueOf(task.getLastError()).contains("T1e2"));
+        assertFalse(String.valueOf(row.getFailureReason()).contains("T1e2"));
+        if (expectedQuery == null) {
+            org.mockito.Mockito.verifyNoInteractions(client, shares);
+            return;
+        }
+        verify(client).resolveMovieShareUrl(eq(base + expectedQuery), any(), any(), any(), any(), any(), any());
+        verify(client).runTaskNow(Map.of("shareurl", base + expectedQuery + folder));
+        assertEquals(base + folder, mapper.readTree(task.getRequestPayload()).path("shareurl").asText());
+        assertFalse(task.getResponsePayload().contains("T1e2"));
+    }
+
+    @Test
+    void bothPendingQueuesExcludeExplicitlyDeferredQuarkTransfersBeforeLimit() {
+        var properties = new ResourceHubProperties();
+        properties.setEnabled(true);
+        var tasks = mock(IQuarkTransferTaskService.class);
+        var service = new QuarkTransferRunnerServiceImpl(properties, mock(QuarkAutoSaveClient.class),
+                mock(IQuarkShareService.class), tasks, null, null, null, new ObjectMapper());
+        when(tasks.list(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class))).thenAnswer(call -> {
+            var query = (com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<?>) call.getArgument(0);
+            assertTrue(query.getSqlSegment().contains("$.deferTransfer"));
+            return new java.util.ArrayList<QuarkTransferTask>();
+        });
+        assertEquals(0, service.submitPending(1).getSubmitted());
+        verify(tasks, times(2)).list(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class));
+    }
+
     @Test
     void canonicalMovieNameIncludesQualityAndSubtitlesWithoutMovingAnAlreadySavedFolder() {
         var properties = new ResourceHubProperties();

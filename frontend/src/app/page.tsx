@@ -2,13 +2,14 @@
 
 import React, { useCallback, useEffect, useRef, useState, Suspense } from 'react';
 import { Empty, Button, Alert } from 'antd';
-import { CloudDownloadOutlined, RobotOutlined } from '@ant-design/icons';
+import { AppstoreOutlined, ArrowUpOutlined, CloudDownloadOutlined, RobotOutlined, UnorderedListOutlined } from '@ant-design/icons';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import MovieCard from '@/components/MovieCard';
 import { MovieCardData, MovieHeroData } from '@/types';
 import FilmSpotlight from '@/components/FilmSpotlight';
 import FilmShelf from '@/components/FilmShelf';
+import FilmFavorites from '@/components/FilmFavorites';
 import styles from './Catalog.module.css';
 import { api } from '@/lib/api';
 import { useTranslation } from 'react-i18next';
@@ -31,6 +32,13 @@ const MovieGrid = ({ params, highlightKeyword }: { params: URLSearchParams; high
   const [total, setTotal] = useState(0);
   const [failed, setFailed] = useState(false);
   const activeRequest = useRef<AbortController | null>(null);
+  const [compact, setCompact] = useState(() => {
+    try { return localStorage.getItem('film-layout') === 'list'; } catch { return false; }
+  });
+  const chooseLayout = (list: boolean) => {
+    setCompact(list);
+    try { localStorage.setItem('film-layout', list ? 'list' : 'posters'); } catch { /* This visit only. */ }
+  };
   const pageSize = 30;
 
   const paramString = params.toString();
@@ -51,8 +59,11 @@ const MovieGrid = ({ params, highlightKeyword }: { params: URLSearchParams; high
       if (!res.ok) throw new Error(`Movie list request failed: ${res.status}`);
       const data: PaginatedResult<MovieCardData> = await res.json();
       if (controller.signal.aborted) return;
-      const records = data.records || [];
-      setMovies(prev => p === 1 ? records : [...prev, ...records]);
+      if (!Array.isArray(data.records) || !Number.isSafeInteger(data.total) || data.total < 0) {
+        throw new Error('Invalid movie list');
+      }
+      const records = data.records;
+      setMovies(prev => p === 1 ? records : Array.from(new Map([...prev, ...records].map(movie => [movie.id, movie])).values()));
       setHasMore(p * pageSize < data.total);
       setPage(p);
       setTotal(data.total);
@@ -109,31 +120,39 @@ const MovieGrid = ({ params, highlightKeyword }: { params: URLSearchParams; high
             : t('noMoviesFound')
         }
       />
+      <p className="text-[var(--muted)]">{t('library.noMatches')}</p>
       {continueSearch}
     </div>
   );
 
   return (
     <div>
-      {highlightKeyword && total > 0 && (
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm text-[var(--muted)]">
-          <span role="status">
-          {t('found')} <strong>{total.toLocaleString(i18n.language)}</strong> {t('resultsFor')} “{highlightKeyword}”
-          </span>
-          {continueSearch}
+      <div className={styles.resultBar}>
+        <span role="status">{t('library.results', { total: total.toLocaleString(i18n.language) })}</span>
+        {continueSearch}
+        <div className={styles.layoutChoice} role="group" aria-label={t('library.density')}>
+          <button type="button" aria-pressed={!compact} onClick={() => chooseLayout(false)}
+            aria-label={t('library.posters')} title={t('library.posters')}><AppstoreOutlined aria-hidden /></button>
+          <button type="button" aria-pressed={compact} onClick={() => chooseLayout(true)}
+            aria-label={t('library.compact')} title={t('library.compact')}><UnorderedListOutlined aria-hidden /></button>
         </div>
-      )}
-      <div className="film-grid">
-        {movies.map((movie, index) => (
-          <MovieCard key={movie.id} movie={movie} highlightKeyword={highlightKeyword} sort={params.get('sort')?.toLowerCase()} priority={index < 2} />
-        ))}
       </div>
+      <FilmFavorites ids={movies.map(movie => movie.id)}>
+        <div className="film-grid" data-compact={compact} aria-busy={loading}>
+          {movies.map((movie, index) => (
+            <MovieCard key={movie.id} movie={movie} highlightKeyword={highlightKeyword} sort={params.get('sort')?.toLowerCase()} priority={index < 2} />
+          ))}
+        </div>
+      </FilmFavorites>
       {retryNotice && <div className="mt-6">{retryNotice}</div>}
-      {hasMore && !failed && (
-        <div className="text-center mt-8">
-          <Button size="large" className="!min-h-11 !rounded-full !px-8" loading={loading} onClick={() => loadMovies(page + 1)}>
-            {t('loadMore')}
-          </Button>
+      {(hasMore || movies.length >= pageSize) && (
+        <div className={styles.paging}>
+          <span role="status">{t('library.progress', {
+            loaded: movies.length.toLocaleString(i18n.language), total: total.toLocaleString(i18n.language),
+          })}</span>
+          {hasMore && !failed && <Button size="large" className="!min-h-11 !px-8" loading={loading}
+            onClick={() => loadMovies(page + 1)}>{t('loadMore')}</Button>}
+          <a href="#page-content"><ArrowUpOutlined aria-hidden />{t('library.top')}</a>
         </div>
       )}
     </div>
@@ -197,14 +216,14 @@ const HomeLanding = () => {
       )}
       {failed && <Alert className="mb-6" type="error" showIcon title={t('moviesLoadFailed')}
         action={<Button onClick={() => { void load(); }}>{t('retry')}</Button>} />}
-      {catalog && <>
+      {catalog && <FilmFavorites ids={[...catalog.mv.records, ...catalog.tv.records, ...catalog.ac.records].map(movie => movie.id)}>
         <FilmSpotlight movies={catalog.recentHot.records} />
         {(['mv', 'tv', 'ac'] as const).map(category => (
           <FilmShelf key={category} category={category} movies={catalog[category].records} />
         ))}
         {!catalog.recentHot.records.length && !catalog.mv.records.length && !catalog.tv.records.length
           && !catalog.ac.records.length && <Empty className="py-20" description={t('noMoviesFound')} />}
-      </>}
+      </FilmFavorites>}
     </>
   );
 };

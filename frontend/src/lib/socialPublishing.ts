@@ -34,6 +34,43 @@ export interface SocialPublishTarget {
     lastAutoRunAt?: string;
 }
 
+export interface PublishingQueueItem {
+    logId: number;
+    targetId: number;
+    movieId: string;
+    title?: string;
+    resourceId: number;
+    forum?: string;
+    status: string;
+    needsReview: boolean;
+    discardable: boolean;
+    version?: string;
+}
+
+export function canReviewTiebaDraft(item: PublishingQueueItem) {
+    return item.needsReview === false && canRetrySocialPost(item.status) && !!item.movieId?.trim() && !!item.forum?.trim()
+        && [item.targetId, item.logId, item.resourceId].every(id => Number.isSafeInteger(id) && id > 0);
+}
+
+export function canDiscardTiebaDraft(item: PublishingQueueItem) {
+    return canReviewTiebaDraft(item) && item.status === 'PREPARE_FAILED' && item.discardable === true && !!item.version?.trim();
+}
+
+export interface SocialLogFilter {
+    platform?: string;
+    targetId?: number;
+    logId?: number;
+    status?: string;
+    queue?: boolean;
+}
+
+export type QueueOperation = { item: PublishingQueueItem; intent: 'retry' | 'discard' };
+
+export interface PublishingControls {
+    showLogs: (filters: SocialLogFilter) => void;
+    review: (operation: QueueOperation) => void;
+}
+
 export interface SocialPostLog {
     id: number;
     targetId: number;
@@ -42,8 +79,17 @@ export interface SocialPostLog {
     movieId: string;
     title?: string;
     status: string;
+    queue?: PublishingQueueItem;
     externalUrl?: string;
     errorMessage?: string;
     postedAt?: string;
     createdAt?: string;
+}
+
+export function tiebaDraftForLog(log: SocialPostLog) {
+    const item = log.queue;
+    if (log.platform !== 'TIEBA' || !item || log.externalUrl || log.postedAt) return;
+    if (log.id !== item.logId || log.targetId !== item.targetId || log.movieId !== item.movieId
+        || log.resourceLinkId !== item.resourceId || log.status !== item.status) return;
+    return item;
 }

@@ -150,6 +150,21 @@ async function retry(f) {
                     });
                 } finally { old.resolve(); }
             }
+            await run(prefix + '-notifications-comment-links', options, async (route, url) => {
+                if (url.pathname !== '/api/notifications') return false;
+                await json(route, { records: [
+                    { ...notice('Board reply'), targetType: 'COMMENT', targetId: 'message-board' },
+                    { ...notice('Movie reply'), id: 2, targetType: 'COMMENT', targetId: 'film:7' },
+                ], total: 2 });
+                return true;
+            }, async f => {
+                await open(f, '/notifications');
+                const rows = f.page.locator('.ant-list-item');
+                const board = rows.filter({ hasText: 'Board reply' }).getByRole('link', { name: f.t.messageBoard, exact: true });
+                const movie = rows.filter({ hasText: 'Movie reply' }).getByRole('link', { name: f.t.viewRelatedMovie, exact: true });
+                assert.equal(await board.getAttribute('href'), '/messages');
+                assert.equal(await movie.getAttribute('href'), '/movie/film%3A7#comments');
+            });
             {
                 let allRead = false; const afterMutation = [];
                 await run(prefix + '-notifications-read-all-page', options, async (route, url) => {

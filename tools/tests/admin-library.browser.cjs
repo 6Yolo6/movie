@@ -182,8 +182,14 @@ async function run(browser, width, lang, theme) {
         await check('settings');
         const initialReads = configReads();
         assert.equal(initialReads - beforeSettings, 1, 'A direct visit loads settings once after restoring the locale');
-        const limit = main.getByRole('spinbutton');
+        const limit = main.getByRole('textbox', { name: 'resource.search.rate_limit_per_minute', exact: true });
+        const saveLimit = main.getByRole('button', { name: t.save + ' resource.search.rate_limit_per_minute' });
+        await limit.fill('61');
+        assert.equal(await limit.getAttribute('aria-invalid'), 'true');
+        assert.ok(await saveLimit.isDisabled());
         await limit.fill('8');
+        assert.equal(await limit.getAttribute('aria-invalid'), 'false');
+        assert.ok(await saveLimit.isEnabled());
         await limit.press('Tab');
         const changed = main.getByRole('button', { name: t.filmTools.pending });
         await changed.click();

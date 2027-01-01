@@ -5,6 +5,7 @@ import useAdminPage from '@/components/admin/useAdminPage';
 
 import { useState, useSyncExternalStore } from 'react';
 import { App, Button, Card, Form, Input, Modal, Select, Space, Tag, Typography } from 'antd';
+import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore } from '@/store/authStore';
@@ -117,11 +118,11 @@ export default function UserManagementPage() {
             const response = await api('/api/admin/users', {
                 method: 'POST', body: JSON.stringify({ username: values.username.trim(), email: values.email.trim(), password: values.password, role: values.role }),
             });
-            if (!response.ok) { message.error(await readApiError(response, '新建用户失败')); return; }
-            message.success('用户已创建，请安全地向用户交付初始密码');
+            if (!response.ok) { message.error(await readApiError(response, t('adminTools.createFailed'))); return; }
+            message.success(t('adminTools.created'));
             createForm.resetFields(); setCreateOpen(false);
             fetchUsers();
-        } catch { message.error('网络异常，请查询用户列表确认是否已创建，勿重复提交'); }
+        } catch { message.error(t('adminTools.checkCreate')); }
         finally { setCreating(false); }
     };
     const openEdit = (record: User) => {
@@ -204,9 +205,10 @@ export default function UserManagementPage() {
             render: (_: unknown, record: User) => (
                 <Select
                     value={record.role}
+                    aria-label={t('changeRole')}
                     onChange={(value) => handleRoleChange(record.id, value)}
                     loading={updating === record.id}
-                    disabled={updating === record.id || record.id === user?.id}
+                    disabled={updating !== null || record.id === user?.id}
                     style={{ width: 150 }}
                 >
                     <Option value="USER">USER</Option>
@@ -225,7 +227,7 @@ export default function UserManagementPage() {
                     <Button
                         size="small"
                         danger={record.enabled}
-                        disabled={updating === record.id || record.id === user?.id}
+                        disabled={updating !== null || record.id === user?.id}
                         loading={updating === record.id}
                         onClick={() => handleEnabledChange(record.id, !record.enabled)}
                     >
@@ -242,62 +244,52 @@ export default function UserManagementPage() {
         },
     ];
 
-    if (!mounted) return <main className="p-8" aria-busy="true">正在加载用户管理…</main>;
+    if (!mounted) return <div className="p-8" aria-busy="true">{t('loading')}</div>;
 
     return (
         <div className="container mx-auto px-4 py-8">
             <Card>
-                <Title level={2}>{t('userManagement')}</Title>
-                <p className="text-gray-600 dark:text-gray-400 mb-4">{t('userManagementHint')}</p>
-
-                <Space className="mb-4" wrap>
-                    <Button type="primary" onClick={() => { createForm.resetFields(); setCreateOpen(true); }}>新建用户</Button>
+                <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+                    <div className="max-w-2xl">
+                        <Title level={1} className="!mb-1">{t('userManagement')}</Title>
+                        <Typography.Text type="secondary">{t('userManagementHint')}</Typography.Text>
+                    </div>
+                    <Space wrap>
+                        <Button icon={<ReloadOutlined />} loading={loading} onClick={fetchUsers}>{t('refresh')}</Button>
+                        <Button type="primary" icon={<PlusOutlined />} onClick={() => {
+                            createForm.resetFields(); setCreateOpen(true);
+                        }}>{t('adminTools.newUser')}</Button>
+                    </Space>
+                </div>
+                <div data-admin-filters role="group" aria-label={t('filters')}>
                     <Search
                         key={keyword}
                         defaultValue={keyword}
                         placeholder={t('searchUsers')}
+                        aria-label={t('searchUsers')}
                         allowClear
-                        onSearch={(value) => {
-                            setKeyword(value.trim());
-                            setPage(1);
-                        }}
-                        style={{ width: 260 }}
+                        enterButton
+                        onSearch={value => { setKeyword(value.trim()); setPage(1); }}
                     />
-                    <Select
-                        placeholder={t('filterByRole')}
-                        allowClear
-                        value={roleFilter}
-                        onChange={(value) => {
-                            setRoleFilter(value);
-                            setPage(1);
-                        }}
-                        style={{ width: 160 }}
-                    >
+                    <Select aria-label={t('filterByRole')} placeholder={t('filterByRole')}
+                        allowClear value={roleFilter} onChange={value => { setRoleFilter(value); setPage(1); }}>
                         <Option value="USER">USER</Option>
                         <Option value="PUBLISHER">PUBLISHER</Option>
                         <Option value="ADMIN">ADMIN</Option>
                     </Select>
-                    <Select
-                        placeholder={t('filterByEnabled')}
-                        allowClear
-                        value={enabledFilter}
-                        onChange={(value) => {
-                            setEnabledFilter(value);
-                            setPage(1);
-                        }}
-                        style={{ width: 160 }}
-                    >
+                    <Select aria-label={t('filterByEnabled')} placeholder={t('filterByEnabled')}
+                        allowClear value={enabledFilter} onChange={value => { setEnabledFilter(value); setPage(1); }}>
                         <Option value={true}>{t('enabled')}</Option>
                         <Option value={false}>{t('disabled')}</Option>
                     </Select>
-                    <Button loading={loading} onClick={fetchUsers}>{t('refresh')}</Button>
                     {(keyword || roleFilter || enabledFilter !== undefined) && <Button onClick={() => {
                         setKeyword(''); setRoleFilter(undefined); setEnabledFilter(undefined); setPage(1);
                     }}>{t('clearFilters')}</Button>}
-                </Space>
+                </div>
 
                 <LibraryTable<User>
                     highlights={['username', 'nickname', 'role', 'enabled']}
+                    primaryFields={{ username: '16%', nickname: '14%', email: '22%', role: '13%', enabled: '10%', actions: '25%' }}
                     error={failed ? t('usersLoadFailed') : undefined} retry={fetchUsers}
                     scroll={{ x: 1260 }}
                     columns={columns}
@@ -313,16 +305,16 @@ export default function UserManagementPage() {
                     }}
                 />
             </Card>
-            <Modal title="新建用户" open={createOpen} footer={null} closable={!creating} maskClosable={!creating}
+            <Modal title={t('adminTools.newUser')} open={createOpen} footer={null} closable={!creating} maskClosable={!creating}
                 onCancel={() => { if (!creating) { setCreateOpen(false); createForm.resetFields(); } }}>
-                <Typography.Paragraph type="secondary">管理员直接创建账号，不受公开注册开关限制，也不消耗邀请码。默认创建普通用户；需要发布资源时选择发布者。</Typography.Paragraph>
+                <Typography.Paragraph type="secondary">{t('adminTools.createHint')}</Typography.Paragraph>
                 <Form form={createForm} layout="vertical" initialValues={{ role: 'USER' }} onFinish={createUser}>
-                    <Form.Item name="username" label="用户名" rules={[{ required: true, whitespace: true }, { min: 3, max: 50 }]}><Input autoComplete="off" /></Form.Item>
-                    <Form.Item name="email" label="邮箱" rules={[{ required: true }, { type: 'email' }, { max: 200 }]}><Input autoComplete="off" /></Form.Item>
-                    <Form.Item name="role" label="角色"><Select options={[{ value: 'USER', label: '普通用户（浏览、收藏、评论）' }, { value: 'PUBLISHER', label: '发布者（可发布资源）' }]} /></Form.Item>
-                    <Form.Item name="password" label="初始密码" rules={[{ required: true }, { min: 12, max: 72, message: '至少 12 个字符，最多 72 个 UTF-8 字节' }, { validator: (_, value) => !value || new TextEncoder().encode(value).length <= 72 ? Promise.resolve() : Promise.reject(new Error('密码最多 72 个 UTF-8 字节')) }]}><Input.Password autoComplete="new-password" /></Form.Item>
-                    <Form.Item name="confirm" label="确认密码" dependencies={['password']} rules={[{ required: true }, ({ getFieldValue }) => ({ validator: (_, value) => !value || value === getFieldValue('password') ? Promise.resolve() : Promise.reject(new Error('两次密码不一致')) })]}><Input.Password autoComplete="new-password" /></Form.Item>
-                    <div className="flex justify-end gap-2"><Button disabled={creating} onClick={() => { setCreateOpen(false); createForm.resetFields(); }}>取消</Button><Button type="primary" htmlType="submit" loading={creating}>创建用户</Button></div>
+                    <Form.Item name="username" label={t('username')} rules={[{ required: true, whitespace: true }, { min: 3, max: 50 }]}><Input autoComplete="off" /></Form.Item>
+                    <Form.Item name="email" label={t('email')} rules={[{ required: true }, { type: 'email' }, { max: 200 }]}><Input autoComplete="off" /></Form.Item>
+                    <Form.Item name="role" label={t('adminTools.role')}><Select options={[{ value: 'USER', label: t('adminTools.user') }, { value: 'PUBLISHER', label: t('adminTools.publisher') }]} /></Form.Item>
+                    <Form.Item name="password" label={t('adminTools.initialPassword')} rules={[{ required: true }, { min: 12, max: 72, message: t('passwordLengthRule') }, { validator: (_, value) => !value || new TextEncoder().encode(value).length <= 72 ? Promise.resolve() : Promise.reject(new Error(t('passwordByteRule'))) }]}><Input.Password autoComplete="new-password" /></Form.Item>
+                    <Form.Item name="confirm" label={t('confirmPassword')} dependencies={['password']} rules={[{ required: true }, ({ getFieldValue }) => ({ validator: (_, value) => !value || value === getFieldValue('password') ? Promise.resolve() : Promise.reject(new Error(t('passwordMismatch'))) })]}><Input.Password autoComplete="new-password" /></Form.Item>
+                    <div className="flex justify-end gap-2"><Button disabled={creating} onClick={() => { setCreateOpen(false); createForm.resetFields(); }}>{t('cancel')}</Button><Button type="primary" htmlType="submit" loading={creating}>{t('adminTools.createUser')}</Button></div>
                 </Form>
             </Modal>
             <Modal title={t('editUser')} open={!!editTarget} footer={null} closable={!savingEdit} maskClosable={!savingEdit}

@@ -1,122 +1,104 @@
-"use client";
+'use client';
 
-import { App, Button, List, Popconfirm, Space, Tag } from "antd";
-import { DesktopOutlined, MobileOutlined } from "@ant-design/icons";
-import { useCallback, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
-import { useTranslation } from "react-i18next";
-import { api, readApiError } from "@/lib/api";
-import { AccountPage, useAccountHydrated } from "@/components/AccountPage";
-import styles from "@/components/AccountPage.module.css";
-import { useAuthStore } from "@/store/authStore";
+import { Alert, App, Button, Empty, Popconfirm, Spin, Tag } from 'antd';
+import { DesktopOutlined, MobileOutlined } from '@ant-design/icons';
+import { useEffect } from 'react';
+import { useRouter } from 'next/navigation';
+import { useTranslation } from 'react-i18next';
+import { apiJson, isCurrentAuthToken } from '@/lib/api';
+import { AccountPage, useAccountHydrated } from '@/components/AccountPage';
+import { useAccountAction, useAccountQuery } from '@/hooks/useAccountQuery';
+import { useAuthStore } from '@/store/authStore';
+import styles from '@/components/AccountPage.module.css';
 
 interface LoginDevice {
     id: number;
     deviceName: string;
     ipAddress?: string;
-    userAgent?: string;
     loginAt: string;
     lastSeenAt: string;
-    expiresAt: string;
     current?: boolean;
 }
 
-export default function LoginDevicesPage() {
-    const { user, token, logout } = useAuthStore();
+function DeviceList() {
     const { message } = App.useApp();
     const { t, i18n } = useTranslation();
-    const router = useRouter();
-    const hydrated = useAccountHydrated();
-    const [devices, setDevices] = useState<LoginDevice[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [revoking, setRevoking] = useState<number | null>(null);
-
-    const load = useCallback(async () => {
-        if (!token) { setLoading(false); return; }
-        setLoading(true);
+    const token = useAuthStore(state => state.token);
+    const { data, failed, refresh } = useAccountQuery<{ devices: LoginDevice[] }>('/api/auth/devices', result => {
+        if (!Array.isArray(result.devices)) throw new Error('Invalid device list');
+    });
+    const { pending, run } = useAccountAction<number>();
+    const devices = data?.devices.slice().sort((a, b) => Number(!!b.current) - Number(!!a.current));
+    const revoke = (device: LoginDevice) => run(device.id, async signal => {
         try {
-            const response = await api('/api/auth/devices', { headers: { Authorization: `Bearer ${token}` } });
-            if (!response.ok) {
-                message.error(await readApiError(response, i18n.t('devicesLoadFailed')));
+            const response = await apiJson<{ revoked: boolean }>('/api/auth/devices/' + device.id, { method: 'DELETE', signal });
+            if (signal.aborted || !isCurrentAuthToken(token)) return;
+            if (!response.revoked) {
+                message.error(t('deviceRevokeFailed'));
+                refresh();
                 return;
             }
-            const data = await response.json();
-            setDevices(data.devices || []);
-        } catch {
-            message.error(i18n.t('devicesLoadFailed'));
-        } finally {
-            setLoading(false);
-        }
-    }, [i18n, message, token]);
-
-    useEffect(() => {
-        if (!hydrated) return;
-        if (!user) { router.replace('/login?redirect=/devices'); return; }
-        void load();
-    }, [hydrated, load, router, user]);
-
-    const revoke = async (device: LoginDevice) => {
-        setRevoking(device.id);
-        try {
-            const response = await api(`/api/auth/devices/${device.id}`, {
-                method: 'DELETE',
-                headers: { Authorization: `Bearer ${token}` },
-            });
-            if (!response.ok) {
-                message.error(await readApiError(response, t('deviceRevokeFailed')));
-                return;
-            }
+            message.success(t('deviceRevoked'));
             if (device.current) {
-                logout();
-                message.success(t('deviceRevoked'));
-                router.push('/login');
+                useAuthStore.getState().logout();
             } else {
-                message.success(t('deviceRevoked'));
-                void load();
+                refresh();
             }
         } catch {
-            message.error(t('deviceRevokeFailed'));
-        } finally {
-            setRevoking(null);
+            if (!signal.aborted && isCurrentAuthToken(token)) message.error(t('deviceRevokeFailed'));
         }
-    };
-
+    });
     return (
         <AccountPage title={t('loginDevices')} description={t('loginDevicesHint')}>
-            <div className={`${styles.panel} ${styles.list}`}>
-                <List
-                    loading={loading}
-                    locale={{ emptyText: t('noLoginDevices') }}
-                    dataSource={devices}
-                    renderItem={(device) => (
-                        <List.Item actions={[
-                            <Popconfirm key="revoke" title={t('revokeDeviceConfirm')} onConfirm={() => revoke(device)} okType="danger"
-                                okText={t('revokeDevice')} cancelText={t('cancel')}>
-                                <Button danger loading={revoking === device.id}>{t('revokeDevice')}</Button>
-                            </Popconfirm>,
-                        ]}>
-                            <List.Item.Meta
-                                avatar={device.deviceName?.includes('Android') || device.deviceName?.includes('iOS')
-                                    ? <MobileOutlined aria-hidden className="text-2xl" />
-                                    : <DesktopOutlined aria-hidden className="text-2xl" />}
-                                title={
-                                    <Space wrap>
-                                        {device.deviceName || t('unknownDevice')}
+            <div className={styles.panel}>
+                {failed && <Alert type="error" showIcon title={t('devicesLoadFailed')}
+                    action={<Button onClick={refresh}>{t('retry')}</Button>} />}
+                {!data && !failed && <div className="grid min-h-44 place-content-center" role="status" aria-label={t('loading')}><Spin /></div>}
+                {devices?.length === 0 && <Empty description={t('noLoginDevices')} image={Empty.PRESENTED_IMAGE_SIMPLE} />}
+                <ul className="divide-y divide-[var(--line)]">
+                    {devices?.map(device => {
+                        const Icon = /Android|iOS|iPhone|iPad/i.test(device.deviceName) ? MobileOutlined : DesktopOutlined;
+                        const name = device.deviceName || t('unknownDevice');
+                        return (
+                            <li key={device.id} className="grid items-center gap-3 py-5 first:pt-0 last:pb-0 sm:grid-cols-[1fr_auto]">
+                                <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <Icon aria-hidden className="text-xl text-[var(--accent)]" />
+                                        <h2 className="text-lg font-semibold">{name}</h2>
                                         {device.current && <Tag color="green">{t('currentDevice')}</Tag>}
-                                    </Space>
-                                }
-                                description={
-                                    <div className="space-y-1 text-sm tabular-nums">
-                                        <div>{t('loginIp')}: {device.ipAddress || '-'}</div>
-                                        <div>{t('loginAt')}: {new Date(device.loginAt).toLocaleString(i18n.language)}</div>
-                                        <div>{t('lastSeenAt')}: {new Date(device.lastSeenAt).toLocaleString(i18n.language)}</div>
                                     </div>
-                                }
-                            />
-                        </List.Item>
-                    )}
-                />
+                                    <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm tabular-nums sm:ml-7">
+                                        <dt className="text-[var(--muted)]">{t('lastSeenAt')}</dt>
+                                        <dd><time dateTime={device.lastSeenAt}>{new Date(device.lastSeenAt).toLocaleString(i18n.language)}</time></dd>
+                                        <dt className="text-[var(--muted)]">{t('loginIp')}</dt>
+                                        <dd>{device.ipAddress || '—'}</dd>
+                                        <dt className="text-[var(--muted)]">{t('loginAt')}</dt>
+                                        <dd><time dateTime={device.loginAt}>{new Date(device.loginAt).toLocaleString(i18n.language)}</time></dd>
+                                    </dl>
+                                </div>
+                                <Popconfirm title={t('revokeDeviceConfirm')} okType="danger" okText={t('revokeDevice')}
+                                    cancelText={t('cancel')} onConfirm={() => revoke(device)}
+                                    description={device.current ? t('member.signOutCurrent') : name}
+                                    styles={{ root: { maxWidth: 'min(340px, 92vw)', overflowWrap: 'anywhere' } }}>
+                                    <Button className="justify-self-end" danger loading={pending === device.id}
+                                        disabled={pending !== undefined}>{t('revokeDevice')}</Button>
+                                </Popconfirm>
+                            </li>
+                        );
+                    })}
+                </ul>
             </div>
         </AccountPage>
     );
+}
+
+export default function LoginDevicesPage() {
+    const { token, user } = useAuthStore();
+    const hydrated = useAccountHydrated();
+    const router = useRouter();
+    useEffect(() => {
+        if (hydrated && (!token || !user)) router.replace('/login?redirect=/devices');
+    }, [hydrated, token, user, router]);
+    if (!hydrated || !user || !token) return <main className="min-h-[60svh]" aria-busy />;
+    return <DeviceList key={user.id} />;
 }

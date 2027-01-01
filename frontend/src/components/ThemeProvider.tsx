@@ -2,6 +2,9 @@
 
 import React, { createContext, ReactNode, useContext, useEffect, useRef, useState } from 'react';
 import { App as AntdApp, ConfigProvider, theme as antdTheme } from 'antd';
+import enUS from 'antd/locale/en_US';
+import zhCN from 'antd/locale/zh_CN';
+import { useTranslation } from 'react-i18next';
 
 type Theme = 'light' | 'dark';
 
@@ -23,6 +26,7 @@ const readClientTheme = (): Theme => {
 };
 
 export const ThemeProvider = ({ children }: { children: ReactNode }) => {
+  const { i18n } = useTranslation();
   const [theme, setTheme] = useState<Theme>('light');
   const hydratedRef = useRef(false);
 
@@ -36,6 +40,10 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
       queueMicrotask(() => setTheme(resolved));
     }
   }, []);
+
+  useEffect(() => {
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#0c1220' : '#f6f8fb');
+  }, [theme]);
 
   const toggleTheme = () => {
     setTheme((prevTheme) => {
@@ -52,16 +60,30 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
   return (
     <ThemeContext.Provider value={{ theme, toggleTheme }}>
       <ConfigProvider
+        // Ant Design mounts a LocaleProvider only for a defined locale. Keep forms mounted across switches.
+        locale={i18n.language === 'zh' ? zhCN : enUS}
+        button={{ autoInsertSpace: false }}
         theme={{
           algorithm: theme === 'dark' ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
           token: {
             fontSize: 16,
-            colorPrimary: theme === 'dark' ? '#398bff' : '#0066cc',
-            colorBgContainer: theme === 'dark' ? '#191c22' : '#ffffff',
-            colorBgLayout: theme === 'dark' ? '#0d0f13' : '#f7f8fa',
+            colorPrimary: theme === 'dark' ? '#428af5' : '#185bca',
+            colorTextSecondary: theme === 'dark' ? '#adbcd1' : '#5c687c',
+            colorTextPlaceholder: theme === 'dark' ? '#99a9c0' : '#627187',
+            colorLink: theme === 'dark' ? '#8ec1ff' : '#185bca',
+            colorLinkHover: theme === 'dark' ? '#bad8ff' : '#134eab',
+            colorBgContainer: theme === 'dark' ? '#161f30' : '#ffffff',
+            colorBgLayout: theme === 'dark' ? '#0c1220' : '#f6f8fb',
             fontFamily: 'var(--system)',
-            borderRadius: 10,
-            borderRadiusLG: 16,
+            borderRadius: 9,
+            borderRadiusLG: 14,
+            controlHeight: 40,
+            controlHeightLG: 46,
+          },
+          components: {
+            Button: { fontWeight: 560, primaryShadow: 'none', defaultShadow: 'none' },
+            Tabs: { horizontalItemGutter: 24 },
+            Card: { boxShadowTertiary: 'none' },
           },
         }}
       >

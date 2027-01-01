@@ -10,12 +10,12 @@
 .switches :global(.ant-segmented) {
     padding: 3px;
     background: var(--soft);
-    border-radius: 24px;
+    border-radius: 13px;
 }
 
 .switches :global(.ant-segmented-item),
 .switches :global(.ant-segmented-thumb) {
-    border-radius: 21px;
+    border-radius: 10px;
 }
 
 .switches :global(.ant-segmented.ant-segmented-lg .ant-segmented-item .ant-segmented-item-label) {
@@ -36,6 +36,10 @@
 
 .ranking { min-height: 13rem; }
 .rankingItem { position: relative; min-width: 0; }
+.rankingItem:nth-child(-n + 3) .rankBadge { color: #372910; border: 0; }
+.rankingItem:first-child .rankBadge { background: #ffdb85; }
+.rankingItem:nth-child(2) .rankBadge { background: #e2ebf8; }
+.rankingItem:nth-child(3) .rankBadge { background: #ffd2b8; }
 .rankBadge {
     pointer-events: none;
     position: absolute;
@@ -51,8 +55,8 @@
     border-radius: 9px;
     background: rgb(8 12 20 / 76%);
     color: white;
-    font-size: 14px;
-    font-weight: 700;
+    font-size: 16px;
+    font-weight: 720;
     font-variant-numeric: tabular-nums;
     backdrop-filter: blur(12px);
 }

@@ -9,7 +9,9 @@ const exported = {};
 vm.runInNewContext(ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText, { exports: exported });
-const { SOCIAL_POST_STATUSES, canRetrySocialPost, socialPostStatusColor } = exported;
+const {
+    SOCIAL_POST_STATUSES, canRetrySocialPost, socialPostStatusColor, canReviewTiebaDraft, canDiscardTiebaDraft, tiebaDraftForLog,
+} = exported;
 
 test('only pending or proven preparation failure permits retry', () => {
     for (const status of ['PENDING', 'PREPARE_FAILED']) assert.equal(canRetrySocialPost(status), true);
@@ -37,6 +39,34 @@ test('status colors distinguish preparation failure from uncertain outcomes', ()
     }
 });
 
+const draft = {
+    logId: 41, targetId: 2, movieId: 'tmdb_example', resourceId: 820, forum: '示例', version: 'draft-3',
+    status: 'PREPARE_FAILED', needsReview: false, discardable: true,
+};
+
+test('Tieba discard needs a specific confirmed pre-submit failure and the exact server version', () => {
+    assert.ok(canReviewTiebaDraft(draft));
+    assert.ok(canDiscardTiebaDraft(draft));
+    assert.ok(canReviewTiebaDraft({ ...draft, status: 'PENDING' }));
+    for (const status of [...SOCIAL_POST_STATUSES, 'FUTURE_STATE'].filter(value => value !== 'PREPARE_FAILED')) {
+        assert.equal(canDiscardTiebaDraft({ ...draft, status }), false, status);
+    }
+    for (const edit of [{ discardable: false }, { discardable: 'true' }, { version: ' ' }, { needsReview: true },
+        { needsReview: null }, { targetId: -1 }, { logId: 0 }, { resourceId: 1.1 }, { movieId: '' }, { forum: null }]) {
+        assert.equal(canDiscardTiebaDraft({ ...draft, ...edit }), false);
+    }
+});
+
+test('Tieba queue controls never cross target, movie, status, resource, receipt or platform boundaries', () => {
+    const row = { platform: 'TIEBA', id: draft.logId, targetId: draft.targetId, status: draft.status,
+        movieId: draft.movieId, resourceLinkId: draft.resourceId, queue: draft };
+    assert.equal(tiebaDraftForLog(row), draft);
+    for (const edit of [{ platform: 'WEIBO' }, { id: 43 }, { targetId: 8 }, { status: 'UNKNOWN' }, { movieId: 'other' },
+        { resourceLinkId: 2 }, { postedAt: '2027-01-01' }, { externalUrl: 'receipt' }, { queue: null }]) {
+        assert.equal(tiebaDraftForLog({ ...row, ...edit }), undefined);
+    }
+});
+
 test('English and Chinese explain every selectable state and the retry policy', () => {
     assert.deepEqual(Array.from(SOCIAL_POST_STATUSES), [
         'PENDING', 'PREPARING', 'PUBLISHING', 'POSTED', 'PREPARE_FAILED', 'UNKNOWN', 'FAILED',
@@ -45,6 +75,10 @@ test('English and Chinese explain every selectable state and the retry policy', 
         const t = JSON.parse(fs.readFileSync(path.resolve(__dirname,
             '../../frontend/public/locales/' + lang + '/common.json'), 'utf8'));
         for (const status of SOCIAL_POST_STATUSES) assert.ok(t.socialPublishingStatus[status], lang + ': ' + status);
+        for (const key of ['retryTieba', 'discardTieba', 'discardTiebaHelp', 'queueChanged', 'queueReview', 'queueOnly',
+            'queueWaiting', 'queuePreparationFailed', 'MANUAL_SHARE_ONLY', 'NO_SHARE', 'findShares', 'reviewShares']) {
+            assert.ok(t.automation[key]?.trim(), lang + ' automation.' + key);
+        }
         for (const key of ['socialPublishingRetryPolicy', 'socialPublishingRetryBlocked',
             'socialPublishingResultRecorded', 'socialPublishingProcessing', 'socialPublishingUnknown']) {
             assert.equal(typeof t[key], 'string');

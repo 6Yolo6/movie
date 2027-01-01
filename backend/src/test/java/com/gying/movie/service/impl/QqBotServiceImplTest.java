@@ -1608,6 +1608,226 @@ class QqBotServiceImplTest {
         return new MovieSearchCandidate(tmdbId, "tv", title, null, year, score);
     }
 
+    private ResourceLink magnet(MovieMetadata movie, int number) {
+        ResourceLink link = link("P2P", "版本 " + number, "magnet:?xt=urn:btih:" + "%040x".formatted(number));
+        link.setMovieId(movie.getId());
+        link.setType("MAGNET");
+        return link;
+    }
+
+    @Test
+    void magnetSearchReturnsOnlyDistinctPublicNativeLinksWithoutDiscoveryOrTransfer() {
+        MovieMetadata local = movie("native-only", "磁力测试影片", 2024);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(local));
+        List<ResourceLink> rows = java.util.stream.IntStream.rangeClosed(1, 15).mapToObj(i -> magnet(local, i)).toList();
+        rows.get(1).setUrl("magnet:?xt=urn:btih:" + "AJ3K".repeat(8));
+        rows.get(2).setUrl(rows.get(0).getUrl() + "&dn=another-name");
+        rows.get(3).setUrl("https://example.invalid/archived-magnet.txt");
+        rows.get(4).setUrl("magnet:?xt=urn:btih:invalid");
+        rows.get(5).setUrl(rows.get(5).getUrl() + "&dn=%");
+        rows.get(6).setType("DISK");
+        rows.get(7).setAuditStatus(0);
+        rows.get(8).setStatus("DELETED");
+        rows.get(9).setDeletedAt(java.time.LocalDateTime.now());
+        rows.get(10).setLinkStatus("INVALID");
+        rows.get(11).setSource("BAIDU_TEMP");
+        rows.get(12).setMovieId("other");
+        rows.get(13).setName("隐藏资源");
+        rows.get(14).setUrl(rows.get(14).getUrl() + "&dn=" + "a".repeat(4096));
+        qqBotProperties.setBlockedKeywords("隐藏资源");
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(rows);
+
+        var result = service.searchMagnets(local.getTitleCn(), "web:1");
+
+        assertEquals(2, result.links().size());
+        assertEquals(rows.get(0).getName(), result.links().get(0).name());
+        assertEquals(rows.get(0).getUrl(), result.links().get(0).url());
+        assertEquals(rows.get(1).getUrl(), result.links().get(1).url());
+        assertTrue(result.text().contains("2024"));
+        assertFalse(result.text().contains("magnet:"));
+        assertEquals(1, result.current());
+        assertEquals(1, result.pages());
+        ArgumentCaptor<QueryWrapper> query = ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(movieService).list(query.capture());
+        assertTrue(query.getValue().getSqlSegment().contains("movie_id = movie_metadata.id"));
+        verify(resourceLinkService).list(query.capture());
+        assertTrue(query.getValue().getSqlSegment().contains("type = 'MAGNET'"));
+        assertTrue(query.getValue().getParamNameValuePairs().containsValue("BAIDU_TEMP"));
+        org.mockito.Mockito.verifyNoInteractions(gyingSourceWorkflowService, tmdbMetadataSyncService, resourceDiscoveryService,
+                discoveryResultService, panSouClient, quarkTransferRunnerService, xunleiTransferRunnerService, resourceHubPublishService);
+    }
+
+    @Test
+    void magnetSearchSeparatesAccountAndDiskChoicesAndRejectsMaterialCommands() {
+        MovieMetadata first = movie("edition-1", "同名影片测试", 2023);
+        MovieMetadata second = movie("edition-2", "同名影片测试", 2025);
+        ResourceLink disk = link("QUARK", "正片", "https://pan.quark.cn/s/fixture");
+        disk.setMovieId(first.getId());
+        ResourceLink selected = magnet(second, 2);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(first, second));
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(List.of(disk, magnet(first, 1), selected));
+        String key = "web:2";
+        assertTrue(service.buildSearchReply(first.getTitleCn(), key).contains("请选择要搜索的影片"));
+        assertTrue(service.searchMagnets("1", key).links().isEmpty());
+        assertTrue(service.searchMagnets("资料 Python", key).text().contains("片名"));
+        var choices = service.searchMagnets(first.getTitleCn(), key);
+        assertTrue(choices.text().contains("请选择要搜索的影片"));
+        assertTrue(choices.links().isEmpty());
+        assertEquals(0, choices.pages());
+        assertTrue(service.searchMagnets("2", "web:other").links().isEmpty());
+        assertTrue(service.searchMagnets("3", key).links().isEmpty());
+        var result = service.searchMagnets("2", key);
+        assertEquals(1, result.links().size());
+        assertEquals(selected.getUrl(), result.links().get(0).url());
+        assertTrue(service.buildSearchReply("1", key).contains(disk.getUrl()));
+        org.mockito.Mockito.verifyNoInteractions(resourceDiscoveryService, panSouClient,
+                quarkTransferRunnerService, xunleiTransferRunnerService);
+    }
+
+    @Test
+    void magnetPagesRecheckAvailabilityAndExpireWithoutLeavingDiskContinuations() {
+        QqBotServiceImpl timed = spy(service);
+        Instant start = Instant.parse("2026-01-01T00:00:00Z");
+        doReturn(start).when(timed).now();
+        MovieMetadata local = movie("many", "多个磁力版本", 2024);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(local));
+        var links = java.util.stream.IntStream.rangeClosed(1, 12).mapToObj(i -> magnet(local, i)).toList();
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(links);
+        String key = "web:3";
+        var config = mock(com.gying.movie.service.ISysConfigService.class);
+        timed.configureSearchLimits(config);
+        when(config.getConfigValue("resource.search.rate_limit_per_minute", "5")).thenReturn("1");
+        when(rateLimiter.retryAfterMillis(eq("web-search-user"), eq(key), eq(1), any())).thenReturn(0L, 1000L);
+        var first = timed.searchMagnets(local.getTitleCn(), key);
+        assertEquals(10, first.links().size());
+        assertTrue(first.text().contains("当前第 1/2 页"));
+        assertFalse(timed.hasContinuation("下一页", key));
+        assertTrue(timed.searchMagnets("下一页", "web:other").links().isEmpty());
+        links.get(10).setAuditStatus(0);
+        var second = timed.searchMagnets("下一页", key);
+        assertEquals(2, second.current());
+        assertEquals(2, second.pages());
+        assertEquals(1, second.links().size());
+        assertEquals(links.get(11).getUrl(), second.links().get(0).url());
+        assertEquals(first.links(), timed.searchMagnets("上一页", key).links());
+        doReturn(start.plusSeconds(301)).when(timed).now();
+        assertTrue(timed.searchMagnets("下一页", key).links().isEmpty());
+        verify(resourceLinkService, times(3)).list(any(QueryWrapper.class));
+        verify(rateLimiter).retryAfterMillis(eq("web-search-user"), eq(key), eq(1), any());
+        assertTrue(timed.searchMagnets(local.getTitleCn(), key).text().contains("太频繁"));
+    }
+
+    @Test
+    void rateLimitedNewMagnetTitleDropsThePreviousPageContext() {
+        String key = "web:limited";
+        MovieMetadata movie = movie("prior-title", "上次搜索的影片", 2024);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(movie));
+        var links = java.util.stream.IntStream.rangeClosed(1, 11).mapToObj(i -> magnet(movie, i)).toList();
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(links);
+        when(rateLimiter.retryAfterMillis(eq("web-search-user"), eq(key), anyInt(), any())).thenReturn(0L, 1000L);
+
+        assertEquals(2, service.searchMagnets(movie.getTitleCn(), key).pages());
+        assertTrue(service.searchMagnets("另一部影片", key).text().contains("太频繁"));
+        assertTrue(service.searchMagnets("下一页", key).links().isEmpty());
+        verify(resourceLinkService).list(any(QueryWrapper.class));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"沙丘 2021, 2", "沙丘（2021）, 1", "《沙丘》 (2021), 1"})
+    void magnetSearchUsesTheRequestedEditionAndBindsYearAndTitle(String query, int lookups) {
+        MovieMetadata older = movie("first-edition", "沙丘", 1984);
+        MovieMetadata selected = movie("new-edition", "沙丘", 2021);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(older, selected));
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(List.of(magnet(older, 1), magnet(selected, 2)));
+        var result = service.searchMagnets(query, "web:edition");
+        assertTrue(result.text().contains("2021"));
+        assertEquals(1, result.links().size());
+        assertEquals("版本 2", result.links().get(0).name());
+        ArgumentCaptor<QueryWrapper> lookup = ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(movieService, times(lookups)).list(lookup.capture());
+        var condition = lookup.getValue();
+        assertFalse(condition.getSqlSegment().contains("沙丘"));
+        assertTrue(condition.getParamNameValuePairs().containsValue("沙丘"));
+        assertTrue(condition.getParamNameValuePairs().containsValue(2021));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"Wonder Woman 1984, 2020", "Blade Runner 2049, 2017", "Cars 2, 2011", "Avengers 5, 2026"})
+    void magnetSearchKeepsNumbersInAnExactEnglishTitle(String title, int releaseYear) {
+        MovieMetadata movie = movie("literal-number", "数字片名", releaseYear);
+        movie.setTitleEn(title);
+        movie.setCategory("mv");
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(movie));
+        ResourceLink version = magnet(movie, 1);
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(List.of(version));
+
+        var result = service.searchMagnets(title, "web:literal");
+
+        assertTrue(result.text().contains("(" + releaseYear + ")"));
+        assertEquals(1, result.links().size());
+        assertEquals(version.getUrl(), result.links().get(0).url());
+        ArgumentCaptor<QueryWrapper> lookup = ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(movieService).list(lookup.capture());
+        assertFalse(lookup.getValue().getSqlSegment().contains(title));
+        assertTrue(lookup.getValue().getParamNameValuePairs().containsValue(title));
+    }
+
+    @Test
+    void magnetSeasonLookupFallsBackAfterDiscardingTheSameNamedFilm() {
+        MovieMetadata film = movie("film", "冰血暴", 1996);
+        film.setCategory("mv");
+        MovieMetadata series = movie("second", "冰血暴 第二季", 2015);
+        series.setCategory("tv");
+        series.setSeason(2);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(film), List.of(film, series));
+        ResourceLink wrong = magnet(series, 1);
+        wrong.setName("冰血暴 第一季");
+        ResourceLink valid = magnet(series, 2);
+        valid.setName("冰血暴 第二季");
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(List.of(magnet(film, 3), wrong, valid));
+
+        var result = service.searchMagnets("冰血暴 第2季", "web:season");
+
+        assertTrue(result.text().contains("冰血暴 第二季 (2015)"));
+        assertEquals(1, result.links().size());
+        assertEquals(valid.getUrl(), result.links().get(0).url());
+        verify(movieService, times(2)).list(any(QueryWrapper.class));
+    }
+
+    @Test
+    void magnetSearchMatchesExplicitSeasonAndRejectsMislabeledRows() {
+        MovieMetadata first = movie("season-1", "星桥", 2024);
+        first.setCategory("tv");
+        first.setSeason(1);
+        MovieMetadata second = movie("season-2", "星桥", 2025);
+        second.setCategory("tv");
+        second.setSeason(2);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(first, second));
+        ResourceLink valid = magnet(second, 1);
+        valid.setName("星桥 第2季 4K");
+        ResourceLink wrong = magnet(second, 2);
+        wrong.setName("星桥 第1季 4K");
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(List.of(valid, wrong));
+        var result = service.searchMagnets("星桥 第2季", "web:4");
+        assertTrue(result.text().contains("第2季"));
+        assertEquals(1, result.links().size());
+        assertEquals(valid.getUrl(), result.links().get(0).url());
+    }
+
+    @Test
+    void magnetSearchReusesCurrentWebAccountLimitAndContentPolicy() {
+        var config = mock(com.gying.movie.service.ISysConfigService.class);
+        service.configureSearchLimits(config);
+        when(config.getConfigValue(eq("qq.bot.blocked_keywords"), anyString())).thenReturn("临时禁词甲");
+        when(config.getConfigValue("resource.search.rate_limit_per_minute", "5")).thenReturn("2");
+        when(rateLimiter.retryAfterMillis(eq("web-search-user"), eq("web:5"), eq(2), any())).thenReturn(1000L);
+        assertTrue(service.searchMagnets("临时禁词甲", "web:5").text().contains("不支持的内容"));
+        assertTrue(service.searchMagnets("星际穿越", "web:5").text().contains("太频繁"));
+        assertTrue(service.buildSearchReply("星际穿越", "web:5").contains("太频繁"));
+        verify(rateLimiter, times(2)).retryAfterMillis(eq("web-search-user"), eq("web:5"), eq(2), any());
+        org.mockito.Mockito.verifyNoInteractions(movieService, resourceLinkService, resourceDiscoveryService);
+    }
+
     @Test
     void webReturnsApprovedLibraryResourcesBeforeAnyExternalSearchOrValidation() {
         resourceHubProperties.setEnabled(true);
@@ -2805,6 +3025,42 @@ class QqBotServiceImplTest {
         assertTrue(reply.contains("2009"), reply); assertNeutral(reply);
         verify(client, times(1)).resolveMovieShareUrl(old.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), film.getAliases(), 2009, old.getTitle(), film.getTmdbId());
         assertEquals(List.of("新娘大作战 2009", "新娘大作战", "Bride Wars 2009"), discoveryKeywords());
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, resourceHubPublishService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void sameTitleQuarkSharesRegainPriorityOnlyAfterSuccessfulMovieRecheck(boolean recovered) {
+        useTemporaryLibraryService();
+        var film = movie("same-title-movie", "特技狂人", 2024);
+        film.setTitleEn("The Fall Guy");
+        film.setCategory("mv");
+        film.setTmdbType("movie");
+        String title = "特技狂人 (2024) 4K HDR 中字";
+        var previous = failedMovieSource(51101L, film, title, "movie-recheck");
+        previous.setFailureReason("Quark source target movie directory could not be identified; scope=IDENTITY");
+        var retry = discovery(51102L, film.getId(), "QUARK", title, previous.getOriginalUrl());
+        retry.setSource("PANSOU");
+        retry.setVersionNote("版本甲");
+        var cleaned = discovery(51103L, film.getId(), "QUARK", title, "https://pan.quark.cn/s/movie-cleaned");
+        cleaned.setSource("PANSOU");
+        cleaned.setStatus("IGNORED");
+        cleaned.setFailureReason("QQ 群临时转存已按计划清理");
+        cleaned.setVersionNote("版本乙");
+        arrangeMovieVariantSearch(film, List.of(List.of(retry, cleaned)), List.of(), List.of(previous));
+        var client = installMovieDirectoryClient();
+        when(client.resolveMovieShareUrl(retry.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), null,
+                2024, title, film.getTmdbId())).thenAnswer(call -> {
+            if (!recovered) throw new IllegalStateException(previous.getFailureReason());
+            return new com.gying.movie.client.QuarkAutoSaveClient.MovieShareSelection(retry.getOriginalUrl(), false);
+        });
+
+        String prompt = service.buildSearchReply(film.getTitleCn(), "qq:movie-recheck-" + recovered);
+
+        assertEquals(recovered ? "1" : "2", resourceNumber(prompt, "版本甲"));
+        assertEquals(recovered ? "2" : "1", resourceNumber(prompt, "版本乙"));
+        verify(client).resolveMovieShareUrl(retry.getOriginalUrl(), film.getTitleCn(), film.getTitleEn(), null,
+                2024, title, film.getTmdbId());
         org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, resourceHubPublishService);
     }
 
