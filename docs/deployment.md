@@ -45,13 +45,30 @@ SQL/表结构/数据或不兼容持久状态迁移、基础设施/凭据/安全�
 
     $repo = git rev-parse --show-toplevel
     Set-Location -LiteralPath $repo
-    $override = '<经审查的运行覆盖文件绝对路径>'
-    $compose = @('-p', 'gying-movie', '-f', 'docker-compose.prod.yml', '-f', $override)
+    $overlays = @('<按原顺序逐项列出经审查的全部现役覆盖文件>', '<本次候选覆盖文件>')
+    $compose = @('-p', 'gying-movie', '-f', 'docker-compose.prod.yml')
+    foreach ($file in $overlays) {
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw '缺少已审核的生产覆盖文件' }
+        $compose += @('-f', $file)
+    }
     docker compose @compose config --quiet
     if ($LASTEXITCODE -ne 0) { throw 'Compose 校验失败，停止部署' }
     docker compose @compose ps
 
-只运行 `config --quiet`，不把包含真实环境值的完整 `config` 输出写入聊天或普通日志。配置解析通过不代表安全/数据门禁通过。
+按运行容器的 `com.docker.compose.project.config_files` 与[部署与恢复基线](current-project-status.md#当前部署与恢复基线)核对完整顺序。不同服务可能停在不同版本。只切换镜像时，逐项比对环境、挂载与端口，若出现意外差异就停止。基础文件加最新镜像层也能通过语法检查，但可能漏掉中间层。
+
+现役后端替换前，用 PowerShell 7 在内存中核对私有存储。禁止把完整配置写入聊天或日志。切换后复核实际只读挂载和密钥可读性，将百度宿主 `expectedBackendImage` 同步到已核验的运行镜像 ID。
+
+    $cfg = docker compose @compose config --format json | ConvertFrom-Json -AsHashtable
+    if ($LASTEXITCODE -ne 0 -or -not $cfg) { throw '无法读取合并配置' }
+    $svc = $cfg.services.backend
+    $key = @($svc.volumes | Where-Object { $_.target -ceq '/run/gying-ai' })
+    $valid = $key.Count -eq 1 -and $key[0].read_only -and
+        $cfg.volumes[$key[0].source].name -ceq 'gying-movie_ai-state-key' -and
+        $svc.environment.APP_AI_STATE_KEY_FILE -ceq '/run/gying-ai/queue.key' -and
+        $svc.environment.APP_AI_STATE_FILE -ceq '/app/data/ai-state/queue.bin'
+    Remove-Variable cfg,svc,key
+    if (-not $valid) { throw 'AI 私有存储配置不完整，停止部署' }
 
 在候选、备份、写入协调及门禁均满足后，按清单替换：
 

@@ -10,6 +10,8 @@
 | --- | --- |
 | `GET /api/movies/list`、`/filters?category=`、`/series?name=`、`/{id}` | 公开分页、动态筛选、系列及详情；详情仅展示可见资源 |
 | `GET /api/movies/list?view=full\|card` | 默认 full 保持完整列表契约；card 仅返回卡片字段，不含简介/演员；未知 view 返回 400。featured/recent_hot 保留原业务排序，并在全部排序键并列时按数据库 ID 升序稳定分页 |
+| `GET /api/movies/list?sort=` | 先对全部匹配影片排序再分页。`time` 按入库时间，`updated` 按最近的公开资源更新时间（无值时用影片更新或入库时间），`release` 按首个上映或首播日期（缺失时用年份），`popular` 取站内和 TMDB 热度较大值，`rating` 优先豆瓣，`imdb` 按 IMDb，`featured` 沿用推荐。`disk`、`magnet` 分别按网盘、磁力条数降序，排除待审、失效、已删、百度临时资源及账号下载路径。 |
+| `GET /api/movies/filters?category=mv&compact=true` | 分类页默认显示类型、地区、语言和年份。每类最多返回 20 项，按可用宽度显示一行。标签优先中文，组内按本分类影片数排序，年份从当年往前排。首次搜索选项或展开时省略 `compact`，获取完整列表，保留外文标签及未来年份。 |
 | `GET /api/movies/home` | 公开返回 recentHot/mv/tv/ac 四个独立分页对象：轮播 8 条，三类各 30 条及完整总数；仅轮播保留完整简介。首页一次请求，筛选/加载更多继续走 card 列表；仍为 no-store |
 | `GET /api/movies/hot-searches` | 默认 days=7、limit=10；范围 1–30/1–20；返回 `[{keyword,count}]`，Redis 空/故障回退 SQL，与影片搜索共用限流 |
 | `GET /api/movies/{id}/recommendations` | 默认 8、范围 1–12；排除自身/停用/软删除；无候选空数组，非法 ID 400、不存在 404 |

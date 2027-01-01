@@ -10,14 +10,11 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
-import java.util.TreeSet;
 import java.util.function.LongSupplier;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -262,7 +259,7 @@ public class CatalogSnapshotService {
             };
             try {
                 JsonNode array = mapper.readTree(Objects.toString(raw, "[]"));
-                if (array != null && array.isArray()) arrays.put(field, array);
+                arrays.put(field, array != null && array.isArray() ? array : mapper.createArrayNode());
             } catch (Exception error) {
                 arrays.put(field, mapper.createArrayNode());
             }
@@ -319,34 +316,12 @@ public class CatalogSnapshotService {
     }
 
     private Map<String, Map<String, List<String>>> buildFilters(List<Entry> entries) {
-        Map<String, Map<String, Set<String>>> categories = new HashMap<>();
+        var counts = new CatalogFilterCounts();
         for (Entry entry : entries) {
             Film film = entry.film();
-            String category = Objects.toString(film.category(), "").trim();
-            for (String key : category.isEmpty() ? List.of("") : List.of("", category)) {
-                Map<String, Set<String>> filters = categories.computeIfAbsent(key, ignored -> new HashMap<>());
-                for (String field : List.of("genres", "regions", "languages")) {
-                    Set<String> values = filters.computeIfAbsent(field, ignored -> new TreeSet<>());
-                    List<String> items = switch (field) {
-                        case "genres" -> film.genres();
-                        case "regions" -> film.regions();
-                        default -> film.languages();
-                    };
-                    if (items != null) for (String value : items) {
-                        if (value != null && !value.isBlank()) values.add(value);
-                    }
-                }
-                Set<String> years = filters.computeIfAbsent("years", ignored -> new TreeSet<>(Comparator.reverseOrder()));
-                if (film.year() != null) years.add(film.year().toString());
-            }
+            counts.add(film.category(), film.year(), film.genres(), film.regions(), film.languages());
         }
-        Map<String, Map<String, List<String>>> result = new HashMap<>();
-        categories.forEach((category, fields) -> {
-            Map<String, List<String>> filters = new HashMap<>();
-            fields.forEach((field, values) -> filters.put(field, List.copyOf(values)));
-            result.put(category, Collections.unmodifiableMap(filters));
-        });
-        return Collections.unmodifiableMap(result);
+        return counts.snapshot();
     }
 
     private static Map<String, List<String>> buildSeriesIndex(List<Entry> entries) {

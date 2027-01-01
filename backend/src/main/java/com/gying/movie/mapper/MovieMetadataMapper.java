@@ -14,6 +14,11 @@ import java.util.Map;
 
 @Mapper
 public interface MovieMetadataMapper extends BaseMapper<MovieMetadata> {
+    // The first date may be followed by a market label or more dates. Partial dates sort at the start of the period.
+    String RELEASE_ORDER = "CASE WHEN release_dates REGEXP '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN LEFT(release_dates,10) "
+            + "WHEN release_dates REGEXP '^[0-9]{4}-[0-9]{2}' THEN CONCAT(LEFT(release_dates,7),'-00') "
+            + "WHEN release_dates REGEXP '^[0-9]{4}' THEN CONCAT(LEFT(release_dates,4),'-00-00') "
+            + "ELSE CONCAT(year,'-00-00') END DESC";
     String FEATURED_ORDER = "CASE WHEN COALESCE(resource_latest.resource_updated_at, updated_at, created_at) "
             + ">= DATE_SUB(NOW(), INTERVAL 30 DAY) THEN 0 ELSE 1 END, "
             + "COALESCE(popularity, 0) DESC, COALESCE(tmdb_popularity, 0) DESC, "
@@ -27,9 +32,23 @@ public interface MovieMetadataMapper extends BaseMapper<MovieMetadata> {
     String HOME_CATEGORY_ORDER = "fresh,site_heat DESC,tmdb_heat DESC,best_score DESC,latest DESC,created_at DESC,id ASC";
     String HOME_GLOBAL_ORDER = HOME_CATEGORY_ORDER;
 
-    @Select("<script>SELECT "
+    String LIST_COLUMNS = "<script>SELECT "
             + "<choose><when test='ew.sqlSelect != null and ew.sqlSelect != &quot;&quot;'>${ew.sqlSelect}</when>"
-            + "<otherwise>movie_metadata.*</otherwise></choose> "
+            + "<otherwise>movie_metadata.*</otherwise></choose> ";
+
+    // Rank by public links only. The legacy featured/home calculation stays independent.
+    @Select(LIST_COLUMNS
+            + "FROM movie_metadata LEFT JOIN (SELECT movie_id, MAX(updated_at) last_update, "
+            + "SUM(type='DISK') disk_count, SUM(type='MAGNET') magnet_count FROM resource_link "
+            + "WHERE status='ACTIVE' AND audit_status=1 AND deleted_at IS NULL "
+            + "AND COALESCE(link_status,'NORMAL') &lt;&gt; 'INVALID' "
+            + "AND COALESCE(source,'') &lt;&gt; '" + com.gying.movie.utils.BaiduTemporaryScope.RESOURCE_SOURCE + "' "
+            + "AND COALESCE(TRIM(url),'') NOT REGEXP '^https?://[^/]+/dbt([/?#]|$)' "
+            + "GROUP BY movie_id) link_stats ON link_stats.movie_id=movie_metadata.id ${ew.customSqlSegment}</script>")
+    @ResultMap("mybatis-plus_MovieMetadata")
+    Page<MovieMetadata> selectResourceRankedPage(Page<MovieMetadata> page, @Param("ew") Wrapper<MovieMetadata> query);
+
+    @Select(LIST_COLUMNS
             + "FROM movie_metadata LEFT JOIN (SELECT /*+ INDEX(resource_link idx_resource_link_active_movie_cover) */ "
             + "movie_id,MAX(updated_at) resource_updated_at "
             + "FROM resource_link WHERE status='ACTIVE' AND deleted_at IS NULL "

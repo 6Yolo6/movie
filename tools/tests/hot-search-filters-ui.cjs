@@ -148,7 +148,11 @@ const filters = {
         const summary = await page.$eval('[data-testid="movie-filters-summary"]', node => node.innerText);
         assert.ok(summary.includes('动作'), '摘要应显示当前类型筛选，实际：' + summary);
         assert.ok(summary.includes('清除全部'), '摘要应提供清除全部入口，实际：' + summary);
-        assert.equal(await page.$eval('[data-testid="movie-filters-toggle"]', node => node.getAttribute('aria-expanded')), 'false', '带筛选的分类页仍应默认收起');
+        const toggle = '[data-testid="movie-filters-toggle"]';
+        assert.equal(await page.$eval(toggle, node => node.getAttribute('aria-expanded')), 'true', '分类页默认展示所有筛选行');
+        await page.click(toggle);
+        await page.waitForSelector('#catalog-options', { hidden: true });
+        assert.ok(await page.$('[data-testid="movie-filters-summary"]'), '收起后仍保留筛选摘要');
         await page.screenshot({ path: path.join(outDir, 'movie-filters-collapsed.png'), fullPage: false });
 
         // 清除尚未提交的输入不应丢失当前分类和筛选。

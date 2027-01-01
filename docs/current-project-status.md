@@ -105,9 +105,9 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:3ed7e9fc9e3e811d4f6e60c5008dbc040a7cc7f53d3ec2206837eadbcb9da05f | 1月1日 title01-r1，QQ 和网页搜索在常规检索无结果时提示相近片名，选片后再查资源。 |
+| backend | sha256:87fa0c33d97fdd59b6b83618c08149591c8073a9a96fe7886c0110808ae8228a | 1月1日 filters01-r2，按分类统计常用筛选项，九种排序在分页前生效。 |
 | quark-auto-save | sha256:c64f53ac32959e4b7c704f7666cd39b7328470134ec0978009b4a60dfb500867 | 2026-12-14 18:48:41 启动，23:48 只读核对运行身份 |
-| frontend | sha256:987f7c4239b78c74c5902590f24c3aaf47a0ae28bb3347b0b1bae6c644384b97 | 1月1日 groups01-r1，逐吧显示状态，预览和确认 GYING 群推送。 |
+| frontend | sha256:3f36c1f052b3f33bc5c5c290fabf54c9ddd26563912ff2728e87fab13d9e4c52 | 1月1日 filters01-r1，电影、电视剧、动漫默认显示四行常用筛选，支持逐行搜索与展开。 |
 | gying-source | sha256:16b666da558cd916c6f150346e169c7051f98140844ac50ee5125732672edbef | 12月31日 scope31-r1，读取账号绑定数，编辑前复核原记录。 |
 | 本机Agent | JAR 8a055bff84a1181e169aa2179d5b77be0fda0906d40583d4c5d7a4852684e022 | 2026-12-08 21:58:12；Keep-Alive/长轮询；正常排空后独立受管PID25608 |
 | social-publisher | sha256:faed35d242242890eb789edbe25fd0de36497055624da1940dacf7a130403875 | 1月1日 groups01-r1，单账号多吧检查，共享冷却和提交前复核。 |
@@ -116,6 +116,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 | 回退对象 | 保留材料 |
 | --- | --- |
 | 中台操作、去重与采集 | 在 hub-flow 后追加 E:/gying-tools/releases/center-20261229/services-overlay.json。三服务均保留 rollback-center-20261229（backend f0a3f928580d、frontend dae0d02e4c3f、gying-source 5b1cf71b22a7）。确认无在途后撤该层，仅恢复上述三服务，同步百度宿主镜像、校验并重载 nginx。保留发布历史及清理状态。 |
+| 1月1日 分类筛选 | 在 title01 的完整生产配置后，依次追加 E:/gying-tools/releases/ 下 filters01-20270101、filters01-r2-20270101 的 services-overlay.json。确认无在途任务后，撤下末层可仅将 backend 退回 filters01-r1。完整回退撤下两层，按 rollback-filters01-20270101 恢复 backend title01-r1 和 frontend groups01-r1。保留 AI 只读密钥卷，同步百度宿主镜像标识，检查并重载 nginx。 |
 | 1月1日 相近片名 | 在 groups01 后追加 E:/gying-tools/releases/title01-20270101/services-overlay.json。确认无在途任务后撤下该层，仅将 backend 退回 groups01-r1（rollback-title01-20270101），同步百度宿主 pin，校验并重载 nginx。重启后需重新搜索获取候选序号。 |
 | 1月1日 贴吧与 QQ 群 | 在 hot31 后追加 E:/gying-tools/releases/groups01-20270101/services-overlay.json。回退前关群推送和新增吧，确认无在途、待续批次或未决发帖。先撤下 title01，再撤下 groups01，以 rollback-groups01-20270101 保留的三镜像恢复 backend、frontend、social-publisher，同步百度宿主 pin，校验并重载 nginx。保留回执和群进度。 |
 | 12月31日 热搜词显示 | 在 cinema31d 后追加 E:/gying-tools/releases/hot31-20261231/services-overlay.json。撤下该层可退回 cinema31-r4（rollback-hot31-20261231），只替换 frontend，校验并重载 nginx。 |

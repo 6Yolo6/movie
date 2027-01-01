@@ -1,9 +1,9 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState, Suspense } from 'react';
-import { Spin, Empty, Button, Alert } from 'antd';
-import { CloudDownloadOutlined, RobotOutlined, CloseOutlined, DownOutlined, FilterOutlined, UpOutlined } from '@ant-design/icons';
-import { useSearchParams, useRouter } from 'next/navigation';
+import { Empty, Button, Alert } from 'antd';
+import { CloudDownloadOutlined, RobotOutlined } from '@ant-design/icons';
+import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import MovieCard from '@/components/MovieCard';
 import { MovieCardData, MovieHeroData } from '@/types';
@@ -12,19 +12,7 @@ import FilmShelf from '@/components/FilmShelf';
 import styles from './Catalog.module.css';
 import { api } from '@/lib/api';
 import { useTranslation } from 'react-i18next';
-
-const sorts = [
-  { labelKey: 'latest', value: 'time' },
-  { labelKey: 'featured', value: 'featured' },
-  { labelKey: 'rating', value: 'rating' },
-];
-
-interface FilterOptions {
-  genres: string[];
-  regions: string[];
-  languages: string[];
-  years: string[];
-}
+import CatalogFilters from './CatalogFilters';
 
 interface PaginatedResult<T> {
   records: T[];
@@ -33,30 +21,6 @@ interface PaginatedResult<T> {
   size: number;
   pages: number;
 }
-
-const FilterRow = ({
-  label,
-  options,
-  value,
-  onChange,
-}: {
-  label: string;
-  options: { label: string; value: string | null }[];
-  value: string | null;
-  onChange: (val: string | null) => void;
-}) => (
-  <div className={styles.filterRow} role="group" aria-label={label}>
-    <span>{label}</span>
-    <div>
-      {options.map(opt => (
-        <button key={opt.value || '__all__'} type="button" aria-pressed={value === opt.value}
-          onClick={() => onChange(opt.value)}>
-          {opt.label}
-        </button>
-      ))}
-    </div>
-  </div>
-);
 
 const MovieGrid = ({ params, highlightKeyword }: { params: URLSearchParams; highlightKeyword?: string }) => {
   const { t, i18n } = useTranslation();
@@ -161,7 +125,7 @@ const MovieGrid = ({ params, highlightKeyword }: { params: URLSearchParams; high
       )}
       <div className="film-grid">
         {movies.map((movie, index) => (
-          <MovieCard key={movie.id} movie={movie} highlightKeyword={highlightKeyword} priority={index < 2} />
+          <MovieCard key={movie.id} movie={movie} highlightKeyword={highlightKeyword} sort={params.get('sort')?.toLowerCase()} priority={index < 2} />
         ))}
       </div>
       {retryNotice && <div className="mt-6">{retryNotice}</div>}
@@ -248,129 +212,17 @@ const HomeLanding = () => {
 const HomePageContent = () => {
   const { t } = useTranslation();
   const searchParams = useSearchParams();
-  const router = useRouter();
-
-  const [filterResult, setFilterResult] = useState<{
-    category: string | null;
-    attempt: number;
-    options: FilterOptions | null;
-  } | null>(null);
-  const [filterAttempt, setFilterAttempt] = useState(0);
-  const [filtersOpen, setFiltersOpen] = useState(false);
-
   const category = searchParams.get('category');
   const keyword = searchParams.get('keyword');
-  const genre = searchParams.get('genre');
-  const region = searchParams.get('region');
-  const language = searchParams.get('language');
-  const year = searchParams.get('year');
-  const sort = searchParams.get('sort') || 'time';
-
-  // Do not show the previous category's options while a new request is pending.
-  const currentFilterResult = filterResult?.category === category && filterResult.attempt === filterAttempt
-    ? filterResult : null;
-  const filterOptions = currentFilterResult?.options;
-  const hasFilterResult = currentFilterResult !== null;
-
-  const showFilters = !!category || !!keyword || !!genre || !!region || !!language || !!year;
-  const isLandingPage = !showFilters;
-
-  useEffect(() => {
-    if (isLandingPage || !filtersOpen || hasFilterResult) return;
-    const controller = new AbortController();
-    const query = category ? `?category=${encodeURIComponent(category)}` : '';
-    api(`/api/movies/filters${query}`, { signal: controller.signal })
-      .then(async res => {
-        if (!res.ok) throw new Error(`Movie filters request failed: ${res.status}`);
-        return res.json() as Promise<FilterOptions>;
-      })
-      .then(options => {
-        if (!controller.signal.aborted) setFilterResult({ category, attempt: filterAttempt, options });
-      })
-      .catch(error => {
-        if (!controller.signal.aborted) {
-          console.error(error);
-          setFilterResult({ category, attempt: filterAttempt, options: null });
-        }
-      });
-    return () => controller.abort();
-  }, [category, filterAttempt, filtersOpen, hasFilterResult, isLandingPage]);
-
-  const updateParam = (key: string, val: string | null) => {
-    const sp = new URLSearchParams(searchParams.toString());
-    if (val) sp.set(key, val);
-    else sp.delete(key);
-    router.push(`/?${sp.toString()}`);
-  };
-
-  const activeFilters = [
-    { key: 'genre', label: genre },
-    { key: 'region', label: region },
-    { key: 'language', label: language },
-    { key: 'year', label: year },
-  ].filter((item): item is { key: string; label: string } => Boolean(item.label));
-
-  const buildOptions = (key: keyof FilterOptions) => [
-    { label: t('all'), value: null },
-    ...(filterOptions?.[key] || []).map((item) => ({ label: item, value: item })),
-  ];
-
-  if (isLandingPage) return <HomeLanding />;
-
-  const clearFilters = () => {
-    const query = new URLSearchParams(searchParams.toString());
-    for (const { key } of activeFilters) query.delete(key);
-    router.push('/?' + query.toString());
-  };
+  if (!category && !keyword && !['genre', 'language', 'region', 'year'].some(key => searchParams.get(key))) {
+    return <HomeLanding />;
+  }
 
   const categoryName = { mv: t('movies'), tv: t('tvShows'), ac: t('anime') }[category || ''];
   return (
     <div className={styles.results}>
       <h1 className="page-title">{keyword ? t('searchTitle') + ' “' + keyword + '”' : categoryName || t('filmLibrary')}</h1>
-      <div data-testid="movie-filters" className={styles.filters}>
-        <div className={styles.toolbar}>
-          <button type="button" data-testid="movie-filters-toggle" className={styles.disclosure}
-            aria-expanded={filtersOpen} aria-controls={filtersOpen ? 'catalog-options' : undefined} onClick={() => setFiltersOpen(open => !open)}>
-            <FilterOutlined aria-hidden /> {t('filters')}
-            {!!activeFilters.length && <b>{activeFilters.length}</b>}
-            {filtersOpen ? <UpOutlined aria-hidden /> : <DownOutlined aria-hidden />}
-          </button>
-          <div className={styles.sort} role="group" aria-label={t('sort')}>
-            <span>{t('sort')}</span>
-            {sorts.map(s => (
-              <button key={s.value} type="button" data-sort={s.value} aria-pressed={sort === s.value}
-                onClick={() => updateParam('sort', s.value)}>{t(s.labelKey)}</button>
-            ))}
-          </div>
-        </div>
-        {activeFilters.length > 0 && (
-          <div data-testid="movie-filters-summary" className={styles.selection}>
-            {activeFilters.map(item => (
-              <button key={item.key} type="button" onClick={() => updateParam(item.key, null)}>
-                {item.label} <CloseOutlined aria-hidden />
-              </button>
-            ))}
-            <button type="button" onClick={clearFilters}>{t('clearFilters')}</button>
-          </div>
-        )}
-        {filtersOpen && (
-          <div id="catalog-options" className={styles.options}>
-            {!currentFilterResult ? (
-              <div role="status" className="flex items-center gap-2"><Spin size="small" />{t('loading')}</div>
-            ) : !filterOptions ? (
-              <Alert type="error" showIcon title={t('movieFiltersLoadFailed')}
-                action={<Button onClick={() => setFilterAttempt(attempt => attempt + 1)}>{t('retry')}</Button>} />
-            ) : (
-              <>
-                <FilterRow label={t('genre')} options={buildOptions('genres')} value={genre} onChange={v => updateParam('genre', v)} />
-                <FilterRow label={t('region')} options={buildOptions('regions')} value={region} onChange={v => updateParam('region', v)} />
-                <FilterRow label={t('language')} options={buildOptions('languages')} value={language} onChange={v => updateParam('language', v)} />
-                <FilterRow label={t('year')} options={buildOptions('years')} value={year} onChange={v => updateParam('year', v)} />
-              </>
-            )}
-          </div>
-        )}
-      </div>
+      <CatalogFilters key={category || 'search'} category={category} />
       {/* A query owns its own page cursor, data and pending requests. */}
       <MovieGrid key={searchParams.toString()} params={new URLSearchParams(searchParams.toString())} highlightKeyword={keyword || undefined} />
     </div>

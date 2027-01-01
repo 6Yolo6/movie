@@ -211,12 +211,27 @@ class MovieControllerReadTest {
         ReflectionTestUtils.setField(controller, "catalogSearchIndexService", searchIndex);
 
         var filtersResponse = new MockHttpServletResponse();
-        assertSame(cachedFilters, controller.getFilterOptions("mv", filtersResponse));
+        assertSame(cachedFilters, controller.getFilterOptions("mv", false, filtersResponse));
         assertEquals(MovieController.FILTERS_CACHE_CONTROL, filtersResponse.getHeader("Cache-Control"));
 
         var fallbackResponse = new MockHttpServletResponse();
-        assertNotNull(controller.getFilterOptions("tv", fallbackResponse));
+        assertNotNull(controller.getFilterOptions("tv", false, fallbackResponse));
         assertEquals(MovieController.FILTERS_CACHE_CONTROL, fallbackResponse.getHeader("Cache-Control"));
+    }
+
+    @Test
+    void compactFiltersLimitEachRowWithoutMutatingAllOptions() {
+        var index = mock(com.gying.movie.service.impl.CatalogSearchIndexService.class);
+        ReflectionTestUtils.setField(controller, "catalogSearchIndexService", index);
+        var tags = java.util.stream.IntStream.range(0, 70).mapToObj(i -> "tag-" + i).toList();
+        var options = java.util.Map.of("genres", tags, "years", List.of("2999", "2020", "2010"),
+                "regions", List.of("United States of America", "美国", "Japan", "大陆", "日本"));
+        when(index.filterOptions("mv")).thenReturn(options);
+        var compact = controller.getFilterOptions("mv", true, null);
+        assertEquals(tags.subList(0, 20), compact.get("genres"));
+        assertEquals(List.of("2020", "2010"), compact.get("years"));
+        assertEquals(List.of("美国", "大陆", "日本", "United States of America", "Japan"), compact.get("regions"));
+        assertSame(options, controller.getFilterOptions("mv", false, null));
     }
 
     private Page<MovieMetadata> list(int page, int size, String keyword) {

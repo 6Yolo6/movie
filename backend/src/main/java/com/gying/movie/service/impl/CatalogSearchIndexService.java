@@ -7,13 +7,10 @@ import com.gying.movie.utils.JsonStringListParser;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
-import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -169,10 +166,7 @@ public class CatalogSearchIndexService {
 
     private Snapshot loadSnapshot(String watermark) {
         List<Entry> entries = new ArrayList<>(16384);
-        Map<String, Set<String>> genresByCat = new HashMap<>();
-        Map<String, Set<String>> regionsByCat = new HashMap<>();
-        Map<String, Set<String>> langsByCat = new HashMap<>();
-        Map<String, Set<String>> yearsByCat = new HashMap<>();
+        var counts = new CatalogFilterCounts();
         Map<String, List<String>> seriesByName = new HashMap<>();
 
         jdbc.query("SELECT id, category, year, title_cn, title_en, series_name, directors, actors, genres, regions, languages, aliases "
@@ -204,53 +198,17 @@ public class CatalogSearchIndexService {
                 seriesByName.computeIfAbsent(seriesKey, ignored -> new ArrayList<>(4)).add(id);
             }
 
-            String catKey = category == null ? "" : category.trim();
-            addJsonItems(genresByCat, "", catKey, genres);
-            addJsonItems(regionsByCat, "", catKey, regions);
-            addJsonItems(langsByCat, "", catKey, languages);
-            if (yearObj != null) {
-                String yearText = String.valueOf(yearObj);
-                yearsByCat.computeIfAbsent("", k -> new TreeSet<>(Comparator.reverseOrder())).add(yearText);
-                if (!catKey.isEmpty()) {
-                    yearsByCat.computeIfAbsent(catKey, k -> new TreeSet<>(Comparator.reverseOrder())).add(yearText);
-                }
-            }
+            counts.add(category, yearObj, filterItems(genres), filterItems(regions), filterItems(languages));
         });
 
-        Set<String> categories = new TreeSet<>();
-        categories.add("");
-        categories.addAll(genresByCat.keySet());
-        categories.addAll(regionsByCat.keySet());
-        categories.addAll(langsByCat.keySet());
-        categories.addAll(yearsByCat.keySet());
-
-        Map<String, Map<String, List<String>>> filters = new HashMap<>(categories.size() * 2);
-        for (String cat : categories) {
-            Map<String, List<String>> opts = new HashMap<>(8);
-            opts.put("genres", List.copyOf(genresByCat.getOrDefault(cat, Set.of())));
-            opts.put("regions", List.copyOf(regionsByCat.getOrDefault(cat, Set.of())));
-            opts.put("languages", List.copyOf(langsByCat.getOrDefault(cat, Set.of())));
-            opts.put("years", List.copyOf(yearsByCat.getOrDefault(cat, Set.of())));
-            filters.put(cat, Collections.unmodifiableMap(opts));
-        }
         Map<String, List<String>> frozenSeries = new HashMap<>(Math.max(16, (int) (seriesByName.size() / 0.75f) + 1));
         seriesByName.forEach((key, ids) -> frozenSeries.put(key, List.copyOf(ids)));
-        return new Snapshot(watermark, List.copyOf(entries), Collections.unmodifiableMap(filters),
+        return new Snapshot(watermark, List.copyOf(entries), counts.snapshot(),
                 Collections.unmodifiableMap(frozenSeries));
     }
 
-    private void addJsonItems(Map<String, Set<String>> target, String allKey, String catKey, String rawJson) {
-        if (rawJson == null || rawJson.isBlank()) return;
-        List<String> items = JsonStringListParser.parseLenient(rawJson, mapper, true);
-        if (items.isEmpty()) return;
-        Set<String> allSet = target.computeIfAbsent(allKey, k -> new TreeSet<>());
-        Set<String> catSet = catKey.isEmpty() ? null : target.computeIfAbsent(catKey, k -> new TreeSet<>());
-        for (String item : items) {
-            if (item != null && !item.isBlank()) {
-                allSet.add(item);
-                if (catSet != null) catSet.add(item);
-            }
-        }
+    private List<String> filterItems(String rawJson) {
+        return rawJson == null || rawJson.isBlank() ? List.of() : JsonStringListParser.parseLenient(rawJson, mapper, true);
     }
 
     private static void appendLower(StringBuilder sb, String value) {

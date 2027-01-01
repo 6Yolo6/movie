@@ -156,7 +156,8 @@ async function main() {
                     assert.ok(left > 1);
                     await shelf.getByRole('link', { name: f.t.viewAll }).click();
                     await f.page.waitForURL(url => url.searchParams.get('category') === 'mv' && url.searchParams.get('sort') === 'featured');
-                    await f.page.locator('[data-sort="featured"][aria-pressed="true"]').waitFor();
+                    await f.page.locator('[data-sort="featured"][aria-pressed="true"]').waitFor({ state: 'attached' });
+                    assert.equal(await f.page.getByTestId('movie-filters').locator('select').inputValue(), 'featured');
                     await f.page.locator('.film-grid a[href^="/movie/"]').first().waitFor();
                     const list = f.requests.find(url => url.pathname === '/api/movies/list');
                     assert.equal(list.searchParams.get('sort'), 'featured');
@@ -216,7 +217,7 @@ async function main() {
                     } });
                 try {
                     await f.page.goto(`${baseURL}/?category=mv`, { waitUntil: 'domcontentloaded' });
-                    await f.page.getByTestId('movie-filters-toggle').click();
+                    await f.page.locator('[data-testid="movie-filters-toggle"][aria-expanded="true"]').waitFor();
                     await within(Promise.all([oldMoviesStarted.promise, oldFiltersStarted.promise]));
                     await navigate(f.page, 'category=tv');
                     await movieLink(f.page, 'current-movie').waitFor();
@@ -297,6 +298,60 @@ async function main() {
             } finally { await f.close(); }
         });
 
+        for (const [category, width, lang] of [['mv', 1440, 'zh'], ['tv', 390, 'zh'], ['ac', 360, 'en']]) {
+            await run('compact filters, lazy search and sorting for ' + category + ' at ' + width, async () => {
+                const regions = ['大陆', '美国', '日本', ...Array.from({ length: 120 }, (_, i) => '地区' + i)];
+                const options = { genres: ['剧情', '动作'], languages: ['国语', '英语'], years: ['2026', '2025'] };
+                let full = 0;
+                const f = await fixture(browser, { lang, width, filters: (route, url) => {
+                    assert.equal(url.searchParams.get('category'), category);
+                    if (url.searchParams.get('compact') === 'true') return json(route, { ...options, regions: regions.slice(0, 20) });
+                    full++;
+                    return json(route, { ...options, regions });
+                }, movies: route => json(route, { ...pageData('test'), records: [{ ...movie('test'), imdbScore: 9.1 }] }) });
+                try {
+                    const page = f.page;
+                    await page.goto(baseURL + '/?category=' + category, { waitUntil: 'domcontentloaded' });
+                    const filters = page.getByTestId('movie-filters');
+                    const row = filters.locator('[data-field="region"]');
+                    const toggle = row.getByRole('button', { name: f.t.catalog.expand, exact: true });
+                    await toggle.waitFor();
+                    assert.equal(await filters.getByRole('searchbox').count(), 4);
+                    assert.equal(full, 0);
+                    assert.equal(await row.getByText('地区119', { exact: true }).count(), 0);
+                    const lines = await filters.locator('[data-field]').evaluateAll(rows => rows.map(r =>
+                        new Set([...r.querySelectorAll('button[aria-pressed]')].filter(b =>
+                            getComputedStyle(b).visibility === 'visible').map(b => b.offsetTop)).size));
+                    assert.deepEqual(lines, [1, 1, 1, 1]);
+                    await toggle.click();
+                    await row.getByText('地区119', { exact: true }).waitFor();
+                    assert.equal(await row.locator('button[aria-pressed]').count(), regions.length + 1);
+                    await row.getByRole('button', { name: f.t.catalog.collapse, exact: true }).click();
+                    const input = row.getByRole('searchbox');
+                    await input.fill('missing');
+                    await row.getByText(f.t.catalog.noMatch).waitFor();
+                    await input.press('Escape');
+                    await toggle.waitFor();
+                    await input.fill('地区119');
+                    await row.getByText('地区119', { exact: true }).waitFor();
+                    assert.equal(full, 1);
+                    assert.equal(f.requests.filter(url => url.pathname === '/api/movies/list').length, 1);
+                    await input.press('Enter');
+                    await page.waitForURL(url => url.searchParams.get('region') === '地区119');
+                    await row.getByRole('button', { name: '地区119', exact: true, pressed: true }).waitFor();
+                    assert.equal(await input.inputValue(), '');
+                    const select = filters.getByRole('combobox');
+                    assert.equal(await filters.locator('select option').count(), 9);
+                    if (width < 1000) await select.selectOption('imdb');
+                    else await filters.locator('[data-sort="imdb"]').click();
+                    await page.waitForURL(url => url.searchParams.get('sort') === 'imdb' && url.searchParams.get('region') === '地区119');
+                    await movieLink(page, 'test').getByText(/9\.1/).first().waitFor();
+                    assert.equal(f.requests.filter(url => url.pathname === '/api/movies/list').at(-1).searchParams.get('sort'), 'imdb');
+                    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+                } finally { await f.close(); }
+            });
+        }
+
         for (const width of [360, 375, 390, 430]) {
             await run('filter errors stay local and can be retried on mobile ' + width, async () => {
                 let attempts = 0;
@@ -305,7 +360,7 @@ async function main() {
                 try {
                     await f.page.goto(`${baseURL}/?category=mv`, { waitUntil: 'domcontentloaded' });
                     await movieLink(f.page, 'fixture-first').waitFor();
-                    await f.page.getByTestId('movie-filters-toggle').click();
+                    await f.page.locator('[data-testid="movie-filters-toggle"][aria-expanded="true"]').waitFor();
                     const notice = f.page.getByRole('alert').filter({ hasText: f.t.movieFiltersLoadFailed });
                     await notice.waitFor();
                     await notice.getByRole('button').click();

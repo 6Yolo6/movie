@@ -6,6 +6,7 @@ import com.gying.movie.dto.MovieCardDTO;
 import com.gying.movie.dto.MovieHomeDTO;
 import com.gying.movie.entity.MovieMetadata;
 import com.gying.movie.entity.ResourceLink;
+import com.gying.movie.mapper.MovieMetadataMapper;
 import com.gying.movie.service.IMovieMetadataService;
 import com.gying.movie.service.IResourceLinkService;
 import com.gying.movie.service.impl.CatalogSearchIndexService;
@@ -22,6 +23,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -197,19 +199,35 @@ public class MovieController {
                 .like(language != null && !language.isEmpty(), MovieMetadata::getLanguages, language)
                 .eq(year != null, MovieMetadata::getYear, year);
 
-        boolean featured = "featured".equalsIgnoreCase(sort) || "recent_hot".equalsIgnoreCase(sort);
-        if (featured) {
-            query.last("ORDER BY " + com.gying.movie.mapper.MovieMetadataMapper.FEATURED_ORDER);
-        } else if ("rating".equals(sort)) {
-            query.orderByDesc(MovieMetadata::getDoubanScore)
-                    .orderByDesc(MovieMetadata::getTmdbVoteAverage);
-        } else if ("popular".equals(sort)) {
-            query.orderByDesc(MovieMetadata::getPopularity);
-        } else {
-            query.orderByDesc(MovieMetadata::getCreatedAt);
+        // Only fixed expressions can reach ORDER BY. Always break ties before pagination.
+        String mode = sort == null ? "" : sort.toLowerCase(java.util.Locale.ROOT);
+        Page<MovieMetadata> result;
+        switch (mode) {
+            case "featured", "recent_hot" -> {
+                query.last("ORDER BY " + MovieMetadataMapper.FEATURED_ORDER);
+                result = movieService.getFeaturedPage(pageParam, query.getWrapper());
+            }
+            case "updated", "disk", "magnet" -> {
+                String key = switch (mode) {
+                    case "disk" -> "COALESCE(link_stats.disk_count, 0)";
+                    case "magnet" -> "COALESCE(link_stats.magnet_count, 0)";
+                    default -> "COALESCE(link_stats.last_update, updated_at, created_at)";
+                };
+                query.last("ORDER BY " + key + " DESC, created_at DESC, movie_metadata.id ASC");
+                result = movieService.getResourceRankedPage(pageParam, query.getWrapper());
+            }
+            default -> {
+                String prefix = switch (mode) {
+                    case "release" -> MovieMetadataMapper.RELEASE_ORDER + ", ";
+                    case "popular" -> "GREATEST(COALESCE(popularity, 0), COALESCE(tmdb_popularity, 0)) DESC, ";
+                    case "rating" -> "douban_score DESC, tmdb_vote_average DESC, ";
+                    case "imdb" -> "imdb_score DESC, ";
+                    default -> "";
+                };
+                query.last("ORDER BY " + prefix + "created_at DESC, movie_metadata.id ASC");
+                result = query.page(pageParam);
+            }
         }
-
-        Page<MovieMetadata> result = featured ? movieService.getFeaturedPage(pageParam, query.getWrapper()) : query.page(pageParam);
         result.getRecords().forEach(this::processMovieUrl);
         return result;
     }
@@ -273,24 +291,35 @@ public class MovieController {
     @GetMapping("/filters")
     public Map<String, List<String>> getFilterOptions(
             @RequestParam(required = false) String category,
+            @RequestParam(defaultValue = "false") boolean compact,
             HttpServletResponse response) {
+        if (response != null) response.setHeader("Cache-Control", FILTERS_CACHE_CONTROL);
+        var options = loadFilterOptions(category);
+        if (!compact) return options;
+        String currentYear = Integer.toString(java.time.Year.now().getValue());
+        Map<String, List<String>> common = new HashMap<>();
+        options.forEach((key, items) -> {
+            // Mixed imports can otherwise spend most of the first line on long English aliases.
+            // Stable ordering preserves the category frequency within each group.
+            var ranked = "years".equals(key)
+                    ? items.stream().filter(year -> year.compareTo(currentYear) <= 0)
+                    : items.stream().sorted(Comparator.comparing(item -> item.codePoints()
+                            .noneMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN)));
+            common.put(key, ranked.limit(20).toList());
+        });
+        return common;
+    }
+
+    private Map<String, List<String>> loadFilterOptions(String category) {
         if (catalogSearchIndexService != null) {
             Map<String, List<String>> cached = catalogSearchIndexService.filterOptions(category);
-            if (cached != null) {
-                if (response != null) {
-                    response.setHeader("Cache-Control", FILTERS_CACHE_CONTROL);
-                }
-                return cached;
-            }
+            if (cached != null) return cached;
         }
         Map<String, List<String>> result = new HashMap<>();
         result.put("genres", movieService.getDistinctStrings("genres", category));
         result.put("regions", movieService.getDistinctStrings("regions", category));
         result.put("languages", movieService.getDistinctStrings("languages", category));
         result.put("years", movieService.getDistinctYears(category));
-        if (response != null) {
-            response.setHeader("Cache-Control", FILTERS_CACHE_CONTROL);
-        }
         return result;
     }
 }

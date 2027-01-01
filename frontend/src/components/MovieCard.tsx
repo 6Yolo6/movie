@@ -12,6 +12,7 @@ interface MovieCardProps {
     movie: MovieCardData;
     highlightKeyword?: string;
     priority?: boolean;
+    sort?: string;
     onNavigate?: () => void;
 }
 
@@ -32,15 +33,16 @@ const HighlightText: React.FC<{ text: string; keyword?: string }> = ({ text, key
     );
 };
 
-const MovieCard: React.FC<MovieCardProps> = ({ movie, highlightKeyword, priority = false, onNavigate }) => {
+const MovieCard: React.FC<MovieCardProps> = ({ movie, highlightKeyword, sort, priority = false, onNavigate }) => {
     const { t, i18n } = useTranslation();
     const title = movie.titleCn || movie.titleEn || movie.id;
     const heat = Math.max(movie.popularity || 0, Number(movie.tmdbPopularity || 0));
     const ratings = [
-        { value: movie.doubanScore, name: t('doubanRating') },
-        { value: movie.imdbScore, name: 'IMDb' },
-        { value: movie.tmdbVoteAverage || 0, name: 'TMDB' },
-    ].filter(rating => rating.value > 0);
+        { key: 'rating', value: movie.doubanScore, name: t('doubanRating') },
+        { key: 'imdb', value: movie.imdbScore, name: 'IMDb' },
+        { key: 'tmdb', value: movie.tmdbVoteAverage || 0, name: 'TMDB' },
+    ].filter(rating => rating.value > 0 &&
+        (sort === 'imdb' || sort === 'rating' ? sort === rating.key : true));
     const info = [movie.year || null, movie.regions?.[0], movie.genres?.slice(0, 2).join(' / ')].filter(Boolean).join('  /  ');
 
     return (
