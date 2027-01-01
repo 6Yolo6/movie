@@ -40,12 +40,13 @@ interface TargetProps {
     onChange: <K extends keyof SocialPublishTarget>(id: number, field: K, value: SocialPublishTarget[K]) => void;
     onSave: (target: SocialPublishTarget) => void;
     tiebaReady: (target: SocialPublishTarget) => boolean;
+    tiebaReason: (target: SocialPublishTarget) => string;
     onPublish: (id: number) => void;
     onOwnedPreview: (target: SocialPublishTarget) => void;
     onRemove: (target: SocialPublishTarget) => void;
 }
 
-export function SocialTargetMobileCards({ targets, busyId, loading, onChange, onSave, onPublish, onOwnedPreview, onRemove, tiebaReady }: TargetProps) {
+export function SocialTargetMobileCards({ targets, busyId, loading, onChange, onSave, onPublish, onOwnedPreview, onRemove, tiebaReady, tiebaReason }: TargetProps) {
     const { t } = useTranslation();
     return <Spin spinning={loading}>
         <div className="grid min-w-0 gap-3" data-testid="social-target-mobile-list">
@@ -89,7 +90,7 @@ export function SocialTargetMobileCards({ targets, busyId, loading, onChange, on
                                     onChange={value => onChange(target.id, 'enabled', value)} />
                             </div>
                             {target.platform === 'TIEBA' && !tiebaReady(target) && <Typography.Text type="secondary" className="col-span-2">
-                                {t('socialPublishingTiebaEnableUnavailable')}
+                                {tiebaReason(target)}
                             </Typography.Text>}
                             <div className="col-span-2 flex min-h-11 flex-wrap items-center justify-between gap-2">
                                 <span>{t('socialPublishingAutoPost')}</span><Switch aria-label={t('socialPublishingAutoPost')} checked={target.autoPostEnabled}

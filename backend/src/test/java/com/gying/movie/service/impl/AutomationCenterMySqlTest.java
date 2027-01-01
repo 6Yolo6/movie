@@ -47,7 +47,7 @@ class AutomationCenterMySqlTest {
         assertEquals(db, jdbc.queryForObject("SELECT DATABASE()", String.class));
         // Only extract table definitions. Do not run seeds or other migration statements.
         createTables(jdbc, "schema.sql", "movie_metadata", "resource_hub_task", "resource_discovery_result",
-                "resource_link", "resource_operation_log", "social_publish_target", "social_post_log");
+                "resource_link", "resource_operation_log", "social_publish_target", "social_post_log", "sys_config");
         createTables(jdbc, "migration_qq_automation.sql", "qq_bot_search_log", "qq_channel_post_log");
         jdbc.execute("ALTER TABLE resource_link ADD updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, ADD deleted_at DATETIME");
         jdbc.execute("ALTER TABLE movie_metadata ADD deleted_at DATETIME");
@@ -135,6 +135,70 @@ class AutomationCenterMySqlTest {
         jdbc.update("INSERT INTO social_post_log(target_id,movie_id,resource_link_id,platform,status) VALUES (7,'daily-a',101,'WEIBO','UNKNOWN')");
         assertEquals(102L, pick.apply(7L));
         assertEquals(101L, pick.apply(8L));
+    }
+
+    @Test void gyingDigestOnlyUsesVerifiedEventsWithAnIndependentDurableClaimPerGroup() {
+        // The daily candidate test scans every eligible movie in this shared fixture.
+        var manager = new org.springframework.jdbc.datasource.DataSourceTransactionManager(fixture.getDataSource());
+        new org.springframework.transaction.support.TransactionTemplate(manager).executeWithoutResult(status -> {
+            status.setRollbackOnly();
+            verifyGyingDigest(fixture);
+        });
+    }
+
+    private void verifyGyingDigest(JdbcTemplate jdbc) {
+        jdbc.update("INSERT INTO movie_metadata(id,title_cn) VALUES ('digest','群测试片')");
+        jdbc.update("""
+            INSERT INTO resource_link(id,movie_id,url,provider,source,type,status,link_status,audit_status,auto_collected,validated_at,source_ref) VALUES
+            (210,'digest','https://pan.quark.cn/s/digest','QUARK','RESOURCE_HUB','DISK','ACTIVE','NORMAL',1,1,NOW(),NULL),
+            (211,'digest','https://pan.baidu.com/s/digest','BAIDU','GYING_PUBLISHED','DISK','ACTIVE','NORMAL',1,1,NOW(),'r')
+            """);
+        jdbc.update("""
+            INSERT INTO resource_operation_log(movie_id,resource_link_id,operation_type,provider,status,created_at) VALUES
+            ('digest',210,'GYING_SYNC','QUARK','SUCCESS',NOW()),
+            ('digest',210,'GYING_PUBLISH','QUARK','FAILED',NOW()),
+            ('digest',210,'GYING_PUBLISH','QUARK','SUCCESS',NOW()-INTERVAL 25 HOUR),
+            ('other',210,'GYING_PUBLISH','QUARK','SUCCESS',NOW()),
+            ('digest',210,'GYING_PUBLISH','BAIDU','SUCCESS',NOW())
+            """);
+        var config = org.mockito.Mockito.mock(com.gying.movie.service.ISysConfigService.class);
+        var qq = org.mockito.Mockito.mock(com.gying.movie.client.QqOfficialBotClient.class);
+        org.mockito.Mockito.when(config.getConfigValue(QqGyingPushService.GROUPS, "")).thenReturn("11,11,12");
+        org.mockito.Mockito.when(qq.groupReady(org.mockito.ArgumentMatchers.anyLong())).thenReturn(true);
+        var push = new QqGyingPushService(jdbc, config, qq);
+        assertEquals("", push.preview().groups().get(0).text());
+        jdbc.update("""
+            INSERT INTO resource_operation_log(movie_id,resource_link_id,operation_type,provider,status) VALUES
+            ('digest',210,'GYING_PUBLISH','QUARK','SUCCESS'), ('digest',210,'GYING_PUBLISH','QUARK','SUCCESS'),
+            ('digest',211,'GYING_PUBLISH','BAIDU','SUCCESS')
+            """);
+        jdbc.update("UPDATE resource_link SET report_count=1 WHERE id=211");
+        var preview = push.preview();
+        assertFalse(preview.enabled());
+        assertEquals(2, preview.groups().size());
+        assertThat(preview.groups().get(0).text()).contains("群测试片").doesNotContain("https", "百度");
+        push.runDue();
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM sys_config", Integer.class));
+        org.mockito.Mockito.when(config.getConfigValue(QqGyingPushService.ENABLED, "false")).thenReturn("true");
+        org.mockito.Mockito.when(qq.groupReady(12L)).thenReturn(false);
+        push.runDue();
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM sys_config", Integer.class));
+        org.mockito.Mockito.when(qq.groupReady(12L)).thenReturn(true);
+        org.mockito.Mockito.when(qq.sendGroupDigest(org.mockito.ArgumentMatchers.eq(11L), org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn(true);
+        push.runDue();
+        var restarted = new QqGyingPushService(jdbc, config, qq);
+        restarted.runDue();
+        var sent = restarted.preview().groups();
+        assertEquals("ACCEPTED", sent.get(0).lastStatus());
+        assertEquals("UNKNOWN", sent.get(1).lastStatus());
+        assertEquals("", sent.get(0).text());
+        org.mockito.Mockito.verify(qq, org.mockito.Mockito.times(2)).sendGroupDigest(
+                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.contains("https://pan.quark.cn/s/digest"));
+        jdbc.update("INSERT INTO resource_operation_log(movie_id,resource_link_id,operation_type,provider,status) VALUES ('digest',210,'GYING_PUBLISH','QUARK','SUCCESS')");
+        restarted.runDue();
+        org.mockito.Mockito.verify(qq, org.mockito.Mockito.times(4)).sendGroupDigest(
+                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyString());
     }
 
     @Test void sharedPublicationMatchesHistoricalBindingsCaseSensitiveIdsAndUrlVariants() {

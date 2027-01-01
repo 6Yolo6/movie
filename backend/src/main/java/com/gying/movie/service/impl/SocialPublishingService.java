@@ -46,6 +46,8 @@ public class SocialPublishingService {
             SELECT 1 FROM resource_link r WHERE r.id = social_post_log.resource_link_id AND r.source = 'GYING_PUBLISHED'
             """;
     private static final List<String> ACTIVE_QUEUE = List.of("PENDING", "PREPARE_FAILED", "PREPARING", "PUBLISHING");
+    // A single Tieba account owns the cooldown even when multiple forums are due.
+    private volatile boolean waitingForTieba;
     private final Set<Long> activeTargets = ConcurrentHashMap.newKeySet();
     private final ISocialPublishTargetService targetService;
     private final ISocialPostLogService logService;
@@ -114,11 +116,19 @@ public class SocialPublishingService {
                 || forum == null || forum.isBlank() || !forum.equals(target.getTargetRef())
                 || target.getPostsPerRun() == null || target.getPostsPerRun() < 1 || target.getPostsPerRun() > 3
                 || !(publisherClient.health().get("tieba") instanceof Map<?, ?> state)
-                || !Boolean.TRUE.equals(state.get("enabled")) || !Boolean.TRUE.equals(state.get("ready"))
-                || !forum.equals(state.get("forum"))) {
+                || !Boolean.TRUE.equals(state.get("enabled")) || !forumReady(state, forum)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Tieba disabled, unconfirmed or unavailable");
         }
         return state;
+    }
+
+    private static boolean forumReady(Map<?, ?> state, String forum) {
+        if (!state.containsKey("forums")) {
+            return forum.equals(state.get("forum")) && Boolean.TRUE.equals(state.get("ready"));
+        }
+        if (!(state.get("forums") instanceof List<?> forums)) return false;
+        return forums.stream().anyMatch(item -> item instanceof Map<?, ?> check
+                && forum.equals(check.get("forum")) && Boolean.TRUE.equals(check.get("ready")));
     }
 
     public synchronized Map<String, Object> confirmTieba(Long targetId, String forum) {
@@ -397,6 +407,8 @@ public class SocialPublishingService {
                 .orderByAsc("schedule_time")
                 .orderByAsc("id"));
         recoverWeiboAuthenticationFailures(targets);
+        var forums = targets.stream().filter(t -> "TIEBA".equals(t.getPlatform())).toList();
+        boolean tiebaOccupied = waitingForTieba || forums.stream().anyMatch(t -> activeTargets.contains(t.getId()));
         for (SocialPublishTarget target : targets) {
             if (!Boolean.TRUE.equals(target.getEnabled()) || !Boolean.TRUE.equals(target.getAutoPostEnabled()) || legacyBlocks(target)) continue;
             LocalTime due = parseTime(target.getScheduleTime());
@@ -405,7 +417,18 @@ public class SocialPublishingService {
                     && target.getLastAutoRunAt().toLocalDate().equals(today))) {
                 continue;
             }
+            if ("TIEBA".equals(target.getPlatform())) {
+                if (tiebaOccupied) continue;
+                tiebaOccupied = true;
+            }
             submitTarget(target, () -> {
+                if (forums.size() > 1 && "TIEBA".equals(target.getPlatform())) {
+                    // Leave the next forum due while the account is cooling down or occupied.
+                    var health = publisherClient.health().get("tieba");
+                    if (!(health instanceof Map<?, ?> state)
+                            || !(state.get("publication") instanceof Map<?, ?> gate)
+                            || !"CLEAR".equals(gate.get("status"))) return;
+                }
                 LocalDateTime since = target.getLastAutoRunAt() == null ? now.minusDays(1) : target.getLastAutoRunAt();
                 SocialPublishTarget stamp = new SocialPublishTarget();
                 stamp.setId(target.getId());
@@ -491,7 +514,19 @@ public class SocialPublishingService {
                         || Boolean.FALSE.equals(reply.get("ok")) || Boolean.TRUE.equals(reply.get("reused"))) return;
             }
             if (index + 1 < Math.min(batch.getPostsPerRun(), current.getPostsPerRun())) {
-                afterTiebaCooldown(() -> submitTarget(batch, () -> runTiebaPost(batch, since, date, index + 1)));
+                waitingForTieba = true;
+                try {
+                    afterTiebaCooldown(() -> {
+                        try {
+                            submitTarget(batch, () -> runTiebaPost(batch, since, date, index + 1));
+                        } finally {
+                            waitingForTieba = false;
+                        }
+                    });
+                } catch (RuntimeException rejected) {
+                    waitingForTieba = false;
+                    throw rejected;
+                }
             }
         } catch (RuntimeException ignored) {
             // No follow-up after a failed gate or an unconfirmed request.
@@ -558,7 +593,7 @@ public class SocialPublishingService {
         return target;
     }
 
-    private static final String VERIFIED_SHARES = """
+    static final String VERIFIED_RESOURCES = """
             FROM resource_link rl
             JOIN movie_metadata m ON m.id = rl.movie_id
             WHERE rl.source IN ('GYING_PUBLISHED', 'RESOURCE_HUB')
@@ -573,6 +608,8 @@ public class SocialPublishingService {
                     WHEN 'XUNLEI' THEN 'pan[.]xunlei[.]com'
                   END, '/s/[a-zA-Z0-9_-]+([?][^[:space:]#]*)?$'), 'c')
               AND m.deleted_at IS NULL AND COALESCE(m.status, 'ACTIVE') = 'ACTIVE'
+            """;
+    private static final String VERIFIED_SHARES = VERIFIED_RESOURCES + """
               AND NOT EXISTS (
                 SELECT 1 FROM social_post_log existing
                 WHERE existing.target_id = ? AND existing.movie_id = rl.movie_id

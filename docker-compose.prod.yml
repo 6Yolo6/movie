@@ -151,6 +151,7 @@ services:
       WEIBO_PROFILE_ROOT: /data/weibo
       TIEBA_ENABLED: ${TIEBA_ENABLED:-false}
       TIEBA_FORUM: ${TIEBA_FORUM:-}
+      TIEBA_ADDITIONAL_FORUMS: ${TIEBA_ADDITIONAL_FORUMS:-}
       TIEBA_ACCOUNTS_ROOT: /data/tieba-accounts
       NODE_OPTIONS: --max-old-space-size=192 --max-semi-space-size=4 --v8-pool-size=1
       UV_THREADPOOL_SIZE: "2"

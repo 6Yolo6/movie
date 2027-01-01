@@ -9,6 +9,7 @@ import com.gying.movie.service.IQqAutomationConfigService;
 import com.gying.movie.service.IQqBotSearchLogService;
 import com.gying.movie.service.IQqChannelPostLogService;
 import com.gying.movie.service.impl.QqDailyRecommendationScheduler;
+import com.gying.movie.service.impl.QqGyingPushService;
 import com.gying.movie.utils.AuthHelper;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
@@ -30,13 +31,15 @@ public class QqAutomationAdminController {
     private final IQqBotSearchLogService qqBotSearchLogService;
     private final IQqChannelPostLogService qqChannelPostLogService;
     private final QqDailyRecommendationScheduler dailyRecommendationScheduler;
+    private final QqGyingPushService gyingPush;
 
     public QqAutomationAdminController(
             AuthHelper authHelper,
             IQqAutomationConfigService configService,
             IQqBotSearchLogService qqBotSearchLogService,
             IQqChannelPostLogService qqChannelPostLogService,
-            QqDailyRecommendationScheduler dailyRecommendationScheduler) {
+            QqDailyRecommendationScheduler dailyRecommendationScheduler, QqGyingPushService gyingPush) {
+        this.gyingPush = gyingPush;
         this.authHelper = authHelper;
         this.configService = configService;
         this.qqBotSearchLogService = qqBotSearchLogService;
@@ -82,6 +85,13 @@ public class QqAutomationAdminController {
         authHelper.requireAdmin(token);
         dailyRecommendationScheduler.runNow();
         return ApiResponse.ok(Map.of("status", "TRIGGERED"));
+    }
+
+    @GetMapping("/gying-push/preview")
+    public ApiResponse<QqGyingPushService.Preview> previewGyingPush(
+            @RequestHeader(value = "Authorization", required = false) String token) {
+        authHelper.requireAdmin(token);
+        return ApiResponse.ok(gyingPush.preview());
     }
 
     @GetMapping("/bot-searches")

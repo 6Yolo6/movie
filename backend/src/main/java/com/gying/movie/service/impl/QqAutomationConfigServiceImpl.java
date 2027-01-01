@@ -93,6 +93,7 @@ public class QqAutomationConfigServiceImpl implements IQqAutomationConfigService
         result.put("botBlockedKeywords", readString(KEY_BOT_BLOCKED_KEYWORDS, qqBotProperties.getBlockedKeywords()));
         result.put("botTransferCleanupEnabled", readBoolean(KEY_BOT_TRANSFER_CLEANUP_ENABLED, true));
         result.put("botTransferCleanupDelayMinutes", readInt(KEY_BOT_TRANSFER_CLEANUP_DELAY_MINUTES, 10, 1, 10080));
+        result.put("botGyingPushEnabled", readBoolean(QqGyingPushService.ENABLED, false));
         result.put("botDailyRecommendationEnabled", readBoolean(KEY_BOT_DAILY_RECOMMENDATION_ENABLED, true));
         result.put("botDailyRecommendationTime", readString(KEY_BOT_DAILY_RECOMMENDATION_TIME, "09:00"));
         result.put("botDailyRecommendationCount", readInt(KEY_BOT_DAILY_RECOMMENDATION_COUNT, 3, 1, 10));
@@ -140,6 +141,7 @@ public class QqAutomationConfigServiceImpl implements IQqAutomationConfigService
         putString(request, "channelGuildId", KEY_CHANNEL_GUILD_ID, "用于自动发布的 QQ 频道 ID");
         putString(request, "channelMovieId", KEY_CHANNEL_MOVIE_ID, "电影内容发布到的 QQ 子频道 ID");
         putString(request, "channelTvId", KEY_CHANNEL_TV_ID, "剧集和动漫内容发布到的 QQ 子频道 ID");
+        putBoolean(request, "botGyingPushEnabled", QqGyingPushService.ENABLED, "将最近确认发布的 GYING 资源汇总推送到 QQ 群");
         return reload();
     }
 

@@ -148,6 +148,7 @@ source 内部搜索 `/search`、目录 `/catalog`、BT `/bt/{btId}` 与认证 `/
 - `POST /api/admin/automation/health/check` 手动检查网盘及平台，30 秒内复用快照，不触发告警和链接维护。
 - `GET /api/admin/automation/events/{domain}/{id}` 返回所选事件和按时间排列的关联记录，优先按任务或资源 ID 关联，无共享强关联字段时按影片 ID 查找。超过 100 条保留所选事件与最近 99 条，`truncated=true`。重试资格仅提示，实际操作由服务端按目标重新校验。[账号巡检](social-publishing.md#账号巡检与告警)
 - 失败的夸克资源发现事件可带 `directoryReview`。仅有 `reason` 表示缺少当次快照。完整快照另含 `visited`、`directoryLimit`、`depthLimit`、`complete`、`candidates` 和 `ai`，详见[目录复核](social-publishing.md#夸克目录复核)。
+- 管理员 `GET /api/admin/qq-automation/gying-push/preview` 返回开关、映射检查与每群脱敏内容和上次回执状态，不触发推送。`PUT /api/admin/qq-automation/config` 的 `botGyingPushEnabled` 默认关闭。启用后向已保存的推荐群主动发送，见[推送规则](social-publishing.md#gying-发布成功后推送到群)。
 - `/api/admin/qq-automation` 管理 overview/config/bot-searches/channel-posts；每日推荐属于 backend，模板/目标/官方权限先核对。`POST /api/admin/qq-automation/daily-recommendation/run` 会真实发送，必须核对目标、官方主动消息权限及当前授权。
 - 模板变量 `title/year/genres/rating/summary/resources/detailUrl`；默认不含 localhost 详情地址。原频道 CLI 与独立发布器分开。[发布规则](social-publishing.md)。
 
@@ -157,7 +158,7 @@ source 内部搜索 `/search`、目录 `/catalog`、BT `/bt/{btId}` 与认证 `/
 
 - `overview` 的 `legacyQqPaused` 表示旧频道开关和队列同时满足切换条件。批量和自动发布跳过未满足条件的 QQ 目标，单目标手动发布仍可出站。[切换限制](social-publishing.md#qq-频道切换)
 - 管理员 `POST tieba/login` 启动百度 passport/Tieba 官方扫码，`GET tieba/login-status` 轮询状态。二维码响应 `Cache-Control: no-store`，扫码本身不等于授权，只有贴吧页面明确登录才返回 `AUTHORIZED`。登录不会自动启用发帖，发帖开关仍由目标配置控制。
-- 管理员 `POST targets/{id}/confirm-tieba` 传入 `{"confirmedForum":"目标吧名"}`，确认后会实际发帖。只允许已启用且健康、账号为 default 的单吧手动目标。定时同步支持每批 1 至 3 条，间隔固定为 3600 秒。普通 publish-next、批量和通用日志重试仍禁用贴吧。[灰度限制](social-publishing.md#贴吧单目标灰度)
+- 管理员 `POST targets/{id}/confirm-tieba` 传入 `{"confirmedForum":"目标吧名"}`，确认后会实际发帖。每次只向已启用、账号为 default 且在允许名单内的指定吧发送。`overview` 的 `publisher.tieba.forums` 提供各吧独立的就绪状态。定时同步支持每批 1 至 3 条，间隔固定为 3600 秒。普通 publish-next、批量和通用日志重试仍禁用贴吧。[多吧限制](social-publishing.md#贴吧多目标发布)
 - 微博自有资源入口为 `GET targets/{id}/weibo-owned-preview` 和 `POST targets/{id}/weibo-owned/{resourceId}`。前者只读并返回脱敏主机，后者重新核对指定资源 ID，只有明确 `POSTED` 才代表成功。`GYING_PUBLISHED` 不进入微博普通自动候选。站内资源确认须由管理员逐条操作。
 - 其他平台普通 retry 仅限 PENDING/PREPARE_FAILED 且目标存在并启用。POSTED、UNKNOWN 等均返回 409 并保留原状态。内部 publisher `POST /posts/{logId}` 受 `X-Internal-Token` 保护，POSTED 返回已有结果。HTTP 200 仍可能是 ok=false/status=UNKNOWN。runNow=false 仍可写队列，空目标数组遍历全部符合条件的启用目标。账号删除会删凭据并停目标、保留日志。[状态与回滚](social-publishing.md)
 

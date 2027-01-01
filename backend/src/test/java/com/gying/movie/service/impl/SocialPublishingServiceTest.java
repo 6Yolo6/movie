@@ -491,6 +491,36 @@ class SocialPublishingServiceTest {
         verify(publisher, never()).publishTieba(anyLong(), anyString());
     }
 
+    @Test void forumReadinessIsIndependentAndDoesNotOverrideTheAccountCooldown() {
+        target.setPlatform("TIEBA"); target.setAccountKey("default"); target.setTargetRef("网盘资源");
+        target.setPostsPerRun(2);
+        var state = Map.of("enabled", true, "forum", "电影", "ready", false,
+                "forums", List.of(Map.of("forum", "电影", "ready", false), Map.of("forum", "网盘资源", "ready", true)),
+                "publication", Map.of("status", "COOLDOWN", "retryAfterSeconds", 135));
+        when(publisher.health()).thenReturn(Map.of("tieba", state));
+        assertEquals(state, service.requireTiebaReady(target, "网盘资源"));
+        assertThrows(ResponseStatusException.class, () -> service.confirmTieba(7L, "网盘资源"));
+        target.setTargetRef("电影");
+        assertThrows(ResponseStatusException.class, () -> service.requireTiebaReady(target, "电影"));
+        target.setTargetRef("未配置");
+        assertThrows(ResponseStatusException.class, () -> service.requireTiebaReady(target, "未配置"));
+        verify(logs, never()).save(any(SocialPostLog.class));
+    }
+
+    @Test void simultaneousForumsDoNotConsumeTheirScheduleDuringSharedCooldown() {
+        var other = target(8L);
+        for (var forum : List.of(target, other)) {
+            forum.setPlatform("TIEBA"); forum.setAccountKey("default"); forum.setAutoPostEnabled(true);
+            forum.setScheduleTime("00:00"); forum.setTargetRef("电影" + forum.getId());
+        }
+        when(targets.list(any(Wrapper.class))).thenReturn(List.of(target, other));
+        when(publisher.health()).thenReturn(tiebaHealth("COOLDOWN"));
+        service.runDueTargets();
+        verify(publisher, timeout(1500)).health();
+        verify(targets, after(100).never()).updateById(any(SocialPublishTarget.class));
+        verify(logs, never()).save(any(SocialPostLog.class));
+    }
+
     @Test void scheduledTiebaRechecksForumAndPublishesOneDailyChoice() {
         automaticTargetAlreadyRun();
         target.setPlatform("TIEBA"); target.setAccountKey("default"); target.setTargetRef("电影");

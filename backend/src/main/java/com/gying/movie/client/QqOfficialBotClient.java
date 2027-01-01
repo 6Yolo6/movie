@@ -69,6 +69,52 @@ public class QqOfficialBotClient {
         }
     }
 
+    /** A group digest must never retry an ambiguous POST on another transport. */
+    public boolean groupReady(Long groupId) {
+        if (!properties.isEnabled() || !"qqbot".equalsIgnoreCase(properties.getReplyProvider())
+                || groupId == null || groupId <= 0 || !hasText(properties.getAllowedGroups())) return false;
+        if (java.util.Arrays.stream(properties.getAllowedGroups().split("[,;]"))
+                .map(String::trim).noneMatch(groupId.toString()::equals)) return false;
+        try {
+            requireConfigured();
+            String openid = resolveGroupOpenid(groupId);
+            if (openid == null || !openid.matches("[A-Za-z0-9_-]{8,128}")) return false;
+            var mappings = java.util.Arrays.stream(properties.getQqbot().getGroupOpenids().split("[,;]"))
+                    .map(value -> value.split(":", 2)).filter(pair -> pair.length == 2);
+            return mappings.filter(pair -> pair[0].trim().equals(groupId.toString())
+                    || pair[1].trim().equals(openid)).count() == 1;
+        } catch (IllegalStateException missing) {
+            return false;
+        }
+    }
+
+    public boolean sendGroupDigest(Long groupId, String content) {
+        if (!groupReady(groupId) || !hasText(content) || content.length() > 1800) return false;
+        try {
+            HttpHeaders headers = new HttpHeaders();
+            headers.setContentType(MediaType.APPLICATION_JSON);
+            headers.set("Authorization", "QQBot " + getAccessToken(alerts));
+            String url = trimTrailingSlash(properties.getQqbot().getApiBaseUrl())
+                    + "/v2/groups/" + resolveGroupOpenid(groupId) + "/messages";
+            var response = alerts.postForEntity(url,
+                    new HttpEntity<>(Map.of("content", content, "msg_type", 0), headers), String.class);
+            return response.getStatusCode().is2xxSuccessful() && confirmedDigest(response.getBody());
+        } catch (Exception unconfirmed) {
+            return false;
+        }
+    }
+
+    boolean confirmedDigest(String raw) {
+        try {
+            JsonNode body = objectMapper.readTree(raw);
+            return body != null && body.path("id").isTextual() && !body.path("id").asText().isBlank()
+                    && (!body.has("code") || "0".equals(body.path("code").asText()))
+                    && (!body.has("err_code") || "0".equals(body.path("err_code").asText()));
+        } catch (Exception malformed) {
+            return false;
+        }
+    }
+
     /** Send an unsolicited one-to-one message to a QQBot user openid. */
     public void sendC2CMessage(String userOpenid, String message) {
         requireConfigured();

@@ -15,7 +15,7 @@ const json = (route, body, status = 200) => route.fulfill({ status, contentType:
 const pageData = records => ({ records, total: records.length, current: 1, size: 20 });
 const states = ['PENDING', 'PREPARE_FAILED', 'PREPARING', 'PUBLISHING', 'POSTED', 'UNKNOWN', 'FAILED', 'FUTURE_STATE'];
 
-async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false, paged = false, tieba = false, publishOutcome = 'UNKNOWN', skipOverride, loginStatus = 'IDLE', batchResult, legacyQqPaused = true, owned = 'candidate' } = {}) {
+async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false, paged = false, tieba = false, secondForum = false, publishOutcome = 'UNKNOWN', skipOverride, loginStatus = 'IDLE', batchResult, legacyQqPaused = true, owned = 'candidate' } = {}) {
     const context = await browser.newContext({ viewport: { width, height: 1000 },
         locale: lang === 'zh' ? 'zh-CN' : 'en-US', serviceWorkers: 'block' });
     const t = translations[lang];
@@ -36,6 +36,7 @@ async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false
         name: enabled ? 'Enabled fixture target' : 'Disabled fixture target', enabled, autoPostEnabled: false,
         scheduleTime: '10:00', postsPerRun: 1, postIntervalSeconds: 60, template: '{{title}}' }));
     if (tieba) Object.assign(targets[0], { platform: 'TIEBA', accountKey: 'default', targetRef: '电影', postIntervalSeconds: 3600 });
+    if (secondForum) Object.assign(targets[1], { platform: 'TIEBA', accountKey: 'default', targetRef: '网盘资源', autoPostEnabled: true });
     const logs = states.map((status, i) => ({ id: i + 1, platform: 'WEIBO', targetId: 1,
         resourceLinkId: 100 + i, movieId: 'fixture-movie-' + i, title: 'Fixture ' + status, status }));
     logs.push(...[{ id: 9, targetId: 2, status: 'PENDING' }, { id: 10, targetId: 99, status: 'PENDING' },
@@ -112,7 +113,9 @@ async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false
             reads.overview++;
             return json(route, { targets, posted: 1, failed: 2, pending: 3, postedLast24Hours: 1,
                 processing: 2, unknown: logs.filter(row => row.status === 'UNKNOWN').length, legacyQqPaused,
-                publisher: { ok: true, tieba: { loginStatus, status: tieba ? 'READY' : 'DISABLED', ready: tieba, forum: tieba ? '电影' : '' }, qq: { ready: false, accounts: [] }, weibo: { ready: false } } });
+                publisher: { ok: true, tieba: { loginStatus,
+                    forums: secondForum ? [{ forum: '电影', ready: false, status: 'DENIED' },
+                        { forum: '网盘资源', ready: true, status: 'READY' }] : void 0, status: tieba ? 'READY' : 'DISABLED', ready: tieba, forum: tieba ? '电影' : '' }, qq: { ready: false, accounts: [] }, weibo: { ready: false } } });
         }
         if (url.pathname === '/api/admin/social-publishing/logs') {
             reads.logs++;
@@ -121,11 +124,13 @@ async function fixture(browser, { lang = 'en', width = 1440, httpFailure = false
             const current = Number(url.searchParams.get('page') || 1);
             return json(route, { records: matching.slice((current - 1) * 20, current * 20), total: matching.length, current, size: 20 });
         }
+        if (url.pathname === '/api/admin/qq-automation/gying-push/preview' && request.method() === 'GET')
+            return json(route, { enabled: false, ready: true, groups: [{ text: '群预览示例', lastStatus: 'UNKNOWN' }] });
         if (url.pathname === '/api/admin/qq-automation/overview') return json(route, {
             config: { botMinKeywordLength: 2, botRateLimitPerMinute: 6, botMaxResults: 5,
                 botBlockedKeywords: '', botTransferCleanupEnabled: false, botTransferCleanupDelayMinutes: 60,
                 botDailyRecommendationEnabled: false, botDailyRecommendationTime: '10:00', botDailyRecommendationCount: 1,
-                botDailyRecommendationGroupIds: '', botDailyRecommendationTemplate: '{{title}}',
+                botGyingPushEnabled: false, botDailyRecommendationGroupIds: '11', botDailyRecommendationTemplate: '{{title}}',
                 channelAutoPostEnabled: false, channelIntervalMinutes: 60, channelMaxPostsPerRun: 1,
                 channelDailyTime: '10:00', channelPostTotal: 1, channelPostIntervalSeconds: 60,
                 channelPostTemplate: '{{title}}', channelCandidateLimit: 20, channelGuildId: '', channelMovieId: '', channelTvId: '' },
@@ -158,6 +163,36 @@ async function main() {
         await scenario(); results.push({ name, status: 'passed' }); console.log('PASS ' + name);
     }
     try {
+        for (const [width, lang] of [[390, 'zh'], [1440, 'en']]) await run('Per-forum access and read-only GYING group preview ' + width, async () => {
+            const f = await fixture(browser, { width, lang, tieba: true, secondForum: true });
+            try {
+                await f.open();
+                const toggle = f.page.getByRole('switch', { name: f.t.socialPublishingTiebaToggle, exact: true }).nth(1);
+                assert.ok(await toggle.isEnabled());
+                assert.equal(await toggle.getAttribute('aria-checked'), 'false');
+                await toggle.click();
+                assert.equal(await toggle.getAttribute('aria-checked'), 'true');
+                await f.page.getByRole('tab', { name: f.t.qqAutomationSettings, exact: true }).click();
+                await f.page.getByRole('button', { name: f.t.gyingPush.preview }).click();
+                await f.page.getByText('群预览示例').waitFor();
+                assert.ok(await f.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+                if (outputDir) {
+                    fs.mkdirSync(outputDir, { recursive: true });
+                    await f.page.screenshot({ path: path.join(outputDir, 'gying-preview-' + width + '.png'), animations: 'disabled' });
+                }
+                await f.page.getByText(f.t.gyingPush.UNKNOWN, { exact: true }).waitFor();
+                await f.page.keyboard.press('Escape');
+                await f.page.getByRole('switch', { name: f.t.gyingPush.title, exact: true }).click();
+                const settings = f.page.locator('form').filter({ has: f.page.getByRole('switch', { name: f.t.gyingPush.title }) });
+                await settings.locator('button[type="submit"]').click();
+                const notice = f.page.getByText(f.t.gyingPush.confirmNote, { exact: true });
+                await notice.waitFor();
+                await f.page.keyboard.press('Escape');
+                await notice.waitFor({ state: 'hidden' });
+                assert.deepEqual(f.mutations, []);
+            } finally { await f.close(); }
+        });
+
         for (const width of [390, 1440]) await run('Tieba explicit confirmation at ' + width, async () => {
             const f = await fixture(browser, { width, lang: 'zh', tieba: true });
             try {
@@ -245,15 +280,19 @@ async function main() {
                 await f.page.getByText(f.t.socialPublishingAddTarget, { exact: true }).last().click();
                 const dialog = f.page.getByRole('dialog', { name: f.t.socialPublishingAddTarget, exact: true });
                 await dialog.getByTestId('social-create-platform').click();
-                await f.page.locator('.ant-select-item-option-content').getByText(f.t.automation.TIEBA, { exact: true }).click();
+                const option = f.page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: f.t.automation.TIEBA });
+                await option.click();
+                const forumField = dialog.getByRole('textbox', { name: f.t.socialPublishingTiebaForum });
+                await forumField.waitFor();
                 const enable = dialog.getByRole('switch', { name: f.t.socialPublishingTiebaToggle, exact: true });
                 if (tieba) {
                     assert.ok(await enable.isEnabled());
                     await enable.click();
                 }
                 await dialog.locator('input:not([readonly])').nth(0).fill('贴吧测试草稿');
-                await dialog.locator('input:not([readonly])').nth(1).fill('另一个论坛');
-                await dialog.getByText(f.t.socialPublishingTiebaEnableUnavailable, { exact: true }).waitFor();
+                await forumField.fill('另一个论坛');
+                const reason = tieba ? f.t.socialPublishingTiebaNotListed : f.t.socialPublishingTiebaEnableUnavailable;
+                await dialog.getByText(reason, { exact: true }).waitFor();
                 assert.ok(await enable.isDisabled());
                 assert.equal(await enable.getAttribute('aria-checked'), 'false');
                 await dialog.getByRole('switch', { name: f.t.socialPublishingAutoPost, exact: true }).click();

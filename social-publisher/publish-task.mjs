@@ -1,5 +1,5 @@
 import { claimReviewedTieba } from './tieba-publication.mjs';
-import { TiebaUncertain } from './tieba.mjs';
+import { TiebaUncertain, configuredForum } from './tieba.mjs';
 // Durable, per-log-ID publication ownership. Never hold a DB transaction across a provider call.
 import { WeiboAuthenticationError, WEIBO_AUTH_REQUIRED } from './weibo-web.mjs';
 export const ownedWeiboMarker = '[MANUAL_WEIBO_OWNED] ';
@@ -54,7 +54,7 @@ export function createPublishTaskRunner({ db, work, onPersistenceError = () => {
     // A failed/uncertain claim must never be compensated by resetting someone else's row.
     if (review !== null) {
       if (confirmedOwnedWeibo || dailySync || review?.confirmedForum !== confirmedForum
-          || !await claimReviewedTieba(db, logId, review, process.env.TIEBA_FORUM?.trim())) {
+          || !await claimReviewedTieba(db, logId, review, configuredForum(confirmedForum))) {
         return { ok: false, logId, status: 'REVIEW_REQUIRED', blocked: true, retryable: false };
       }
       console.info('event=tieba_reviewed_retry', logId, review.expectedUpdatedAt);

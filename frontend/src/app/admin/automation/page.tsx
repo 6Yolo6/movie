@@ -64,6 +64,7 @@ interface AutomationConfig {
     botBlockedKeywords: string;
     botTransferCleanupEnabled: boolean;
     botTransferCleanupDelayMinutes: number;
+    botGyingPushEnabled: boolean;
     botDailyRecommendationEnabled: boolean;
     botDailyRecommendationTime: string;
     botDailyRecommendationCount: number;
@@ -171,7 +172,8 @@ interface SocialPublishingOverview {
     unknown?: number;
     legacyQqPaused?: boolean;
     publisher?: {
-        tieba?: { enabled?: boolean; ready?: boolean; forum?: string; status?: string; loginStatus?: string };
+        tieba?: { enabled?: boolean; ready?: boolean; forum?: string; status?: string; loginStatus?: string;
+            forums?: { forum: string; ready: boolean; status: string }[] };
         ok?: boolean;
         qq?: {
             configured?: boolean;
@@ -520,7 +522,26 @@ export default function QqAutomationAdminPage() {
         await Promise.all(tasks);
     };
 
-    const saveConfig = async (values: AutomationConfig) => {
+    const saveConfig = (values: AutomationConfig) => {
+        const saved = overview?.config;
+        if (values.botGyingPushEnabled && (!saved?.botGyingPushEnabled
+                || saved.botDailyRecommendationGroupIds !== values.botDailyRecommendationGroupIds)) {
+            modal.confirm({
+                title: t('gyingPush.confirm'),
+                content: <>
+                    <p className="mb-2 break-all">{t('qqAutomationGroupDailyGroups')}　{values.botDailyRecommendationGroupIds}</p>
+                    <p>{t('gyingPush.confirmNote')}</p>
+                </>,
+                okText: t('save'),
+                cancelText: t('cancel'),
+                onOk: () => persistConfig(values),
+            });
+            return;
+        }
+        return persistConfig(values);
+    };
+
+    const persistConfig = async (values: AutomationConfig) => {
         setSaving(true);
         try {
             const data = await requestJson<AutomationConfig>('/api/admin/qq-automation/config', {
@@ -573,6 +594,38 @@ export default function QqAutomationAdminPage() {
         } : current);
     };
 
+    const [previewBusy, setPreviewBusy] = useState(false);
+    const previewGyingPush = async () => {
+        setPreviewBusy(true);
+        try {
+            const preview = await requestJson<{
+                enabled: boolean;
+                ready: boolean;
+                groups: { lastStatus: string; text: string }[];
+            }>('/api/admin/qq-automation/gying-push/preview');
+            modal.info({
+                title: t('gyingPush.preview'),
+                width: 500,
+                content: <div className="max-h-[60dvh] space-y-3 overflow-y-auto">
+                    <Text>{t('gyingPush.saved')}</Text>
+                    <Alert type={preview.ready ? 'info' : 'warning'} showIcon
+                        title={t(preview.ready ? 'gyingPush.ready' : 'gyingPush.unavailable')} />
+                    {preview.groups.map((group, index) => <div key={index}>
+                        <Text strong>{t('gyingPush.group', { number: index + 1 })}</Text>
+                        <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{group.text || t('gyingPush.empty')}</div>
+                        <Text type={group.lastStatus === 'UNKNOWN' ? 'warning' : 'secondary'}>
+                            {t('gyingPush.' + group.lastStatus)}
+                        </Text>
+                    </div>)}
+                </div>,
+            });
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : t('operationFailed'));
+        } finally {
+            setPreviewBusy(false);
+        }
+    };
+
     const runDailyRecommendation = async () => {
         try {
             await requestJson('/api/admin/qq-automation/daily-recommendation/run', { method: 'POST' });
@@ -584,7 +637,7 @@ export default function QqAutomationAdminPage() {
 
     const saveSocialTarget = async (target: SocialPublishTarget) => {
         if (target.platform === 'TIEBA' && target.enabled && !tiebaReady(target)) {
-            message.warning(t('socialPublishingTiebaEnableUnavailable'));
+            message.warning(tiebaReason(target));
             return;
         }
         setSocialBusyId(target.id);
@@ -861,7 +914,7 @@ export default function QqAutomationAdminPage() {
     const createSocialTarget = async (values: SocialTargetFormValues) => {
         if (values.platform === 'TIEBA' && values.enabled && !isTiebaForumReady(values.targetRef)) {
             socialTargetForm.setFieldValue('enabled', false);
-            message.warning(t('socialPublishingTiebaEnableUnavailable'));
+            message.warning(forumReason(values.targetRef));
             return;
         }
         setSocialCreating(true);
@@ -881,12 +934,21 @@ export default function QqAutomationAdminPage() {
     };
 
     const tieba = socialOverview?.publisher?.tieba;
-    const isTiebaForumReady = (forum?: string | null) => !!tieba?.ready && !!tieba.forum && tieba.forum === forum;
+    const forumChecks = tieba?.forums ?? (tieba?.forum ? [tieba] : []);
+    const isTiebaForumReady = (forum?: string | null) => !!forum && tieba?.enabled !== false
+        && forumChecks.some(check => check.forum === forum && check.ready);
+    const forumReason = (forum?: string | null) => {
+        const check = forumChecks.find(item => item.forum === forum);
+        if (forum && !check && forumChecks.length) return t('socialPublishingTiebaNotListed');
+        if (check?.status && !check.ready) return t('automation.' + check.status);
+        return t('socialPublishingTiebaEnableUnavailable');
+    };
+    const tiebaReason = (target: SocialPublishTarget) => forumReason(target.targetRef);
     const tiebaReady = (target: SocialPublishTarget) => isTiebaForumReady(target.targetRef);
     const tiebaCreateReady = isTiebaForumReady(socialTargetForum);
     const updateSocialTargetEnabled = (target: SocialPublishTarget, enabled: boolean) => {
         if (enabled && target.platform === 'TIEBA' && !tiebaReady(target)) {
-            message.warning(t('socialPublishingTiebaEnableUnavailable'));
+            message.warning(tiebaReason(target));
             return;
         }
         updateSocialTargetValue(target.id, 'enabled', enabled);
@@ -1044,7 +1106,7 @@ export default function QqAutomationAdminPage() {
             dataIndex: 'enabled',
             width: 150,
             render: (value: boolean, target) => target.platform === 'TIEBA' ? (
-                <Tooltip title={!tiebaReady(target) ? t('socialPublishingTiebaEnableUnavailable') : undefined}>
+                <Tooltip title={!tiebaReady(target) ? tiebaReason(target) : undefined}>
                     <Space size={6}>
                         <Switch aria-label={t('socialPublishingTiebaToggle')} checked={value}
                             disabled={!value && !tiebaReady(target)}
@@ -1356,6 +1418,18 @@ export default function QqAutomationAdminPage() {
                                                                 <Input.TextArea rows={8} />
                                                             </Form.Item>
                                                             <Text type="secondary">{t('qqAutomationGroupDailyTemplateHelp')}</Text>
+                                                            <div className="mt-4 border-t border-[var(--line)] pt-4">
+                                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                                    <Form.Item name="botGyingPushEnabled" label={t('gyingPush.title')}
+                                                                        valuePropName="checked" className="!mb-0">
+                                                                        <Switch aria-label={t('gyingPush.title')} />
+                                                                    </Form.Item>
+                                                                    <Button htmlType="button" loading={previewBusy} onClick={previewGyingPush}>
+                                                                        {t('gyingPush.preview')}
+                                                                    </Button>
+                                                                </div>
+                                                                <div className="mt-2"><Text type="secondary">{t('gyingPush.help')}</Text></div>
+                                                            </div>
                                                         </Col>
                                                     </Row>
                                                 </Card>
@@ -1596,14 +1670,20 @@ export default function QqAutomationAdminPage() {
                                     {socialOverview && !socialOverview.legacyQqPaused && (
                                         <Alert type="warning" showIcon title={t('socialPublishingLegacyGuard')} />
                                     )}
-                                    <Alert type={tieba?.ready ? 'success' : 'info'} showIcon
-                                        title={[t('automation.TIEBA'), t('automation.' + (tieba?.status || 'NOT_CHECKED')), tieba?.forum].filter(Boolean).join(' · ')}
+                                    <Alert type={forumChecks.length > 0 && forumChecks.every(item => item.ready) ? 'success' : 'info'} showIcon
+                                        title={<Space wrap>
+                                            {t('automation.TIEBA')}
+                                            {forumChecks.length ? forumChecks.map(check =>
+                                                <Tag key={check.forum} color={check.ready ? 'green' : 'orange'}>
+                                                    {check.forum} · {t('automation.' + (check.status || 'NOT_CHECKED'))}
+                                                </Tag>) : t('automation.' + (tieba?.status || 'NOT_CHECKED'))}
+                                        </Space>}
                                         description={<Space direction="vertical" size={2}>
                                             <Text data-testid="tieba-login-summary">
                                                 {t('socialPublishingTiebaLastCheck', { state: t('socialPublishingTiebaLoginState.' + (tieba?.loginStatus || 'IDLE')) })}
                                             </Text>
                                             <Text>{t('socialPublishingTiebaHelp')}</Text>
-                                            {!tieba?.ready && <Text type="secondary">{t('socialPublishingTiebaLoginUnavailable')}</Text>}
+                                            {!forumChecks.some(item => item.ready || item.status === 'DENIED') && <Text type="secondary">{t('socialPublishingTiebaLoginUnavailable')}</Text>}
                                             <Button size="small" icon={<ReloadOutlined />} loading={tiebaLoginBusy} onClick={startTiebaLogin}>
                                                 {t('socialPublishingTiebaLogin')}
                                             </Button>
@@ -1647,7 +1727,7 @@ export default function QqAutomationAdminPage() {
                                         {socialMobile ? (
                                             <SocialTargetMobileCards targets={socialOverview?.targets || []} busyId={socialBusyId}
                                                 loading={socialLoading} onChange={updateSocialTargetValue} onSave={saveSocialTarget}
-                                                onPublish={publishSocialTarget} onOwnedPreview={previewOwnedWeibo} tiebaReady={tiebaReady} onRemove={removeSocialTarget} />
+                                                onPublish={publishSocialTarget} onOwnedPreview={previewOwnedWeibo} tiebaReady={tiebaReady} tiebaReason={tiebaReason} onRemove={removeSocialTarget} />
                                         ) : (
                                             <Table
                                                 rowKey="id"
@@ -1927,7 +2007,7 @@ export default function QqAutomationAdminPage() {
                             </Form.Item>
                         )}
                         {socialTargetPlatform === 'TIEBA' && !tiebaCreateReady && (
-                            <Alert type="warning" showIcon message={t('socialPublishingTiebaEnableUnavailable')} />
+                            <Alert type="warning" showIcon title={forumReason(socialTargetForum)} />
                         )}
                         {socialTargetPlatform === 'QQ_CHANNEL' && (
                             <Row gutter={12}>

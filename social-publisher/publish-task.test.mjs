@@ -303,7 +303,7 @@ test('poster dimensions, upload acknowledgement and send boundary', async t => {
   }
 });
 
-import { publishTieba, tiebaHealth, TiebaUncertain, threadReceipt, tiebaSubject } from './tieba.mjs';
+import { publishTieba, tiebaHealth, tiebaForumsHealth, TiebaUncertain, threadReceipt, tiebaSubject } from './tieba.mjs';
 
 test('Tieba checks the exact modern or legacy thread response and a consistent thread id', async () => {
   const endpoint = 'https://tieba.baidu.com/c/c/thread/add_pc';
@@ -393,6 +393,26 @@ test('Tieba defaults off, read-only probe and manual single-forum controls', asy
   assert.deepEqual(calls, ['probe']);
   assert.equal((await publishTieba(row, 'body', opts)).externalUrl, 'https://tieba.baidu.com/p/321');
   assert.deepEqual(calls, ['probe', 'probe', ['body', 'poster.jpg'], 'boundary', 'send']);
+});
+
+test('additional Tieba forums require individual permission and exact confirmation', async () => {
+  const env = { TIEBA_ENABLED: 'true', TIEBA_FORUM: '电影', TIEBA_ADDITIONAL_FORUMS: '网盘资源,电影, /无效' };
+  const visited = [];
+  const open = async ({ forum }, action) => {
+    visited.push(forum);
+    return action({ loggedIn: true, allowed: forum === '网盘资源', prepare: async () => {}, submit: async () => '456' });
+  };
+  const health = await tiebaForumsHealth({ env, open });
+  assert.deepEqual(health.forums.map(item => [item.forum, item.status]), [['电影', 'DENIED'], ['网盘资源', 'READY']]);
+  assert.equal(health.ready, false);
+  const row = { title: '测试影片标题', account_key: 'default', enabled: 1, target_ref: '网盘资源', target_platform: 'TIEBA' };
+  const opts = { env, open, confirmedForum: '网盘资源', prepareMedia: async () => null, beforeSend: async () => {},
+    checkInterval: async () => ({ status: 'CLEAR' }) };
+  await assert.rejects(publishTieba(row, 'body', { ...opts, confirmedForum: '电影' }));
+  await assert.rejects(publishTieba({ ...row, target_ref: '其他' }, 'body', { ...opts, confirmedForum: '其他' }));
+  assert.deepEqual(visited, ['电影', '网盘资源']);
+  assert.equal((await publishTieba(row, 'body', opts)).externalUrl, 'https://tieba.baidu.com/p/456');
+  assert.equal(visited.at(-1), '网盘资源');
 });
 
 test('Tieba rechecks the live gate after claim and never opens a blocked editor', async () => {

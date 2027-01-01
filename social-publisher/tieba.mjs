@@ -115,9 +115,20 @@ export function tiebaSubject(row) {
   return '《' + title + '》' + type + '推荐';
 }
 
-function config(env) {
-  const forum = String(env.TIEBA_FORUM || '').trim();
-  return { enabled: env.TIEBA_ENABLED === 'true', forum: forumPattern.test(forum) ? forum : '',
+// Saved targets are never an allowlist. Each configured forum must pass its own editor check.
+export function tiebaForums(env = process.env) {
+  const primary = String(env.TIEBA_FORUM || '').trim();
+  if (!forumPattern.test(primary)) return [];
+  const extra = String(env.TIEBA_ADDITIONAL_FORUMS || '').split(',').map(name => name.trim());
+  return [...new Set([primary, ...extra.filter(name => forumPattern.test(name))])];
+}
+
+export function configuredForum(name, env = process.env) {
+  return tiebaForums(env).includes(name) ? name : '';
+}
+
+function config(env, name) {
+  return { enabled: env.TIEBA_ENABLED === 'true', forum: configuredForum(name, env),
     profile: tiebaProfile(env) };
 }
 
@@ -220,8 +231,8 @@ async function openForum({ profile, forum }, action) {
   }
 }
 
-export async function tiebaHealth({ env = process.env, open = openForum } = {}) {
-  const cfg = config(env);
+export async function tiebaHealth({ env = process.env, open = openForum, forum = tiebaForums(env)[0] } = {}) {
+  const cfg = config(env, forum);
   const base = { enabled: cfg.enabled, configured: !!(cfg.enabled && cfg.forum), ready: false,
     accountKey: 'default', forum: cfg.forum };
   if (!base.configured) return { ...base, status: cfg.enabled ? 'NOT_CONFIGURED' : 'DISABLED' };
@@ -235,9 +246,18 @@ export async function tiebaHealth({ env = process.env, open = openForum } = {}) 
   } finally { release(); }
 }
 
+export async function tiebaForumsHealth(options = {}) {
+  // One persistent browser profile, so never launch two forum checks concurrently.
+  const forums = [];
+  for (const forum of tiebaForums(options.env)) {
+    forums.push(await tiebaHealth({ ...options, forum }));
+  }
+  return { ...(forums[0] ?? await tiebaHealth(options)), forums };
+}
+
 export async function publishTieba(row, content, { confirmedForum, beforeSend, prepareMedia, checkInterval,
   env = process.env, open = openForum }) {
-  const cfg = config(env);
+  const cfg = config(env, confirmedForum);
   if (!cfg.enabled || !cfg.forum || cfg.forum !== row.target_ref || cfg.forum !== confirmedForum
       || row.account_key !== 'default' || !row.enabled || row.target_platform !== 'TIEBA') {
     throw new Error('Tieba requires an enabled, confirmed forum');

@@ -1,6 +1,6 @@
 # 当前项目状态
 
-更新时间为 2026-12-31（Asia/Shanghai）。
+更新时间为 2027-01-01（Asia/Shanghai）。
 
 [文档导航](README.md) · [部署与回退](deployment.md) · [发布台账](history/releases.md) · [问题台账](history/issues.md) · [模型配置](ai-model-providers.md)
 
@@ -19,9 +19,9 @@
 | 主机 | 仓库 D:/gying-movie/movie；Agent D:/ai/local-ai-agent；Docker数据 G:/dockerdesktop/wsl/DockerDesktopWSL |
 | 部署 | 显式 -p gying-movie -f docker-compose.prod.yml，加各服务现役覆盖；私有配置在仓库外 |
 
-- **QQ / 频道**：QQBot每日推荐沿用12月13日22:12只读回读的关闭状态。原腾讯频道 CLI 1.0.10（位于 `LOCALAPPDATA/GYing/tools/tencent-channel-cli`）于12月28日暂停。`qq.channel.auto_post.enabled=false`，Windows 任务 `GYing QQ Channel Auto Post` 为 Disabled，原计划每日 09:00 发 3 篇、间隔 300 秒。12月29日复核待发、处理中和未知均为 0。保留账号、配置和历史记录。新 `social-publisher` QQ 账号和目标仍为 0，尚未切换。NapCat 停用，旧 secondary/qq-v3 为 `enabled=0`。
-- **贴吧 / 微博**　12月31日 17:28 两目标均启用、账号就绪。贴吧每日 10:00 开始，最多 3 条，每条成功后至少间隔 1 小时。17:26 由影片发布流补发 1 条，POSTED，账号内回读标题、原链接和海报通过，匿名访问 403。首个三条定时批次待自然运行。微博仍为 09:00 每批 3 条、间隔 500 秒。
-- **Docker Desktop**　12月29日 12:40 引擎恢复。两个运行目录原位改名保留，原 10 个容器运行，6 个回退容器仍停止。12:50 部署后本机/公网首页、筛选、片库和 QQ 健康复核通过。首次退出诱因仍待查，见[复发记录](history/issues.md#docker-sockets)。
+- **QQ / 频道**：1月1日核对 QQBot 每日推荐关闭，GYING 更新群推送也处于关闭状态。已保存的 1 个群与允许名单及官方映射匹配。验收时近 24 小时有 2 部影片的 2 条合格发布。主动消息权限及群内送达未验证。[预览与启停](social-publishing.md#gying-发布成功后推送到群)。原腾讯频道 CLI 1.0.10（位于 `LOCALAPPDATA/GYing/tools/tencent-channel-cli`）于12月28日暂停。`qq.channel.auto_post.enabled=false`，Windows 任务 `GYing QQ Channel Auto Post` 为 Disabled，原计划每日 09:00 发 3 篇、间隔 300 秒。12月29日复核待发、处理中和未知均为 0。保留账号、配置和历史记录。新 `social-publisher` QQ 账号和目标仍为 0，尚未切换。NapCat 停用，旧 secondary/qq-v3 为 `enabled=0`。
+- **贴吧 / 微博**　1月1日两个吧均通过编辑器检查。原目标开启，每日 10:00 起最多 3 条。1月1日 10:51 有 1 条 POSTED，后端重启后不补跑余量。“网盘资源”仍停用，定时已勾选为 10:00、2 条，启用前注意核对。各吧共用一小时冷却。微博仍为 09:00 每批 3 条、间隔 500 秒。
+- **Docker Desktop**　1月1日内存分配失败期间引擎短时不可用。恢复后原 nginx 容器重启，本机及公网入口恢复。更新后端后 18880 直连通过。退出诱因未定，见[入口复查](history/issues.md#docker-forwarding)。
 - **隧道与网络**：cloudflared 2026.11.1（`E:/gying-tools/cloudflared/config.yml`，产物 `E:/gying-tools/releases/tunnel-stability-20261123/`），规则模式独立组 `GYing-Tunnel → DIRECT`；保留 `argotunnel.com`、两段边缘 IPv4 分流及 fake-IP 过滤。12月17日21:43只重启原隧道任务后，HTTP/2连接4/4、本机/公网首页与筛选API均200；原美国V6666节点健康检查失败，有效备用线路仍待补。BrightData停用/手动启动沿用11月28日记录。
 - **网盘主账号**：普通QQ国内/国外/未知产地均可使用第一夸克账号或现有百度账号生成自有临时分享，光鸭独立QQ临时流程已上线，当前新任务保留1分钟；第二夸克账号不参与替补，Cookie数组保持。后台永久国内/未知产地夸克禁令及1,382条持久追更停用保持。各盘工作流、百度种子补全、迅雷原关和备用栏位保持。
 
@@ -105,17 +105,18 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:bc3300e7c814dbeac210a6da60355aafe7677dbd031d9f367925428baaadafa5 | 12月31日 scope31-r1，四渠道按影片操作，GYING 后台同步与共享保护。 |
+| backend | sha256:a6e1ce534df53b6bf95a8650b01407922d5cc1c5aa8cc60d0c9a30ab45ff8740 | 1月1日 groups01-r1，按吧校验权限及调度，QQ 群按发布回执汇总。 |
 | quark-auto-save | sha256:c64f53ac32959e4b7c704f7666cd39b7328470134ec0978009b4a60dfb500867 | 2026-12-14 18:48:41 启动，23:48 只读核对运行身份 |
-| frontend | sha256:dfae2bf12408de5bfd0b28bdbcb1faf8f20e527423b345785db5292ceff79a8d | 12月31日 23:13 hot31-r1，搜索框热词按内容展开，长片名可换行。 |
+| frontend | sha256:987f7c4239b78c74c5902590f24c3aaf47a0ae28bb3347b0b1bae6c644384b97 | 1月1日 groups01-r1，逐吧显示状态，预览和确认 GYING 群推送。 |
 | gying-source | sha256:16b666da558cd916c6f150346e169c7051f98140844ac50ee5125732672edbef | 12月31日 scope31-r1，读取账号绑定数，编辑前复核原记录。 |
 | 本机Agent | JAR 8a055bff84a1181e169aa2179d5b77be0fda0906d40583d4c5d7a4852684e022 | 2026-12-08 21:58:12；Keep-Alive/长轮询；正常排空后独立受管PID25608 |
-| social-publisher | sha256:13e4ca655c253f13f39b7770335723ba5c155497f2ab86b578a00e92b7743de1 | 12月31日 13:41 forum31-r1，短标题补年份，按原记录和版本认领核实后的补发。 |
+| social-publisher | sha256:faed35d242242890eb789edbe25fd0de36497055624da1940dacf7a130403875 | 1月1日 groups01-r1，单账号多吧检查，共享冷却和提交前复核。 |
 | 模型/索引 | 12月12日13:50只读配置27/Agent27同步，向量为本地OLLAMA/bge-m3、无备用；目录/影视/聊天的21版观测见上文，未由本次刷新。BGE-M3索引11,272条/1024维保持，未重建 | 本次完整文件SHA仍为f74cb9c6afd7c5b029305a3c0a141a3d1348eb5116285fb7de43bcdbc9b43eb4；公开文本指纹逐项验证，模型digest兼容。配置非本轮修改；[S2证据范围](performance-execution.md#s2bge-m3-运行时实验) |
 
 | 回退对象 | 保留材料 |
 | --- | --- |
 | 中台操作、去重与采集 | 在 hub-flow 后追加 E:/gying-tools/releases/center-20261229/services-overlay.json。三服务均保留 rollback-center-20261229（backend f0a3f928580d、frontend dae0d02e4c3f、gying-source 5b1cf71b22a7）。确认无在途后撤该层，仅恢复上述三服务，同步百度宿主镜像、校验并重载 nginx。保留发布历史及清理状态。 |
+| 1月1日 贴吧与 QQ 群 | 在 hot31 后追加 E:/gying-tools/releases/groups01-20270101/services-overlay.json。回退前关群推送和新增吧，确认无在途、待续批次或未决发帖。撤末层，以 rollback-groups01-20270101 保留的三镜像恢复 backend、frontend、social-publisher，同步百度宿主 pin，校验并重载 nginx。保留回执和群进度。 |
 | 12月31日 热搜词显示 | 在 cinema31d 后追加 E:/gying-tools/releases/hot31-20261231/services-overlay.json。撤下该层可退回 cinema31-r4（rollback-hot31-20261231），只替换 frontend，校验并重载 nginx。 |
 | 12月31日 前端改版 | scope31 后依次追加 E:/gying-tools/releases/ 下 cinema31-20261231、cinema31c-20261231、cinema31d-20261231 的 services-overlay.json。撤末层回到 cinema31-r3（rollback-cinema31d-20261231），仅替换 frontend，校验并重载 nginx。完整回退本轮改版可撤三层，原版保留 rollback-cinema31-20261231。 |
 | 12月31日 GYING 共享保护 | forum31 后依次追加 E:/gying-tools/releases/film31b-20261231 和 scope31-20261231 下的 services-overlay.json。回退前先确认无在途，暂停 GYING 编辑、修复和相关自动写入。撤末层，按 rollback-scope31-20261231 还原 backend、frontend、gying-source，核对百度宿主 pin 并校验重载 nginx。旧版缺少共享保护。 |

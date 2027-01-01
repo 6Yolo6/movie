@@ -1,4 +1,4 @@
-import { publishTieba, tiebaHealth } from './tieba.mjs';
+import { publishTieba, tiebaForumsHealth, configuredForum } from './tieba.mjs';
 import { confirmTiebaNotPosted, tiebaPublicationGate } from './tieba-publication.mjs';
 import { preparePoster } from './poster.mjs';
 import http from 'node:http';
@@ -562,8 +562,8 @@ let forumCheck;
 function forumHealth() {
   if (!forumCheck || Date.now() >= forumCheck.expires) {
     const check = { expires: Date.now() + 60000 };
-    check.result = tiebaHealth().then(state => {
-      if (!state.ready) check.expires = Date.now() + 3000;
+    check.result = tiebaForumsHealth().then(state => {
+      check.expires = Date.now() + (state.ready && state.forums.every(f => f.ready) ? 60000 : 10000);
       return state;
     });
     forumCheck = check;
@@ -651,7 +651,8 @@ const server = http.createServer(async (req, res) => {
     const reviewMatch = url.pathname.match(/^\/posts\/(\d+)\/confirm-tieba-not-posted$/);
     if (req.method === 'POST' && reviewMatch) {
       const logId = Number(reviewMatch[1]);
-      const closed = await confirmTiebaNotPosted(pool, logId, await readJsonBody(req), process.env.TIEBA_FORUM?.trim());
+      const body = await readJsonBody(req);
+      const closed = await confirmTiebaNotPosted(pool, logId, body, configuredForum(body?.confirmedForum));
       writeJson(res, closed ? 200 : 409, closed
         ? { ok: true, logId, status: 'FAILED', retryable: false }
         : { ok: false, error: 'Review the forum, log and attempt before closing' });
