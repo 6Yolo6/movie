@@ -609,6 +609,11 @@ public class QqBotServiceImpl implements IQqBotService {
                 return finishSearch(userKey, safeKeyword, "AMBIGUOUS", null, 0,
                         MovieSearchCandidateUtils.formatReply(safeKeyword, candidates), "candidate selection required");
             }
+            List<MovieMetadata> suggestions = similarLocalTitles(safeKeyword, localCandidates);
+            if (!suggestions.isEmpty()) {
+                return localCandidateConfirmation(userKey, safeKeyword, suggestions, Map.of(),
+                        "没找到完全一致的片名，片库里有相近的作品。\n", "similar local title confirmation");
+            }
             return finishSearch(userKey, safeKeyword, "NO_METADATA", null, 0,
                     "没有找到可信影片元数据：" + safeKeyword + "\n已跳过外部资源搜索，避免误转存无关资源。",
                     "no credible metadata");
@@ -908,6 +913,28 @@ public class QqBotServiceImpl implements IQqBotService {
         }
         return compactTitle(candidate.getTitle()).contains(normalizedKeyword)
                 || compactTitle(candidate.getOriginalTitle()).contains(normalizedKeyword);
+    }
+
+    // Only offer a choice after normal recall failed. Never loosen exact matching for a transfer.
+    private List<MovieMetadata> similarLocalTitles(String keyword, List<MovieMetadata> localCandidates) {
+        String query = compactTitle(keyword);
+        if (!query.matches("\\p{IsHan}{6,}")) return List.of();
+
+        // Keep the three-character lookup prefix and at least two trailing characters intact.
+        // Drop at most one common connective, never a sequel number, qualifier or negation.
+        Set<String> variants = new LinkedHashSet<>();
+        int end = query.offsetByCodePoints(query.length(), -2);
+        for (int i = query.offsetByCodePoints(0, 3); i < end; i++) {
+            if ("到的了在着过".indexOf(query.charAt(i)) >= 0) {
+                variants.add(query.substring(0, i) + query.substring(i + 1));
+            }
+        }
+        if (variants.isEmpty()) return List.of();
+        return localCandidates.stream()
+                .filter(movie -> hasText(movie.getId()) && "ACTIVE".equalsIgnoreCase(movie.getStatus())
+                        && movie.getDeletedAt() == null && !blockedMovie(movie))
+                .filter(movie -> variants.contains(compactTitle(movie.getTitleCn())))
+                .toList();
     }
 
     private String localCandidateConfirmation(String userKey, String keyword, List<MovieMetadata> matches,

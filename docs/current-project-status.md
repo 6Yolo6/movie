@@ -105,7 +105,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:a6e1ce534df53b6bf95a8650b01407922d5cc1c5aa8cc60d0c9a30ab45ff8740 | 1月1日 groups01-r1，按吧校验权限及调度，QQ 群按发布回执汇总。 |
+| backend | sha256:3ed7e9fc9e3e811d4f6e60c5008dbc040a7cc7f53d3ec2206837eadbcb9da05f | 1月1日 title01-r1，QQ 和网页搜索在常规检索无结果时提示相近片名，选片后再查资源。 |
 | quark-auto-save | sha256:c64f53ac32959e4b7c704f7666cd39b7328470134ec0978009b4a60dfb500867 | 2026-12-14 18:48:41 启动，23:48 只读核对运行身份 |
 | frontend | sha256:987f7c4239b78c74c5902590f24c3aaf47a0ae28bb3347b0b1bae6c644384b97 | 1月1日 groups01-r1，逐吧显示状态，预览和确认 GYING 群推送。 |
 | gying-source | sha256:16b666da558cd916c6f150346e169c7051f98140844ac50ee5125732672edbef | 12月31日 scope31-r1，读取账号绑定数，编辑前复核原记录。 |
@@ -116,7 +116,8 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 | 回退对象 | 保留材料 |
 | --- | --- |
 | 中台操作、去重与采集 | 在 hub-flow 后追加 E:/gying-tools/releases/center-20261229/services-overlay.json。三服务均保留 rollback-center-20261229（backend f0a3f928580d、frontend dae0d02e4c3f、gying-source 5b1cf71b22a7）。确认无在途后撤该层，仅恢复上述三服务，同步百度宿主镜像、校验并重载 nginx。保留发布历史及清理状态。 |
-| 1月1日 贴吧与 QQ 群 | 在 hot31 后追加 E:/gying-tools/releases/groups01-20270101/services-overlay.json。回退前关群推送和新增吧，确认无在途、待续批次或未决发帖。撤末层，以 rollback-groups01-20270101 保留的三镜像恢复 backend、frontend、social-publisher，同步百度宿主 pin，校验并重载 nginx。保留回执和群进度。 |
+| 1月1日 相近片名 | 在 groups01 后追加 E:/gying-tools/releases/title01-20270101/services-overlay.json。确认无在途任务后撤下该层，仅将 backend 退回 groups01-r1（rollback-title01-20270101），同步百度宿主 pin，校验并重载 nginx。重启后需重新搜索获取候选序号。 |
+| 1月1日 贴吧与 QQ 群 | 在 hot31 后追加 E:/gying-tools/releases/groups01-20270101/services-overlay.json。回退前关群推送和新增吧，确认无在途、待续批次或未决发帖。先撤下 title01，再撤下 groups01，以 rollback-groups01-20270101 保留的三镜像恢复 backend、frontend、social-publisher，同步百度宿主 pin，校验并重载 nginx。保留回执和群进度。 |
 | 12月31日 热搜词显示 | 在 cinema31d 后追加 E:/gying-tools/releases/hot31-20261231/services-overlay.json。撤下该层可退回 cinema31-r4（rollback-hot31-20261231），只替换 frontend，校验并重载 nginx。 |
 | 12月31日 前端改版 | scope31 后依次追加 E:/gying-tools/releases/ 下 cinema31-20261231、cinema31c-20261231、cinema31d-20261231 的 services-overlay.json。撤末层回到 cinema31-r3（rollback-cinema31d-20261231），仅替换 frontend，校验并重载 nginx。完整回退本轮改版可撤三层，原版保留 rollback-cinema31-20261231。 |
 | 12月31日 GYING 共享保护 | forum31 后依次追加 E:/gying-tools/releases/film31b-20261231 和 scope31-20261231 下的 services-overlay.json。回退前先确认无在途，暂停 GYING 编辑、修复和相关自动写入。撤末层，按 rollback-scope31-20261231 还原 backend、frontend、gying-source，核对百度宿主 pin 并校验重载 nginx。旧版缺少共享保护。 |

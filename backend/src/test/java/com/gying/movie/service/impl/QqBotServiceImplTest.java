@@ -998,6 +998,66 @@ class QqBotServiceImplTest {
         verify(resourceLinkService, never()).count(any(QueryWrapper.class));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"qq:restaurant", "web:restaurant"})
+    void extraWordInLocalTitleRequiresConfirmationBeforeReturningResources(String userKey) {
+        useTemporaryLibraryService();
+        var film = movie("restaurant", "欢迎来龙餐馆", 2026);
+        film.setCategory("mv");
+        film.setRegions(List.of("中国大陆"));
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(
+                movie("neighbor", "欢迎来到我的世界", 2015), film));
+        ResourceLink stored = link("XUNLEI", film.getTitleCn(), "https://example.invalid/restaurant");
+        stored.setId(5701L);
+        stored.setMovieId(film.getId());
+        stored.setSource("USER");
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(List.of(stored));
+
+        String prompt = service.buildSearchReply("欢迎来到龙餐馆", userKey);
+        assertTrue(prompt.contains("相近的作品") && prompt.contains("1. 电影 欢迎来龙餐馆 (2026)"), prompt);
+        assertTrue(service.hasContinuation("1", userKey));
+        assertFalse(prompt.contains("我的世界") || prompt.contains("https://"));
+        verify(resourceLinkService, never()).list(any(QueryWrapper.class));
+        verify(resourceDiscoveryService, never()).enqueue(any());
+        assertTrue(service.buildSearchReply("1", userKey).contains(stored.getUrl()));
+        verify(movieService).getById(film.getId());
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, xunleiTransferRunnerService);
+    }
+
+    @Test
+    void numberedQueryKeepsNormalCandidateFlowWithoutDroppingTheNumberOrSearchingResources() {
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(movie("restaurant", "欢迎来龙餐馆", 2026)));
+        String reply = service.buildSearchReply("欢迎来到龙餐馆2", "qq:numbered");
+        // A numeric query can already prompt for confirmation from the regular prefix results.
+        assertFalse(reply.contains("相近的作品") || reply.contains("https://"), reply);
+        verify(resourceLinkService, never()).list(any(QueryWrapper.class));
+        verify(resourceDiscoveryService, never()).enqueue(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"欢迎来到龙餐馆第二季", "欢迎来新龙餐馆", "欢迎来到龙旅馆", "欢迎来到龙餐馆二"})
+    void extraWordSuggestionDoesNotDiscardVersionsOrDifferentTitles(String query) {
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(movie("restaurant", "欢迎来龙餐馆", 2026)));
+        String reply = service.buildSearchReply(query, "qq:variant");
+        assertTrue(reply.contains("没有找到可信影片元数据"), reply);
+        verify(resourceDiscoveryService, never()).enqueue(any());
+    }
+
+    @Test
+    void extraWordSuggestionDoesNotOverrideNormalCandidatesOrRevealBlockedFilms() {
+        var film = movie("restaurant", "欢迎来龙餐馆", 2026);
+        when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(film));
+        when(tmdbMetadataSyncService.searchCandidatesByKeyword("欢迎来到龙餐馆", 10))
+                .thenReturn(List.of(candidate(15L, "欢迎来到龙餐馆", 2025, 140)), List.of());
+        String reply = service.buildSearchReply("欢迎来到龙餐馆", "qq:normal");
+        assertTrue(reply.contains("欢迎来到龙餐馆 (2025)"), reply);
+        assertFalse(reply.contains("欢迎来龙餐馆 (2026)"));
+        qqBotProperties.setBlockedKeywords("欢迎来龙餐馆");
+        String blocked = service.buildSearchReply("欢迎来到龙餐馆", "qq:blocked-title");
+        assertFalse(blocked.contains("欢迎来龙餐馆"), blocked);
+        verify(resourceDiscoveryService, never()).enqueue(any());
+    }
+
     @Test
     void explicitSeasonSearchDoesNotOfferKnownDifferentSeasonAsFallback() {
         MovieMetadata first = libraryLoki();
