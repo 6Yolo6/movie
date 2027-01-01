@@ -91,16 +91,28 @@ async function attachPostImage(page, editor, posterPath, setStage) {
     && img.complete && img.naturalWidth > 0, await image.elementHandle(), { timeout: 15000 });
 }
 
-// Chromium's innerText inserts two newlines between Quill paragraphs. Preserve
-// real empty paragraphs and omit only the non-text image widget.
+// Chromium's innerText inserts two newlines between Quill paragraphs.
 function postBody(element) {
   const nodes = [...element.childNodes].filter(node => !node.matches?.('.tb-plugin-image'));
   if (!nodes.every(node => node.nodeName === 'P')) return element.innerText;
+  // Quill adds an empty paragraph for the caret after a final image.
+  const tail = nodes.at(-1);
+  if (tail?.previousElementSibling?.matches('.tb-plugin-image')
+      && tail.childNodes.length === 1 && tail.firstChild.nodeName === 'BR') nodes.pop();
   return nodes.map(node => node.textContent).join('\n');
 }
 
-function normalizeLineEndings(value) {
-  return value.replace(/\r\n?/g, '\n').trim();
+export function matchesTiebaDraftBody(body, content, modern) {
+  const actual = body.replace(/\r\n?/g, '\n');
+  const expected = content.replace(/\r\n?/g, '\n');
+  if (!modern) return actual.trim() === expected.trim();
+  // Quill's semantic HTML encodes ordinary spaces as &nbsp;. Only accept
+  // that spelling at the exact position of a space in the original text.
+  return actual.replaceAll('\u00a0', (space, index) => expected[index] === ' ' ? ' ' : space) === expected;
+}
+
+function requireDraftMatch(matches, reason) {
+  if (!matches) throw new TiebaBlocked('贴吧草稿核对失败（' + reason + '），尚未提交帖子');
 }
 
 // The PC editor silently refuses to submit a title shorter than five characters.
@@ -200,12 +212,13 @@ async function openForum({ profile, forum }, action) {
         await title.fill(subject);
         setStage('正文填写');
         await editor.fill(content);
-        const draftMatches = async () => {
+        const verifyText = async (phase = '') => {
           const heading = modern ? (await title.innerText()).trim() : await title.inputValue();
+          requireDraftMatch(heading === subject, phase + '标题不一致');
           const body = modern ? await editor.evaluate(postBody) : await editor.innerText();
-          return heading === subject && normalizeLineEndings(body) === normalizeLineEndings(content);
+          requireDraftMatch(matchesTiebaDraftBody(body, content, modern), phase + '正文不一致');
         };
-        if (posterPath && !await draftMatches()) throw new Error('Tieba text verification failed');
+        if (posterPath) await verifyText('配图前');
         if (posterPath && modern) {
           await attachPostImage(page, editor, posterPath, setStage);
         } else if (posterPath) {
@@ -214,8 +227,10 @@ async function openForum({ profile, forum }, action) {
           await editor.locator('img[src^="https://"]').first().waitFor({ state: 'visible' });
         }
         setStage('草稿核对');
-        if (!await draftMatches() || !await matchesForum()
-            || page.url() !== url.href || !await send.isEnabled()) throw new Error('Tieba draft verification failed');
+        await verifyText();
+        requireDraftMatch(await matchesForum(), '目标吧不一致');
+        requireDraftMatch(page.url() === url.href, '吧页地址已变化');
+        requireDraftMatch(await send.isEnabled(), '发布按钮不可用');
         setStage('发布按钮检查');
         await send.click({ trial: true });
       },

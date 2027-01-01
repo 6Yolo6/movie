@@ -4,7 +4,21 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { publishTieba } from './tieba.mjs';
+import { matchesTiebaDraftBody, publishTieba } from './tieba.mjs';
+
+test('Quill may render existing spaces as NBSP without changing the draft', () => {
+  const content = '首段 Example  文字\r\n\r\n末段\nhttps://example.invalid/fixture';
+  const rendered = content.replaceAll('\r\n', '\n').replaceAll(' ', '\u00a0');
+  assert.equal(matchesTiebaDraftBody(rendered, content, true), true);
+  assert.equal(matchesTiebaDraftBody(rendered, content, false), false);
+  assert.equal(matchesTiebaDraftBody(content, rendered, true), false);
+  for (const changed of [
+    rendered.replace('首段', '首'), rendered.replace('首段', '首段新增'),
+    rendered.replace('\u00a0', ''), rendered.replace('\u00a0', '\u00a0\u00a0'),
+    rendered.replace('/fixture', '/other'), rendered.replace('末段', '末\u200b段'),
+    rendered.replace('\n\n', '\n'), rendered + ' ', '\ufeff' + rendered,
+  ]) assert.equal(matchesTiebaDraftBody(changed, content, true), false);
+});
 
 const forum = '样例';
 const fixture = `<!doctype html><meta charset="utf-8">
@@ -23,7 +37,7 @@ const fixture = `<!doctype html><meta charset="utf-8">
     <div class="post-editor-content"><div id="editor" contenteditable="true" class="ql-editor"></div></div>
     <div class="action-buttons"><button class="action-btn" onclick="pick()">图片</button></div>
   </div>
-  <div class="issue-btn" onclick="publish()">发布</div>
+  <div class="issue-btn" role="button" onclick="publish()">发布</div>
 </div>
 <script>
 function publish() {
@@ -46,19 +60,26 @@ function pick() {
   file.onchange = async () => {
     const result = await fetch('/c/s/uploadPicture_pc', {method:'POST', body:await file.files[0].text()});
     const data = await result.json();
-    if (data.mutate) editor.firstElementChild.textContent = 'changed';
+    // Restore the paragraph HTML as Quill does when rendering existing spaces.
+    editor.innerHTML = editor.innerHTML.replaceAll(' ', '&nbsp;');
+    if (data.mutate === 'body') editor.firstElementChild.textContent = 'changed';
+    if (data.mutate === 'title') document.querySelector('.post-title .ql-editor').textContent = 'changed';
+    if (data.mutate === 'forum') document.querySelector('.forum-name').textContent = '其他';
+    if (data.mutate === 'url') history.replaceState(null, '', '#changed');
+    if (data.mutate === 'disabled') document.querySelector('.issue-btn').setAttribute('aria-disabled', 'true');
     const widget = document.createElement('div');
     widget.className = 'tb-plugin-image';
     widget.contentEditable = false;
     widget.innerHTML = '<img class="tb-plugin-image__img" src="http://tiebapic.baidu.com/test.png">';
     editor.append(widget);
+    editor.insertAdjacentHTML('beforeend', '<p><br></p>');
   };
   file.click();
 }
 </script>`;
 
 test('modern Tieba uses the post chooser and verifies both the upload receipt and original paragraphs',
-  { skip: !existsSync('/usr/bin/chromium'), timeout: 60000 }, async t => {
+  { skip: !existsSync('/usr/bin/chromium'), timeout: 120000 }, async t => {
     const { chromium } = await import('playwright-core');
     const root = await mkdtemp(join(tmpdir(), 'tieba-editor-'));
     t.after(() => rm(root, { recursive: true, force: true }));
@@ -92,7 +113,7 @@ test('modern Tieba uses the post chooser and verifies both the upload receipt an
       return context;
     });
     const run = () => publishTieba({ title: '四字片名', release_year: 2025, target_ref: forum, account_key: 'default',
-      enabled: 1, target_platform: 'TIEBA' }, '标题\n正文\n\n保留空行', {
+      enabled: 1, target_platform: 'TIEBA' }, '标题\n正文 Example\n\n保留空行', {
       env: { TIEBA_ENABLED: 'true', TIEBA_FORUM: forum, TIEBA_ACCOUNTS_ROOT: root },
       confirmedForum: forum, checkInterval: async () => ({ status: 'CLEAR' }),
       prepareMedia: async () => poster, beforeSend: async () => { claims++; },
@@ -104,7 +125,12 @@ test('modern Tieba uses the post chooser and verifies both the upload receipt an
     for (receipt of [{ error_code: '4', picId: 'fixture' }, { error_code: 0 }]) {
       await assert.rejects(run(), /正文海报上传失败.*尚未提交/);
     }
-    receipt = { error_code: 0, picId: 'fixture', mutate: true };
-    await assert.rejects(run(), /草稿核对失败.*尚未提交/);
-    assert.deepEqual([claims, sends, uploads, wrongCover], [1, 1, 4, 0]);
+    for (const [mutate, reason] of [
+      ['body', /正文不一致/], ['title', /标题不一致/], ['forum', /目标吧不一致/],
+      ['url', /吧页地址已变化/], ['disabled', /发布按钮不可用/],
+    ]) {
+      receipt = { error_code: 0, picId: 'fixture', mutate };
+      await assert.rejects(run(), reason);
+    }
+    assert.deepEqual([claims, sends, uploads, wrongCover], [1, 1, 8, 0]);
   });
