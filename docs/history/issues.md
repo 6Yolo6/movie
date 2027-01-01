@@ -14,6 +14,7 @@
 
 ### tieba-forum-access
 
+- 2027-01-01 上线后再次反馈开关禁用。生产两吧均就绪，同地址旧标签页只显示主吧，第二个开关禁用，新标签页逐吧显示且开关可用。此前回归从新页面启动，未覆盖升级前已打开的页面。核对草稿后重新加载原页，确认第二个开关可用且仍关闭，三项目标配置未变。未保存或发帖。
 - 2027-01-01 用户报告新增“网盘资源”无法开启贴吧发布。目标与计划已保存，旧版仅检查主吧，其他吧一律不可启用。改为逐吧校验允许名单和编辑权限，共用账号冷却。未列入或无权限的吧仍不可开启。
 - 两个吧在生产通过编辑器检查。新吧和 QQ 群推送保持关闭，未试发。发布器 68 项、后端 72 项（含[多吧调度](../../backend/src/test/java/com/gying/movie/service/impl/SocialPublishingServiceTest.java)和[消息汇总](../../backend/src/test/java/com/gying/movie/service/impl/QqGyingPushServiceTest.java)）、[隔离数据库](../../backend/src/test/java/com/gying/movie/service/impl/AutomationCenterMySqlTest.java) 8 项及[浏览器模拟](../../tools/tests/social-publishing.browser.cjs) 45 项通过。群推送按成功发布、当前资源和目标群筛选，回执不明的同批不重发。管理页本机 200、公网 Access 302，未登录预览 401，三服务启动日志无错误。[回退](../current-project-status.md#当前部署与恢复基线)
 
