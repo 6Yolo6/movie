@@ -326,6 +326,7 @@ async function run(browser, lang, width) {
     await dialog.getByText(a.sendTieba + ' · test', { exact: true }).waitFor();
     assert.equal(await dialog.getByRole('textbox').count(), 0);
     assert.ok(await dialog.getByRole('button', { name: a.confirmAction }).isEnabled());
+    await page.waitForFunction(() => !!document.activeElement?.closest('[role="dialog"]'));
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
     assert.ok(!f.requests.some(r => r.path.endsWith('/automation/action')));

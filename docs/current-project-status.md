@@ -107,7 +107,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 | --- | --- | --- |
 | backend | sha256:f409c3a8ee82a52ea2e9aa4c2b472e315bd815cfedfa0411f0efead5f9278861 | 1月2日 15:56 manual02-r1，手工分享直接参与单片发布，保护原件和历史重试，贴吧入队前实时核验。 |
 | quark-auto-save | sha256:c64f53ac32959e4b7c704f7666cd39b7328470134ec0978009b4a60dfb500867 | 1月2日 12:09 重启原容器恢复宿主 5005 转发，入口返回登录跳转 302。 |
-| frontend | sha256:df8c39500e1356930c9f1297f8c4113efcc0e0f641a001a3b0c3b16770266370 | 1月2日 15:56 manual02-r1，资源管理和发布流标记管理员录入，旧手工入口直达发布流，展示查验失败原因。 |
+| frontend | sha256:47376232abcacc44af449c0c3c5c92b34896a43e1a0cdf61aad56b3f645cfaf0 | 1月2日 16:52 forum02-r1，贴吧弹窗直接显示目标吧名，发帖、重试和放弃草稿时自动带入吧名。 |
 | gying-source | sha256:16b666da558cd916c6f150346e169c7051f98140844ac50ee5125732672edbef | 12月31日 scope31-r1，读取账号绑定数，编辑前复核原记录。 |
 | 本机Agent | JAR 888a847f41d6f6f6f08f0146d8c6ac51b87d12fee4b06514edb6741f2ba211c2 | 2027-01-01 14:10 恢复既有 Agent 与 Ollama。受管检查、模型状态及本机影视问答通过。[故障记录](history/issues.md#ai-agent-offline) |
 | social-publisher | sha256:1b62b9cfc7b69c2113a2f76621494155dbfe9d94d593fb73bee3564f2cf5af87 | 1月2日 15:56 manual02-r1，贴吧提交前复核目录、草稿链接及发送资格。 |
@@ -116,6 +116,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 | 回退对象 | 保留材料 |
 | --- | --- |
 | 中台操作、去重与采集 | 在 hub-flow 后追加 E:/gying-tools/releases/center-20261229/services-overlay.json。三服务均保留 rollback-center-20261229（backend f0a3f928580d、frontend dae0d02e4c3f、gying-source 5b1cf71b22a7）。确认无在途后撤该层，仅恢复上述三服务，同步百度宿主镜像、校验并重载 nginx。保留发布历史及清理状态。 |
+| 1月2日 贴吧确认 | 在 manual02 后追加 E:/gying-tools/releases/forum02-20270102/services-overlay.json。撤下该层，使用 rollback-forum02-20270102 恢复 frontend manual02-r1，校验并重载 nginx。 |
 | 1月2日 手工原件与贴吧分享核验 | 在 closed02 后追加 E:/gying-tools/releases/manual02-20270102/services-overlay.json。排空任务后撤下该层，用 rollback-manual02-20270102 恢复 backend reel01-r4、frontend reel01-r9、social-publisher reel01-r1，同步百度宿主镜像并校验和重载 nginx。保留发布历史。 |
 | 1月2日 贴吧结案与读取重试 | 在 gallery02 后追加 E:/gying-tools/releases/closed02-20270102/services-overlay.json。确认无在途任务后撤下末层，按 rollback-closed02-20270102 恢复 backend reel01-r3 和 frontend reel01-r8，同步百度宿主镜像标识，校验并重载 nginx。保留原发布记录。 |
 | 1月2日 首页海报 | 在 reel01 后追加 E:/gying-tools/releases/gallery02-20270102/services-overlay.json。撤下末层可单独将 frontend 退到 reel01-r6（rollback-gallery02-20270102），校验并重载 nginx。 |
