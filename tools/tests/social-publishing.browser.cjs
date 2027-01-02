@@ -271,8 +271,9 @@ async function queueHistoryCase(browser, width, lang) {
         await item.getByRole('button', { name: a.discardTieba }).click();
         const dialog = page.getByRole('dialog');
         await dialog.getByText(a.discardTiebaHelp).waitFor();
-        await dialog.getByRole('textbox').fill('电影');
-        assert.ok(await dialog.getByRole('button', { name: a.confirmDiscard }).isDisabled());
+        await dialog.getByText(a.discardTieba + ' · 网盘资源', { exact: true }).waitFor();
+        assert.equal(await dialog.getByRole('textbox').count(), 0);
+        assert.ok(await dialog.getByRole('button', { name: a.confirmDiscard }).isEnabled());
         await dialog.getByRole('button', { name: t.cancel === '取消' ? /取\s*消/ : t.cancel }).press('Escape');
         await dialog.waitFor({ state: 'hidden' });
         assert.deepEqual(f.mutations, []);
@@ -305,10 +306,9 @@ async function queueHistoryCase(browser, width, lang) {
         }
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
         await target.getByRole('button', { name: a.discardTieba }).click();
-        assert.equal(await dialog.getByRole('textbox').inputValue(), '');
+        await dialog.getByText(a.discardTieba + ' · 网盘资源', { exact: true }).waitFor();
         assert.ok((await dialog.innerText()).includes('Earlier film 42'));
         assert.ok((await dialog.innerText()).includes('#42'));
-        await dialog.getByRole('textbox').fill('网盘资源');
         await dialog.getByRole('button', { name: a.confirmDiscard }).click();
         await page.locator('.ant-message-success').filter({ hasText: a.draftDiscarded }).waitFor();
         await panel.getByText(a.TIEBA_DRAFT_DISCARDED, { exact: true }).waitFor();
@@ -342,14 +342,15 @@ async function manualShareCase(browser, width, lang) {
             await dialog.getByText(prompt, { exact: true }).waitFor();
             assert.ok((await dialog.innerText()).includes(a.link + ' #82'));
             const confirm = dialog.getByRole('button', { name: a.confirmAction });
-            assert.equal(await confirm.isEnabled(), platform === 'WEIBO');
+            assert.equal(await confirm.isEnabled(), platform !== 'GYING');
+            if (platform === 'TIEBA') assert.equal(await dialog.getByRole('textbox').count(), 0);
             await dialog.locator('.ant-modal-footer .ant-btn').first().click();
             await dialog.waitFor({ state: 'hidden' });
         }
         assert.deepEqual(f.mutations, []);
         await page.locator('[data-channel="TIEBA"] [data-target-id="2"] [data-operation="SEND"]').click();
         const dialog = page.getByRole('dialog');
-        await dialog.getByRole('textbox').fill('网盘资源');
+        await dialog.getByText(a.sendTieba + ' · 网盘资源', { exact: true }).waitFor();
         await dialog.getByRole('button', { name: a.confirmAction }).click();
         await dialog.waitFor({ state: 'hidden' });
         const warning = page.locator('.ant-message-warning').filter({ hasText: a[publishOutcome] });
@@ -415,7 +416,7 @@ async function queueConfirmationCase(browser) {
         await dialog.waitFor({ state: 'hidden' });
         assert.deepEqual(f.mutations, []);
         await item.getByRole('button', { name: a.discardTieba }).click();
-        await dialog.getByRole('textbox').fill('网盘资源');
+        await dialog.getByText(a.discardTieba + ' · 网盘资源', { exact: true }).waitFor();
         await dialog.getByRole('button', { name: a.confirmDiscard }).click();
         await page.locator('.ant-message-warning').filter({ hasText: a.discardUnconfirmed }).waitFor();
         assert.equal(await page.locator('.ant-message-success').count(), 0);
@@ -424,9 +425,9 @@ async function queueConfirmationCase(browser) {
         await dialog.getByText(a.confirmTiebaSend).waitFor();
         assert.ok((await dialog.innerText()).includes('Earlier film 42'));
         assert.ok(!(await dialog.innerText()).includes(sampleFilm));
-        await dialog.getByRole('textbox').fill('电影');
-        assert.ok(await dialog.getByRole('button', { name: a.confirmAction }).isDisabled());
-        await dialog.getByRole('textbox').fill('网盘资源');
+        await dialog.getByText(a.retryTieba + ' · 网盘资源', { exact: true }).waitFor();
+        assert.equal(await dialog.getByRole('textbox').count(), 0);
+        assert.ok(await dialog.getByRole('button', { name: a.confirmAction }).isEnabled());
         await dialog.getByRole('button', { name: a.confirmAction }).click();
         await dialog.waitFor({ state: 'hidden' });
         await page.locator('.ant-message-warning').filter({ hasText: a.verifyResult }).waitFor();

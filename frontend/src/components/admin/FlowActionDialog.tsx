@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Alert, App, Checkbox, Input, Modal, Skeleton } from 'antd';
+import { Alert, App, Checkbox, Modal, Skeleton } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { canReviewTiebaDraft, isTiebaShareBlocked, type PublishingQueueItem } from '@/lib/socialPublishing';
 import type { ChannelAction } from './AutomationFlow';
@@ -43,7 +43,6 @@ export default function FlowActionDialog({ selection, request, onCancel, onFinis
     const label = (key: string) => t('automation.' + key, { defaultValue: key });
     const [busy, setBusy] = useState(false);
     const submitting = useRef(false);
-    const [forum, setForum] = useState('');
     const [reviewed, setReviewed] = useState(false);
     const [manualSync, setManualSync] = useState(false);
     const [original, setOriginal] = useState<ChannelAction | null>();
@@ -62,12 +61,14 @@ export default function FlowActionDialog({ selection, request, onCancel, onFinis
     const needsReview = pending?.kind === 'REVIEW_TIEBA';
     const checkingLink = pending?.kind === 'CHECK_TIEBA_LINK';
     const needsForum = pending?.platform === 'TIEBA' && !checkingLink;
+    const forum = pending?.platform === 'TIEBA' ? pending.forum : undefined;
+    const titleKey = pending ? actionTitleKey(pending) : 'retryTieba';
     const confirmation = pending?.platform === 'TIEBA'
         ? (checkingLink ? 'confirmTiebaCheck' : 'confirmTiebaSend')
         : (pending?.platform === 'GYING' ? 'confirmSync' : 'confirmSend');
     const once = pending?.kind === 'SYNC_ONCE';
     const canConfirm = pending && pending.kind !== 'BLOCKED' && !pending.reason && !!pending.resourceId
-        && (!needsForum || (!!pending.forum && forum === pending.forum)) && (!needsReview || reviewed) && (!once || manualSync);
+        && (!needsForum || !!forum?.trim()) && (!needsReview || reviewed) && (!once || manualSync);
     const execute = async () => {
         if (!pending || submitting.current || !movieId || !canConfirm) return;
         submitting.current = true;
@@ -100,7 +101,7 @@ export default function FlowActionDialog({ selection, request, onCancel, onFinis
     };
 
     return (
-        <Modal open title={label(pending ? actionTitleKey(pending) : 'retryTieba')} onOk={execute} confirmLoading={busy}
+        <Modal open title={[label(titleKey), forum].filter(Boolean).join(' · ')} onOk={execute} confirmLoading={busy}
             okText={label('confirmAction')} cancelText={t('cancel')} maskClosable={false} closable={!busy}
             cancelButtonProps={{ disabled: busy }} onCancel={() => { if (!busy) onCancel(); }}
             okButtonProps={{ disabled: !canConfirm }}>
@@ -109,7 +110,7 @@ export default function FlowActionDialog({ selection, request, onCancel, onFinis
                 {pending === undefined && <Skeleton active paragraph={{ rows: 2 }} />}
                 {pending === null && <Alert type="warning" showIcon title={label('queueChanged')} />}
                 {pending && <>
-                    <div>{[label(pending.platform), pending.targetName, pending.targetId && label('target') + ' #' + pending.targetId,
+                    <div>{[label(pending.platform), pending.targetName !== forum && pending.targetName, pending.targetId && label('target') + ' #' + pending.targetId,
                         pending.provider, label('link') + ' #' + pending.resourceId,
                         pending.logId && label('log') + ' #' + pending.logId].filter(Boolean).join(' · ')}</div>
                     <Alert showIcon type={checkingLink ? 'info' : 'warning'} title={label(confirmation)} />
@@ -119,9 +120,6 @@ export default function FlowActionDialog({ selection, request, onCancel, onFinis
                     {needsReview && <Checkbox checked={reviewed} onChange={event => setReviewed(event.target.checked)}>
                         {label('tiebaReviewed')}
                     </Checkbox>}
-                    {needsForum && pending.forum && <label>{label('confirmForum')} · {pending.forum}
-                        <Input value={forum} onChange={event => setForum(event.target.value)} autoComplete="off" />
-                    </label>}
                 </>}
             </div>
         </Modal>

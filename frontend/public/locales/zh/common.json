@@ -1109,7 +1109,6 @@
     "reviewShares": "查看发现结果",
     "configure": "管理目标",
     "confirmAction": "确认执行",
-    "confirmForum": "输入目标吧名以确认",
     "confirmSend": "将向该目标真实发布所选影片的这条资源。请先确认平台上没有重复帖子。",
     "confirmSync": "将核对 GYING 上的自有资源。单片资源已存在时可同步名称，缺失时可能新增发布。合集和跨影片共享资源不修改。",
     "log": "日志",
