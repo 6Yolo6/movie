@@ -4,6 +4,9 @@
 
 ## 近期交付
 
+2027-01-02 更新 backend 和 social-publisher。贴吧[独立段落配图](issues.md#tieba-draft-check)，[定时批次](issues.md#tieba-daily-resume)可在冷却期间重启后继续。
+后端 70 项、隔离 MySQL 11 项、发布器 90 项通过。两吧就绪，原记录与计划已核对，入口与启动日志正常。验收未实发，待下轮调度观察。[回退](../current-project-status.md#当前部署与恢复基线)
+
 2027-01-02 仅更新 frontend。移除[贴吧操作](../social-publishing.md#影片发布流与错误复核)二次确认，核实补发的按钮直接显示核实声明。原队列版本变更时停止提交。
 9 项单测、58 项浏览器模拟回归通过。生产 direct02-r1 已核对发布脚本和中英文资源，管理入口本机 200、公网 302，匿名接口 401，首页 200，启动日志无错误。验收未实发。[回退](../current-project-status.md#当前部署与恢复基线)
 

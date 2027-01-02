@@ -44,7 +44,7 @@ function publish() {
   const heading = document.querySelector('.post-title .ql-editor').innerText;
   if (heading.length >= 5 && heading.length <= 31) fetch('/c/c/thread/add_pc',{method:'POST', body:heading});
 }
-editor.oninput = () => {
+editor.oninput = event => {
   const lines = [...editor.childNodes].map(node => node.textContent);
   editor.replaceChildren(...lines.map(line => {
     const p = document.createElement('p');
@@ -52,6 +52,7 @@ editor.oninput = () => {
     else p.append(document.createElement('br'));
     return p;
   }));
+  if (event.inputType === 'insertParagraph') window.getSelection().collapse(editor.lastElementChild, 0);
 };
 function pick() {
   const file = document.createElement('input');
@@ -71,8 +72,16 @@ function pick() {
     widget.className = 'tb-plugin-image';
     widget.contentEditable = false;
     widget.innerHTML = '<img class="tb-plugin-image__img" src="http://tiebapic.baidu.com/test.png">';
-    editor.append(widget);
-    editor.insertAdjacentHTML('beforeend', '<p><br></p>');
+    // The image can finish loading while the inline upload and its Quill guards are still present.
+    const slot = editor.lastElementChild;
+    if (slot.innerHTML !== '<br>') throw new Error('Missing dedicated picture paragraph');
+    widget.firstElementChild.onload = () => {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        slot.replaceWith(widget.cloneNode(true));
+        editor.insertAdjacentHTML('beforeend', '<p><br></p>');
+      }));
+    };
+    slot.replaceChildren('\\ufeff', widget, '\\ufeff');
   };
   file.click();
 }
@@ -114,8 +123,9 @@ test('modern Tieba uses the post chooser and verifies both the upload receipt an
       return context;
     });
     const resourceUrl = 'https://pan.quark.cn/s/Test_only';
-    const run = mutateDuringCheck => publishTieba({ title: '四字片名', release_year: 2025, target_ref: forum, account_key: 'default',
-      enabled: 1, target_platform: 'TIEBA', resource_url: resourceUrl }, '标题\n正文 Example\n\n保留空行\n' + resourceUrl, {
+    const body = '标题\n正文 Example\n\n保留空行\n' + resourceUrl;
+    const run = (mutateDuringCheck, content = body) => publishTieba({ title: '四字片名', release_year: 2025,
+      target_ref: forum, account_key: 'default', enabled: 1, target_platform: 'TIEBA', resource_url: resourceUrl }, content, {
       env: { TIEBA_ENABLED: 'true', TIEBA_FORUM: forum, TIEBA_ACCOUNTS_ROOT: root },
       confirmedForum: forum, checkInterval: async () => ({ status: 'CLEAR' }),
       checkShare: async () => {
@@ -152,5 +162,18 @@ test('modern Tieba uses the post chooser and verifies both the upload receipt an
     await assert.rejects(run(() => {
       document.querySelector('.forum-name').textContent = '其他';
     }), /目标吧不一致/);
-    assert.deepEqual([claims, sends, uploads, wrongCover], [1, 1, 11, 0]);
+    const short = '样片示例03（2026）\n电影\n' + '文'.repeat(40) + '\n' + resourceUrl;
+    assert.equal((await run(null, short)).externalUrl, 'https://tieba.baidu.com/p/4321');
+    await assert.rejects(run(() => {
+      document.querySelector('#editor .tb-plugin-image').remove();
+      document.querySelector('#editor p:last-child').remove();
+    }), /正文海报已变化/);
+    await assert.rejects(run(() => {
+      document.querySelector('#editor p:nth-child(5)').textContent = '提取码：Test';
+    }, short + '\n提取码：Ab42'), error => {
+      assert.match(error.message, /提交前正文不一致，原文\/读取段数 5\/5，第 5 段长度 8\/8/);
+      assert.doesNotMatch(error.message, /Ab42|Test|https|样片/);
+      return true;
+    });
+    assert.deepEqual([claims, sends, uploads, wrongCover], [2, 2, 14, 0]);
   });

@@ -20,7 +20,7 @@
 | 部署 | 显式 -p gying-movie -f docker-compose.prod.yml，加各服务现役覆盖；私有配置在仓库外 |
 
 - **QQ / 频道**：1月1日核对 QQBot 每日推荐关闭，GYING 更新群推送也处于关闭状态。已保存的 1 个群与允许名单及官方映射匹配。验收时近 24 小时有 2 部影片的 2 条合格发布。主动消息权限及群内送达未验证。[预览与启停](social-publishing.md#gying-发布成功后推送到群)。原腾讯频道 CLI 1.0.10（位于 `LOCALAPPDATA/GYing/tools/tencent-channel-cli`）于12月28日暂停。`qq.channel.auto_post.enabled=false`，Windows 任务 `GYing QQ Channel Auto Post` 为 Disabled，原计划每日 09:00 发 3 篇、间隔 300 秒。12月29日复核待发、处理中和未知均为 0。保留账号、配置和历史记录。新 `social-publisher` QQ 账号和目标仍为 0，尚未切换。NapCat 停用，旧 secondary/qq-v3 为 `enabled=0`。
-- **贴吧 / 微博**　1月2日两吧均启用每日 10:00 计划，原目标最多 3 条，“网盘资源”最多 2 条，共用一小时冷却。微博 09:00 每批 3 条、间隔 500 秒。当日贴吧 2 条、微博 3 条有回执，发布在途 0，微博仍有 4 条历史 UNKNOWN。两条已发帖关联的夸克分享复查无可用视频，旧帖待处理。[发布前核验](history/issues.md#tieba-live-share-check) · [历史结案](history/issues.md#tieba-closed-history)
+- **贴吧 / 微博**　1月2日两吧均启用每日 10:00 计划，目标“快乐加载”最多 3 条、“网盘资源”最多 2 条，共用一小时冷却。当天两个目标各有 1 条成功回执，草稿记录 #413、#414 未取得外部回执。微博 09:00 每批 3 条、间隔 500 秒。微博当日 3 条有回执，发布在途 0，仍有 4 条历史 UNKNOWN。[贴吧定时续跑](history/issues.md#tieba-daily-resume) · [发布前核验](history/issues.md#tieba-live-share-check) · [历史结案](history/issues.md#tieba-closed-history)
 - **Docker Desktop**　1月2日容器到宿主 MySQL 的连接恢复。随后 WSL 引擎退出，自动恢复后重启原 nginx 和 quark-auto-save 修复端口转发。本机、实际查库与公网入口通过。首次断连和引擎退出诱因待查。[排障记录](history/issues.md#docker-forwarding)
 - **隧道与网络**：cloudflared 2026.11.1（`E:/gying-tools/cloudflared/config.yml`，产物 `E:/gying-tools/releases/tunnel-stability-20261123/`），规则模式独立组 `GYing-Tunnel → DIRECT`；保留 `argotunnel.com`、两段边缘 IPv4 分流及 fake-IP 过滤。12月17日21:43只重启原隧道任务后，HTTP/2连接4/4、本机/公网首页与筛选API均200；原美国V6666节点健康检查失败，有效备用线路仍待补。BrightData停用/手动启动沿用11月28日记录。
 - **网盘主账号**：普通QQ国内/国外/未知产地均可使用第一夸克账号或现有百度账号生成自有临时分享，光鸭独立QQ临时流程已上线，当前新任务保留1分钟；第二夸克账号不参与替补，Cookie数组保持。后台永久国内/未知产地夸克禁令及1,382条持久追更停用保持。各盘工作流、百度种子补全、迅雷原关和备用栏位保持。
@@ -105,17 +105,18 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:f409c3a8ee82a52ea2e9aa4c2b472e315bd815cfedfa0411f0efead5f9278861 | 1月2日 15:56 manual02-r1，手工分享直接参与单片发布，保护原件和历史重试，贴吧入队前实时核验。 |
+| backend | sha256:03ed57344747eb7c1b018e0e527504b0412111d03b10073f91a5a12a48ff49ae | 1月2日 18:36 resume02-r1，贴吧批次按新回执保存当日进度，冷却后可跨重启续跑。 |
 | quark-auto-save | sha256:c64f53ac32959e4b7c704f7666cd39b7328470134ec0978009b4a60dfb500867 | 1月2日 12:09 重启原容器恢复宿主 5005 转发，入口返回登录跳转 302。 |
 | frontend | sha256:e5b7d444a5ad68ffe1d49d068f7ff9cf8c90084df7c26197e5932230fd9a4e2d | 1月2日 17:43 direct02-r1，贴吧发帖、重试、复检、核实补发与放弃草稿单击执行。 |
 | gying-source | sha256:16b666da558cd916c6f150346e169c7051f98140844ac50ee5125732672edbef | 12月31日 scope31-r1，读取账号绑定数，编辑前复核原记录。 |
 | 本机Agent | JAR 888a847f41d6f6f6f08f0146d8c6ac51b87d12fee4b06514edb6741f2ba211c2 | 2027-01-01 14:10 恢复既有 Agent 与 Ollama。受管检查、模型状态及本机影视问答通过。[故障记录](history/issues.md#ai-agent-offline) |
-| social-publisher | sha256:1b62b9cfc7b69c2113a2f76621494155dbfe9d94d593fb73bee3564f2cf5af87 | 1月2日 15:56 manual02-r1，贴吧提交前复核目录、草稿链接及发送资格。 |
+| social-publisher | sha256:d107b0139106d6adc750d96ba9a870ac0450e963572199c6720ff233f5a0fa43 | 1月2日 18:36 resume02-r1，贴吧使用独立段落配图，等待成图并复核原文与图片。 |
 | 模型/索引 | 12月12日13:50只读配置27/Agent27同步，向量为本地OLLAMA/bge-m3、无备用；目录/影视/聊天的21版观测见上文，未由本次刷新。BGE-M3索引11,272条/1024维保持，未重建 | 本次完整文件SHA仍为f74cb9c6afd7c5b029305a3c0a141a3d1348eb5116285fb7de43bcdbc9b43eb4；公开文本指纹逐项验证，模型digest兼容。配置非本轮修改；[S2证据范围](performance-execution.md#s2bge-m3-运行时实验) |
 
 | 回退对象 | 保留材料 |
 | --- | --- |
 | 中台操作、去重与采集 | 在 hub-flow 后追加 E:/gying-tools/releases/center-20261229/services-overlay.json。三服务均保留 rollback-center-20261229（backend f0a3f928580d、frontend dae0d02e4c3f、gying-source 5b1cf71b22a7）。确认无在途后撤该层，仅恢复上述三服务，同步百度宿主镜像、校验并重载 nginx。保留发布历史及清理状态。 |
+| 1月2日 贴吧配图与定时续跑 | 在 direct02 后追加 E:/gying-tools/releases/resume02-20270102/services-overlay.json。排空在途后撤下该层，用 rollback-resume02-20270102 恢复 backend、social-publisher 到 manual02-r1，同步宿主镜像并校验和重载 nginx。旧版忽略待续进度。 |
 | 1月2日 贴吧单击操作 | 在 forum02 后追加 E:/gying-tools/releases/direct02-20270102/services-overlay.json。撤下该层，使用 rollback-direct02-20270102 恢复 frontend forum02-r1，校验并重载 nginx。 |
 | 1月2日 贴吧确认 | 在 manual02 后追加 E:/gying-tools/releases/forum02-20270102/services-overlay.json。撤下该层，使用 rollback-forum02-20270102 恢复 frontend manual02-r1，校验并重载 nginx。 |
 | 1月2日 手工原件与贴吧分享核验 | 在 closed02 后追加 E:/gying-tools/releases/manual02-20270102/services-overlay.json。排空任务后撤下该层，用 rollback-manual02-20270102 恢复 backend reel01-r4、frontend reel01-r9、social-publisher reel01-r1，同步百度宿主镜像并校验和重载 nginx。保留发布历史。 |

@@ -60,11 +60,31 @@ function isPictureResponse(response) {
     && response.request().method() === 'POST';
 }
 
+function separatePictureParagraph(element) {
+  const tail = element.lastChild;
+  const caret = window.getSelection();
+  return tail?.nodeName === 'P' && tail.childNodes.length === 1 && tail.firstChild.nodeName === 'BR'
+    && caret?.isCollapsed && tail.contains(caret.focusNode);
+}
+
+// The preview can load before Quill moves the inline upload out of its paragraph.
+// Check the live block, since the original image node may be replaced during that redraw.
+function postImageSource(element) {
+  const blocks = element.querySelectorAll('.tb-plugin-image');
+  const block = blocks[0];
+  if (blocks.length !== 1 || block.parentNode !== element || element.querySelector('.image-uploading')) return null;
+  const tail = block.nextSibling;
+  if (tail && (tail.nextSibling || tail.nodeName !== 'P' || tail.childNodes.length !== 1 || tail.firstChild.nodeName !== 'BR')) return null;
+  const images = block.querySelectorAll('img.tb-plugin-image__img');
+  const image = images[0];
+  return images.length === 1 && image.isConnected && /^https?:\/\//.test(image.src)
+    && image.complete && image.naturalWidth > 0 && image.getClientRects().length > 0
+    && getComputedStyle(image).visibility === 'visible' ? image.src : null;
+}
+
 async function attachPostImage(page, editor, posterPath, setStage) {
   setStage('正文图片选择');
-  const image = editor.locator('.tb-plugin-image img.tb-plugin-image__img');
-  if (await image.count()) throw new Error('Unexpected image in draft');
-  await editor.press('Control+End');
+  if (await editor.locator('.tb-plugin-image').count()) throw new Error('Unexpected image in draft');
   const button = page.locator('.publisher-container:visible .image-post .action-buttons .action-btn:visible')
     .filter({ hasText: /^\s*图片\s*$/ });
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), button.click()]);
@@ -84,11 +104,9 @@ async function attachPostImage(page, editor, posterPath, setStage) {
   }
 
   setStage('正文海报预览核对');
-  // The editor can display an http: thumbnail even on HTTPS. A blob: preview is still pending.
-  await image.waitFor({ state: 'visible', timeout: 15000 });
-  await editor.locator('.image-uploading').waitFor({ state: 'hidden' });
-  await page.waitForFunction(img => img.isConnected && /^https?:\/\//.test(img.src)
-    && img.complete && img.naturalWidth > 0, await image.elementHandle(), { timeout: 15000 });
+  // Accept an HTTP thumbnail on HTTPS, but never a local blob preview.
+  const source = await page.waitForFunction(postImageSource, await editor.elementHandle(), { timeout: 15000 });
+  return source.jsonValue();
 }
 
 // Chromium's innerText inserts two newlines between Quill paragraphs.
@@ -111,8 +129,22 @@ export function matchesTiebaDraftBody(body, content, modern) {
   return actual.replaceAll('\u00a0', (space, index) => expected[index] === ' ' ? ' ' : space) === expected;
 }
 
+// Report the shape of the first difference without retaining the post, URL or extraction code.
+function bodyDifference(body, content) {
+  const actual = body.split(/\r\n?|\n/);
+  const expected = content.split(/\r\n?|\n/);
+  const first = expected.findIndex((line, i) => i >= actual.length || !matchesTiebaDraftBody(actual[i], line, true));
+  const index = first < 0 ? expected.length : first;
+  return '正文不一致，原文/读取段数 ' + expected.length + '/' + actual.length
+    + '，第 ' + (index + 1) + ' 段长度 ' + (expected[index]?.length ?? 0) + '/' + (actual[index]?.length ?? 0);
+}
+
+function draftMismatch(reason) {
+  throw new TiebaBlocked('贴吧草稿核对失败（' + reason + '），尚未提交帖子');
+}
+
 function requireDraftMatch(matches, reason) {
-  if (!matches) throw new TiebaBlocked('贴吧草稿核对失败（' + reason + '），尚未提交帖子');
+  if (!matches) draftMismatch(reason);
 }
 
 // The PC editor silently refuses to submit a title shorter than five characters.
@@ -203,10 +235,16 @@ async function openForum({ profile, forum }, action) {
       const heading = modern ? (await title.innerText()).trim() : await title.inputValue();
       requireDraftMatch(heading === subject, phase + '标题不一致');
       const body = modern ? await editor.evaluate(postBody) : await editor.innerText();
-      requireDraftMatch(matchesTiebaDraftBody(body, content, modern), phase + '正文不一致');
+      if (!matchesTiebaDraftBody(body, content, modern)) {
+        draftMismatch(phase + bodyDifference(body, content));
+      }
     };
+    let posterSource;
     const verifyDraft = async (subject, content, resourceUrl) => {
-      await verifyText(subject, content);
+      await verifyText(subject, content, resourceUrl ? '提交前' : '');
+      if (posterSource) {
+        requireDraftMatch(await editor.evaluate(postImageSource) === posterSource, '正文海报已变化');
+      }
       if (resourceUrl) {
         const matches = await editor.locator('a').evaluateAll((anchors, url) => anchors.every(anchor =>
           !anchor.textContent.includes(url) || anchor.href === new URL(url).href), resourceUrl);
@@ -232,7 +270,13 @@ async function openForum({ profile, forum }, action) {
         await editor.fill(content);
         if (posterPath) await verifyText(subject, content, '配图前');
         if (posterPath && modern) {
-          await attachPostImage(page, editor, posterPath, setStage);
+          // Keep the temporary inline upload and its zero-width guards out of the last text/link.
+          setStage('正文配图段落');
+          await editor.press('Control+End');
+          await editor.press('Enter');
+          requireDraftMatch(await editor.evaluate(separatePictureParagraph), '未定位到独立配图段落');
+          await verifyText(subject, content + '\n', '配图前');
+          posterSource = await attachPostImage(page, editor, posterPath, setStage);
         } else if (posterPath) {
           setStage('旧版海报上传');
           await page.locator('#tb_rich_poster input[type=file][accept*="image"]').setInputFiles(posterPath);

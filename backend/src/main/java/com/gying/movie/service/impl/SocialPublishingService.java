@@ -25,9 +25,10 @@ import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ConcurrentHashMap;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.http.HttpStatus;
@@ -63,20 +64,13 @@ public class SocialPublishingService {
             "已提交|已发布|已发出|已发帖|发送成功|提交成功|发布成功|清理|未确认|无法确认|结果未知|不确定|待核实|审核中|回执"
                     + "|receipt|submitted|published|outcome|unclear|manual verification|tieba[.]baidu[.]com/p/",
             Pattern.CASE_INSENSITIVE);
-    // A single Tieba account owns the cooldown even when multiple forums are due.
-    private volatile boolean waitingForTieba;
+    private static final Logger logger = LoggerFactory.getLogger(SocialPublishingService.class);
     private final Set<Long> activeTargets = ConcurrentHashMap.newKeySet();
     private final ISocialPublishTargetService targetService;
     private final ISocialPostLogService logService;
     private final SocialPublisherClient publisherClient;
     private final JdbcTemplate jdbcTemplate;
     private final ExecutorService executor = createExecutor();
-    // Do not hold an executor worker, a target lock or a browser for the hour between posts.
-    private final ScheduledExecutorService tiebaTimer = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread thread = new Thread(r, "tieba-cooldown");
-        thread.setDaemon(true);
-        return thread;
-    });
 
     private static ExecutorService createExecutor() {
         java.util.concurrent.ThreadPoolExecutor pool = new java.util.concurrent.ThreadPoolExecutor(
@@ -105,7 +99,6 @@ public class SocialPublishingService {
 
     @PreDestroy
     public void shutdown() {
-        tiebaTimer.shutdownNow();
         executor.shutdownNow();
     }
 
@@ -129,10 +122,14 @@ public class SocialPublishingService {
     }
 
     public Map<?, ?> requireTiebaReady(SocialPublishTarget target, String forum) {
+        return requireTiebaReady(target, forum, publisherClient.health().get("tieba"));
+    }
+
+    private Map<?, ?> requireTiebaReady(SocialPublishTarget target, String forum, Object health) {
         if (!"TIEBA".equals(target.getPlatform()) || !"default".equals(target.getAccountKey())
                 || forum == null || forum.isBlank() || !forum.equals(target.getTargetRef())
                 || target.getPostsPerRun() == null || target.getPostsPerRun() < 1 || target.getPostsPerRun() > 3
-                || !(publisherClient.health().get("tieba") instanceof Map<?, ?> state)
+                || !(health instanceof Map<?, ?> state)
                 || !Boolean.TRUE.equals(state.get("enabled")) || !forumReady(state, forum)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Tieba disabled, unconfirmed or unavailable");
         }
@@ -570,7 +567,10 @@ public class SocialPublishingService {
     }
 
     public void runDueTargets() {
-        LocalDateTime now = LocalDateTime.now();
+        runDueTargets(LocalDateTime.now().withNano(0));
+    }
+
+    void runDueTargets(LocalDateTime now) {
         LocalDate today = now.toLocalDate();
         List<SocialPublishTarget> targets = targetService.list(new QueryWrapper<SocialPublishTarget>()
                 .eq("enabled", true)
@@ -579,7 +579,14 @@ public class SocialPublishingService {
                 .orderByAsc("id"));
         recoverWeiboAuthenticationFailures(targets);
         var forums = targets.stream().filter(t -> "TIEBA".equals(t.getPlatform())).toList();
-        boolean tiebaOccupied = waitingForTieba || forums.stream().anyMatch(t -> activeTargets.contains(t.getId()));
+        boolean tiebaOccupied;
+        try {
+            tiebaOccupied = forums.stream().anyMatch(t -> activeTargets.contains(t.getId()))
+                    || resumeTiebaBatch(forums, now);
+        } catch (RuntimeException failure) {
+            logger.warn("Cannot check Tieba daily progress ({})", failure.getClass().getSimpleName());
+            tiebaOccupied = true;
+        }
         for (SocialPublishTarget target : targets) {
             if (!Boolean.TRUE.equals(target.getEnabled()) || !Boolean.TRUE.equals(target.getAutoPostEnabled()) || legacyBlocks(target)) continue;
             LocalTime due = parseTime(target.getScheduleTime());
@@ -588,26 +595,25 @@ public class SocialPublishingService {
                     && target.getLastAutoRunAt().toLocalDate().equals(today))) {
                 continue;
             }
+            LocalDateTime since = target.getLastAutoRunAt() == null ? now.minusDays(1) : target.getLastAutoRunAt();
             if ("TIEBA".equals(target.getPlatform())) {
                 if (tiebaOccupied) continue;
                 tiebaOccupied = true;
+                submitTarget(target, () -> runTiebaPost(target, since, now, null));
+            } else {
+                submitTarget(target, () -> {
+                    if (stampRun(target, now)) runTarget(target, since);
+                });
             }
-            submitTarget(target, () -> {
-                if (forums.size() > 1 && "TIEBA".equals(target.getPlatform())) {
-                    // Leave the next forum due while the account is cooling down or occupied.
-                    var health = publisherClient.health().get("tieba");
-                    if (!(health instanceof Map<?, ?> state)
-                            || !(state.get("publication") instanceof Map<?, ?> gate)
-                            || !"CLEAR".equals(gate.get("status"))) return;
-                }
-                LocalDateTime since = target.getLastAutoRunAt() == null ? now.minusDays(1) : target.getLastAutoRunAt();
-                SocialPublishTarget stamp = new SocialPublishTarget();
-                stamp.setId(target.getId());
-                stamp.setLastAutoRunAt(now);
-                stamp.setUpdatedAt(now);
-                if (targetService.updateById(stamp)) runTarget(target, since);
-            });
         }
+    }
+
+    private boolean stampRun(SocialPublishTarget target, LocalDateTime now) {
+        SocialPublishTarget stamp = new SocialPublishTarget();
+        stamp.setId(target.getId());
+        stamp.setLastAutoRunAt(now);
+        stamp.setUpdatedAt(now);
+        return targetService.updateById(stamp);
     }
 
     private void recoverWeiboAuthenticationFailures(List<SocialPublishTarget> targets) {
@@ -667,48 +673,67 @@ public class SocialPublishingService {
         }
     }
 
-    void afterTiebaCooldown(Runnable continuation) {
-        tiebaTimer.schedule(continuation, 1, TimeUnit.HOURS);
+    private boolean resumeTiebaBatch(List<SocialPublishTarget> forums, LocalDateTime now) {
+        if (forums.isEmpty()) return false;
+        var progress = TiebaBatchProgress.load(jdbcTemplate);
+        if (progress == null) return false;
+        var target = forums.stream().filter(t -> t.getId() == progress.targetId()).findFirst().orElse(null);
+        if (!progress.matches(target, now)) {
+            progress.take(jdbcTemplate);
+            return false;
+        }
+        var receipt = logService.getById(progress.receiptId());
+        if (!progress.verified(receipt)) {
+            progress.take(jdbcTemplate);
+            logger.warn("Tieba daily batch stopped: target={} missing receipt={}", progress.targetId(), progress.receiptId());
+            return true;
+        }
+        if (!now.isBefore(receipt.getPostedAt().plusHours(1))) {
+            submitTarget(target, () -> runTiebaPost(target, progress.since(), now, progress));
+        }
+        return true;
     }
 
-    private void runTiebaPost(SocialPublishTarget batch, LocalDateTime since, LocalDate date, int index) {
+    private synchronized void runTiebaPost(SocialPublishTarget batch, LocalDateTime since, LocalDateTime now,
+                                           TiebaBatchProgress progress) {
         try {
             SocialPublishTarget current = requireTarget(batch.getId());
-            if (!date.equals(LocalDate.now()) || !Boolean.TRUE.equals(current.getAutoPostEnabled())
-                    || !java.util.Objects.equals(batch.getScheduleTime(), current.getScheduleTime())
-                    || !java.util.Objects.equals(batch.getTargetRef(), current.getTargetRef())
-                    || current.getPostsPerRun() == null || index >= current.getPostsPerRun()) return;
-            synchronized (this) {
-                checkTiebaPost(current, batch.getTargetRef());
-                var result = publishNext(current, true, batch.getTargetRef(), since);
-                if (!"POSTED".equals(result.get("status")) || !(result.get("publisher") instanceof Map<?, ?> reply)
-                        || Boolean.FALSE.equals(reply.get("ok")) || Boolean.TRUE.equals(reply.get("reused"))) return;
+            if (!now.toLocalDate().equals(LocalDate.now()) || !Boolean.TRUE.equals(current.getAutoPostEnabled())
+                    || !Objects.equals(batch.getScheduleTime(), current.getScheduleTime())
+                    || !Objects.equals(batch.getTargetRef(), current.getTargetRef())
+                    || !Objects.equals(batch.getPostsPerRun(), current.getPostsPerRun())) return;
+            // A later manual post can extend the shared cooldown. Keep the slot until the account is clear.
+            var health = publisherClient.health().get("tieba");
+            if (!(health instanceof Map<?, ?> state) || !(state.get("publication") instanceof Map<?, ?> gate)
+                    || !"CLEAR".equals(gate.get("status"))) return;
+            if (state.get("forums") instanceof List<?> forums && forums.stream().anyMatch(item ->
+                    item instanceof Map<?, ?> check && Objects.equals(current.getTargetRef(), check.get("forum"))
+                            && ("BUSY".equals(check.get("status")) || "ERROR".equals(check.get("status"))))) return;
+            if (progress == null) {
+                if (!Objects.equals(batch.getLastAutoRunAt(), current.getLastAutoRunAt()) || !stampRun(current, now)) return;
+            } else if (!progress.matches(current, now) || !progress.take(jdbcTemplate)) {
+                return;
             }
-            if (index + 1 < Math.min(batch.getPostsPerRun(), current.getPostsPerRun())) {
-                waitingForTieba = true;
-                try {
-                    afterTiebaCooldown(() -> {
-                        try {
-                            submitTarget(batch, () -> runTiebaPost(batch, since, date, index + 1));
-                        } finally {
-                            waitingForTieba = false;
-                        }
-                    });
-                } catch (RuntimeException rejected) {
-                    waitingForTieba = false;
-                    throw rejected;
-                }
+            requireTiebaReady(current, batch.getTargetRef(), state);
+            int slot = progress == null ? 1 : progress.completed() + 1;
+            var result = publishNext(current, true, current.getTargetRef(), since);
+            if (!"POSTED".equals(result.get("status")) || !(result.get("publisher") instanceof Map<?, ?> reply)
+                    || !"POSTED".equals(reply.get("status")) || Boolean.FALSE.equals(reply.get("ok"))
+                    || Boolean.TRUE.equals(reply.get("reused")) || !(result.get("logId") instanceof Number logId)) {
+                logger.info("Tieba daily batch stopped: target={} slot={} status={}", current.getId(), slot, result.get("status"));
+                return;
             }
-        } catch (RuntimeException ignored) {
-            // No follow-up after a failed gate or an unconfirmed request.
+            if (slot < current.getPostsPerRun()) {
+                new TiebaBatchProgress(current.getId(), current.getTargetRef(), current.getScheduleTime(),
+                        current.getPostsPerRun(), slot, progress == null ? now : progress.startedAt(), since, logId.longValue())
+                        .save(jdbcTemplate);
+            }
+        } catch (RuntimeException failure) {
+            logger.warn("Tieba daily attempt stopped: target={} reason={}", batch.getId(), failure.getClass().getSimpleName());
         }
     }
 
     private void runTarget(SocialPublishTarget target, LocalDateTime since) {
-        if ("TIEBA".equals(target.getPlatform())) {
-            runTiebaPost(target, since, LocalDate.now(), 0);
-            return;
-        }
         int count = Math.min(Math.max(value(target.getPostsPerRun(), 1), 1), 20);
         int delay = Math.min(Math.max(value(target.getPostIntervalSeconds(), 60), 0), 86400);
         for (int i = 0; i < count; i++) {

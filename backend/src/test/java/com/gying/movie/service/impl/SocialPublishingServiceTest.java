@@ -519,7 +519,7 @@ class SocialPublishingServiceTest {
         var other = target(8L);
         for (var forum : List.of(target, other)) {
             forum.setPlatform("TIEBA"); forum.setAccountKey("default"); forum.setAutoPostEnabled(true);
-            forum.setScheduleTime("00:00"); forum.setTargetRef("电影" + forum.getId());
+            forum.setScheduleTime("00:00"); forum.setTargetRef("电影" + forum.getId()); forum.setPostsPerRun(3);
         }
         when(targets.list(any(Wrapper.class))).thenReturn(List.of(target, other));
         when(publisher.health()).thenReturn(tiebaHealth("COOLDOWN"));
@@ -593,7 +593,10 @@ class SocialPublishingServiceTest {
         verify(publisher, never()).publish(anyLong());
     }
 
-    private java.util.concurrent.BlockingQueue<Runnable> startTiebaBatch(String secondResult) {
+    private final LocalDateTime start = java.time.LocalDate.now().atTime(10, 0);
+    private final java.util.concurrent.atomic.AtomicReference<String> continuation = new java.util.concurrent.atomic.AtomicReference<>("");
+
+    private void startTiebaBatch(String secondResult) {
         automaticTargetAlreadyRun();
         target.setPlatform("TIEBA"); target.setAccountKey("default"); target.setTargetRef("电影");
         target.setLastAutoRunAt(null); target.setScheduleTime("00:00"); target.setPostsPerRun(3);
@@ -613,51 +616,95 @@ class SocialPublishingServiceTest {
         });
         when(publisher.publishDaily(anyLong(), eq("电影"))).thenAnswer(call ->
                 Map.of("status", Long.valueOf(11L).equals(call.getArgument(0)) ? secondResult : "POSTED"));
-        var callbacks = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
-        var batch = spy(service);
-        var active = (java.util.Set<?>) org.springframework.test.util.ReflectionTestUtils.getField(batch, "activeTargets");
-        doAnswer(call -> {
-            Runnable continuation = call.getArgument(0);
-            // The test skips an hour. Do not run the callback while the previous task still owns the target.
-            callbacks.add(() -> {
-                org.awaitility.Awaitility.await().atMost(2, java.util.concurrent.TimeUnit.SECONDS)
-                        .until(() -> !active.contains(target.getId()));
-                continuation.run();
-            });
-            return null;
-        }).when(batch).afterTiebaCooldown(any());
-        batch.runDueTargets();
-        return callbacks;
+        when(targets.updateById(any(SocialPublishTarget.class))).thenAnswer(call -> {
+            SocialPublishTarget stamp = call.getArgument(0);
+            target.setLastAutoRunAt(stamp.getLastAutoRunAt());
+            target.setUpdatedAt(stamp.getUpdatedAt());
+            return true;
+        });
+        when(jdbc.queryForList(startsWith("SELECT config_value"), eq(String.class), eq(TiebaBatchProgress.KEY)))
+                .thenAnswer(call -> List.of(continuation.get()));
+        when(jdbc.update(contains("INSERT INTO sys_config"), eq(TiebaBatchProgress.KEY), anyString(), anyString()))
+                .thenAnswer(call -> { continuation.set(call.getArgument(2)); return 1; });
+        when(jdbc.update(startsWith("UPDATE sys_config"), eq(TiebaBatchProgress.KEY), anyString()))
+                .thenAnswer(call -> {
+                    if (!continuation.get().equals(call.getArgument(2))) return 0;
+                    continuation.set("");
+                    return 1;
+                });
+        when(logs.getById(anyLong())).thenAnswer(call -> {
+            long id = call.getArgument(0);
+            var receipt = log("POSTED");
+            receipt.setTargetId(7L); receipt.setId(id); receipt.setPlatform("TIEBA");
+            receipt.setPostedAt(start.plusHours(id - 10));
+            receipt.setExternalUrl("https://example.invalid/post/" + id);
+            return receipt;
+        });
+        tick(service, start);
+        assertFalse(continuation.get().isBlank());
     }
 
-    @Test void schedulesThreeSeparateTiebaPostsWithFreshChecksAndOneDailyStamp() throws Exception {
-        var callbacks = startTiebaBatch("POSTED");
-        for (int i = 0; i < 2; i++) {
-            var next = callbacks.poll(2, java.util.concurrent.TimeUnit.SECONDS);
-            assertNotNull(next);
-            verify(publisher, times(i + 1)).publishDaily(anyLong(), eq("电影"));
-            next.run();
-        }
-        verify(publisher, timeout(2000)).publishDaily(12L, "电影");
-        verify(publisher, times(3)).health();
-        verify(targets).updateById(any(SocialPublishTarget.class));
-        assertNull(callbacks.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS));
+    private void tick(SocialPublishingService instance, LocalDateTime at) {
+        instance.runDueTargets(at);
+        var active = (java.util.Set<?>) org.springframework.test.util.ReflectionTestUtils.getField(instance, "activeTargets");
+        org.awaitility.Awaitility.await().atMost(3, java.util.concurrent.TimeUnit.SECONDS).until(active::isEmpty);
     }
 
-    @Test void tiebaDoesNotAdvanceAfterMissingReceiptOrTargetChange() throws Exception {
-        var callbacks = startTiebaBatch("UNKNOWN");
-        callbacks.poll(2, java.util.concurrent.TimeUnit.SECONDS).run();
-        verify(publisher, timeout(2000)).publishDaily(11L, "电影");
-        assertNull(callbacks.poll(150, java.util.concurrent.TimeUnit.MILLISECONDS));
+    @Test void threePostsResumeAfterRestartWithOneStampAndNoEarlyOrFourthSend() {
+        startTiebaBatch("POSTED");
+        service.shutdown();
+        var restarted = new SocialPublishingService(targets, logs, publisher, jdbc);
+        try {
+            tick(restarted, start.plusMinutes(59));
+            verify(publisher, times(1)).health();
+            when(publisher.health()).thenReturn(tiebaHealth("COOLDOWN"));
+            tick(restarted, start.plusHours(1));
+            verify(publisher, times(1)).publishDaily(anyLong(), eq("电影"));
+            when(publisher.health()).thenReturn(tiebaHealth("CLEAR"));
+            tick(restarted, start.plusMinutes(61));
+            verify(publisher).publishDaily(11L, "电影");
+            tick(restarted, start.plusHours(2));
+            tick(restarted, start.plusHours(3));
+            verify(publisher).publishDaily(12L, "电影");
+            verify(publisher, times(3)).publishDaily(anyLong(), eq("电影"));
+            verify(targets).updateById(any(SocialPublishTarget.class));
+            assertTrue(continuation.get().isEmpty());
+        } finally { restarted.shutdown(); }
     }
 
-    @Test void tiebaRechecksTheEnabledScheduleBetweenPosts() throws Exception {
-        var callbacks = startTiebaBatch("POSTED");
-        var next = callbacks.poll(2, java.util.concurrent.TimeUnit.SECONDS);
-        target.setAutoPostEnabled(false);
-        next.run();
-        verify(targets, timeout(2000).times(2)).getById(7L);
+    @Test void tiebaDoesNotResumeAfterChangingForumOrStartingAnotherDay() {
+        startTiebaBatch("POSTED");
+        var progress = TiebaBatchProgress.load(jdbc);
+        assertFalse(progress.matches(target, start.plusDays(1)));
+        target.setTargetRef("其他");
+        tick(service, start.plusHours(1));
+        assertTrue(continuation.get().isEmpty());
         verify(publisher, times(1)).publishDaily(anyLong(), eq("电影"));
+    }
+
+    @Test void tiebaDoesNotAdvanceAfterUnconfirmedResponse() {
+        startTiebaBatch("UNKNOWN");
+        tick(service, start.plusHours(1));
+        tick(service, start.plusHours(2));
+        verify(publisher, times(2)).publishDaily(anyLong(), eq("电影"));
+        assertTrue(continuation.get().isEmpty());
+    }
+
+    @Test void tiebaRechecksTheEnabledScheduleBetweenPosts() {
+        startTiebaBatch("POSTED");
+        target.setAutoPostEnabled(false);
+        tick(service, start.plusHours(1));
+        verify(publisher, times(1)).publishDaily(anyLong(), eq("电影"));
+        assertTrue(continuation.get().isEmpty());
+    }
+
+    @Test void tiebaDoesNotInferBatchFromManualReceiptsOrResumeWithAnInvalidReceipt() {
+        startTiebaBatch("POSTED");
+        when(logs.getById(10L)).thenReturn(log("UNKNOWN"));
+        tick(service, start.plusHours(1));
+        tick(service, start.plusHours(2));
+        verify(publisher, times(1)).publishDaily(anyLong(), eq("电影"));
+        assertTrue(continuation.get().isEmpty());
     }
 
     @Test void activeLegacyChannelBlocksAutomaticAndBatchSelectionButNotOtherPlatforms() {

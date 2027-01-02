@@ -104,6 +104,27 @@ class AutomationCenterMySqlTest {
         return service;
     }
 
+    @Test void tiebaContinuationSurvivesRestartAndCanOnlyBeClaimedOnce() {
+        var start = java.time.LocalDateTime.of(2027, 1, 2, 10, 0);
+        var first = new TiebaBatchProgress(7, "电影", "10:00", 3, 1, start, start.minusDays(1), 101);
+        var second = new TiebaBatchProgress(7, "电影", "10:00", 3, 2, start, start.minusDays(1), 102);
+        new org.springframework.transaction.support.TransactionTemplate(
+                new org.springframework.jdbc.datasource.DataSourceTransactionManager(fixture.getDataSource()))
+                .executeWithoutResult(tx -> {
+                    tx.setRollbackOnly();
+                    first.save(fixture);
+                    var restored = TiebaBatchProgress.load(fixture);
+                    assertEquals(first, restored);
+                    assertTrue(restored.take(fixture));
+                    assertFalse(first.take(fixture));
+                    assertNull(TiebaBatchProgress.load(fixture));
+                    second.save(fixture);
+                    first.save(fixture);
+                    assertFalse(first.take(fixture));
+                    assertEquals(second, TiebaBatchProgress.load(fixture));
+                });
+    }
+
     private static void seed(JdbcTemplate jdbc) {
         jdbc.update("INSERT INTO resource_hub_task(id,task_type,movie_id,status,updated_at) VALUES "
                 + "(1,'DISCOVERY','m',NULL,'2020-01-01'), (2,'DISCOVERY','m','FAILED',NOW())");
