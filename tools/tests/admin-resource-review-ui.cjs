@@ -20,11 +20,11 @@ const movie = '&movieId=' + encodeURIComponent(movieId);
 
 async function run(browser, lang, width) {
     let discoveryRunCount = 0;
-    const manualOrigin = lang === 'zh';
-    const source = manualOrigin ? 'ADMIN_MANUAL' : 'AUTO';
+    const requiresReview = lang === 'en';
     const manualSearches = [];
     const saves = [];
-    const candidate = { id: 91, taskId: 31, title: 'Feature (2026) 4K', status: 'DISCOVERED', movieId, provider: 'QUARK', source: manualOrigin ? source : 'GYING' };
+    const candidate = { id: 91, taskId: 31, title: 'Feature (2026) 4K', status: 'DISCOVERED', movieId, provider: 'QUARK', source: 'GYING' };
+    const previousManual = { ...failed, id: 73, source: 'ADMIN_MANUAL', failureReason: 'Cannot save your own share' };
     const pending = deferred();
     const f = await fixture(browser, {
         width, lang, theme: width < 600 ? 'dark' : 'light',
@@ -41,7 +41,8 @@ async function run(browser, lang, width) {
             if (key === 'overview') data = { config: {}, worker: {}, tmdbConfigured: true };
             else if (key === 'tasks') {
                 const rows = q.get('status') === 'PENDING' ? (discoveryRunCount ? [] : [pendingDiscoveryTask]) : [task];
-                data = result(rows);
+                data = result(q.get('taskId') === '4'
+                    ? [{ ...pendingDiscoveryTask, movieId, id: 4, source: 'ADMIN_MANUAL' }] : rows);
             }
             else if (key === discoveryPath && route.request().method() === 'POST') {
                 discoveryRunCount++;
@@ -59,7 +60,7 @@ async function run(browser, lang, width) {
             }
             else if (key === saveJobPath && route.request().method() === 'GET') {
                 data = { taskId: 31, jobId: 'save-1', status: 'SUCCEEDED', result: {
-                    discoveryResultId: 91, requiresReview: !manualOrigin,
+                    discoveryResultId: 91, requiresReview,
                     published: { discoveryResultId: 91, published: 1, updated: 0, failed: 0 },
                 } };
             }
@@ -73,9 +74,10 @@ async function run(browser, lang, width) {
                     page: 1, pageSize: 100, items, movieId: q.get('movieId') };
             }
             else if (key === 'discoveries') {
-                let rows = q.has('resourceLinkId') ? [] : [failed, recovered];
+                let rows = q.has('resourceLinkId') ? [] : [failed, recovered, previousManual];
                 if (q.get('taskId') === '31') rows = saves.length ? [] : [candidate,
-                    { ...candidate, id: 92, taskId: 30 }, { ...candidate, id: 93, movieId: 'other' }];
+                    { ...candidate, id: 92, taskId: 30 }, { ...candidate, id: 93, movieId: 'other' },
+                    { ...candidate, id: 94, source: 'ADMIN_MANUAL' }];
                 if (q.has('discoveryId')) rows = rows.filter(row => String(row.id) === q.get('discoveryId'));
                 if (q.has('status')) rows = rows.filter(row => row.status === q.get('status'));
                 data = result(rows);
@@ -112,8 +114,8 @@ async function run(browser, lang, width) {
         assert.deepEqual(requests.filter(r => r.method !== 'GET' && r.path !== '/api/monitoring/page-view').map(r => r.path), []);
         await f.overflow();
     };
-    const manual = base + '/admin/resource-hub?tab=manual' + (manualOrigin ? '&source=ADMIN_MANUAL' : '') + movie;
-    await page.goto(manual + '&movieId=other', { waitUntil: 'domcontentloaded' });
+    const manual = base + '/admin/resource-hub?tab=manual' + movie;
+    await page.goto(manual + '&source=ADMIN_MANUAL&movieId=other', { waitUntil: 'domcontentloaded' });
     await page.getByText(t.filmTools.invalid, { exact: true }).waitFor();
     assert.equal(requests.filter(r => r.path.startsWith('/api/admin/movies/')).length, 0);
     await page.goto(manual, { waitUntil: 'domcontentloaded' });
@@ -125,15 +127,12 @@ async function run(browser, lang, width) {
         '/admin/automation?movieId=' + encodeURIComponent(movieId));
     assert.deepEqual(requests.filter(r => r.method !== 'GET' && r.path !== '/api/monitoring/page-view'), []);
     assert.deepEqual(manualSearches, []);
-    if (manualOrigin) {
-        await selected.getByText(t.resourceHubScopedManualHint).waitFor();
-        assert.equal(await selected.getByLabel(t.resourceHubKeyword, { exact: true }).count(), 0);
-    }
-    await selected.getByRole('button', { name: manualOrigin ? t.resourceHubScopedList : t.resourceHubScopedSearch }).click();
+    await selected.getByLabel(t.resourceHubKeyword, { exact: true }).waitFor();
+    await selected.getByRole('button', { name: t.resourceHubScopedSearch }).click();
     const choose = selected.getByRole('button', { name: t.resourceHubScopedSave });
     await choose.waitFor();
     assert.equal(await choose.count(), 1);
-    assert.deepEqual(manualSearches, [{ movieId, maxResults: 10, source, deferTransfer: true, runNow: true }]);
+    assert.deepEqual(manualSearches, [{ movieId, maxResults: 10, source: 'AUTO', deferTransfer: true, runNow: true }]);
     assert.deepEqual(queries('discoveries'), [{ page: '1', size: '100', movieId, taskId: '31', status: 'DISCOVERED', sortOrder: 'desc' }]);
     await f.overflow();
     await choose.click();
@@ -146,14 +145,29 @@ async function run(browser, lang, width) {
     await dialog.getByRole('button', { name: t.resourceHubScopedSave }).click();
     await selected.getByText(t.resourceHubScopedSaving, { exact: true }).waitFor();
     assert.ok(await choose.isDisabled());
-    await selected.getByText(manualOrigin ? t.resourceHubScopedSaved : t.resourceHubScopedReview, { exact: true }).waitFor();
-    if (!manualOrigin) assert.equal(await selected.getByRole('link', { name: t.filmTools.resources }).getAttribute('href'),
+    await selected.getByText(requiresReview ? t.resourceHubScopedReview : t.resourceHubScopedSaved, { exact: true }).waitFor();
+    if (requiresReview) assert.equal(await selected.getByRole('link', { name: t.filmTools.resources }).getAttribute('href'),
         '/admin/audit?movieId=' + encodeURIComponent(movieId));
     assert.equal(queries(saveJobPath).length, 1);
     assert.deepEqual(saves, [{ movieId, taskId: 31, provider: 'QUARK', confirmed: true }]);
     assert.deepEqual(requests.filter(r => r.method !== 'GET' && r.path !== '/api/monitoring/page-view').map(r => r.path),
         [prefix + 'discover', prefix + selectedPath]);
     await f.overflow();
+    for (const [tab, id] of [['discoveries&discoveryId=', 73], ['tasks&taskId=', 4]]) {
+        await open(tab + id + movie);
+        await panel.getByText(t.resourceManualHelp, { exact: true }).waitFor();
+        const row = page.locator('.ant-table-row[data-row-key="' + id + '"]');
+        for (const container of [panel, row]) {
+            assert.equal(await container.getByRole('link', { name: t.automation.flow, exact: true }).getAttribute('href'),
+                '/admin/automation?movieId=' + encodeURIComponent(movieId));
+        }
+        if (id === 73) assert.ok(await row.getByRole('checkbox').isDisabled());
+        for (const name of [t.resourceHubRun, t.resourceHubRetrySharePublish, t.resourceHubScopedSave]) {
+            assert.equal(await row.getByRole('button', { name, exact: true }).count(), 0);
+        }
+        assert.deepEqual(requests.filter(r => r.method !== 'GET' && r.path !== '/api/monitoring/page-view'), []);
+        await f.overflow();
+    }
     await open('discoveries&discoveryId=71' + movie);
     await check(71);
     assert.deepEqual(queries('discoveries'), [{ page: '1', size: '20', discoveryId: '71', movieId, sortOrder: 'desc' }]);

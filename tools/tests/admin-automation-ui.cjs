@@ -97,6 +97,7 @@ async function run(browser, lang, width) {
     let sentToForum = false, checkedLink = false, synced = false, syncChecks = 0;
     const one = { platform: 'GYING', kind: 'SYNC_ONCE', resourceId: 85, provider: 'XUNLEI', version: 'v2/mv/selected' };
     const recheck = { ...reviewed, kind: 'CHECK_TIEBA_LINK' };
+    const reviewStatus = width < 600 ? 'SHARE_UNAVAILABLE' : 'SHARE_CHECK_FAILED';
     const f = await fixture(browser, {
         width, lang, theme: width < 600 ? 'dark' : 'light',
         onApi: async (route, url) => {
@@ -145,7 +146,10 @@ async function run(browser, lang, width) {
                     }
                     assert.deepEqual(command.choice, reviewed);
                     assert.equal(command.confirmedNotPosted, true);
-                } else assert.deepEqual(command.choice, flow.actions[3]);
+                    await reply({ status: reviewStatus, logId: reviewed.logId });
+                    return true;
+                }
+                assert.deepEqual(command.choice, flow.actions[3]);
                 await reply({ status: 'POSTED' });
             } else if (url.pathname === '/api/admin/automation/flow') {
                 const movieId = url.searchParams.get('movieId');
@@ -338,6 +342,7 @@ async function run(browser, lang, width) {
     await dialog.getByRole('button', { name: a.confirmAction }).click();
     await dialog.waitFor({ state: 'hidden' });
     await page.locator('[data-operation="REVIEW_TIEBA"]').click();
+    await dialog.getByText(a.confirmTiebaSend).waitFor();
     await dialog.getByRole('textbox').fill('test');
     assert.ok(await dialog.getByRole('button', { name: a.confirmAction }).isDisabled());
     await dialog.getByRole('checkbox').check();
@@ -347,6 +352,8 @@ async function run(browser, lang, width) {
     await overflow();
     await dialog.getByRole('button', { name: a.confirmAction }).click();
     await dialog.waitFor({ state: 'hidden' });
+    await page.locator('.ant-message-warning').filter({ hasText: a[reviewStatus] }).filter({ hasText: a.tiebaReviewOpen }).waitFor();
+    assert.equal(await page.getByText(a.sent, { exact: true }).count(), 0);
     await page.locator('[data-operation="RETRY"]').click();
     await dialog.getByRole('button', { name: a.confirmAction }).click();
     await page.getByText(a.sent).first().waitFor();

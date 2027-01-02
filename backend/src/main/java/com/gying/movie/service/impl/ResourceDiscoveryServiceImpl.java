@@ -155,6 +155,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Task is not a resource discovery task");
         }
 
+        rejectManualTransfer(task.getSource());
         DiscoveryPayload payload = readPayload(task);
         MovieMetadata movie = movieService.getById(payload.movieId());
         if (movie == null) {
@@ -188,8 +189,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                         continue;
                     }
                     String urlHash = ResourceHubHashUtils.sha256(resource.getUrl());
-                    // Local manual sources are checked by the account client only on explicit selection.
-                    LinkCheckResult sourceCheck = isInteractiveDiscovery(payload) || MANUAL_SOURCE.equals(payload.source())
+                    LinkCheckResult sourceCheck = isInteractiveDiscovery(payload)
                             ? new LinkCheckResult(resource.getUrl(), false, false, "Link inspection deferred")
                             : checkSourceLink(resource);
                     // PanSou's Xunlei checker can report "bad" for links that the
@@ -264,7 +264,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                 ? ""
                 : discovery.getProvider().trim().toUpperCase();
         if (discovery == null || BaiduTemporaryScope.isTemporaryDiscovery(discovery)
-                || isInteractiveDiscovery(discovery)
+                || excludesPermanentTransfer(discovery)
                 || !hasText(discovery.getMovieId())
                 || !hasText(discovery.getOriginalUrl())
                 || !resourceHubProperties.isDriveShareTransferEnabled(normalizedProvider)) {
@@ -272,6 +272,10 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
         }
         String provider = normalizedProvider;
         if (!DriveTransferPolicy.allowed(movieService.getById(discovery.getMovieId()), provider)) return false;
+        // The administrator may have entered this share since the original external search.
+        var manual = new QueryWrapper<ResourceLink>().eq("movie_id", discovery.getMovieId());
+        matchManualShare(manual, discovery.getOriginalUrl());
+        if (resourceLinkService.count(manual) > 0) return false;
         String urlHash = firstText(discovery.getOriginalUrlHash(),
                 ResourceHubHashUtils.sha256(discovery.getOriginalUrl()));
         LocalDateTime now = LocalDateTime.now();
@@ -347,7 +351,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                 .and(q -> q.isNull("source").or().ne("source", ORIGINAL_LINK_SOURCE).ne("source", "QQ_BOT").ne("source", MANUAL_SOURCE))
                 .notExists("""
                         SELECT 1 FROM resource_hub_task origin WHERE origin.id = resource_discovery_result.task_id
-                        AND (origin.source IN ('QQ_BOT', 'QQ_BOT_ORIGINAL_LINK')
+                        AND (origin.source IN ('QQ_BOT', 'QQ_BOT_ORIGINAL_LINK', 'ADMIN_MANUAL')
                              OR JSON_EXTRACT(origin.payload, '$.deferTransfer') = TRUE)
                         """)
                 .eq("status", "DISCOVERED").isNull("resource_link_id");
@@ -355,7 +359,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
 
     static boolean excludesAutomaticTransfer(ResourceHubTask origin, ObjectMapper mapper) {
         if (origin == null) return false;
-        if (isOriginalLinkSource(origin.getSource()) || "QQ_BOT".equalsIgnoreCase(origin.getSource())) return true;
+        if (excludesPermanentTransfer(origin.getSource())) return true;
         if (origin.getPayload() == null || origin.getPayload().isBlank()) return false;
         try {
             return mapper.readTree(origin.getPayload()).path("deferTransfer").booleanValue();
@@ -396,8 +400,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                 continue;
             }
             ResourceHubTask originTask = discovery.getTaskId() == null ? null : taskService.getById(discovery.getTaskId());
-            if (isOriginalLinkSource(discovery.getSource()) || "QQ_BOT".equalsIgnoreCase(discovery.getSource())
-                    || excludesAutomaticTransfer(originTask, objectMapper)) {
+            if (excludesPermanentTransfer(discovery.getSource()) || excludesAutomaticTransfer(originTask, objectMapper)) {
                 continue;
             }
             String provider = hasText(discovery.getProvider()) ? discovery.getProvider().trim().toUpperCase() : "";
@@ -456,37 +459,15 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
                 .and(query -> query.isNull("link_status").or().ne("link_status", "INVALID"))) > 0;
     }
 
-    public static QueryWrapper<ResourceLink> manualOrigins(String movieId) {
-        return new QueryWrapper<ResourceLink>().eq("movie_id", movieId).eq("source", MANUAL_SOURCE)
-                .eq("type", "DISK").eq("provider", "QUARK").eq("link_status", "NORMAL")
-                .eq("status", "ACTIVE").isNull("deleted_at").eq("audit_status", 1)
-                .apply("COALESCE(report_count, 0) = 0 AND COALESCE(last_check_error, '') = ''")
-                .apply("REGEXP_LIKE(url, '^https://pan[.]quark[.]cn/s/[a-zA-Z0-9_-]+([?][^[:space:]#]*)?$', 'c')");
-    }
-
-    private DiscoveredResource manualCandidate(ResourceLink link) {
-        DiscoveredResource candidate = new DiscoveredResource();
-        candidate.setSource(MANUAL_SOURCE);
-        candidate.setSourceRef(link.getId().toString());
-        candidate.setProvider(link.getProvider());
-        candidate.setTitle(link.getName());
-        candidate.setUrl(link.getUrl());
-        candidate.setCode(link.getCode());
-        return candidate;
+    // Legacy manual searches copied an existing share into the transfer queue.
+    public static void rejectManualTransfer(String source) {
+        if (MANUAL_SOURCE.equalsIgnoreCase(source)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "管理员手工录入的链接无需转存，请回到影片发布流直接选择。");
+        }
     }
 
     private DiscoveryFetch discover(DiscoveryPayload payload, MovieMetadata movie) {
         String source = payload.source().toUpperCase();
-        if (MANUAL_SOURCE.equals(source)) {
-            if (!payload.deferTransfer() || !movie.getId().equals(payload.movieId())
-                    || !"ACTIVE".equals(movie.getStatus()) || movie.getDeletedAt() != null) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "请重新选择影片后查看手工链接");
-            }
-            var origins = resourceLinkService.list(manualOrigins(movie.getId())
-                    .orderByDesc("updated_at", "id").last("LIMIT " + payload.maxResults()));
-            return new DiscoveryFetch(origins.stream().filter(link -> movie.getId().equals(link.getMovieId()))
-                    .map(this::manualCandidate).toList(), false);
-        }
         if (payload.telegramOnly()) {
             if (!resourceHubProperties.getPansou().isTelegramFallbackEnabled()) return new DiscoveryFetch(List.of(), false);
             Set<String> providers = new LinkedHashSet<>();
@@ -736,7 +717,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
             String urlHash,
             LocalDateTime now) {
         if (BaiduTemporaryScope.isTemporaryDiscovery(discovery)
-                || isInteractiveDiscovery(discovery)
+                || excludesPermanentTransfer(discovery)
                 || !DriveTransferPolicy.allowed(movie, resource.getProvider())
                 || !resourceHubProperties.isDriveShareTransferEnabled(resource.getProvider())
                 || hasMovieTransferTask(discovery.getMovieId(), resource.getProvider())) {
@@ -779,7 +760,7 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
 
 
     private boolean saveBaiduTask(ResourceDiscoveryResult discovery, String urlHash, LocalDateTime now) {
-        if (BaiduTemporaryScope.isTemporaryDiscovery(discovery) || isInteractiveDiscovery(discovery)) return false;
+        if (BaiduTemporaryScope.isTemporaryDiscovery(discovery) || excludesPermanentTransfer(discovery)) return false;
         BaiduWebClient.normalizeShareUrl(discovery.getOriginalUrl(), discovery.getCode());
         var transfer = new BaiduTransferTask();
         transfer.setScopeKey(BaiduTemporaryScope.PERMANENT);
@@ -794,14 +775,28 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
         }
     }
 
-    /** Previous searches are not saves. A usable local share of the same source is. */
+    /** Deduplication only. A manual share under review still must not be transferred to its owner. */
     public static QueryWrapper<ResourceLink> savedSelection(String movieId, String sourceHash, String sourceUrl) {
         return new QueryWrapper<ResourceLink>()
                 .eq("movie_id", movieId)
-                .and(q -> q.eq("url_hash", sourceHash)
-                        .or().apply("BINARY url = BINARY {0}", sourceUrl)
-                        .or().apply("BINARY source_url = BINARY {0}", sourceUrl))
-                .exists("SELECT 1 " + SocialPublishingService.VERIFIED_RESOURCES + " AND rl.id = resource_link.id");
+                .and(q -> q.nested(manual -> matchManualShare(manual, sourceUrl))
+                        .or(collected -> collected.ne("source", MANUAL_SOURCE)
+                                .and(link -> link.eq("url_hash", sourceHash)
+                                        .or().apply("BINARY url = BINARY {0}", sourceUrl)
+                                        .or().apply("BINARY source_url = BINARY {0}", sourceUrl))
+                                .exists(SocialPublishingService.SELECTABLE_LINK)));
+    }
+
+    // A different password or selected folder still refers to the same case-sensitive share ID.
+    static String shareAddress(String url) {
+        return java.util.Objects.toString(url, "").strip().split("[?#]", 2)[0]
+                .replaceFirst("/+$", "").replaceFirst("^http://", "https://");
+    }
+
+    private static void matchManualShare(QueryWrapper<ResourceLink> query, String url) {
+        query.eq("source", MANUAL_SOURCE).eq("type", "DISK").eq("status", "ACTIVE").isNull("deleted_at")
+                .apply("BINARY REPLACE(TRIM(TRAILING '/' FROM SUBSTRING_INDEX(SUBSTRING_INDEX(url, '#', 1), '?', 1)), "
+                        + "'http://', 'https://') = BINARY {0}", shareAddress(url));
     }
 
     private boolean isDuplicate(String movieId, String urlHash, String url) {
@@ -814,12 +809,16 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
         if (existingLinks > 0) {
             return true;
         }
-        return resourceLinkService.count(new QueryWrapper<ResourceLink>()
-                .and(q -> q.isNull("source").or().ne("source", BaiduTemporaryScope.RESOURCE_SOURCE))
+        return resourceLinkService.count(existingShareByUrl(movieId, url)) > 0;
+    }
+
+    static QueryWrapper<ResourceLink> existingShareByUrl(String movieId, String url) {
+        return new QueryWrapper<ResourceLink>()
                 .eq("movie_id", movieId)
-                .eq("url", url)
-                .isNull("deleted_at")
-                .eq("status", "ACTIVE")) > 0;
+                .and(q -> q.nested(manual -> matchManualShare(manual, url))
+                        .or(other -> other.eq("url", url).isNull("deleted_at").eq("status", "ACTIVE")
+                                .and(source -> source.isNull("source").or()
+                                        .ne("source", BaiduTemporaryScope.RESOURCE_SOURCE).ne("source", MANUAL_SOURCE))));
     }
 
     private void markResourceStatus(MovieMetadata movie, String resourceStatus, LocalDateTime now) {
@@ -846,14 +845,10 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
         if (request == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "movieId or movieTitle is required");
         }
-        String movieId = resolveMovieId(request);
         String source = hasText(request.getSource()) ? request.getSource().trim().toUpperCase() : "AUTO";
-        if (MANUAL_SOURCE.equals(source)) {
-            if (!Boolean.TRUE.equals(request.getDeferTransfer()) || !movieId.equals(request.getMovieId())
-                    || hasText(request.getKeyword())) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请按影片编号查看手工链接并单独选择版本");
-            }
-        } else if (!Set.of("AUTO", "QQ_BOT", "GYING", "PANSOU", ORIGINAL_LINK_SOURCE).contains(source)) {
+        rejectManualTransfer(source);
+        String movieId = resolveMovieId(request);
+        if (!Set.of("AUTO", "QQ_BOT", "GYING", "PANSOU", ORIGINAL_LINK_SOURCE).contains(source)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported discovery source");
         }
         int maxResults = Math.min(Math.max(request.getMaxResults() == null
@@ -912,11 +907,14 @@ public class ResourceDiscoveryServiceImpl implements IResourceDiscoveryService {
         return payload != null && isOriginalLinkSource(payload.source());
     }
 
-    private boolean isInteractiveDiscovery(ResourceDiscoveryResult discovery) {
-        if (discovery == null) return false;
-        if (isOriginalLinkSource(discovery.getSource()) || "QQ_BOT".equalsIgnoreCase(discovery.getSource())) return true;
+    static boolean excludesPermanentTransfer(String source) {
+        return MANUAL_SOURCE.equalsIgnoreCase(source) || isOriginalLinkSource(source) || "QQ_BOT".equalsIgnoreCase(source);
+    }
+
+    private boolean excludesPermanentTransfer(ResourceDiscoveryResult discovery) {
+        if (excludesPermanentTransfer(discovery.getSource())) return true;
         ResourceHubTask origin = discovery.getTaskId() == null ? null : taskService.getById(discovery.getTaskId());
-        return origin != null && (isOriginalLinkSource(origin.getSource()) || "QQ_BOT".equalsIgnoreCase(origin.getSource()));
+        return origin != null && excludesPermanentTransfer(origin.getSource());
     }
 
     private String resolveMovieId(ResourceDiscoveryRequest request) {

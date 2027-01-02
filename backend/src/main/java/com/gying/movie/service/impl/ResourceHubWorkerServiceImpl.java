@@ -48,10 +48,11 @@ public class ResourceHubWorkerServiceImpl implements IResourceHubWorkerService {
     private static final ObjectMapper CHECKPOINT_MAPPER = new ObjectMapper();
     // The unqualified discovery_result_id is the enclosing provider task, shared by all three drive queues.
     static final String SELECTED_TRANSFER = """
-            SELECT 1 FROM resource_discovery_result d JOIN resource_hub_task origin ON origin.id = d.task_id
-            WHERE d.id = discovery_result_id AND origin.task_type = 'RESOURCE_DISCOVERY'
-              AND origin.source IN ('AUTO', 'GYING', 'PANSOU', 'ADMIN_MANUAL')
-              AND JSON_EXTRACT(origin.payload, '$.deferTransfer') = TRUE
+            SELECT 1 FROM resource_discovery_result d LEFT JOIN resource_hub_task origin ON origin.id = d.task_id
+            WHERE d.id = discovery_result_id
+              AND (d.source = 'ADMIN_MANUAL' OR origin.source = 'ADMIN_MANUAL'
+                OR (origin.task_type = 'RESOURCE_DISCOVERY' AND origin.source IN ('AUTO', 'GYING', 'PANSOU')
+                  AND JSON_EXTRACT(origin.payload, '$.deferTransfer') = TRUE))
             """;
     private static final int MAX_QUARK_LIMIT = 20;
     private static final int MAX_PUBLISH_LIMIT = 100;
@@ -829,9 +830,7 @@ public class ResourceHubWorkerServiceImpl implements IResourceHubWorkerService {
     }
 
     private boolean excludedFromBatchRetry(ResourceDiscoveryResult discovery) {
-        if (ResourceDiscoveryServiceImpl.isOriginalLinkSource(discovery.getSource())
-                || "QQ_BOT".equalsIgnoreCase(discovery.getSource())
-                || ResourceDiscoveryServiceImpl.MANUAL_SOURCE.equals(discovery.getSource())) return true;
+        if (ResourceDiscoveryServiceImpl.excludesPermanentTransfer(discovery.getSource())) return true;
         ResourceHubTask origin = discovery.getTaskId() == null ? null : taskService.getById(discovery.getTaskId());
         return ResourceDiscoveryServiceImpl.excludesAutomaticTransfer(origin, CHECKPOINT_MAPPER);
     }

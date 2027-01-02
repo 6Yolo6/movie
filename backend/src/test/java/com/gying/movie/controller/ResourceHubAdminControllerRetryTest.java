@@ -151,7 +151,7 @@ class ResourceHubAdminControllerRetryTest {
         publishResult.setPublished(1);
         publishResult.setResourceIds(List.of(200L));
         when(publisher.publishDiscovery(11L)).thenReturn(publishResult);
-        when(linkService.count(any(QueryWrapper.class))).thenReturn(1L);
+        when(linkService.count(any(QueryWrapper.class))).thenReturn(0L, 1L);
 
         ResourceHubAdminController controller = controller(
                 discoveryService, taskService, runner, publisher, linkService, movieService,
@@ -199,7 +199,7 @@ class ResourceHubAdminControllerRetryTest {
         when(configService.getConfig()).thenReturn(new ResourceHubConfigResponse());
 
         ResourceHubAdminController controller = controller(
-                discoveryService, taskService, runner, null, null, movieService,
+                discoveryService, taskService, runner, null, mock(IResourceLinkService.class), movieService,
                 resourceDiscoveryService, configService);
 
         ResponseStatusException error = assertThrows(ResponseStatusException.class,
@@ -309,28 +309,44 @@ class ResourceHubAdminControllerRetryTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"changed", "unapproved", "wrongTask", "otherFilm"})
-    void manualSourceMustStillBelongToThisFilmAndThisSearch(String scenario) {
+    @ValueSource(strings = {"DISCOVERED", "FAILED"})
+    void oldManualEntriesCannotStartAnotherSaveOrFallbackSearch(String status) {
         try (var f = new SelectionFixture()) {
             f.selectProvider("QUARK");
-            ResourceLink origin = f.useManualSource();
-            switch (scenario) {
-                case "changed" -> origin.setUrl("https://pan.quark.cn/s/replaced");
-                case "unapproved" -> when(f.links.getOne(any(), eq(false))).thenReturn(null);
-                case "otherFilm" -> origin.setMovieId("other");
-                case "wrongTask" -> f.search.setSource("AUTO");
-            }
-            assertEquals(409, assertThrows(ResponseStatusException.class, f::start).getStatusCode().value());
-            verifyNoInteractions(f.qTasks, f.qRunner, f.publisher, f.gying, f.worker);
+            f.row.setStatus(status);
+            f.row.setSource("ADMIN_MANUAL");
+            f.row.setSourceRef("19");
+            f.search.setSource("ADMIN_MANUAL");
+            f.search.setPayload(f.search.getPayload().replace("AUTO", "ADMIN_MANUAL"));
+            var save = assertThrows(ResponseStatusException.class, f::start);
+            assertEquals(HttpStatus.CONFLICT, save.getStatusCode());
+            assertTrue(save.getReason().contains("影片发布流"));
+            var retry = assertThrows(ResponseStatusException.class, () -> f.controller.retryShareAndPublish(11L, "admin"));
+            assertEquals(save.getReason(), retry.getReason());
+            var batch = f.controller.batchRetryShareAndPublish(List.of(11L), "admin").getData();
+            assertEquals(1, batch.get("failed"));
+            assertEquals(status, f.row.getStatus());
+            verify(f.rows, never()).updateById(any(ResourceDiscoveryResult.class));
+            verifyNoInteractions(f.links, f.qTasks, f.qRunner, f.discovery, f.publisher, f.gying, f.worker);
         }
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void aQuarkVersionUsesTheIsolatedRunnerAndOnlyItsReturnedShare(boolean manual) {
+    @Test
+    void anExternalSearchFromBeforeTheManualEntryCannotTransferTheSameShare() {
         try (var f = new SelectionFixture()) {
             f.selectProvider("QUARK");
-            if (manual) f.useManualSource();
+            when(f.links.count(any(QueryWrapper.class))).thenReturn(1L);
+            assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class, f::start).getStatusCode());
+            var retry = assertThrows(ResponseStatusException.class, () -> f.controller.retryShareAndPublish(11L, "admin"));
+            assertTrue(retry.getReason().contains("影片发布流"));
+            verifyNoInteractions(f.qTasks, f.qRunner, f.discovery, f.publisher, f.gying, f.worker);
+        }
+    }
+
+    @Test
+    void aQuarkVersionUsesTheIsolatedRunnerAndOnlyItsReturnedShare() {
+        try (var f = new SelectionFixture()) {
+            f.selectProvider("QUARK");
             var task = new AtomicReference<QuarkTransferTask>();
             when(f.qTasks.save(any(QuarkTransferTask.class))).thenAnswer(call -> {
                 var created = (QuarkTransferTask) call.getArgument(0);
@@ -495,22 +511,6 @@ class ResourceHubAdminControllerRetryTest {
             search.setPayload("""
                     {"movieId":"movie-1","source":"AUTO","deferTransfer":true,"providers":["%s"]}
                     """.formatted(drive));
-        }
-
-        ResourceLink useManualSource() {
-            row.setSource("ADMIN_MANUAL");
-            row.setSourceRef("19");
-            search.setSource("ADMIN_MANUAL");
-            search.setPayload(search.getPayload().replace("AUTO", "ADMIN_MANUAL"));
-            ResourceLink origin = new ResourceLink();
-            origin.setId(19L);
-            origin.setName(row.getTitle());
-            origin.setMovieId(row.getMovieId());
-            origin.setUrl(row.getOriginalUrl());
-            origin.setProvider(row.getProvider());
-            origin.setCode(row.getCode());
-            when(links.getOne(any(), eq(false))).thenReturn(origin);
-            return origin;
         }
 
         String body() {

@@ -670,6 +670,22 @@ class ResourceHubWorkerServiceImplTest {
         Mockito.verifyNoInteractions(f.baiduTasks, f.baiduRunner, f.publish);
     }
 
+    @Test
+    void forcedRetryExcludesManualDiscoveriesEvenWhenTheirSearchPayloadIsMissing() {
+        var f = new BaiduRetryFixture();
+        var manual = f.candidate();
+        manual.setSource("ADMIN_MANUAL");
+        var historical = f.candidate();
+        historical.setId(100L);
+        historical.setTaskId(82L);
+        var search = new ResourceHubTask();
+        search.setSource("ADMIN_MANUAL");
+        when(f.searches.getById(82L)).thenReturn(search);
+        when(f.discoveries.list(any(Wrapper.class))).thenReturn(List.of(manual, historical));
+        assertEquals(0, f.service.retryDiscoveredTransfers(true).get("checked"));
+        Mockito.verifyNoInteractions(f.baiduTasks, f.baiduRunner, f.publish);
+    }
+
     @Test void permanentFallbackStillTransfersAndPublishesItsOwnShare() {
         var f = new BaiduRetryFixture(); var task = new com.gying.movie.entity.BaiduTransferTask(); task.setId(88L);
         task.setStatus("SUCCEEDED"); task.setShareUrl("https://pan.baidu.com/s/1owned");

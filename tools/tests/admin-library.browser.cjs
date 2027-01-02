@@ -15,7 +15,7 @@ const domains = ['RESOURCE_HUB_TASK', 'RESOURCE_DISCOVERY', 'RESOURCE_LINK', 'QQ
 const fake = {
     '/api/admin/movies': paged(film),
     '/api/admin/movies/library%2B7': film,
-    '/api/resources/admin/all': paged(resource),
+    '/api/resources/admin/all': paged({ ...resource, source: 'ADMIN_MANUAL' }),
     '/api/resources/bind-candidates': [],
     '/api/admin/resource-hub/missing-resources': paged({ ...film, title: film.titleCn }),
     '/api/admin/resource-hub/overview': { config: {}, worker: {}, tmdbConfigured: true },
@@ -87,11 +87,15 @@ async function run(browser, width, lang, theme) {
         }
         await byHref('audit').click();
         await main.getByText('正片', { exact: true }).first().waitFor();
+        await main.getByText(t.resourceManualSource, { exact: true }).waitFor();
+        assert.equal(await main.getByText(t.resourceManualTrusted).count(), 0);
+        assert.equal(await byHref('automation').getAttribute('href'), '/admin/automation?movieId=' + encodeURIComponent(id));
         assert.ok(requests.filter(r => r.path.endsWith('/admin/all')).every(r => r.params.movieId === id));
         await check('audit');
         await main.getByRole('button', { name: t.createResource }).click();
         const modal = page.getByRole('dialog');
         await modal.getByText(/library\+7/).first().waitFor();
+        await modal.getByText(t.resourceManualHelp, { exact: true }).waitFor();
         await waitFor(() => requests.some(r => r.path.endsWith('/bind-candidates') && r.params.movieId === id));
         if (width < 992) {
             await modal.getByRole('button', { name: lang === 'zh' ? /取\s*消/ : t.cancel }).click();
@@ -217,6 +221,13 @@ async function run(browser, width, lang, theme) {
         await go('audit?movieId=one&movieId=two');
         await main.getByText(t.filmTools.invalid).waitFor();
         assert.equal(requests.filter(r => r.path.endsWith('/admin/all')).length, 1);
+        await page.goto(base + '/admin/resource-hub?tab=manual&source=ADMIN_MANUAL&movieId=' + encodeURIComponent(id),
+            { waitUntil: 'commit' });
+        await page.waitForURL(base + '/admin/automation?movieId=' + encodeURIComponent(id));
+        await main.locator('[data-platform]').first().waitFor();
+        assert.equal(requests.filter(r => r.path.endsWith('/automation/flow')).at(-1).params.movieId, id);
+        assert.equal(await main.locator('[data-film-search]').count(), 0);
+        await check('manual-link-redirect');
         assert.deepEqual(requests.filter(r => r.method !== 'GET' && !r.path.startsWith('/api/monitoring/')), []);
     } finally { delay.resolve(); olderMissing.resolve(); await f.done(); }
 }

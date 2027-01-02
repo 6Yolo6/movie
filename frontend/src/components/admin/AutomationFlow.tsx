@@ -52,7 +52,7 @@ export interface ChannelAction {
     provider?: string;
     logId?: number;
     reason?: string;
-    shareReason?: 'MANUAL_SHARE_ONLY' | 'NO_SHARE';
+    shareReason?: 'NO_SHARE';
     queue?: PublishingQueueItem;
     version?: string;
 }
@@ -72,18 +72,18 @@ interface FlowProps {
 }
 
 function shareIssue(action: ChannelAction) {
-    if (action.reason === 'MANUAL_SHARE_ONLY' || action.reason === 'NO_SHARE') return action.reason;
-    return action.shareReason;
+    return action.reason === 'NO_SHARE' ? action.reason : action.shareReason;
 }
 
 interface OperationProps extends Pick<FlowProps, 'openTab' | 'publishing'> {
     action: ChannelAction;
+    manualShare: boolean;
     busy: boolean;
     syncing: boolean;
     onSelect: () => void;
 }
 
-function ChannelOperation({ action, busy, syncing, onSelect, publishing, openTab }: OperationProps) {
+function ChannelOperation({ action, manualShare, busy, syncing, onSelect, publishing, openTab }: OperationProps) {
     const { t } = useTranslation();
     const label = (key: string) => t('automation.' + key, { defaultValue: key });
     const { reason, platform, targetId, forum, targetName } = action;
@@ -94,7 +94,8 @@ function ChannelOperation({ action, busy, syncing, onSelect, publishing, openTab
     const showHistory = reason === 'CHECK_HISTORY' || reason === 'QUEUE_BUSY';
     const showSettings = blocked && !queue && !showHistory && !shareIssue(action) && reason !== 'ALREADY_SENT';
     const context = [targetName, forum !== targetName && forum, targetId && label('target') + ' #' + targetId,
-        action.provider, action.resourceId && '#' + action.resourceId, !queue && action.logId && label('log') + ' #' + action.logId,
+        action.provider, action.resourceId && '#' + action.resourceId, manualShare && t('resourceManualTrusted'),
+        !queue && action.logId && label('log') + ' #' + action.logId,
         reason && !resolution && reason !== shareIssue(action) && label(reason), action.kind === 'SYNC_ONCE' && label('manualOnly')]
         .filter(Boolean).join(' · ');
     return <div className={styles.operation} data-target-id={targetId}>
@@ -190,6 +191,10 @@ export default function AutomationFlow({ recent, movieId, data, readError, choos
         value: item.movieId, label: [item.title, item.year, item.season && 'S' + item.season, item.movieId].filter(Boolean).join(' · '),
     }));
     const rows = data?.events || [];
+    // Only annotate a server-selected share when its matching link is present in this film's history.
+    const manualShares = new Set(rows.filter(row => row.domain === 'RESOURCE_LINK' && row.movieId === movieId
+        && row.source === 'ADMIN_MANUAL' && row.resourceType === 'DISK' && row.resourceStatus === 'ACTIVE'
+        && row.status === 'NORMAL' && !row.failureCode).map(row => row.recordId));
     const title = data?.title || recent.find(row => row.movieId === movieId)?.title;
     const open = (key: string) => setExpanded(expanded === key ? '' : key);
     const groups = platforms.map(platform => ({
@@ -263,9 +268,6 @@ export default function AutomationFlow({ recent, movieId, data, readError, choos
                                             {shareReason && <div className={styles.shareIssue}>
                                                 <span>{label(shareReason)}</span>
                                                 <div className={styles.links}>
-                                                    {shareReason === 'MANUAL_SHARE_ONLY' && <a
-                                                        href={'/admin/resource-hub?tab=manual&source=ADMIN_MANUAL&movieId=' + encodeURIComponent(movieId)}>
-                                                        {t('resourceHubScopedManual')}</a>}
                                                     <a href={'/admin/resource-hub?tab=manual&movieId=' + encodeURIComponent(movieId)}>
                                                         {label('findShares')}</a>
                                                     <a href={'/admin/resource-hub?tab=discoveries&movieId=' + encodeURIComponent(movieId)}>
@@ -274,6 +276,8 @@ export default function AutomationFlow({ recent, movieId, data, readError, choos
                                             </div>}
                                             {operations.map(action => <ChannelOperation key={action.targetId || key}
                                                 action={action} busy={busy || syncing} syncing={syncing} openTab={openTab}
+                                                manualShare={action.kind !== 'BLOCKED' && action.kind !== 'CHECK_TIEBA_LINK'
+                                                    && !!action.resourceId && manualShares.has(action.resourceId)}
                                                 publishing={publishing} onSelect={() => setPending(action)} />)}
                                         </div>
                                     </div>

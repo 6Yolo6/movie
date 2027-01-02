@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { createPublishTaskRunner, ownedWeiboMarker, publicationSql as sql } from './publish-task.mjs';
 import { WeiboAuthenticationError, WeiboSecurityError } from './weibo-web.mjs';
@@ -18,7 +19,7 @@ function database(status = 'PENDING') {
     if (query === sql.claim && row && ['PENDING', 'PREPARE_FAILED'].includes(row.status)) {
       const marker = String(row.error_message || '').startsWith(ownedWeiboMarker) ? ownedWeiboMarker : null;
       row.status = 'PREPARING'; row.error_message = marker; changed = 1;
-    } else if (query === sql.start && row?.status === 'PREPARING') {
+    } else if (query === (row?.platform === 'TIEBA' ? sql.startTieba : sql.start) && row?.status === 'PREPARING') {
       row.status = 'PUBLISHING'; changed = 1;
     } else if (query === sql.posted && row?.status === 'PUBLISHING') {
       row.status = 'POSTED'; row.external_url = params[0]; row.error_message = null; changed = 1;
@@ -36,6 +37,7 @@ function database(status = 'PENDING') {
     db.after(query, params);
     return [{ affectedRows: changed }];
   };
+  db.execute = db.query;
   return db;
 }
 
@@ -346,15 +348,217 @@ test('Tieba editor timeouts before the send boundary are safe preparation failur
   assert.equal((await run(1)).status, 'PREPARE_FAILED');
   assert.match(db.row.error_message, /尚未提交/);
 });
-import { checkDaily, dailyMarker } from './publish-task.mjs';
+import { checkDaily, checkManualShare, checkStoredShare, checkTiebaShare, dailyMarker, publicationLink, renderPublication } from './publish-task.mjs';
+
+test('admin links require eligible manual Weibo or Tieba publication, including retries', () => {
+  const weibo = { platform: 'WEIBO', enabled: 1, resource_source: 'ADMIN_MANUAL',
+    owned_eligible: 1, error_message: ownedWeiboMarker + 'Failed before publication' };
+  const tieba = { ...weibo, platform: 'TIEBA', error_message: null };
+  checkManualShare(weibo, true);
+  checkManualShare(tieba, false);
+  checkManualShare({ ...weibo, resource_source: 'GYING_PUBLISHED' }, true);
+  checkManualShare({ ...weibo, resource_source: 'RESOURCE_HUB', error_message: null }, false);
+  assert.throws(() => checkManualShare(weibo, false));
+  assert.throws(() => checkManualShare({ ...weibo, error_message: null }, true));
+  assert.throws(() => checkManualShare({ ...weibo, resource_source: 'RESOURCE_HUB' }, true));
+  assert.throws(() => checkManualShare({ ...tieba, platform: 'QQ_CHANNEL' }, false));
+  for (const change of [{ owned_eligible: 0 }, { enabled: 0 }, { resource_source: 'USER' }]) {
+    assert.throws(() => checkManualShare({ ...weibo, ...change }, true));
+    assert.throws(() => checkManualShare({ ...tieba, ...change }, false));
+  }
+});
+
+test('manual links retain query and fragment and use a separate short code only when needed', () => {
+  const url = 'https://pan.quark.cn/s/test_only';
+  const link = { platform: 'TIEBA', resource_source: 'ADMIN_MANUAL', resource_url: url, resource_code: ' Ab42 ' };
+  assert.equal(publicationLink(link), url + '\n提取码：Ab42');
+  const embedded = 'https://pan.xunlei.com/s/test_only?pwd=Test#folder';
+  assert.equal(publicationLink({ ...link, platform: 'WEIBO', resource_url: embedded }), embedded);
+  for (const resource_code of [null, '短码', 'aaa', 'abcd\ntext', '123456789']) {
+    assert.equal(publicationLink({ ...link, resource_code }), url);
+  }
+  assert.equal(publicationLink({ ...link, resource_source: 'GYING_PUBLISHED' }), url + '\n提取码：Ab42');
+  assert.equal(publicationLink({ ...link, platform: 'WEIBO', resource_source: 'GYING_PUBLISHED' }), url);
+});
+
+test('Tieba templates keep punctuation, line breaks, embedded codes and literal placeholder-like values', () => {
+  const row = { platform: 'TIEBA', resource_source: 'ADMIN_MANUAL', resource_url: 'https://pan.quark.cn/s/Test_1',
+    resource_code: 'Ab42', title: '标题 $& {{link}}', release_year: '2026', media_type: 'tv', summary: '简介 $1 {{title}}' };
+  const linked = row.resource_url + '\n提取码：Ab42';
+  for (const template of ['{{link}}', '链接:{{link}}', '分享链接：{{link}}。', '《{{link}}》，请查收！',
+    '【{{link}}】', '下载（{{link}}）', '链接\r\n{{link}}\r\n\r\n结束', '“{{link}}”\n{{link}}']) {
+    assert.equal(renderPublication({ ...row, template }), template.replaceAll('{{link}}', linked));
+  }
+  assert.equal(renderPublication({ ...row, template: '{{title}}（{{year}}）{{type}}\n{{link}}\n{{intro}}' }),
+    row.title + '（2026）剧集\n' + linked + '\n' + row.summary);
+  const embedded = row.resource_url + '?pwd=Cd34&key=$&value={{intro}}#folder';
+  assert.equal(renderPublication({ ...row, resource_url: embedded, template: '地址：{{link}}；可用' }), '地址：' + embedded + '；可用');
+});
+
+test('Tieba rejects a merged share ID, changed query or extended extraction code before opening the editor', () => {
+  const row = { platform: 'TIEBA', resource_url: 'https://pan.quark.cn/s/Test', summary: 'other' };
+  for (const template of ['无链接', 'https://example.invalid/?url={{link}}', '{{link}}x', '{{link}}_other',
+    '{{link}}?pwd=old1', '{{link}}#other', '{{link}}{{intro}}', '{{link}}{{link}}', '{{link}}\n{{link}}x']) {
+    assert.throws(() => renderPublication({ ...row, template }), /完整分享链接.*尚未提交/);
+  }
+  assert.throws(() => renderPublication({ ...row, resource_code: 'Ab42', template: '{{link}}5' }), /尚未提交/);
+  assert.throws(() => renderPublication({ ...row, resource_url: row.resource_url + '?pwd=Cd34',
+    template: '{{link}}&pwd=old1' }), /尚未提交/);
+});
+
+test('QQ and Weibo retain their link format and summary lengths', () => {
+  const row = { resource_url: 'https://pan.quark.cn/s/Test', summary: '影'.repeat(601), template: '{{link}}\n{{intro}}' };
+  assert.equal(renderPublication({ ...row, platform: 'QQ_CHANNEL' }),
+    '[查看资源](' + row.resource_url + ')\n' + '影'.repeat(599) + '…');
+  assert.equal(renderPublication({ ...row, platform: 'WEIBO' }), row.resource_url + '\n' + row.summary);
+});
+
+const share = { id: 9, movie_id: 'film', provider: 'QUARK', resource_source: 'ADMIN_MANUAL',
+  resource_url: 'https://pan.quark.cn/s/test_only', resource_code: 'Ab42' };
+
+test('share checks only probe a stored, eligible resource and return the original binding without a URL or code', async () => {
+  let current = share;
+  const db = { async query(query, params) {
+    assert.equal(query, sql.resource);
+    assert.deepEqual(params, [9]);
+    return [current ? [{ ...current }] : []];
+  } };
+  const success = await checkStoredShare(db, 9, async row => {
+    assert.deepEqual(row, share);
+    return 'AVAILABLE';
+  });
+  assert.deepEqual(success, { resourceId: 9, movieId: 'film', provider: 'QUARK', status: 'AVAILABLE',
+    urlHash: createHash('sha256').update(share.resource_url).digest('hex') });
+  assert.equal((await checkStoredShare(db, 9, async () => 'UNAVAILABLE')).status, 'UNAVAILABLE');
+  assert.equal((await checkStoredShare(db, 9, async () => { throw new Error('provider detail'); })).status, 'INDETERMINATE');
+  assert.equal(await checkStoredShare(db, 9, async () => {
+    current = { ...share, resource_code: 'abcd' };
+    return 'AVAILABLE';
+  }), null);
+  let probes = 0;
+  current = { ...share, id: 10 };
+  assert.equal(await checkStoredShare(db, 9, () => { probes++; }), null);
+  current = null;
+  for (const id of [9, 'https://example.invalid', 0, -1, 1.2, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(await checkStoredShare(db, id, () => { probes++; }), null);
+  }
+  assert.equal(probes, 0);
+});
+
+const selected = { ...share, id: 1, platform: 'TIEBA', target_platform: 'TIEBA', status: 'PREPARING',
+  target_id: 7, target_ref: 'test', account_key: 'default', enabled: 1, auto_post_enabled: 1,
+  resource_link_id: share.id, owned_eligible: 1, title: 'subject', error_message: null, template: null };
+
+test('Tieba rejects changed bindings after the editor and after the remote check', async () => {
+  for (const changed of [{ status: 'UNKNOWN' }, { enabled: 0 }, { owned_eligible: 0 }, { target_id: 8 },
+    { target_ref: 'other' }, { movie_id: 'Film' }, { resource_link_id: 10 }, { provider: 'BAIDU' },
+    { resource_code: null }, { resource_url: share.resource_url + 'x' }, { resource_source: 'USER' },
+    { platform: 'WEIBO' }, { target_platform: 'WEIBO' }, { account_key: 'other' }, { auto_post_enabled: 0 }]) {
+    const updated = { ...selected, ...changed };
+    assert.equal(await checkTiebaShare(selected, async () => updated, () => assert.fail('stale probe')), 'CHANGED');
+    let current = selected;
+    const result = await checkTiebaShare(selected, async () => current, async () => {
+      current = updated;
+      return 'AVAILABLE';
+    });
+    assert.equal(result, 'CHANGED');
+  }
+});
+
+test('a failed live check leaves the Tieba draft in PREPARE_FAILED and a retry must verify it again', async () => {
+  const db = database();
+  db.row.platform = 'TIEBA';
+  const calls = [];
+  let verify;
+  const run = createPublishTaskRunner({ db, work: (_, beforeSend) => publishTieba(selected, selected.resource_url, {
+    env: { TIEBA_ENABLED: 'true', TIEBA_FORUM: 'test' }, confirmedForum: 'test',
+    checkInterval: async () => ({ status: 'CLEAR' }), prepareMedia: async () => null,
+    checkShare: () => checkTiebaShare(selected, async () => {
+      calls.push('read');
+      return selected;
+    }, verify),
+    beforeSend: async row => { calls.push('boundary'); await beforeSend(row); },
+    open: async (_, action) => action({ loggedIn: true, allowed: true,
+      prepare: async () => calls.push('draft'), verifyDraft: async () => calls.push('recheck'), submit: async () => { calls.push('submit'); return '321'; } }),
+  }) });
+  for (const [status, reason] of [['UNAVAILABLE', /失效/], ['INDETERMINATE', /暂时无法/], ['timeout', /暂时无法/]]) {
+    calls.length = 0;
+    verify = async () => {
+      calls.push('probe');
+      if (status === 'timeout') throw new Error('provider timeout private-data');
+      return status;
+    };
+    assert.equal((await run(1)).status, 'PREPARE_FAILED');
+    assert.match(db.row.error_message, reason);
+    assert.doesNotMatch(db.row.error_message, /private-data/);
+    assert.deepEqual(calls, ['draft', 'read', 'probe', 'read']);
+  }
+  assert.ok(!db.history.some(entry => entry.query === sql.startTieba));
+  calls.length = 0;
+  verify = async () => { calls.push('probe'); return 'AVAILABLE'; };
+  assert.equal((await run(1)).status, 'POSTED');
+  assert.equal((await run(1)).reused, true);
+  assert.deepEqual(calls, ['draft', 'read', 'probe', 'read', 'recheck', 'boundary', 'submit']);
+});
+
+test('a draft changed during the live share check fails before the send boundary', async () => {
+  const db = database();
+  db.row.platform = 'TIEBA';
+  let draft;
+  let submissions = 0;
+  const run = createPublishTaskRunner({ db, work: (_, beforeSend) => publishTieba(selected, selected.resource_url, {
+    env: { TIEBA_ENABLED: 'true', TIEBA_FORUM: 'test' }, confirmedForum: 'test', beforeSend,
+    checkInterval: async () => ({ status: 'CLEAR' }), prepareMedia: async () => null,
+    checkShare: async () => { draft = '旧草稿'; return 'AVAILABLE'; },
+    open: async (_, action) => action({ loggedIn: true, allowed: true,
+      prepare: async (_, body) => { draft = body; },
+      verifyDraft: async (_, body) => { if (body !== draft) throw new Error('changed'); },
+      submit: async () => { submissions++; return '321'; } }),
+  }) });
+  assert.equal((await run(1)).status, 'PREPARE_FAILED');
+  assert.match(db.row.error_message, /提交前草稿核对失败.*尚未提交/);
+  assert.equal(submissions, 0);
+  assert.ok(!db.history.some(entry => entry.query === sql.startTieba));
+});
+
+test('a changed Tieba selection stops before submit, a lost start acknowledgement blocks replay', async () => {
+  for (const changed of [true, false]) {
+    const db = database();
+    db.row.platform = 'TIEBA';
+    let submissions = 0;
+    let statement;
+    db.execute = async (sql, params) => {
+      statement = { sql, params };
+      if (changed) return [{ affectedRows: 0 }];
+      await db.query(sql, params);
+      throw new Error('DB acknowledgement lost');
+    };
+    const run = createPublishTaskRunner({ db, work: (_, beforeSend) => publishTieba(selected, selected.resource_url, {
+      env: { TIEBA_ENABLED: 'true', TIEBA_FORUM: 'test' }, confirmedForum: 'test', beforeSend,
+      checkInterval: async () => ({ status: 'CLEAR' }), prepareMedia: async () => null, checkShare: async () => 'AVAILABLE',
+      open: async (_, action) => action({ loggedIn: true, allowed: true,
+        prepare: async () => {}, verifyDraft: async () => {},
+        submit: async () => { submissions++; return '321'; } }),
+    }) });
+    const response = await run(1);
+    assert.equal(statement.sql, sql.startTieba);
+    assert.deepEqual(statement.params, [1, 7, 9, 'film', null, 'test', 1, null,
+      'QUARK', 'ADMIN_MANUAL', share.resource_url, 'Ab42']);
+    assert.equal(response.status, changed ? 'PREPARE_FAILED' : 'UNKNOWN');
+    assert.equal(response.retryable, changed);
+    if (!changed) assert.equal((await run(1)).blocked, true);
+    assert.equal(submissions, 0);
+  }
+});
 
 test('daily posts require a matching queue marker, target, schedule and verified share', () => {
   for (const platform of ['WEIBO', 'TIEBA']) {
     const row = { platform, target_platform: platform, enabled: 1, auto_post_enabled: 1,
       owned_eligible: 1, error_message: dailyMarker };
-    checkDaily(row, true, false);
+    checkDaily({ ...row, resource_source: 'GYING_PUBLISHED' }, true, false);
+    checkDaily({ ...row, resource_source: 'RESOURCE_HUB' }, true, false);
     for (const change of [{ enabled: 0 }, { auto_post_enabled: 0 }, { owned_eligible: 0 },
-      { error_message: '[MANUAL_WEIBO_OWNED] ' }, { target_platform: 'QQ_CHANNEL' }]) {
+      { resource_source: 'ADMIN_MANUAL' }, { error_message: '[MANUAL_WEIBO_OWNED] ' }, { target_platform: 'QQ_CHANNEL' }]) {
       assert.throws(() => checkDaily({ ...row, ...change }, true, false));
     }
     assert.throws(() => checkDaily(row, false, false));
@@ -369,10 +573,10 @@ test('Tieba defaults off, read-only probe and manual single-forum controls', asy
   const open = async (config, action) => {
     calls.push('probe');
     return action({ loggedIn: true, allowed: true,
-      prepare: async (_, body, file) => calls.push([body, file]), submit: async () => { calls.push('send'); return '321'; } });
+      prepare: async (_, body, file) => calls.push([body, file]), verifyDraft: async () => {}, submit: async () => { calls.push('send'); return '321'; } });
   };
   const opts = { env, confirmedForum: '测试', checkInterval: async () => ({ status: 'CLEAR' }), prepareMedia: async () => 'poster.jpg',
-    beforeSend: async () => calls.push('boundary'), open };
+    checkShare: async () => 'AVAILABLE', beforeSend: async () => calls.push('boundary'), open };
   assert.equal((await tiebaHealth({ env: {}, open })).status, 'DISABLED');
   for (const overrides of [{ env: {} }, { confirmedForum: '' }, { confirmedForum: '其他' },
     { checkInterval: async () => { throw new Error('cooldown'); } }]) {
@@ -400,14 +604,14 @@ test('additional Tieba forums require individual permission and exact confirmati
   const visited = [];
   const open = async ({ forum }, action) => {
     visited.push(forum);
-    return action({ loggedIn: true, allowed: forum === '网盘资源', prepare: async () => {}, submit: async () => '456' });
+    return action({ loggedIn: true, allowed: forum === '网盘资源', prepare: async () => {}, verifyDraft: async () => {}, submit: async () => '456' });
   };
   const health = await tiebaForumsHealth({ env, open });
   assert.deepEqual(health.forums.map(item => [item.forum, item.status]), [['电影', 'DENIED'], ['网盘资源', 'READY']]);
   assert.equal(health.ready, false);
   const row = { title: '测试影片标题', account_key: 'default', enabled: 1, target_ref: '网盘资源', target_platform: 'TIEBA' };
   const opts = { env, open, confirmedForum: '网盘资源', prepareMedia: async () => null, beforeSend: async () => {},
-    checkInterval: async () => ({ status: 'CLEAR' }) };
+    checkShare: async () => 'AVAILABLE', checkInterval: async () => ({ status: 'CLEAR' }) };
   await assert.rejects(publishTieba(row, 'body', { ...opts, confirmedForum: '电影' }));
   await assert.rejects(publishTieba({ ...row, target_ref: '其他' }, 'body', { ...opts, confirmedForum: '其他' }));
   assert.deepEqual(visited, ['电影', '网盘资源']);
@@ -438,9 +642,9 @@ test('Tieba browser network errors before the click cannot strand an UNKNOWN, af
     const run = createPublishTaskRunner({ db, work: (_, beforeSend) => publishTieba({
       title: 'subject', target_ref: 'test', account_key: 'default', enabled: 1, target_platform: 'TIEBA',
     }, 'body', { env: { TIEBA_ENABLED: 'true', TIEBA_FORUM: 'test' }, confirmedForum: 'test', beforeSend,
-      checkInterval: async () => ({ status: 'CLEAR' }), prepareMedia: async () => null,
+      checkInterval: async () => ({ status: 'CLEAR' }), checkShare: async () => 'AVAILABLE', prepareMedia: async () => null,
       open: async (_, fn) => fn({ loggedIn: true, allowed: true, prepare: sending ? async () => {} : fail,
-        submit: fail }) }) });
+        verifyDraft: async () => {}, submit: fail }) }) });
     assert.equal((await run(1)).status, sending ? 'UNKNOWN' : 'PREPARE_FAILED');
     assert.doesNotMatch(db.row.error_message, /private-data/);
     if (!sending) assert.match(db.row.error_message, /编辑器填写.*尚未提交/);
@@ -454,11 +658,12 @@ test('Tieba challenge, timeout and lost receipts block further attempts', async 
     const run = createPublishTaskRunner({ db, work: (_, beforeSend, confirmedForum) => publishTieba({
       title: 'subject', target_ref: 'test', account_key: 'default', enabled: 1, target_platform: 'TIEBA',
     }, 'body', { env: { TIEBA_ENABLED: 'true', TIEBA_FORUM: 'test' }, confirmedForum, beforeSend,
-      prepareMedia: async () => null, checkInterval: async () => ({ status: 'CLEAR' }), open: async (_, fn) => {
+      prepareMedia: async () => null, checkInterval: async () => ({ status: 'CLEAR' }), checkShare: async () => 'AVAILABLE',
+      open: async (_, fn) => {
         attempts++;
         if (mode === 'challenge') throw new TiebaUncertain();
         if (mode === 'timeout') throw new Error('timeout');
-        return fn({ loggedIn: true, allowed: true, prepare: async () => {}, submit: async () => {
+        return fn({ loggedIn: true, allowed: true, prepare: async () => {}, verifyDraft: async () => {}, submit: async () => {
           if (mode === 'lost') throw new Error('lost');
           return null;
         } });

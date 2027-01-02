@@ -44,10 +44,12 @@ function queueFlow(movieId, targets, logs, scenario) {
     const actions = targets.map(target => {
         const base = { platform: target.platform, targetId: target.id, targetName: target.name, forum: target.targetRef };
         const row = logs.find(log => log.targetId === target.id && (movieId === sampleFilm ? queued.includes(log.status) : movieId === log.movieId));
-        if (!row) return { ...base, kind: 'BLOCKED', reason: 'MANUAL_SHARE_ONLY' };
+        if (!row && scenario.manual) return { ...base, kind: target.platform === 'WEIBO' ? 'SEND_OWNED' : 'SEND',
+            resourceId: 82, provider: 'QUARK', version: 'choice-82' };
+        if (!row) return { ...base, kind: 'BLOCKED', reason: 'NO_SHARE' };
         if (row.status === 'POSTED') return { ...base, kind: 'BLOCKED', reason: 'ALREADY_SENT' };
         if (row.status === 'FAILED') return { ...base, kind: 'BLOCKED', reason: row.queue.resolution || 'CHECK_HISTORY', queue: row.queue };
-        if (movieId === sampleFilm) return { ...base, kind: 'BLOCKED', reason: 'QUEUE_BUSY', queue: row.queue, shareReason: 'MANUAL_SHARE_ONLY' };
+        if (movieId === sampleFilm) return { ...base, kind: 'BLOCKED', reason: 'QUEUE_BUSY', queue: row.queue, shareReason: 'NO_SHARE' };
         return { ...base, queue: scenario.stale ? { ...row.queue, version: 'changed' } : row.queue,
             kind: 'RETRY', logId: row.id, resourceId: row.resourceLinkId, provider: 'QUARK', version: 'choice-' + row.id };
     });
@@ -55,6 +57,11 @@ function queueFlow(movieId, targets, logs, scenario) {
         domain: 'SOCIAL_POST', recordId: log.id, movieId, targetId: log.targetId, platform: log.platform, status: log.status,
         retryEligible: false, retryBlockedReason: log.queue.resolution, failureCode: null, postedAt: log.postedAt,
     }));
+    if (scenario.manual) {
+        events.push({ domain: 'RESOURCE_LINK', recordId: 82, movieId, source: 'ADMIN_MANUAL', status: 'NORMAL',
+            resourceType: 'DISK', resourceStatus: 'ACTIVE', resourceLinkId: 82, provider: 'QUARK', retryEligible: false });
+        actions.push({ platform: 'GYING', kind: 'SYNC_ONCE', resourceId: 82, provider: 'QUARK', version: 'sync-82' });
+    }
     return { movieId, title: movieId === sampleFilm ? 'Selected film' : 'Original film', events, actions, truncated: false };
 }
 
@@ -105,7 +112,12 @@ async function fixture(browser, { queueScenario, lang = 'en', width = 1440, http
         if (queueScenario && request.method() === 'POST' && url.pathname === '/api/admin/automation/action') {
             mutations.push(url.pathname);
             saved.push(request.postDataJSON());
-            return json(route, { code: 'OK', data: { status: 'UNKNOWN' } });
+            return json(route, { code: 'OK', data: { status: publishOutcome } });
+        }
+        if (tieba && request.method() === 'POST' && url.pathname === '/api/admin/social-publishing/targets/1/confirm-tieba') {
+            mutations.push(url.pathname);
+            saved.push(request.postDataJSON());
+            return json(route, { code: 'OK', data: { status: publishOutcome, targetId: 1 } });
         }
         if (queueScenario && request.method() === 'POST' && url.pathname === '/api/admin/social-publishing/logs/42/discard-tieba-draft') {
             mutations.push(url.pathname);
@@ -130,7 +142,8 @@ async function fixture(browser, { queueScenario, lang = 'en', width = 1440, http
         if (url.pathname === '/api/admin/social-publishing/targets/1/weibo-owned-preview' && request.method() === 'GET') {
             reads.owned++;
             const candidate = owned === 'empty' ? null : { resource_link_id: 22, title: 'Fixture owned resource',
-                release_year: 2026, provider: 'QUARK', source: 'GYING_PUBLISHED', share_host: 'pan.quark.cn' };
+                release_year: 2026, provider: 'QUARK', source: owned === 'manual' ? 'ADMIN_MANUAL' : 'GYING_PUBLISHED',
+                share_host: 'pan.quark.cn' };
             return json(route, { code: 'OK', data: { candidate, available: candidate ? 2 : 0, queued: owned === 'queued' ? 1 : 0, unknown: 4 } });
         }
         if (url.pathname === '/api/admin/social-publishing/targets/1/weibo-owned/22' && request.method() === 'POST') {
@@ -237,11 +250,11 @@ async function queueHistoryCase(browser, width, lang) {
         await openBlockedFlow(f);
         for (const platform of ['TIEBA', 'WEIBO']) {
             const branch = page.locator('[data-channel="' + platform + '"]');
-            assert.equal(await branch.getByText(a.MANUAL_SHARE_ONLY, { exact: true }).count(), 1);
+            assert.equal(await branch.getByText(a.NO_SHARE, { exact: true }).count(), 1);
+            assert.equal(await branch.locator('a[href*="source=ADMIN_MANUAL"]').count(), 0);
             assert.equal(await branch.getByText(a.noEvidence, { exact: true }).count(), 1);
             assert.ok(!(await branch.innerText()).replace(/\s/g, '').includes('暂无暂无'));
-            for (const [label, tab] of [[a.findShares, 'manual'], [a.reviewShares, 'discoveries'],
-                [t.resourceHubScopedManual, 'manual&source=ADMIN_MANUAL']]) {
+            for (const [label, tab] of [[a.findShares, 'manual'], [a.reviewShares, 'discoveries']]) {
                 assert.equal(await branch.getByRole('link', { name: label, exact: true }).getAttribute('href'),
                     '/admin/resource-hub?tab=' + tab + '&movieId=' + encodeURIComponent(sampleFilm));
             }
@@ -309,6 +322,46 @@ async function queueHistoryCase(browser, width, lang) {
     } finally { await f.close(); }
 }
 
+async function manualShareCase(browser, width, lang) {
+    const publishOutcome = width < 768 ? 'SHARE_CHECK_FAILED' : 'SHARE_UNAVAILABLE';
+    const f = await fixture(browser, { width, lang, tieba: true, secondForum: true, publishOutcome, queueScenario: { samples: [], manual: true } });
+    const { page, t } = f, a = t.automation;
+    try {
+        await page.goto(baseURL + '/admin/automation?movieId=' + encodeURIComponent(sampleFilm), { waitUntil: 'domcontentloaded' });
+        for (const [platform, kind, prompt] of [
+            ['TIEBA', 'SEND', a.confirmTiebaSend], ['WEIBO', 'SEND_OWNED', a.confirmSend], ['GYING', 'SYNC_ONCE', a.confirmSync],
+        ]) {
+            const branch = page.locator('[data-channel="' + platform + '"]');
+            const action = branch.locator('[data-operation="' + kind + '"]').first();
+            await action.waitFor();
+            assert.ok((await branch.innerText()).includes(t.resourceManualTrusted));
+            assert.equal(await branch.getByText(a.NO_SHARE).count(), 0);
+            assert.equal(await branch.locator('a[href*="resource-hub"]').count(), 0);
+            await action.click();
+            const dialog = page.getByRole('dialog');
+            await dialog.getByText(prompt, { exact: true }).waitFor();
+            assert.ok((await dialog.innerText()).includes(a.link + ' #82'));
+            const confirm = dialog.getByRole('button', { name: a.confirmAction });
+            assert.equal(await confirm.isEnabled(), platform === 'WEIBO');
+            await dialog.locator('.ant-modal-footer .ant-btn').first().click();
+            await dialog.waitFor({ state: 'hidden' });
+        }
+        assert.deepEqual(f.mutations, []);
+        await page.locator('[data-channel="TIEBA"] [data-target-id="2"] [data-operation="SEND"]').click();
+        const dialog = page.getByRole('dialog');
+        await dialog.getByRole('textbox').fill('网盘资源');
+        await dialog.getByRole('button', { name: a.confirmAction }).click();
+        await dialog.waitFor({ state: 'hidden' });
+        const warning = page.locator('.ant-message-warning').filter({ hasText: a[publishOutcome] });
+        await warning.waitFor();
+        assert.ok(!(await warning.innerText()).includes(a.tiebaReviewOpen));
+        assert.deepEqual(f.mutations, ['/api/admin/automation/action']);
+        assert.equal(f.saved[0].choice.resourceId, 82);
+        assert.equal(f.saved[0].confirmedForum, '网盘资源');
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    } finally { await f.close(); }
+}
+
 async function closedHistoryCase(browser, width, lang) {
     const samples = [
         { id: 48, targetId: 2, film: 47, status: 'POSTED', postedAt: '2027-01-01T12:30:00' },
@@ -368,7 +421,7 @@ async function queueConfirmationCase(browser) {
         assert.equal(await page.locator('.ant-message-success').count(), 0);
         queueScenario.stale = false;
         await retry.click();
-        await dialog.getByText(a.confirmSend).waitFor();
+        await dialog.getByText(a.confirmTiebaSend).waitFor();
         assert.ok((await dialog.innerText()).includes('Earlier film 42'));
         assert.ok(!(await dialog.innerText()).includes(sampleFilm));
         await dialog.getByRole('textbox').fill('电影');
@@ -398,6 +451,7 @@ async function main() {
     }
     try {
         for (const [width, lang] of [[390, 'zh'], [1440, 'en']]) {
+            await run('Direct admin share with individual confirmations ' + width, () => manualShareCase(browser, width, lang));
             await run('Tieba blocked film, scoped history and discard ' + width, () => queueHistoryCase(browser, width, lang));
             await run('Tieba confirmed absence and independent forum receipt ' + width, () => closedHistoryCase(browser, width, lang));
         }
@@ -432,21 +486,37 @@ async function main() {
             } finally { await f.close(); }
         });
 
-        for (const width of [390, 1440]) await run('Tieba explicit confirmation at ' + width, async () => {
-            const f = await fixture(browser, { width, lang: 'zh', tieba: true });
+        for (const width of [390, 1440]) await run('Tieba explicit confirmation and share check at ' + width, async () => {
+            const publishOutcome = width < 768 ? 'SHARE_UNAVAILABLE' : 'SHARE_CHECK_FAILED';
+            const f = await fixture(browser, { width, lang: width < 768 ? 'zh' : 'en', tieba: true, publishOutcome });
             try {
                 await f.open();
                 await f.page.getByText(f.t.socialPublishingTiebaHelp, { exact: true }).waitFor();
                 assert.equal(await f.page.getByText(f.t.socialPublishingLegacyGuard, { exact: true }).count(), 0, 'paused legacy QQ hides the migration warning');
                 assert.equal(await f.page.getByTestId('social-retry-1').isEnabled(), false);
-                await f.page.getByText(f.t.socialPublishingPublish, { exact: true }).first().click();
-                await f.page.locator('.ant-modal-confirm-title').filter({ hasText: f.t.socialPublishingTiebaConfirm.replace('{{forum}}', '电影') }).waitFor();
-                await f.page.keyboard.press('Escape');
+                const targetRow = width < 768 ? f.page.getByTestId('social-target-mobile-1')
+                    : f.page.getByRole('row').filter({ has: f.page.getByRole('switch', { name: f.t.socialPublishingTiebaToggle, exact: true }) });
+                const publish = targetRow.getByRole('button', { name: f.t.socialPublishingPublish });
+                const title = f.t.socialPublishingTiebaConfirm.replace('{{forum}}', '电影');
+                const dialog = f.page.getByRole('dialog', { name: title, exact: true });
+                const confirm = dialog.getByRole('button', { name: f.t.socialPublishingPublish, exact: true });
+                await publish.click();
+                await dialog.locator('.ant-modal-confirm-title').filter({ hasText: title }).waitFor();
+                await dialog.getByText(f.t.automation.confirmTiebaSend, { exact: true }).waitFor();
+                await confirm.press('Escape');
+                await dialog.waitFor({ state: 'hidden' });
                 assert.deepEqual(f.mutations, []);
+                await publish.click();
+                await confirm.click();
+                await dialog.waitFor({ state: 'hidden' });
+                await f.page.getByTestId('social-publish-result').filter({ hasText: f.t.automation[publishOutcome] }).waitFor();
+                assert.equal(await f.page.locator('.ant-message-success').count(), 0);
+                assert.deepEqual(f.mutations, ['/api/admin/social-publishing/targets/1/confirm-tieba']);
+                assert.deepEqual(f.saved[0], { confirmedForum: '电影' });
             } finally { await f.close(); }
         });
         for (const width of [390, 1440]) await run('Weibo owned preview and exact confirmation at ' + width, async () => {
-            const f = await fixture(browser, { width, lang: width === 390 ? 'zh' : 'en' });
+            const f = await fixture(browser, { width, lang: width === 390 ? 'zh' : 'en', owned: 'manual' });
             try {
                 await f.open();
                 const preview = f.page.getByTestId('weibo-owned-preview-1');
@@ -454,6 +524,7 @@ async function main() {
                 await preview.click();
                 await dialog.getByText('Fixture owned resource').waitFor();
                 assert.equal(await dialog.getByText('pan.quark.cn', { exact: false }).count(), 1);
+                assert.ok((await dialog.innerText()).includes(f.t.resourceManualSource));
                 await dialog.locator('.ant-modal-footer .ant-btn').first().click();
                 assert.deepEqual(f.mutations, []);
                 await preview.click();

@@ -1,5 +1,6 @@
 package com.gying.movie.client;
 
+import com.gying.movie.dto.ShareCheck;
 import java.util.Map;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -66,6 +67,12 @@ public class SocialPublisherClient {
                 .header("X-Internal-Token", requiredToken()).contentType(org.springframework.http.MediaType.APPLICATION_JSON)
                 .body(Map.of("confirmedForum", forum)).retrieve().body(Map.class);
         return result == null ? Map.of() : result;
+    }
+
+    public ShareCheck checkShare(Long resourceId) {
+        return healthClient.post().uri("/resources/{id}/check-share", resourceId)
+                .header("X-Internal-Token", requiredToken())
+                .retrieve().body(ShareCheck.class);
     }
 
     @SuppressWarnings("unchecked")

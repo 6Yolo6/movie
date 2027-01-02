@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, App, Checkbox, Input, Modal, Skeleton } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { canReviewTiebaDraft, type PublishingQueueItem } from '@/lib/socialPublishing';
+import { canReviewTiebaDraft, isTiebaShareBlocked, type PublishingQueueItem } from '@/lib/socialPublishing';
 import type { ChannelAction } from './AutomationFlow';
 import type { Read } from './AutomationOverviewPanel';
 
@@ -62,6 +62,9 @@ export default function FlowActionDialog({ selection, request, onCancel, onFinis
     const needsReview = pending?.kind === 'REVIEW_TIEBA';
     const checkingLink = pending?.kind === 'CHECK_TIEBA_LINK';
     const needsForum = pending?.platform === 'TIEBA' && !checkingLink;
+    const confirmation = pending?.platform === 'TIEBA'
+        ? (checkingLink ? 'confirmTiebaCheck' : 'confirmTiebaSend')
+        : (pending?.platform === 'GYING' ? 'confirmSync' : 'confirmSend');
     const once = pending?.kind === 'SYNC_ONCE';
     const canConfirm = pending && pending.kind !== 'BLOCKED' && !pending.reason && !!pending.resourceId
         && (!needsForum || (!!pending.forum && forum === pending.forum)) && (!needsReview || reviewed) && (!once || manualSync);
@@ -82,6 +85,9 @@ export default function FlowActionDialog({ selection, request, onCancel, onFinis
             } else if (checkingLink) {
                 if (result.status === 'CHECKED') message.success(label('tiebaLinkChecked'));
                 else message.warning(label('tiebaCheckFailed'), 7);
+            } else if (needsForum && isTiebaShareBlocked(result.status)) {
+                const reason = label(result.status);
+                message.warning(needsReview ? reason + ' ' + label('tiebaReviewOpen') : reason, 7);
             } else if (result.status === 'POSTED' || result.status === 'SYNCED') message.success(label(result.status === 'POSTED' ? 'sent' : 'synced'));
             else if (result.status === 'PREPARE_FAILED' && needsForum) message.error(label('tiebaPreparationFailed'), 7);
             else message.warning(label('verifyResult') + ' · ' + (result.status || 'UNKNOWN'), 7);
@@ -106,8 +112,7 @@ export default function FlowActionDialog({ selection, request, onCancel, onFinis
                     <div>{[label(pending.platform), pending.targetName, pending.targetId && label('target') + ' #' + pending.targetId,
                         pending.provider, label('link') + ' #' + pending.resourceId,
                         pending.logId && label('log') + ' #' + pending.logId].filter(Boolean).join(' · ')}</div>
-                    <Alert showIcon type={checkingLink ? 'info' : 'warning'}
-                        title={label(checkingLink ? 'confirmTiebaCheck' : pending.platform === 'GYING' ? 'confirmSync' : 'confirmSend')} />
+                    <Alert showIcon type={checkingLink ? 'info' : 'warning'} title={label(confirmation)} />
                     {once && <Checkbox checked={manualSync} onChange={event => setManualSync(event.target.checked)}>
                         {label('manualSyncConfirm')}
                     </Checkbox>}

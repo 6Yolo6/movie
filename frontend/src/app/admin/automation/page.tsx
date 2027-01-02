@@ -47,7 +47,7 @@ import { apiJson } from '@/lib/api';
 import { formatDateTime } from '@/lib/formatters';
 import { useAuthStore } from '@/store/authStore';
 import {
-    SOCIAL_POST_STATUSES, type SocialPublishTarget, type SocialPostLog, type SocialLogFilter,
+    SOCIAL_POST_STATUSES, isTiebaShareBlocked, type SocialPublishTarget, type SocialPostLog, type SocialLogFilter,
     type PublishingControls, type QueueOperation,
 } from '@/lib/socialPublishing';
 import { QueueDialog } from '@/components/admin/PublishingQueue';
@@ -641,6 +641,7 @@ export default function QqAutomationAdminPage() {
             return reportSocialResult('info', outcome.message === 'No unposted resource candidate'
                 ? t('socialPublishingNoCandidate') : t('socialPublishingSkipped'));
         }
+        if (isTiebaShareBlocked(status)) return reportSocialResult('warning', t('automation.' + status));
         // A batch transport error can return UNKNOWN without a log ID.
         if (logId == null) return reportSocialResult('warning', t('socialPublishingUnconfirmed'));
         switch (status) {
@@ -935,7 +936,7 @@ export default function QqAutomationAdminPage() {
             if (!tiebaReady(target)) return;
             modal.confirm({
                 title: t('socialPublishingTiebaConfirm', { forum: target.targetRef }),
-                content: t('socialPublishingTiebaHelp'),
+                content: t('automation.confirmTiebaSend'),
                 okText: t('socialPublishingPublish'), cancelText: t('cancel'),
                 onOk: () => publishSocialTarget(target.id, target.targetRef),
             });
@@ -1836,7 +1837,9 @@ export default function QqAutomationAdminPage() {
                             {weiboPreview.candidate ? (
                                 <>
                                     <Text strong>{weiboPreview.candidate.title || '-'}</Text>
-                                    <Text type="secondary">{[weiboPreview.candidate.release_year, weiboPreview.candidate.provider, weiboPreview.candidate.source, weiboPreview.candidate.share_host, '#' + weiboPreview.candidate.resource_link_id].filter(Boolean).join(' · ')}</Text>
+                                    <Text type="secondary">{[weiboPreview.candidate.release_year, weiboPreview.candidate.provider,
+                                        weiboPreview.candidate.source === 'ADMIN_MANUAL' ? t('resourceManualSource') : weiboPreview.candidate.source,
+                                        weiboPreview.candidate.share_host, '#' + weiboPreview.candidate.resource_link_id].filter(Boolean).join(' · ')}</Text>
                                     <Text type="secondary">{t('socialPublishingOwnedWeiboConfirmHelp')}</Text>
                                 </>
                             ) : <Empty description={t('socialPublishingNoCandidate')} />}

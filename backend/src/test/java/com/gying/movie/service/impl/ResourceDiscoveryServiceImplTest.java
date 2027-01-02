@@ -28,7 +28,6 @@ import com.gying.movie.entity.MovieMetadata;
 import com.gying.movie.entity.QuarkTransferTask;
 import com.gying.movie.entity.ResourceDiscoveryResult;
 import com.gying.movie.entity.ResourceHubTask;
-import com.gying.movie.entity.ResourceLink;
 import com.gying.movie.entity.XunleiTransferTask;
 import com.gying.movie.service.IMovieMetadataService;
 import com.gying.movie.service.IQuarkTransferTaskService;
@@ -273,48 +272,59 @@ class ResourceDiscoveryServiceImplTest {
     }
 
     @Test
-    void reviewedManualLinkIsOnlyAnOriginUntilASeparateSave() {
-        movie.setId("tmdb_movie_1003596");
-        movie.setTitleCn("复仇者联盟5");
-        movie.setTitleEn("Avengers: Doomsday");
-        movie.setYear(2026);
-        when(movieService.getById(movie.getId())).thenReturn(movie);
-        task.setMovieId(movie.getId());
+    void manualEntriesAreNotRediscoveredEvenByAnOldDeferredRequest() {
+        var request = new ResourceDiscoveryRequest();
+        request.setMovieId(movie.getId());
+        request.setSource("ADMIN_MANUAL");
+        request.setDeferTransfer(true);
+        var error = assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> service.enqueue(request));
+        assertEquals(409, error.getStatusCode().value());
+        assertTrue(error.getReason().contains("影片发布流"));
+        request.setDeferTransfer(false);
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> service.enqueue(request));
         task.setSource("ADMIN_MANUAL");
         task.setPayload("""
-                {"movieId":"tmdb_movie_1003596","source":"ADMIN_MANUAL","deferTransfer":true}
+                {"movieId":"tmdb_movie_278","source":"ADMIN_MANUAL","deferTransfer":true}
                 """);
-        ResourceLink origin = new ResourceLink();
-        origin.setId(77L);
-        origin.setMovieId(movie.getId());
-        origin.setName("复仇者联盟5 1080P 4K/2160P 简体字幕");
-        origin.setProvider("QUARK");
-        origin.setUrl("https://pan.quark.cn/s/manual");
-        when(resourceLinkService.list(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class))).thenReturn(List.of(origin));
-        var result = service.runTask(1L);
-        assertEquals(1, result.getDiscovered());
-        var candidate = ArgumentCaptor.forClass(ResourceDiscoveryResult.class);
-        verify(discoveryService).save(candidate.capture());
-        assertEquals("ADMIN_MANUAL", candidate.getValue().getSource());
-        assertEquals("77", candidate.getValue().getSourceRef());
-        assertEquals(origin.getUrl(), candidate.getValue().getOriginalUrl());
-        assertNull(candidate.getValue().getShareUrl());
-        verifyNoInteractions(gyingWorkflow, panSouClient, quarkTransferTaskService, xunleiTransferTaskService);
-        var filter = ResourceDiscoveryServiceImpl.manualOrigins(movie.getId());
-        assertTrue(filter.getSqlSegment().contains("audit_status =") && filter.getSqlSegment().contains("report_count"));
-        assertTrue(filter.getParamNameValuePairs().values().containsAll(List.of("QUARK", "ADMIN_MANUAL", movie.getId())));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> service.runTask(task.getId()));
+        verify(taskService, never()).enqueue(any());
+        verify(taskService, never()).updateById(any(ResourceHubTask.class));
+        verifyNoInteractions(gyingWorkflow, panSouClient, discoveryService, resourceLinkService,
+                quarkTransferTaskService, xunleiTransferTaskService);
     }
 
     @Test
-    void manualOriginsRequireAnExactFilmAndADeferredSearch() {
-        ResourceDiscoveryRequest request = new ResourceDiscoveryRequest();
-        request.setSource("ADMIN_MANUAL");
-        request.setMovieId(movie.getId());
-        assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> service.enqueue(request));
-        request.setDeferTransfer(true);
-        request.setKeyword("other");
-        assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> service.enqueue(request));
-        verify(taskService, never()).enqueue(any());
+    void manualEntryCannotCreateATransferByDiscoveryOrOriginId() {
+        var row = discovery(77L, "QUARK", "https://pan.quark.cn/s/manual");
+        row.setSource("ADMIN_MANUAL");
+        when(discoveryService.getById(row.getId())).thenReturn(row);
+        assertFalse(service.ensureTransferTask(row.getId()));
+        row.setSource("GYING");
+        row.setTaskId(task.getId());
+        task.setSource("ADMIN_MANUAL");
+        assertFalse(service.ensureTransferTask(row.getId()));
+        verifyNoInteractions(quarkTransferTaskService, xunleiTransferTaskService);
+    }
+
+    @Test
+    void externalDiscoveryCannotTransferAShareManuallyAddedSinceTheSearch() {
+        String share = "https://pan.quark.cn/s/Existing";
+        var row = discovery(78L, "QUARK", share + "/?pwd=demo#sub");
+        row.setSource("PANSOU");
+        when(discoveryService.getById(row.getId())).thenReturn(row);
+        when(resourceLinkService.count(any())).thenAnswer(call -> {
+            com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<?> filter = call.getArgument(0);
+            String sql = filter.getSqlSegment();
+            assertTrue(sql.contains("deleted_at IS NULL"));
+            assertFalse(sql.contains("last_check_error"));
+            assertTrue(filter.getParamNameValuePairs().values().containsAll(
+                    List.of(movie.getId(), "ADMIN_MANUAL", "ACTIVE", "DISK", share)));
+            return 1L;
+        });
+
+        assertFalse(service.ensureTransferTask(row.getId()));
+        verify(resourceLinkService).count(any());
+        verifyNoInteractions(quarkTransferTaskService, xunleiTransferTaskService);
     }
 
     @Test
@@ -349,10 +359,11 @@ class ResourceDiscoveryServiceImplTest {
         assertEquals(1, service.runTask(1L).getDiscovered());
         assertEquals(1, service.runTask(1L).getDiscovered());
         assertEquals(1, service.runTask(1L).getDuplicate());
-        var filter = ResourceDiscoveryServiceImpl.savedSelection(movie.getId(), "hash", source);
+        var filter = ResourceDiscoveryServiceImpl.savedSelection(movie.getId(), "hash", source + "?pwd=demo#/folder");
         String sql = filter.getSqlSegment();
         assertTrue(sql.contains("source_url =") && sql.contains("rl.id = resource_link.id"));
-        assertTrue(sql.contains("rl.auto_collected = 1") && sql.contains("rl.validated_at IS NOT NULL"));
+        assertTrue(sql.contains(SocialPublishingService.SELECTABLE_LINK));
+        assertTrue(filter.getParamNameValuePairs().containsValue("ADMIN_MANUAL"));
         assertTrue(filter.getParamNameValuePairs().containsValue(source));
         verifyNoInteractions(quarkTransferTaskService, xunleiTransferTaskService);
     }

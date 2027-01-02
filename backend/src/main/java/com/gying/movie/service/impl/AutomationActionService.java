@@ -2,7 +2,8 @@ package com.gying.movie.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
-import com.gying.movie.client.PanSouClient;
+import com.gying.movie.dto.ShareCheck.ShareStatus;
+import com.gying.movie.utils.ResourceHubHashUtils;
 import java.time.LocalDateTime;
 import com.gying.movie.config.ResourceHubProperties;
 import com.gying.movie.entity.*;
@@ -29,7 +30,6 @@ public class AutomationActionService {
     private final ResourceHubProperties config;
     private final GyingSourceWorkflowService gying;
     private final SocialPublishingService publisher;
-    private final PanSouClient panSou;
     private final org.springframework.jdbc.core.JdbcTemplate jdbc;
     // Never queue confirmed writes behind earlier work. Only the current process
     // can report progress, and a lost job is never resubmitted on restart.
@@ -77,7 +77,8 @@ public class AutomationActionService {
         return new Choice(platform, target == null ? null : target.getId(), target == null ? null : target.getName(),
                 "TIEBA".equals(platform) ? target.getTargetRef() : null, kind,
                 link == null ? null : link.getId(), link == null ? null : link.getProvider(), logId, reason,
-                link == null ? null : link.getUpdatedAt() + "/" + (target == null ? "" : target.getUpdatedAt()), null, null);
+                link == null ? null : link.getUpdatedAt() + "/" + (target == null ? "" : target.getUpdatedAt())
+                        + "/" + ResourceHubHashUtils.sha256(link.getSource() + "\n" + link.getUrl() + "\n" + link.getCode()), null, null);
     }
 
     private Choice blocked(SocialPublishTarget target, String reason) {
@@ -91,9 +92,12 @@ public class AutomationActionService {
             case "XUNLEI" -> "pan.xunlei.com";
             default -> null;
         };
-        return host != null && link.getUrl() != null
-                && link.getUrl().matches("https://" + java.util.regex.Pattern.quote(host) + "/s/[a-zA-Z0-9_-]+([?][^\\s#]*)?")
-                && (!"GYING_PUBLISHED".equals(link.getSource()) || link.getSourceRef() != null && !link.getSourceRef().isBlank());
+        boolean manual = "ADMIN_MANUAL".equals(link.getSource());
+        String suffix = manual ? "(#[^\\s#]*)?" : "";
+        if (host == null || link.getUrl() == null || !link.getUrl().matches("https://"
+                + java.util.regex.Pattern.quote(host) + "/s/[a-zA-Z0-9_-]+([?][^\\s#]*)?" + suffix)) return false;
+        return manual || "RESOURCE_HUB".equals(link.getSource())
+                || "GYING_PUBLISHED".equals(link.getSource()) && link.getSourceRef() != null && !link.getSourceRef().isBlank();
     }
 
     public record TiebaFollowUp(Long logId, String movieId, String title, String status) {}
@@ -107,16 +111,12 @@ public class AutomationActionService {
 
     public List<Choice> options(String movieId) {
         var resources = links.list(new QueryWrapper<ResourceLink>()
-                .select("id", "movie_id", "name", "version_note", "provider", "source", "source_ref", "url", "updated_at")
-                .eq("movie_id", movieId).eq("type", "DISK").eq("status", "ACTIVE").eq("link_status", "NORMAL")
-                .in("source", "RESOURCE_HUB", "GYING_PUBLISHED").eq("auto_collected", true)
-                .eq("audit_status", 1).isNull("deleted_at").isNotNull("validated_at")
-                .apply("COALESCE(report_count, 0) = 0 AND COALESCE(last_check_error, '') = ''")
+                .select("id", "movie_id", "name", "version_note", "provider", "source", "source_ref", "url", "code", "updated_at")
+                .eq("movie_id", movieId).exists(SocialPublishingService.SELECTABLE_LINK)
                 .orderByDesc("updated_at", "id").last("LIMIT 100"))
-                .stream().filter(AutomationActionService::allowedShare).toList();
-        String missingShare = resources.isEmpty() ? missingShareReason(movieId) : "NO_SHARE";
+                .stream().filter(link -> movieId.equals(link.getMovieId()) && allowedShare(link)).toList();
         List<Choice> result = new ArrayList<>();
-        result.add(resources.isEmpty() ? blocked(null, missingShare) : gyingChoice(movieId, resources));
+        result.add(resources.isEmpty() ? blocked(null, "NO_SHARE") : gyingChoice(movieId, resources));
         var destinations = targets.list(new QueryWrapper<SocialPublishTarget>()
                 .in("platform", "WEIBO", "TIEBA", "QQ_CHANNEL").orderByAsc("id"));
         var history = logs.list(new QueryWrapper<SocialPostLog>().eq("movie_id", movieId)
@@ -124,17 +124,9 @@ public class AutomationActionService {
                         "posted_at", "external_url", "error_message", "updated_at"));
         for (var target : destinations) {
             var attempts = history.stream().filter(row -> target.getId().equals(row.getTargetId())).toList();
-            result.add(socialChoice(movieId, target, attempts, resources, missingShare));
+            result.add(socialChoice(movieId, target, attempts, resources));
         }
         return result;
-    }
-
-    // Only explain a missing eligible share. A manual link must never enter the publication candidates.
-    private String missingShareReason(String movieId) {
-        var sources = links.list(new QueryWrapper<ResourceLink>().select("DISTINCT COALESCE(source, '') AS source")
-                .eq("movie_id", movieId).eq("type", "DISK").eq("status", "ACTIVE").isNull("deleted_at").last("LIMIT 2"));
-        return sources.size() == 1 && "ADMIN_MANUAL".equals(sources.get(0).getSource())
-                ? "MANUAL_SHARE_ONLY" : "NO_SHARE";
     }
 
     private Choice gyingChoice(String movieId, List<ResourceLink> resources) {
@@ -165,7 +157,7 @@ public class AutomationActionService {
     }
 
     private Choice socialChoice(String movieId, SocialPublishTarget target, List<SocialPostLog> attempts,
-            List<ResourceLink> resources, String missingShare) {
+            List<ResourceLink> resources) {
         String platform = target.getPlatform();
         if (!Boolean.TRUE.equals(target.getEnabled())) return blocked(target, "TARGET_OFF");
         if (attempts.stream().anyMatch(log -> "POSTED".equals(log.getStatus()))) return blocked(target, "ALREADY_SENT");
@@ -182,10 +174,17 @@ public class AutomationActionService {
             if (queue != null && queue.resolution() != null && movieId.equals(queue.movieId())) {
                 return choice(target, null, log.getId(), "BLOCKED", queue.resolution()).withQueue(queue, null);
             }
+            var selected = resources.stream().filter(r -> r.getId().equals(log.getResourceLinkId())).findFirst().orElse(null);
+            // An earlier automatic job cannot authorize a newly manual share on retry.
+            if (selected != null && "ADMIN_MANUAL".equals(selected.getSource())
+                    && (SocialPublishingService.isDaily(log)
+                        || "WEIBO".equals(platform) && !SocialPublishingService.isOwnedManual(log))) {
+                return blocked(target, "CHECK_HISTORY").withQueue(queue, null);
+            }
             if (tieba && "TIEBA".equals(log.getPlatform()) && log.getResourceLinkId() != null
                     && log.getPostedAt() == null && log.getExternalUrl() == null
                     && ("UNKNOWN".equals(log.getStatus()) || SocialPublishingService.isRetryable(log.getStatus()))
-                    && resources.stream().noneMatch(r -> r.getId().equals(log.getResourceLinkId()))) {
+                    && selected == null) {
                 var link = links.getById(log.getResourceLinkId());
                 if (canRecheck(link, movieId)) {
                     return choice(target, link, log.getId(), "CHECK_TIEBA_LINK", null).withQueue(queue, null);
@@ -194,9 +193,8 @@ public class AutomationActionService {
             if (tieba && "TIEBA".equals(log.getPlatform()) && "UNKNOWN".equals(log.getStatus())
                     && log.getExternalUrl() == null && log.getPostedAt() == null && log.getUpdatedAt() != null
                     && !Objects.toString(log.getErrorMessage(), "").toUpperCase(Locale.ROOT).contains("CLEANUP")) {
-                var link = resources.stream().filter(r -> r.getId().equals(log.getResourceLinkId())).findFirst().orElse(null);
-                if (link == null) return blocked(target, missingShare).withQueue(queue, null);
-                var review = choice(target, link, log.getId(), "REVIEW_TIEBA", null);
+                if (selected == null) return blocked(target, "NO_SHARE").withQueue(queue, null);
+                var review = choice(target, selected, log.getId(), "REVIEW_TIEBA", null);
                 return new Choice(platform, review.targetId(), review.targetName(), review.forum(), review.kind(),
                         review.resourceId(), review.provider(), log.getId(), null, review.version() + "/" + log.getUpdatedAt(),
                         queue, null);
@@ -206,26 +204,29 @@ public class AutomationActionService {
                     || log.getPostedAt() != null || log.getExternalUrl() != null && !log.getExternalUrl().isBlank()) {
                 return blocked(target, "CHECK_HISTORY").withQueue(queue, null);
             }
-            return resources.stream().filter(r -> r.getId().equals(log.getResourceLinkId()))
-                    .filter(r -> "RESOURCE_HUB".equals(r.getSource()) || supportsOwned)
-                    .map(r -> choice(target, r, log.getId(), "RETRY", null)).findFirst()
-                    .orElseGet(() -> blocked(target, missingShare)).withQueue(queue, null);
+            if (selected == null || !supportsOwned && !"RESOURCE_HUB".equals(selected.getSource())) {
+                return blocked(target, "NO_SHARE").withQueue(queue, null);
+            }
+            return choice(target, selected, log.getId(), "RETRY", null).withQueue(queue, null);
         }
-        var share = resources.stream().filter(r -> "RESOURCE_HUB".equals(r.getSource())).findFirst().orElse(null);
+        var share = resources.stream().filter(r -> "RESOURCE_HUB".equals(r.getSource())
+                || supportsOwned && "ADMIN_MANUAL".equals(r.getSource())).findFirst().orElse(null);
         if (share == null && supportsOwned && !resources.isEmpty()) share = resources.get(0);
         var active = publisher.activeQueue(target);
-        if (active != null) return blocked(target, "QUEUE_BUSY").withQueue(active, share == null ? missingShare : null);
-        if (share == null) return blocked(target, missingShare);
+        if (active != null) return blocked(target, "QUEUE_BUSY").withQueue(active, share == null ? "NO_SHARE" : null);
+        if (share == null) return blocked(target, "NO_SHARE");
         // SEND_OWNED is the separate Weibo preview path. Tieba uses the exact selected share and forum.
-        return choice(target, share, null, !tieba && "GYING_PUBLISHED".equals(share.getSource()) ? "SEND_OWNED" : "SEND", null);
+        boolean ownedWeibo = "WEIBO".equals(platform) && !"RESOURCE_HUB".equals(share.getSource());
+        return choice(target, share, null, ownedWeibo ? "SEND_OWNED" : "SEND", null);
     }
 
     private static boolean canRecheck(ResourceLink link, String movieId) {
         return link != null && movieId.equals(link.getMovieId()) && "DISK".equals(link.getType())
-                && ("RESOURCE_HUB".equals(link.getSource()) || "GYING_PUBLISHED".equals(link.getSource()))
+                && ("ADMIN_MANUAL".equals(link.getSource())
+                        || Boolean.TRUE.equals(link.getAutoCollected()) && link.getValidatedAt() != null)
                 && "ACTIVE".equals(link.getStatus()) && "NORMAL".equals(link.getLinkStatus())
-                && Integer.valueOf(1).equals(link.getAuditStatus()) && Boolean.TRUE.equals(link.getAutoCollected())
-                && link.getDeletedAt() == null && link.getValidatedAt() != null && link.getUpdatedAt() != null
+                && Integer.valueOf(1).equals(link.getAuditStatus())
+                && link.getDeletedAt() == null && link.getUpdatedAt() != null
                 && (link.getReportCount() == null || link.getReportCount() == 0)
                 && link.getLastCheckError() != null && !link.getLastCheckError().isBlank() && allowedShare(link);
     }
@@ -239,16 +240,20 @@ public class AutomationActionService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Refresh the resource first");
         }
         String url = link.getUrl();
-        var result = panSou.checkLinksByProvider(Map.of(url, link.getProvider())).get(url);
-        if (result == null || !result.checked() || !result.valid() || !url.equals(result.link())) {
+        var status = publisher.checkShare(link.getId(), input.movieId(), link.getProvider(), ResourceHubHashUtils.sha256(url));
+        if (status != ShareStatus.AVAILABLE) {
             return Map.of("status", "CHECK_FAILED");
         }
         var now = LocalDateTime.now();
         boolean saved = links.update(new UpdateWrapper<ResourceLink>()
                 .eq("id", link.getId()).eq("movie_id", input.movieId()).eq("provider", link.getProvider())
                 .apply("BINARY url = BINARY {0}", url).eq("updated_at", link.getUpdatedAt())
-                .eq("last_check_error", link.getLastCheckError()).eq("status", "ACTIVE").eq("link_status", "NORMAL")
-                .eq("audit_status", 1).eq("auto_collected", true).isNull("deleted_at").apply("COALESCE(report_count, 0) = 0")
+                .eq("source", link.getSource()).eq("type", "DISK")
+                .apply("BINARY code <=> BINARY {0}", link.getCode())
+                .apply("BINARY last_check_error = BINARY {0}", link.getLastCheckError())
+                .eq("status", "ACTIVE").eq("link_status", "NORMAL").eq("audit_status", 1)
+                .eq(!"ADMIN_MANUAL".equals(link.getSource()), "auto_collected", true)
+                .isNull("deleted_at").apply("COALESCE(report_count, 0) = 0")
                 .set("last_check_error", null).set("validated_at", now).set("updated_at", now));
         return Map.of("status", saved ? "CHECKED" : "CHECK_FAILED");
     }

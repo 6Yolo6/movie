@@ -172,7 +172,8 @@ async function openForum({ profile, forum }, action) {
     if (state.blocked) throw new TiebaUncertain('Tieba requires manual verification');
     const modern = !state.loggedIn && !state.loggedOut;
     const selected = page.locator('.publisher-container .search-warp .forum-name:visible');
-    const matchesForum = async () => !modern || (await selected.innerText()).trim() === forum;
+    const matchesForum = async () => modern ? (await selected.innerText()).trim() === forum
+      : await page.evaluate(() => window.PageData?.forum?.name) === forum;
     if (modern) {
       const avatar = page.locator('.top-bar-wrapper .user-or-login .user-avatar:visible');
       const launch = page.locator('.forum-operate .operate-btn.publish:visible');
@@ -198,7 +199,24 @@ async function openForum({ profile, forum }, action) {
     const send = page.locator(modern ? '.publisher-container .issue-btn:visible' : '#tb_rich_poster .poster_submit, #tb_rich_poster .j_submit');
     const allowed = state.loggedIn && state.name === forum && await title.isVisible() && await title.isEditable()
       && await editor.isVisible() && await editor.isEditable() && await send.isVisible() && await send.isEnabled();
-    return await action({ loggedIn: state.loggedIn, allowed,
+    const verifyText = async (subject, content, phase = '') => {
+      const heading = modern ? (await title.innerText()).trim() : await title.inputValue();
+      requireDraftMatch(heading === subject, phase + '标题不一致');
+      const body = modern ? await editor.evaluate(postBody) : await editor.innerText();
+      requireDraftMatch(matchesTiebaDraftBody(body, content, modern), phase + '正文不一致');
+    };
+    const verifyDraft = async (subject, content, resourceUrl) => {
+      await verifyText(subject, content);
+      if (resourceUrl) {
+        const matches = await editor.locator('a').evaluateAll((anchors, url) => anchors.every(anchor =>
+          !anchor.textContent.includes(url) || anchor.href === new URL(url).href), resourceUrl);
+        requireDraftMatch(matches, '分享链接地址不一致');
+      }
+      requireDraftMatch(await matchesForum(), '目标吧不一致');
+      requireDraftMatch(page.url() === url.href, '吧页地址已变化');
+      requireDraftMatch(await send.isVisible() && await send.isEnabled(), '发布按钮不可用');
+    };
+    return await action({ loggedIn: state.loggedIn, allowed, verifyDraft,
       async prepare(subject, content, posterPath, setStage) {
         setStage('标题填写');
         // Check the active editor contract before uploading a poster or claiming a send.
@@ -212,13 +230,7 @@ async function openForum({ profile, forum }, action) {
         await title.fill(subject);
         setStage('正文填写');
         await editor.fill(content);
-        const verifyText = async (phase = '') => {
-          const heading = modern ? (await title.innerText()).trim() : await title.inputValue();
-          requireDraftMatch(heading === subject, phase + '标题不一致');
-          const body = modern ? await editor.evaluate(postBody) : await editor.innerText();
-          requireDraftMatch(matchesTiebaDraftBody(body, content, modern), phase + '正文不一致');
-        };
-        if (posterPath) await verifyText('配图前');
+        if (posterPath) await verifyText(subject, content, '配图前');
         if (posterPath && modern) {
           await attachPostImage(page, editor, posterPath, setStage);
         } else if (posterPath) {
@@ -227,10 +239,7 @@ async function openForum({ profile, forum }, action) {
           await editor.locator('img[src^="https://"]').first().waitFor({ state: 'visible' });
         }
         setStage('草稿核对');
-        await verifyText();
-        requireDraftMatch(await matchesForum(), '目标吧不一致');
-        requireDraftMatch(page.url() === url.href, '吧页地址已变化');
-        requireDraftMatch(await send.isEnabled(), '发布按钮不可用');
+        await verifyDraft(subject, content);
         setStage('发布按钮检查');
         await send.click({ trial: true });
       },
@@ -270,7 +279,21 @@ export async function tiebaForumsHealth(options = {}) {
   return { ...(forums[0] ?? await tiebaHealth(options)), forums };
 }
 
-export async function publishTieba(row, content, { confirmedForum, beforeSend, prepareMedia, checkInterval,
+async function requireAvailableShare(checkShare) {
+  let status;
+  try {
+    status = await checkShare();
+  } catch {
+    // Even a timeout here precedes the actual send and is safe to classify as preparation failure.
+    status = 'INDETERMINATE';
+  }
+  if (status === 'AVAILABLE') return;
+  const reason = status === 'CHANGED' ? '目标或资源已变化'
+    : status === 'UNAVAILABLE' ? '分享链接已失效或没有可用视频' : '暂时无法核验分享链接';
+  throw new TiebaBlocked(`贴吧${reason}，尚未提交帖子`);
+}
+
+export async function publishTieba(row, content, { confirmedForum, beforeSend, prepareMedia, checkInterval, checkShare,
   env = process.env, open = openForum }) {
   const cfg = config(env, confirmedForum);
   if (!cfg.enabled || !cfg.forum || cfg.forum !== row.target_ref || cfg.forum !== confirmedForum
@@ -293,8 +316,13 @@ export async function publishTieba(row, content, { confirmedForum, beforeSend, p
       const poster = await prepareMedia();
       stage = '编辑器填写';
       await session.prepare(subject, content, poster, step => { stage = step; });
+      await requireAvailableShare(checkShare);
+      // The provider check can outlast an editor refresh or a restored draft.
+      stage = '提交前草稿核对';
+      await session.verifyDraft(subject, content, row.resource_url);
+      stage = '发布目标和资源确认';
+      await beforeSend(row);
       stage = null;
-      await beforeSend();
       const tid = await session.submit();
       if (!/^[1-9]\d{0,19}$/.test(String(tid))) throw new TiebaUncertain('Unconfirmed Tieba receipt');
       return { externalUrl: origin + '/p/' + tid };

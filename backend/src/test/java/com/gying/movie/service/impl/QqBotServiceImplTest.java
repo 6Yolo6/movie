@@ -4119,8 +4119,10 @@ class QqBotServiceImplTest {
                 xunleiTransferTaskService, xunleiTransferRunnerService, quarkShareService, resourceHubPublishService);
     }
 
-    @Test
-    void disabledQuarkBackupHidesExistingSharesBoundToSecondAccountWithoutRebindingOrRestoring() {
+    @ParameterizedTest
+    @ValueSource(strings = {"RESOURCE_HUB", "ADMIN_MANUAL"})
+    void disabledQuarkBackupHidesExistingSharesBoundToSecondAccountWithoutRebindingOrRestoring(String provenance) {
+        if ("ADMIN_MANUAL".equals(provenance)) useTemporaryLibraryService();
         var config = mock(com.gying.movie.service.ISysConfigService.class);
         when(config.getConfigValue(anyString(), anyString())).thenAnswer(call ->
                 "qq.bot.quark_backup_enabled".equals(call.getArgument(0)) ? "false" : call.getArgument(1));
@@ -4128,7 +4130,7 @@ class QqBotServiceImplTest {
         var film = movie("foreign-second-share", "国外第二账号库存测试", 2025);
         when(movieService.list(any(QueryWrapper.class))).thenReturn(List.of(film));
         var owned = link("QUARK", "国外第二账号库存测试 第二账号", "https://pan.quark.cn/s/second-owned");
-        owned.setMovieId(film.getId()); owned.setSource("RESOURCE_HUB"); owned.setId(35021L);
+        owned.setMovieId(film.getId()); owned.setSource(provenance); owned.setId(35021L);
         when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(List.of(owned));
         var discovery = discovery(35022L, film.getId(), "QUARK", film.getTitleCn(), "https://pan.quark.cn/s/original");
         when(discoveryResultService.getOne(any(QueryWrapper.class), eq(false))).thenReturn(discovery);
@@ -4136,7 +4138,7 @@ class QqBotServiceImplTest {
         when(quarkTransferTaskService.getOne(any(QueryWrapper.class), eq(false))).thenReturn(task);
         var client = installMovieDirectoryClient(); when(client.getConfiguredAccountIds()).thenReturn(List.of("a".repeat(64), "b".repeat(64)));
         String reply = service.buildSearchReply(film.getTitleCn(), "qq:foreign-second-share");
-        assertFalse(reply.contains(owned.getUrl()), reply);
+        assertFalse(reply.contains(owned.getUrl()) || reply.contains(owned.getName()), reply);
         assertEquals("{\"quark_account_id\":\"" + "b".repeat(64) + "\"}", task.getRequestPayload());
         verify(quarkTransferTaskService, never()).updateById(any(QuarkTransferTask.class));
         org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, quarkShareService, panSouClient);
@@ -4756,12 +4758,13 @@ class QqBotServiceImplTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"GYING_PUBLISHED", "RESOURCE_HUB"})
+    @ValueSource(strings = {"GYING_PUBLISHED", "RESOURCE_HUB", "ADMIN_MANUAL"})
     void qqUnprovenPublishedBindingFindsNewSourcesWithoutRestoringPermanentInventory(String provenance) {
         useTemporaryLibraryService(); var tv = temporaryOnlyLibraryShow();
         var root = link("QUARK", "永久库存", "https://pan.quark.cn/s/unproven-library-root");
         root.setId(2475L); root.setMovieId("other-marvel-movie"); root.setSource(provenance);
-        root.setSourceUrl("https://www.gying.example/movie/marvel");
+        root.setSourceUrl("ADMIN_MANUAL".equals(provenance)
+                ? "https://pan.quark.cn/s/legacy-manual-origin" : "https://www.gying.example/movie/marvel");
         var selected = libraryBinding(tv, "QUARK", root);
         var fresh = discovery(50021L, tv.getId(), "QUARK", tv.getTitleCn() + " 新GYING版", "https://pan.quark.cn/s/fresh-loki-gying");
         fresh.setSource("GYING"); arrangeTemporaryLibraryLookup(tv, selected, List.of(fresh));
@@ -4775,10 +4778,78 @@ class QqBotServiceImplTest {
     }
 
     @Test
-    void qqCachedInventoryChoiceCannotReturnUnprovenOwnedAddress() throws Exception {
+    void qqRestrictedAdminShareCannotReappearAsATemporarySourceOrRediscoveredCopy() {
+        useTemporaryLibraryService();
+        var tv = temporaryOnlyLibraryShow();
+        var manual = link("QUARK", tv.getTitleCn() + " 手工库存", "https://pan.quark.cn/s/ManualCopy?pwd=Code");
+        manual.setId(50025L);
+        manual.setMovieId(tv.getId());
+        manual.setSource("ADMIN_MANUAL");
+        manual.setSourceUrl("https://pan.quark.cn/s/legacy-source");
+        var legacy = discovery(50026L, tv.getId(), "QUARK", tv.getTitleCn() + " 旧手工记录", manual.getSourceUrl());
+        legacy.setSource("ADMIN_MANUAL");
+        var copy = discovery(50027L, tv.getId(), "QUARK", tv.getTitleCn() + " 旧临时副本",
+                "https://pan.quark.cn/s/ManualCopy#/list/share/folder");
+        copy.setSource("QQ_BOT");
+        copy.setSourceRef("QQ_LIBRARY:50025:older");
+        var fresh = discovery(50028L, tv.getId(), "QUARK", tv.getTitleCn() + " 独立新来源",
+                "https://pan.quark.cn/s/manualcopy");
+        fresh.setSource("GYING");
+        arrangeTemporaryLibraryLookup(tv, manual, List.of(legacy, copy, fresh));
+
+        String prompt = service.buildSearchReply(tv.getTitleCn(), "qq:manual-inventory-restricted");
+
+        assertTrue(prompt.contains(fresh.getTitle()), prompt);
+        assertFalse(prompt.contains(manual.getName()) || prompt.contains(manual.getUrl()), prompt);
+        assertFalse(prompt.contains(legacy.getTitle()) || prompt.contains(copy.getTitle()), prompt);
+        verify(discoveryResultService, never()).save(any(ResourceDiscoveryResult.class));
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, quarkShareService, resourceHubPublishService);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"FIRST,REPORT", "FIRST,CHECK", "REPEAT,REPORT", "REPEAT,CHECK", "SELECT,REPORT", "SELECT,CHECK"})
+    void qqManualShareUnderReviewIsNeitherReturnedNorTransferred(String action, String problem) {
+        useTemporaryLibraryService();
+        var tv = libraryLoki();
+        var manual = link("QUARK", tv.getTitleCn() + " 手工库存", "https://pan.quark.cn/s/manual-review");
+        manual.setId(50029L);
+        manual.setMovieId(tv.getId());
+        manual.setSource("ADMIN_MANUAL");
+        var fresh = discovery(50030L, tv.getId(), "QUARK", tv.getTitleCn() + " 新搜索版", "https://pan.quark.cn/s/alternate");
+        fresh.setSource("GYING");
+        arrangeTemporaryLibraryLookup(tv, manual, List.of(fresh));
+        String user = "qq:manual-review";
+        String command = tv.getTitleCn();
+        if (!"FIRST".equals(action)) {
+            assertTrue(service.buildSearchReply(command, user).contains(manual.getUrl()));
+            String choices = service.buildSearchReply("资源", user);
+            assertTrue(choices.contains(manual.getUrl()), choices);
+            command = "REPEAT".equals(action) ? "资源" : resourceNumber(choices, manual.getName());
+        }
+
+        var current = link(manual.getProvider(), manual.getName(), manual.getUrl());
+        current.setId(manual.getId());
+        current.setMovieId(tv.getId());
+        current.setSource("ADMIN_MANUAL");
+        if ("REPORT".equals(problem)) current.setReportCount(1);
+        else current.setLastCheckError("prior");
+        when(resourceLinkService.list(any(QueryWrapper.class))).thenReturn(List.of(current));
+        when(resourceLinkService.getById(current.getId())).thenReturn(current);
+
+        String reply = service.buildSearchReply(command, user);
+        assertTrue(reply.contains(fresh.getTitle()), reply);
+        assertFalse(reply.contains(manual.getUrl()) || reply.contains(manual.getName()), reply);
+        verify(discoveryResultService, never()).save(any(ResourceDiscoveryResult.class));
+        verify(resourceDiscoveryService, never()).ensureTransferTask(any());
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, quarkShareService, resourceHubPublishService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"RESOURCE_HUB", "ADMIN_MANUAL"})
+    void qqCachedInventoryChoiceCannotReturnUnprovenOwnedAddress(String provenance) throws Exception {
         useTemporaryLibraryService(); var tv = temporaryOnlyLibraryShow();
         var stored = link("QUARK", tv.getTitleCn() + " 永久库存", "https://pan.quark.cn/s/cached-unproven-owned");
-        stored.setId(50031L); stored.setMovieId(tv.getId()); stored.setSource("RESOURCE_HUB");
+        stored.setId(50031L); stored.setMovieId(tv.getId()); stored.setSource(provenance);
         var fresh = discovery(50032L, tv.getId(), "QUARK", tv.getTitleCn() + " 新搜索版", "https://pan.quark.cn/s/fresh-cached-replacement");
         fresh.setSource("GYING"); arrangeTemporaryLibraryLookup(tv, stored, List.of(fresh));
         Class<?> choiceType = java.util.Arrays.stream(QqBotServiceImpl.class.getDeclaredClasses())
@@ -4949,7 +5020,8 @@ class QqBotServiceImplTest {
     @ParameterizedTest
     @CsvSource({"BAIDU,MOVIE", "QUARK,MOVIE", "BAIDU,PROVIDER", "QUARK,PROVIDER", "BAIDU,TITLE", "QUARK,TITLE",
             "BAIDU,SEASON", "QUARK,SEASON", "BAIDU,YEAR", "QUARK,YEAR", "BAIDU,TYPE", "QUARK,TYPE",
-            "BAIDU,STATUS", "QUARK,STATUS", "BAIDU,NULL_STATUS", "QUARK,NULL_STATUS"})
+            "BAIDU,STATUS", "QUARK,STATUS", "BAIDU,NULL_STATUS", "QUARK,NULL_STATUS",
+            "BAIDU,MANUAL", "QUARK,MANUAL", "BAIDU,SAVED_MANUAL", "QUARK,SAVED_MANUAL"})
     void qqCachedDiscoveryDriftNeverTransfersOrReturnsTheChangedSource(String provider, String drift) {
         useTemporaryLibraryService(); var tv = libraryLoki();
         String url = "BAIDU".equals(provider) ? "https://pan.baidu.com/s/1CachedIdentity" : "https://pan.quark.cn/s/cached-identity";
@@ -4972,6 +5044,8 @@ class QqBotServiceImplTest {
             case "TYPE" -> source.setTitle("洛基 电影版 4K");
             case "STATUS" -> source.setStatus("DELETED");
             case "NULL_STATUS" -> source.setStatus(null);
+            case "MANUAL" -> source.setSource("ADMIN_MANUAL");
+            case "SAVED_MANUAL" -> when(resourceLinkService.count(any(QueryWrapper.class))).thenReturn(1L);
             default -> throw new AssertionError(drift);
         }
         String reply = service.buildSearchReply(number, user);
@@ -5159,14 +5233,15 @@ class QqBotServiceImplTest {
         assertTrue(reply.contains("暂未找到可用链接"), reply);
     }
 
-    @Test
-    void qqTemporaryModePrioritizesValidLibraryReplyWithDirectLinksAndFollowUpList() {
+    @ParameterizedTest
+    @ValueSource(strings = {"GYING_PUBLISHED", "ADMIN_MANUAL"})
+    void qqTemporaryModePrioritizesValidLibraryReplyWithDirectLinksAndFollowUpList(String provenance) {
         useTemporaryLibraryService();
         var tv = libraryLoki();
         var validLib = link("QUARK", tv.getTitleCn() + " 库内有效合集", "https://pan.quark.cn/s/lib-valid-owned");
         validLib.setId(51401L);
         validLib.setMovieId(tv.getId());
-        validLib.setSource("GYING_PUBLISHED");
+        validLib.setSource(provenance);
         validLib.setCode("Ab12");
         validLib.setLinkStatus("NORMAL");
         var deadUser = link("QUARK", tv.getTitleCn() + " 已失效用户链", "https://pan.quark.cn/s/lib-dead-user");
@@ -5208,6 +5283,8 @@ class QqBotServiceImplTest {
         String selectedDirect = service.buildSearchReply("1", user);
         assertTrue(selectedDirect.contains(validLib.getUrl()), selectedDirect);
         assertFalse(selectedDirect.contains("1分钟"), selectedDirect);
+        verify(discoveryResultService, never()).save(any(ResourceDiscoveryResult.class));
+        org.mockito.Mockito.verifyNoInteractions(quarkTransferRunnerService, quarkShareService, resourceHubPublishService);
     }
 
     @Test

@@ -3,7 +3,9 @@ package com.gying.movie.client;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gying.movie.config.ResourceHubProperties;
+import com.gying.movie.dto.ShareCheck.ShareStatus;
 import com.gying.movie.utils.BoundedTtlCache;
+import com.gying.movie.utils.ShareCodeUtils;
 import com.gying.movie.util.PrivateFileWriter;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -22,6 +24,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -531,6 +534,111 @@ public class XunleiClient {
                 .queryParam("pwd", passCode)
                 .build()
                 .toUriString();
+    }
+
+    private static final Pattern PUBLICATION_SHARE = Pattern.compile(
+            "https://pan[.]xunlei[.]com/s/([A-Za-z0-9_-]+)(?:[?][^\\s#]*)?(?:#[^\\s#]*)?");
+    private static final int CHECK_PAGE_LIMIT = 8;
+
+    public static boolean isPublicationShareUrl(String url) {
+        return url != null && PUBLICATION_SHARE.matcher(url).matches();
+    }
+
+    /** Read shared files only. A share title, file count or an empty folder cannot establish availability. */
+    public ShareStatus checkPublicationShare(String url, String separateCode) {
+        Matcher share = PUBLICATION_SHARE.matcher(url == null ? "" : url);
+        if (!share.matches()) return ShareStatus.INDETERMINATE;
+        try {
+            var params = new TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER);
+            params.putAll(UriComponentsBuilder.fromUriString(url).build().getQueryParams().toSingleValueMap());
+            String embedded = firstTextStatic(params.get("pwd"), params.get("pass_code"),
+                    params.get("passcode"), params.get("password"));
+            String code = embedded == null ? separateCode : UriUtils.decode(embedded, StandardCharsets.UTF_8);
+            String passCode = ShareCodeUtils.sanitize(code);
+            if (hasText(code) && passCode == null) return ShareStatus.INDETERMINATE;
+            return checkSharedVideos(share.group(1), passCode);
+        } catch (RuntimeException error) {
+            // Provider and transport errors can include private share details. Keep them out of the result.
+            return ShareStatus.INDETERMINATE;
+        }
+    }
+
+    private ShareStatus checkSharedVideos(String shareId, String passCode) {
+        long deadline = System.nanoTime() + Duration.ofSeconds(8).toNanos();
+        var folders = new ArrayDeque<String>();
+        folders.add(""); // Root pages use /share. Child folders use /share/detail.
+        var seen = new HashSet<String>();
+        String passToken = null;
+        boolean complete = true;
+        int pages = 0;
+        while (!folders.isEmpty()) {
+            String folder = folders.removeFirst();
+            var cursors = new HashSet<String>();
+            String cursor = null;
+            do {
+                if (++pages > CHECK_PAGE_LIMIT || Thread.currentThread().isInterrupted()
+                        || System.nanoTime() >= deadline) return ShareStatus.INDETERMINATE;
+                JsonNode page = requestSharePage(shareId, passCode, passToken, folder, cursor);
+                JsonNode data = page.path("data");
+                String state = firstTextStatic(page.path("share_status").asText(null), data.path("share_status").asText(null));
+                if (state != null && Set.of("DELETED", "EXPIRED", "CANCELED", "CANCELLED", "NOT_FOUND").contains(state)) {
+                    return ShareStatus.UNAVAILABLE;
+                }
+                if (state != null && !"OK".equals(state)) return ShareStatus.INDETERMINATE;
+                if (System.nanoTime() >= deadline || incompleteSharePage(page) || incompleteSharePage(data)) {
+                    return ShareStatus.INDETERMINATE;
+                }
+                JsonNode files = firstArray(page.path("files"), page.path("file_list"), data.path("files"), data.path("file_list"));
+                if (files == null || files.size() > 500) return ShareStatus.INDETERMINATE;
+                for (JsonNode item : files) {
+                    String id = firstTextStatic(item.path("id").asText(null), item.path("file_id").asText(null),
+                            item.path("fileId").asText(null), item.path("fid").asText(null));
+                    if (!hasText(id) || item.path("trashed").asBoolean() || item.path("forbidden").asBoolean()) {
+                        complete = false;
+                    } else if (isFolder(item)) {
+                        if (seen.add(id)) folders.addLast(id);
+                        else complete = false;
+                    } else if (isVideo(item)) {
+                        String size = firstTextStatic(item.path("size").asText(null), item.path("file_size").asText(null),
+                                item.path("fileSize").asText(null));
+                        if (size == null || !size.matches("[0-9]+")) complete = false;
+                        else if (Long.parseLong(size) > 0) return ShareStatus.AVAILABLE;
+                    }
+                }
+                passToken = sharePassCodeToken(page, passToken);
+                cursor = shareNextPageToken(page);
+                if (cursor != null && !cursors.add(cursor)) return ShareStatus.INDETERMINATE;
+                if (cursor == null && (hasUnvisitedSharePages(page) || hasUnvisitedSharePages(data))) {
+                    return ShareStatus.INDETERMINATE;
+                }
+            } while (cursor != null);
+        }
+        return complete ? ShareStatus.UNAVAILABLE : ShareStatus.INDETERMINATE;
+    }
+
+    private static boolean hasUnvisitedSharePages(JsonNode page) {
+        for (String field : List.of("has_more", "hasMore", "next_page_token", "nextPageToken")) {
+            JsonNode value = page.get(field);
+            if (value != null && !value.isNull() && (value.isContainerNode()
+                    || !Set.of("", "0", "false").contains(value.asText()))) return true;
+        }
+        return false;
+    }
+
+    private static boolean incompleteSharePage(JsonNode page) {
+        for (String field : List.of("code", "status")) {
+            String status = page.path(field).asText(null);
+            if (hasTextStatic(status) && !Set.of("0", "200", "SUCCESS", "OK", "NORMAL").contains(status.toUpperCase(Locale.ROOT))) {
+                return true;
+            }
+        }
+        for (String field : List.of("error", "error_code", "need_verify", "verification_required", "need_pass_code",
+                "captcha_url", "need_captcha", "captcha_required", "verify_url", "need_password")) {
+            JsonNode value = page.get(field);
+            if (value != null && !value.isNull() && (value.isContainerNode()
+                    || !Set.of("", "0", "false").contains(value.asText()))) return true;
+        }
+        return false;
     }
 
     private ShareInfo inspectShare(String shareUrl) {

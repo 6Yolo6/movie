@@ -1,5 +1,7 @@
 package com.gying.movie.controller;
 
+import static com.gying.movie.service.impl.ResourceDiscoveryServiceImpl.MANUAL_SOURCE;
+
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.gying.movie.dto.AuthUser;
 import com.gying.movie.dto.ResourceDiscoveryRequest;
@@ -344,7 +346,7 @@ public class ResourceLinkController {
         link.setStatus("ACTIVE");
         link.setLinkStatus("NORMAL");
         link.setReportCount(0);
-        link.setSource("ADMIN_MANUAL");
+        link.setSource(MANUAL_SOURCE);
         link.setAutoCollected(false);
         link.setCreatedAt(now);
         link.setUpdatedAt(now);
@@ -511,7 +513,8 @@ public class ResourceLinkController {
         int updatedBindings = 0;
         for (ResourceLink target : existingBindings) {
             if (id.equals(target.getId())) target.setMovieId(targetMovieId);
-            applyResourceEdit(target, dto, resourceUrl, urlHash, type, provider, auditStatus);
+            boolean resetManualSource = !isAdmin && MANUAL_SOURCE.equalsIgnoreCase(target.getSource());
+            applyResourceEdit(target, dto, resourceUrl, urlHash, type, provider, auditStatus, resetManualSource);
             if (!id.equals(target.getId())) updatedBindings++;
         }
         // Only genuinely new selected movie bindings are inserted. Old URLs are updated in place.
@@ -522,7 +525,13 @@ public class ResourceLinkController {
     }
 
     private void applyResourceEdit(ResourceLink target, ResourceSubmissionDTO dto, String url, String urlHash,
-            String type, String provider, Integer auditStatus) {
+            String type, String provider, Integer auditStatus, boolean resetManualSource) {
+        if (resetManualSource) {
+            target.setSource("USER");
+            target.setAutoCollected(false);
+            target.setSourceRef(null);
+            target.setSourceUrl(null);
+        }
         target.setName(cleanOptional(dto.getName(), 255)); target.setUrl(url); target.setUrlHash(urlHash);
         target.setCode("DISK".equals(type) ? cleanOptional(dto.getCode(), 50) : null);
         target.setType(type); target.setProvider(provider); target.setLinkStatus("NORMAL"); target.setReportCount(0);
@@ -533,6 +542,7 @@ public class ResourceLinkController {
         if (!resourceLinkService.updateById(target)) throw new IllegalStateException("Resource update failed");
         // MyBatis ignores null entity fields, so explicitly clear stale failure and optional metadata.
         if (!resourceLinkService.update(new UpdateWrapper<ResourceLink>().eq("id", target.getId())
+                .set(resetManualSource, "source_ref", null).set(resetManualSource, "source_url", null)
                 .set("code", target.getCode()).set("name", target.getName())
                 .set("quality", target.getQuality()).set("subtitle", target.getSubtitle())
                 .set("file_size", target.getFileSize()).set("version_note", target.getVersionNote())

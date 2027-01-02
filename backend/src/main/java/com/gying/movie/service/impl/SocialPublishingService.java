@@ -2,6 +2,7 @@ package com.gying.movie.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.gying.movie.client.SocialPublisherClient;
+import com.gying.movie.dto.ShareCheck.ShareStatus;
 import com.gying.movie.entity.SocialPostLog;
 import com.gying.movie.entity.SocialPublishTarget;
 import com.gying.movie.service.ISocialPostLogService;
@@ -46,6 +47,9 @@ public class SocialPublishingService {
             """;
     private static final String OWNED_MARKER = "[MANUAL_WEIBO_OWNED] ";
     private static final String DAILY_MARKER = "[DAILY_SYNC] ";
+    private static final String ADMIN_MANUAL_QUEUE = """
+            SELECT 1 FROM resource_link r WHERE r.id = social_post_log.resource_link_id AND r.source = 'ADMIN_MANUAL'
+            """;
     private static final String WEIBO_MANUAL_QUEUE = """
             SELECT 1 FROM resource_link r WHERE r.id = social_post_log.resource_link_id AND r.source = 'GYING_PUBLISHED'
             """;
@@ -273,13 +277,23 @@ public class SocialPublishingService {
             if ("TIEBA".equals(choice.platform())) {
                 synchronized (this) {
                     var movie = revalidate.get();
-                    if ("REVIEW_TIEBA".equals(choice.kind())) {
-                        var state = requireTiebaReady(requireTarget(choice.targetId()), input.confirmedForum());
+                    boolean review = "REVIEW_TIEBA".equals(choice.kind());
+                    var target = requireTarget(choice.targetId());
+                    if (review) {
+                        var state = requireTiebaReady(target, input.confirmedForum());
                         if (!input.confirmedNotPosted() || !(state.get("publication") instanceof Map<?, ?> gate)
                                 || !"UNKNOWN".equals(gate.get("status")) || !(gate.get("logId") instanceof Number id)
                                 || !Long.valueOf(id.longValue()).equals(choice.logId())) {
                             throw new ResponseStatusException(HttpStatus.CONFLICT, "Review the current Tieba attempt first");
                         }
+                    } else {
+                        checkTiebaPost(target, input.confirmedForum());
+                    }
+                    var check = checkExactShare(choice.resourceId(), movie.getId());
+                    if (check != ShareStatus.AVAILABLE) return blockedShare(target.getId(), check);
+                    // The remote request takes time. Re-read the exact choice before queuing or claiming a review.
+                    movie = revalidate.get();
+                    if (review) {
                         var log = requireLog(choice.logId());
                         if (!"UNKNOWN".equals(log.getStatus()) || log.getUpdatedAt() == null
                                 || !choice.version().endsWith("/" + log.getUpdatedAt())
@@ -292,7 +306,6 @@ public class SocialPublishingService {
                                 "targetId", choice.targetId(), "resourceId", choice.resourceId(), "movieId", movie.getId(),
                                 "expectedUpdatedAt", ATTEMPT_TIME.format(log.getUpdatedAt())));
                     }
-                    checkTiebaPost(requireTarget(choice.targetId()), input.confirmedForum());
                     return dispatchSelected(input, movie);
                 }
             }
@@ -330,6 +343,53 @@ public class SocialPublishingService {
         return publishQueued(log, true, input.confirmedForum());
     }
 
+    ShareStatus checkShare(Long resourceId, String movieId, String provider, String urlHash) {
+        if (resourceId == null || movieId == null || provider == null || urlHash == null) return ShareStatus.INDETERMINATE;
+        try {
+            var check = publisherClient.checkShare(resourceId);
+            if (check != null && resourceId.equals(check.resourceId()) && movieId.equals(check.movieId())
+                    && provider.equals(check.provider()) && urlHash.equals(check.urlHash()) && check.status() != null) {
+                return check.status();
+            }
+        } catch (org.springframework.web.client.RestClientException | IllegalStateException ignored) {
+            // Connection loss, an older publisher or a changed resource cannot authorize a post.
+        }
+        return ShareStatus.INDETERMINATE;
+    }
+
+    private ShareStatus checkCandidate(Map<String, Object> row) {
+        return checkShare(((Number) row.get("resource_link_id")).longValue(), (String) row.get("movie_id"),
+                (String) row.get("provider"), (String) row.get("url_hash"));
+    }
+
+    private ShareStatus checkExactShare(Long resourceId, String movieId) {
+        var rows = jdbcTemplate.queryForList(CANDIDATE_COLUMNS + SELECTABLE_RESOURCES
+                + " AND rl.id = ? AND BINARY rl.movie_id = BINARY ?", resourceId, movieId);
+        return rows.size() == 1 ? checkCandidate(rows.get(0)) : ShareStatus.INDETERMINATE;
+    }
+
+    private Map<String, Object> blockedShare(Long targetId, ShareStatus status) {
+        return Map.of("targetId", targetId, "blocked", true,
+                "status", status == ShareStatus.UNAVAILABLE ? "SHARE_UNAVAILABLE" : "SHARE_CHECK_FAILED");
+    }
+
+    // Only “next” operations may choose an alternative. Keep the original log and selection on a retry.
+    private Map<String, Object> nextTieba(SocialPublishTarget target, boolean runNow, String forum, LocalDateTime since) {
+        Long targetId = target.getId();
+        var candidates = since == null ? jdbcTemplate.queryForList(TIEBA_NEXT_SQL, targetId)
+                : jdbcTemplate.queryForList(TIEBA_DAILY_SQL, targetId, since);
+        if (candidates.isEmpty()) return Map.of("targetId", targetId, "status", "SKIPPED", "message", "No unposted resource candidate");
+        for (var candidate : candidates) {
+            var status = checkCandidate(candidate);
+            if (status == ShareStatus.UNAVAILABLE) continue;
+            if (status != ShareStatus.AVAILABLE) return blockedShare(targetId, status);
+            var log = queue(target, candidate, false);
+            if (since != null && !isDaily(log)) throw new IllegalStateException("Daily queue changed");
+            return publishQueued(log, runNow, forum);
+        }
+        return blockedShare(targetId, ShareStatus.UNAVAILABLE);
+    }
+
     Map<String, Object> publishNext(SocialPublishTarget target, boolean runNow, String forum) {
         return publishNext(target, runNow, forum, null);
     }
@@ -339,7 +399,8 @@ public class SocialPublishingService {
         // Resume the existing queue first, including logs whose resource version changed.
         boolean weibo = "WEIBO".equals(target.getPlatform());
         QueryWrapper<SocialPostLog> pendingQuery = new QueryWrapper<SocialPostLog>()
-                .eq("target_id", targetId).in("status", RETRYABLE_STATES).notExists(PROTECTED_MOVIE_LOG);
+                .eq("target_id", targetId).in("status", RETRYABLE_STATES)
+                .notExists(ADMIN_MANUAL_QUEUE).notExists(PROTECTED_MOVIE_LOG);
         if (since == null) pendingQuery.and(q -> q.isNull("error_message").or()
                 .apply("LEFT(error_message, {0}) <> {1}", DAILY_MARKER.length(), DAILY_MARKER));
         if (weibo) {
@@ -355,6 +416,12 @@ public class SocialPublishingService {
         }
         List<SocialPostLog> pending = logService.list(pendingQuery.orderByAsc("created_at").orderByAsc("id").last("LIMIT 1"));
         SocialPostLog log;
+        if ("TIEBA".equals(target.getPlatform())) {
+            if (pending.isEmpty()) return nextTieba(target, runNow, forum, since);
+            var existing = pending.get(0);
+            var check = checkExactShare(existing.getResourceLinkId(), existing.getMovieId());
+            if (check != ShareStatus.AVAILABLE) return blockedShare(targetId, check);
+        }
         if (pending.isEmpty()) {
             Map<String, Object> candidate = since == null ? nextCandidate(targetId, weibo) : dailyCandidate(targetId, since);
             if (candidate == null) {
@@ -456,11 +523,11 @@ public class SocialPublishingService {
         return isOwnedManual(log) ? publisherClient.publishOwnedWeibo(log.getId()) : publisherClient.publish(log.getId());
     }
 
-    private boolean isDaily(SocialPostLog log) {
+    static boolean isDaily(SocialPostLog log) {
         return log.getErrorMessage() != null && log.getErrorMessage().startsWith(DAILY_MARKER);
     }
 
-    private boolean isOwnedManual(SocialPostLog log) {
+    static boolean isOwnedManual(SocialPostLog log) {
         return "WEIBO".equals(log.getPlatform()) && log.getErrorMessage() != null
                 && log.getErrorMessage().startsWith(OWNED_MARKER);
     }
@@ -552,7 +619,7 @@ public class SocialPublishingService {
             List<SocialPostLog> failures = logService.list(new QueryWrapper<SocialPostLog>()
                     .eq("target_id", target.getId()).eq("platform", "WEIBO")
                     .eq("status", "PREPARE_FAILED").likeRight("error_message", WEIBO_AUTH_REQUIRED)
-                    .notExists(WEIBO_MANUAL_QUEUE).notExists(PROTECTED_MOVIE_LOG)
+                    .notExists(ADMIN_MANUAL_QUEUE).notExists(WEIBO_MANUAL_QUEUE).notExists(PROTECTED_MOVIE_LOG)
                     .isNull("external_url").orderByAsc("created_at").orderByAsc("id"));
             if (failures.isEmpty()) continue;
             if (!sessionChecked) {
@@ -697,35 +764,43 @@ public class SocialPublishingService {
         return target;
     }
 
-    static final String VERIFIED_RESOURCES = """
+    // Operator-entered shares are already in the library. A transfer receipt is only required for collected rows.
+    private static final String RECHECKABLE_RESOURCES = """
             FROM resource_link rl
             JOIN movie_metadata m ON m.id = rl.movie_id
-            WHERE rl.source IN ('GYING_PUBLISHED', 'RESOURCE_HUB')
+            WHERE (BINARY rl.source = 'ADMIN_MANUAL'
+                OR (rl.source IN ('GYING_PUBLISHED', 'RESOURCE_HUB') AND rl.auto_collected = 1
+                  AND rl.validated_at IS NOT NULL AND (rl.source = 'RESOURCE_HUB' OR TRIM(COALESCE(rl.source_ref, '')) <> '')))
               AND rl.status = 'ACTIVE' AND rl.deleted_at IS NULL AND rl.link_status = 'NORMAL'
-              AND rl.audit_status = 1 AND rl.auto_collected = 1
-              AND rl.type = 'DISK' AND (rl.source = 'RESOURCE_HUB' OR TRIM(COALESCE(rl.source_ref, '')) <> '')
-              AND rl.validated_at IS NOT NULL AND COALESCE(rl.last_check_error, '') = ''
+              AND rl.audit_status = 1 AND rl.type = 'DISK'
               AND COALESCE(rl.report_count, 0) = 0
               AND REGEXP_LIKE(rl.url, CONCAT('^https://', CASE rl.provider
                     WHEN 'QUARK' THEN 'pan[.]quark[.]cn'
                     WHEN 'BAIDU' THEN 'pan[.]baidu[.]com'
                     WHEN 'XUNLEI' THEN 'pan[.]xunlei[.]com'
-                  END, '/s/[a-zA-Z0-9_-]+([?][^[:space:]#]*)?$'), 'c')
+                  END, '/s/[a-zA-Z0-9_-]+([?][^[:space:]#]*)?',
+                  IF(rl.source = 'ADMIN_MANUAL', '(#[^[:space:]#]*)?', ''), '$'), 'c')
               AND m.deleted_at IS NULL AND COALESCE(m.status, 'ACTIVE') = 'ACTIVE'
             """;
-    private static final String VERIFIED_SHARES = VERIFIED_RESOURCES + """
+    public static final String RECHECKABLE_LINK = "SELECT 1 " + RECHECKABLE_RESOURCES + " AND rl.id = resource_link.id";
+    private static final String SELECTABLE_RESOURCES = RECHECKABLE_RESOURCES + " AND COALESCE(rl.last_check_error, '') = '' ";
+    static final String SELECTABLE_LINK = "SELECT 1 " + SELECTABLE_RESOURCES + " AND rl.id = resource_link.id";
+    // Scheduled posts and the QQ digest only use previously verified, collected shares.
+    static final String VERIFIED_RESOURCES = SELECTABLE_RESOURCES + " AND rl.source <> 'ADMIN_MANUAL' ";
+    private static final String UNPOSTED = """
               AND NOT EXISTS (
                 SELECT 1 FROM social_post_log existing
                 WHERE existing.target_id = ? AND existing.movie_id = rl.movie_id
               )
             """;
-    private static final String OWNED_WEIBO_CANDIDATES = VERIFIED_SHARES + " AND rl.source = 'GYING_PUBLISHED' ";
+    private static final String OWNED_WEIBO_CANDIDATES = SELECTABLE_RESOURCES + UNPOSTED
+            + " AND rl.source IN ('GYING_PUBLISHED', 'ADMIN_MANUAL') ";
 
-    static final String DAILY_SQL = """
-            WITH eligible AS (
-                SELECT rl.id AS resource_link_id, rl.movie_id, m.updated_at AS movie_updated,
-                       COALESCE(NULLIF(m.title_cn, ''), NULLIF(m.title_en, ''), m.id) AS title
-            """ + VERIFIED_SHARES + """
+    private static final String CANDIDATE_COLUMNS = """
+            SELECT rl.id AS resource_link_id, rl.movie_id, rl.provider, SHA2(rl.url, 256) AS url_hash,
+                   m.updated_at AS movie_updated, COALESCE(NULLIF(m.title_cn, ''), NULLIF(m.title_en, ''), m.id) AS title
+            """;
+    private static final String DAILY_ORDERED = "WITH eligible AS (" + CANDIDATE_COLUMNS + VERIFIED_RESOURCES + UNPOSTED + """
             ), recent AS (
                 SELECT movie_id, resource_link_id, MAX(created_at) AS published_at
                 FROM resource_operation_log
@@ -734,7 +809,14 @@ public class SocialPublishingService {
             )
             SELECT e.*, 1 AS daily_sync FROM eligible e
             LEFT JOIN recent r ON r.movie_id = e.movie_id AND r.resource_link_id = e.resource_link_id
-            ORDER BY r.published_at DESC, e.movie_updated DESC, e.resource_link_id DESC LIMIT 1
+            ORDER BY r.published_at DESC, e.movie_updated DESC, e.resource_link_id DESC
+            """;
+    static final String DAILY_SQL = DAILY_ORDERED + " LIMIT 1";
+    static final String TIEBA_DAILY_SQL = DAILY_ORDERED + " LIMIT 5";
+    static final String TIEBA_NEXT_SQL = CANDIDATE_COLUMNS + VERIFIED_RESOURCES + UNPOSTED + """
+              AND rl.source = 'RESOURCE_HUB'
+            ORDER BY COALESCE(m.popularity, 0) DESC, COALESCE(m.tmdb_popularity, 0) DESC, rl.created_at DESC, rl.id DESC
+            LIMIT 5
             """;
 
     private Map<String, Object> dailyCandidate(Long targetId, LocalDateTime since) {
@@ -820,7 +902,9 @@ public class SocialPublishingService {
                     AND NOT EXISTS (
                       SELECT 1 FROM social_post_log existing
                       WHERE existing.target_id = ? AND existing.movie_id = rl.movie_id
-                        AND (existing.status NOT IN ('PENDING', 'PREPARE_FAILED') %s)
+                        AND (existing.status NOT IN ('PENDING', 'PREPARE_FAILED')
+                             OR EXISTS (SELECT 1 FROM resource_link manual WHERE manual.id = existing.resource_link_id
+                                        AND manual.source = 'ADMIN_MANUAL') %s)
                     )
                 )
                 SELECT * FROM ranked_resources

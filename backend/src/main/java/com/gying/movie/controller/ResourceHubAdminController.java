@@ -59,7 +59,6 @@ import com.gying.movie.utils.AuthHelper;
 import com.gying.movie.utils.ResourceHubHashUtils;
 import com.gying.movie.utils.BaiduTemporaryScope;
 import com.gying.movie.utils.SeasonSearchUtils;
-import com.gying.movie.utils.ShareCodeUtils;
 import com.gying.movie.utils.ResourceTitleMatcher;
 import java.util.Locale;
 import org.slf4j.Logger;
@@ -1075,6 +1074,7 @@ public class ResourceHubAdminController {
     }
 
     private ResourceDiscoveryResult requirePermanentDiscovery(ResourceDiscoveryResult discovery) {
+        if (discovery != null) ResourceDiscoveryServiceImpl.rejectManualTransfer(discovery.getSource());
         if (isOriginalLinkDiscovery(discovery)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "QQ_ORIGINAL_LINK_CANDIDATE_READ_ONLY");
         }
@@ -1186,7 +1186,6 @@ public class ResourceHubAdminController {
                 || !isSelectedSearch(taskService.getById(selected.taskId()), row)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "候选与本次搜索不匹配或已处理，请刷新后重新选择");
         }
-        if (MANUAL_SOURCE.equals(row.getSource())) requireManualOrigin(row);
         MovieMetadata movie = requireSelectedMovie(selected.movieId());
         if (!ResourceTitleMatcher.isRelevant(movie, row.getTitle(), null)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "候选标题与所选影片不匹配");
@@ -1203,36 +1202,17 @@ public class ResourceHubAdminController {
         return row;
     }
 
-    private void requireManualOrigin(ResourceDiscoveryResult row) {
-        Long id;
-        try {
-            id = Long.valueOf(row.getSourceRef());
-        } catch (NumberFormatException invalid) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "请重新选择手工链接");
-        }
-        ResourceLink link = resourceLinkService.getOne(ResourceDiscoveryServiceImpl.manualOrigins(row.getMovieId())
-                .eq("id", id), false);
-        if (link == null || !id.equals(link.getId()) || !row.getMovieId().equals(link.getMovieId())
-                || !row.getProvider().equals(link.getProvider()) || !row.getOriginalUrl().equals(link.getUrl())
-                || !java.util.Objects.equals(row.getTitle(), link.getName())
-                || !java.util.Objects.equals(row.getCode(), ShareCodeUtils.sanitize(link.getCode()))) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "手工链接有变动，请重新选择版本");
-        }
-    }
-
     private boolean matchesSelection(SelectedDiscovery selected, ResourceDiscoveryResult row) {
         return row != null && selected.id().equals(row.getId()) && selected.movieId().equals(row.getMovieId())
                 && selected.taskId().equals(row.getTaskId()) && selected.provider().equals(row.getProvider())
                 && "DISK".equals(row.getResourceType()) && !hasText(row.getFailureReason())
-                && ("GYING".equals(row.getSource()) || "PANSOU".equals(row.getSource())
-                        || MANUAL_SOURCE.equals(row.getSource()) && "QUARK".equals(row.getProvider()));
+                && ("GYING".equals(row.getSource()) || "PANSOU".equals(row.getSource()));
     }
 
     private boolean isSelectedSearch(ResourceHubTask task, ResourceDiscoveryResult row) {
         if (task == null || !row.getTaskId().equals(task.getId()) || !row.getMovieId().equals(task.getMovieId())
                 || !"RESOURCE_DISCOVERY".equals(task.getTaskType()) || !"SUCCEEDED".equals(task.getStatus())
-                || !(row.getSource().equals(task.getSource())
-                        || "AUTO".equals(task.getSource()) && !MANUAL_SOURCE.equals(row.getSource()))
+                || !(row.getSource().equals(task.getSource()) || "AUTO".equals(task.getSource()))
                 || row.getCreatedAt() == null || task.getStartedAt() == null || task.getFinishedAt() == null
                 || row.getCreatedAt().isBefore(task.getStartedAt()) || row.getCreatedAt().isAfter(task.getFinishedAt())
                 || !hasText(task.getPayload())) return false;
@@ -1304,11 +1284,14 @@ public class ResourceHubAdminController {
         if (discovery == null) {
             throw new IllegalArgumentException("Discovery result not found: " + discoveryResultId);
         }
-        if (MANUAL_SOURCE.equals(discovery.getSource())) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "请回到本片手工链接，重新选择要转存的版本");
-        }
         if (!resourceHubProperties.isDriveShareTransferEnabled(discovery.getProvider())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "该网盘尚未接入或转存已关闭");
+        }
+        // A previous external search may refer to a share the administrator has since added.
+        if (discovery.getResourceLinkId() == null && hasText(discovery.getOriginalUrl())
+                && resourceLinkService.count(ResourceDiscoveryServiceImpl.savedSelection(discovery.getMovieId(),
+                        discovery.getOriginalUrlHash(), discovery.getOriginalUrl()).eq("source", MANUAL_SOURCE)) > 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "本片已录入该分享，请回到影片发布流直接选择。");
         }
         MovieMetadata movie = movieService.getById(discovery.getMovieId());
         if (movie == null) {
@@ -1604,7 +1587,7 @@ public class ResourceHubAdminController {
         List<ResourceDiscoveryResult> discoveries = discoveryResultService.list(
                 new QueryWrapper<ResourceDiscoveryResult>()
                         .and(q -> q.isNull("source_ref").or().notLikeRight("source_ref", BaiduTemporaryScope.DISCOVERY_PREFIX))
-                        .and(q -> q.isNull("source").or().ne("source", "QQ_BOT_ORIGINAL_LINK"))
+                        .and(q -> q.isNull("source").or().ne("source", "QQ_BOT_ORIGINAL_LINK").ne("source", MANUAL_SOURCE))
                         .in("status", List.of("IGNORED", "DISCOVERED"))
                         .orderByDesc("updated_at")
                         .last("LIMIT " + safeLimit));

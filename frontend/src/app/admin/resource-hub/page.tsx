@@ -404,7 +404,6 @@ export default function ResourceHubAdminPage() {
     const [discoveryForm] = Form.useForm<DiscoveryFormValues>();
     const [manualMovieId, setManualMovieId] = useState<string | null>();
     const scoped = manualMovieId !== undefined;
-    const [manualOrigin, setManualOrigin] = useState(false);
     const lookup = useAdminPage<MovieMetadata>(manualMovieId ? '/api/admin/movies/' + encodeURIComponent(manualMovieId) : '',
         manualMovieId ? token : null, true);
     const selectedMovie = lookup.records.find(movie => movie?.id === manualMovieId && movie?.status === 'ACTIVE' && !movie.deletedAt);
@@ -466,8 +465,14 @@ export default function ResourceHubAdminPage() {
             setActiveTab(tab);
             setVisitedTabs(previous => ({ ...previous, [tab]: true }));
             if (tab === 'manual') {
-                setManualMovieId(readMovieId(params));
-                setManualOrigin(params.get('source') === 'ADMIN_MANUAL');
+                const movieId = readMovieId(params);
+                // Older bookmarks opened a transfer wizard for an existing admin share.
+                const original = params.get('source') === 'ADMIN_MANUAL';
+                if (original && movieId) {
+                    window.location.replace('/admin/automation?movieId=' + encodeURIComponent(movieId));
+                    return;
+                }
+                setManualMovieId(original ? null : movieId);
             }
             if (tab === 'discoveries') setDiscoveryMovieId((params.get('movieId') || '').trim().slice(0, 128));
         }
@@ -520,7 +525,6 @@ export default function ResourceHubAdminPage() {
         const query = new URLSearchParams({ tab });
         if (movieId?.trim()) query.set('movieId', movieId.trim());
         if (tab === 'tasks' && status) query.set('status', status);
-        if (tab === 'manual' && manualOrigin && movieId) query.set('source', 'ADMIN_MANUAL');
         window.history.replaceState(null, '', window.location.pathname + '?' + query);
     };
     const taskReview = review?.tab === 'tasks' ? review : null;
@@ -1210,7 +1214,7 @@ export default function ResourceHubAdminPage() {
         setFound(undefined);
         try {
             const body = scoped ? {
-                movieId: manualMovieId, keyword: values.source === 'ADMIN_MANUAL' ? undefined : values.keyword,
+                movieId: manualMovieId, keyword: values.keyword,
                 maxResults: values.maxResults,
                 source: values.source, deferTransfer: true, runNow: true,
             } : { ...values, source: 'PANSOU' };
@@ -1310,12 +1314,16 @@ export default function ResourceHubAdminPage() {
             </div>
         </div>
     ) : '-';
+    const openFlow = (id?: string) => id
+        ? <Button size="small" href={'/admin/automation?movieId=' + encodeURIComponent(id)}>{t('automation.flow')}</Button>
+        : '-';
+    const sourceLabel = (source?: string) => source === 'ADMIN_MANUAL' ? t('resourceManualSource') : source || '-';
     const taskColumns: ColumnsType<ResourceHubTask> = [
         { title: 'ID', dataIndex: 'id', width: 90 },
         { title: t('type'), dataIndex: 'taskType', width: 160, render: (value: string) => <Tag>{t(`resourceHubTaskType.${value}`, { defaultValue: value })}</Tag> },
         { title: t('movieId'), dataIndex: 'movieId', width: 190, render: movieLinks },
         { title: t('resourceHubKeyword'), dataIndex: 'keyword', width: 240, ellipsis: true, render: (value?: string) => value || '-' },
-        { title: t('resourceHubSourceLabel'), dataIndex: 'source', width: 110, render: (value?: string) => value || '-' },
+        { title: t('resourceHubSourceLabel'), dataIndex: 'source', width: 110, render: sourceLabel },
         { title: t('status'), dataIndex: 'status', width: 150, render: (value: string, record) => {
             const availability = completedCrawlAvailability(record);
             if (!availability) return statusTag(value);
@@ -1334,20 +1342,19 @@ export default function ResourceHubAdminPage() {
             key: 'actions',
             fixed: screens.md ? 'right' : false,
             width: 120,
-            render: (_: unknown, record) => record.status === 'PENDING' && (record.taskType === 'METADATA_SYNC'
-                || record.taskType === 'RESOURCE_DISCOVERY') ? (
-                <Button
-                    size="small"
-                    icon={<PlayCircleOutlined />}
-                    disabled={tasksLoading || !!runningAction}
-                    loading={runningAction === (record.taskType === 'RESOURCE_DISCOVERY' ? 'discovery-task-' : 'task-') + record.id}
-                    onClick={() => runAction((record.taskType === 'RESOURCE_DISCOVERY' ? 'discovery-task-' : 'task-') + record.id, record.taskType === 'RESOURCE_DISCOVERY'
-                        ? `/api/admin/resource-hub/discover/${record.id}/run`
-                        : `/api/admin/resource-hub/${record.source === 'TVMAZE' ? 'tvmaze' : 'tmdb'}/metadata-sync/${record.id}/run`)}
-                >
+            render: (_: unknown, record) => {
+                if (record.source === 'ADMIN_MANUAL') return openFlow(record.movieId);
+                const discovery = record.taskType === 'RESOURCE_DISCOVERY';
+                if (record.status !== 'PENDING' || (!discovery && record.taskType !== 'METADATA_SYNC')) return '-';
+                const action = (discovery ? 'discovery-task-' : 'task-') + record.id;
+                const endpoint = discovery
+                    ? `/api/admin/resource-hub/discover/${record.id}/run`
+                    : `/api/admin/resource-hub/${record.source === 'TVMAZE' ? 'tvmaze' : 'tmdb'}/metadata-sync/${record.id}/run`;
+                return <Button size="small" icon={<PlayCircleOutlined />} disabled={tasksLoading || !!runningAction}
+                    loading={runningAction === action} onClick={() => runAction(action, endpoint)}>
                     {t('resourceHubRun')}
-                </Button>
-            ) : '-',
+                </Button>;
+            },
         },
     ];
 
@@ -1355,7 +1362,7 @@ export default function ResourceHubAdminPage() {
         { title: 'ID', dataIndex: 'id', width: 90 },
         { title: t('movieId'), dataIndex: 'movieId', width: 190, render: movieLinks },
         { title: t('movieTitle'), dataIndex: 'title', width: 280, ellipsis: true, render: (value?: string) => value || '-' },
-        { title: t('resourceHubSourceLabel'), dataIndex: 'source', width: 110 },
+        { title: t('resourceHubSourceLabel'), dataIndex: 'source', width: 110, render: sourceLabel },
         { title: t('provider'), dataIndex: 'provider', width: 100, render: (value?: string) => value || '-' },
         { title: t('quality'), dataIndex: 'quality', width: 100, render: (value?: string) => value || '-' },
         { title: t('fileSize'), dataIndex: 'fileSize', width: 100, render: (value?: string) => value || '-' },
@@ -1383,11 +1390,8 @@ export default function ResourceHubAdminPage() {
             fixed: screens.md ? 'right' : false,
             width: 260,
             render: (_: unknown, record) => {
+                if (record.source === 'ADMIN_MANUAL') return openFlow(record.movieId);
                 const canPublish = record.status === 'DISCOVERED' || record.status === 'FAILED';
-                if (record.source === 'ADMIN_MANUAL' && canPublish) {
-                    return <Button size="small" href={'/admin/resource-hub?tab=manual&source=ADMIN_MANUAL&movieId='
-                        + encodeURIComponent(record.movieId)}>{t('resourceHubScopedManual')}</Button>;
-                }
                 const shouldRetryTransfer = !record.shareUrl
                     || record.status === 'FAILED';
                 return (
@@ -1500,6 +1504,9 @@ export default function ResourceHubAdminPage() {
                     {!target.invalid && !busy && (row && !reviewFailed ? <>
                         <div>{[name, row.movieId, isLink ? reviewLink?.linkStatus : row.status].filter(Boolean).join(' · ')}</div>
                         {error && <CopyableError text={error} expanded />}
+                        {'source' in row && row.source === 'ADMIN_MANUAL' && <Space wrap>
+                            {t('resourceManualHelp')}{openFlow(row.movieId)}
+                        </Space>}
                     </> : <span>{failure}</span>)}
                     <Space wrap>
                         {!isTask && !target.invalid && target.movieId &&
@@ -1519,7 +1526,7 @@ export default function ResourceHubAdminPage() {
 
     const filmSearch = selectedMovie
         ? <MovieDiscoveryPanel key={selectedMovie.id} movie={selectedMovie} found={found}
-            manual={manualOrigin} runningAction={runningAction} onSearch={submitDiscovery}
+            runningAction={runningAction} onSearch={submitDiscovery}
             onChange={() => setFound(undefined)} onSave={saveSelected} />
         : lookup.loading ? <Card loading />
         : <Alert type="error" showIcon title={t(manualMovieId ? 'resourceHubScopedMissing' : 'filmTools.invalid')}
@@ -2348,6 +2355,7 @@ export default function ResourceHubAdminPage() {
                                         loading={discoveriesLoading}
                                         rowSelection={{
                                             selectedRowKeys: selectedDiscoveryIds,
+                                            getCheckboxProps: record => ({ disabled: record.source === 'ADMIN_MANUAL' }),
                                             preserveSelectedRowKeys: true,
                                             onChange: setSelectedDiscoveryIds,
                                         }}

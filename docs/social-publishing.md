@@ -55,6 +55,8 @@ QQ、微博与贴吧共用海报准备逻辑。下载不跟随重定向，输入
 - 在自动化中台 → 多平台发布 → 发布目标打开“贴吧发布”和“每日定时”，设置发布时间后保存。停用时可以先保存计划。每批可选 1 至 3 条，新目标默认 3 条。普通 publish-next、批量和通用日志重试仍跳过贴吧。
 
 - 新版配图使用正文工具栏“图片”的文件选择器。只有同源 POST 上传成功、返回图片编号、正文成图加载完成且文字与原始段落一致才可提交。隐藏的视频封面和上传中的临时图都不算成图。若提示尚未提交，检查具体失败阶段，修复后通过目标“发下一条”再次确认原记录。
+- 贴吧入队前和提交前两次直接读取分享目录。夸克、百度以收件人视角查目录，迅雷通过后端网盘客户端检查。需要能列出有文件标识且大小大于零的视频。空目录、仅有封面、链接失效、要求验证或超时均停止提交。草稿正文须保留完整链接，独立提取码单列。网盘返回后再次核对草稿、实际链接、目标及资源版本。[问题记录](history/issues.md#tieba-live-share-check)
+- “发下一条”和定时新选片按顺序检查最多 5 条。明确失效或没有视频才跳过，不确定时停止。单片、重试和核实未发后的补发锁定原资源。提交前检查失败可回发布流核对，已有回执或结果不明时先核实原帖。
 - 草稿核对失败时按提示分别核对标题、正文、目标吧、吧页地址或发布按钮。新版正文逐字符复核，允许换行格式差异、原有普通空格在原位置渲染为不换行空格，并排除末图后的标准光标空段。增删正文、改链接或改变空格数量仍会中止。[排查记录](history/issues.md#tieba-draft-check)
 - 账号就绪和能否发布分开判断。内部认证 `GET /health` 的 `tieba.publication` 每次实时查库。只有 `CLEAR` 放行，`COOLDOWN` 给出剩余秒数，`PREPARING`、`PUBLISHING`、`UNKNOWN` 给出阻塞日志编号。入队前、认领后各查一次，未知结果不会自动到期。
 - 确认某次尝试未发出且决定放弃该条时，运维可在发布器内部调用经认证的 `POST /posts/{logId}/confirm-tieba-not-posted`，传 `targetId`、`confirmedForum`、`expectedUpdatedAt`（库内原时间，格式 `yyyy-MM-dd HH:mm:ss`）及 `confirmedNotPosted=true`。仅限匹配的默认账号、指定吧、无回执且仍为 UNKNOWN 的原记录。成功后以 `FAILED` 和 `[TIEBA_NOT_POSTED]` 保留核实前时间与原因，不补发、不重置当日计划、不新增冷却，同目标同片继续去重。409 时重新核实原记录。
@@ -73,7 +75,7 @@ QQ、微博与贴吧共用海报准备逻辑。下载不跟随重定向，输入
 
 ### 微博站内自有资源逐条确认
 
-普通微博目标点击“发下一条”并明确返回无候选时，页面只读打开同一目标的站内预览，不自动创建任务或提交外发。批量请求、排队、准备失败、UNKNOWN、网络错误和其他跳过原因不会打开该预览。管理员仍可通过 `GET /api/admin/social-publishing/targets/{id}/weibo-owned-preview` 只读预览一个符合条件的 `GYING_PUBLISHED` 资源。候选必须处于 ACTIVE、未软删除、NORMAL、审核通过、自动采集、DISK、存在 `source_ref`、已验证且无检查错误/举报，并且 provider 与 HTTPS 分享地址匹配。结果按影片去重，只返回脱敏分享主机，不返回分享 URL。预览为空时返回 `candidate: null`。
+普通微博目标点击“发下一条”并明确返回无候选时，页面只读打开同一目标的站内预览，不自动创建任务或提交外发。批量请求、排队、准备失败、UNKNOWN、网络错误和其他跳过原因不会打开该预览。管理员也可点“预览站内资源”。`GET /api/admin/social-publishing/targets/{id}/weibo-owned-preview` 按影片去重，从 `ADMIN_MANUAL` 和 `GYING_PUBLISHED` 中选一条分享。均须是已审核、启用、未删除、正常、零举报且无检查错误的网盘资源，HTTPS 地址须匹配网盘。后者还需自动采集、有效的 `source_ref` 和验证时间。只显示分享主机，空结果返回 `candidate: null`。
 
 确认发布使用 `POST /api/admin/social-publishing/targets/{id}/weibo-owned/{resourceId}`，服务端会重新按指定资源 ID 查询，队列已有在途记录、资源失效或同片存在其它保护记录时拒绝。手动自有资源带 `[MANUAL_WEIBO_OWNED]` 标记，状态转移到 `PREPARE_FAILED` 或 `UNKNOWN` 时保留该标记。只有明确 `POSTED` 才显示成功，传输失败或未确认结果仍需人工核验。在自动化中台的多平台发布页，找到微博目标并点“预览站内资源”。预览不会建任务。无普通候选、排队、处理中和结果未知的排查见[发布反馈](history/issues.md#weibo-empty)。
 
@@ -102,13 +104,14 @@ SOCIAL_PUBLISHER_BASE_URL/TOKEN内部8093不入Tunnel。QQ_CHANNEL_ACCOUNTS_ROOT
 
 后台桌面端常驻分组导航，手机通过快捷栏或全部菜单切换。总览可选最近影片，或按片名、别名、系列名或完整 ID 检索，选中片库结果后加载。发布流按影片汇集六类记录，点影片看全部，点 GYING、微博、贴吧、QQ 频道节点看分支和事件详情。每类只取最近 30 条，平台无记录仅指当前范围无证据。GYING 只认 GYING_PUBLISHED，另列当前链接状态。QQ 频道同时展示旧频道和社交发布记录，UNKNOWN 保留人工核对。
 
-平台卡片按目标提供同步、补发、重试或显示无法执行的原因。只使用已审核、已验证且无举报或检查错误的永久自动采集分享。贴吧手动补发优先选 RESOURCE_HUB，也可使用验证通过的 GYING_PUBLISHED 自有分享。GYING 同步先严格回读资源，读取失败或已发布记录无法匹配时停止。补发和重试绑定影片、目标、资源与原记录，提交时重新校验。贴吧还需确认吧名。已发、在途、结果未知、旧频道冲突或目标关闭时不能直接重发。确认会真实发布。
+平台卡片按目标提供同步、补发、重试或显示无法执行的原因。微博、贴吧单片发布和 GYING 单片同步支持符合条件的管理员手工分享。微博、贴吧单片发布从 `RESOURCE_HUB` 和 `ADMIN_MANUAL` 中选最近更新的一条，缺少这两类时再选已验证的 `GYING_PUBLISHED`。GYING 同步先严格回读资源，读取失败或已发布记录无法匹配时停止。补发和重试绑定影片、目标、资源与原记录，提交时重新校验。贴吧还需确认吧名。已发、在途、结果未知、旧频道冲突或目标关闭时不能直接重发。确认会真实发布。
 
 - 贴吧堵在另一部影片时，在要发布的吧核对队首片名与状态。“重试原帖”确认后真实发送原片，成功后共用一小时冷却。“放弃本条草稿”需输入吧名并确认，结束该条重试，保留原片在该吧的去重记录。另一吧单独处理。
 - 仅明确发送前失败且没有回执或结果疑点的草稿可放弃。`POST /api/admin/social-publishing/logs/{logId}/discard-tieba-draft` 原子核对目标、影片、资源、版本及确认项，保留原故障，记为 `FAILED`，跳过新增冷却。[处理示例](history/issues.md#automation-publishing-queue)
 - “已核实未发出”表示人工核实结果后结束重试，“已放弃草稿”表示管理员关闭了提交前失败的草稿。两者都保留在“历史失败”，可点“查看原日志”。同一部影片在该吧继续去重，其他影片可排队，另一吧独立判断。[结案记录](history/issues.md#tieba-closed-history)
-- 影片缺自有分享时可选“本片手工夸克链接”→“查看本片链接”，或“为本片搜索资源”。选中具体版本，确认“转存并入库”。等待任务核验新的分享，需审核时先完成审核，再“返回发布流”选择平台并确认发布。手工源保留在原记录。
-- 管理员调用 `POST /api/admin/resource-hub/discover` 时指定影片、来源、`runNow=true` 和 `deferTransfer=true`，仅发现。`ADMIN_MANUAL` 限本片已审核且正常的手工夸克链接。按影片、任务筛选 `DISCOVERED` 后，向 `POST /api/admin/resource-hub/discoveries/{discoveryResultId}/save-selected` 提交 `{movieId,taskId,provider,confirmed:true}`。两步均轮询 `GET /api/admin/resource-hub/discover/jobs/{jobId}`。同片保存互斥，来源变动或结果未确认时先查看任务和同片记录。
+- 在“资源管理”新增网盘分享后，进入“自动化中台 → 影片发布流”选择影片和平台，核对“管理员录入（可信）”与资源编号。手工原件直接使用，已有手工分享同样生效。微博逐条确认，贴吧另需输入吧名并通过实时目录检查。手工分享不进入定时选片或 QQ 频道自动候选。
+- 需要其他版本时点“为本片搜索资源”，选择外部候选后确认“转存并入库”。待分享通过核验和审核后返回发布流。
+- 管理员调用 `POST /api/admin/resource-hub/discover` 时指定影片、来源、`runNow=true` 和 `deferTransfer=true`，仅发现。仅支持外部来源。旧手工入口直接打开本片发布流。`ADMIN_MANUAL` 转存请求返回 409。按影片、任务筛选 `DISCOVERED` 后，向 `POST /api/admin/resource-hub/discoveries/{discoveryResultId}/save-selected` 提交 `{movieId,taskId,provider,confirmed:true}`。两步均轮询 `GET /api/admin/resource-hub/discover/jobs/{jobId}`。同片保存互斥，来源变动或结果未确认时先查看任务和同片记录。
 
 - 对应网盘的 GYING 自动发布关闭时，可在影片卡片勾选本次单片同步，确认资源编号和网盘。配置保持关闭。提交后只查询同一任务，结果未知先查原记录，切勿重复提交。
 - 普通发布复用已有自有链接时不改名。手动编辑与失效修复要求账号记录只绑定一部影片。绑定数缺失、多片共用、合集标题或本地跨片关联均停止编辑。修复保留原名。写前重读账号页核对原编号、影片、地址、标题和绑定数，单片同步成功后回读。

@@ -1884,12 +1884,14 @@ public class GyingSourceWorkflowService {
     // Only the admin's selected film may use this confirmation. No provider setting is changed.
     boolean syncSelectedResource(ResourceLink resource, String version, boolean once) {
         if (!hasText(version) || resource == null || resource.getUpdatedAt() == null
-                || !("RESOURCE_HUB".equals(resource.getSource()) || "GYING_PUBLISHED".equals(resource.getSource()))) return false;
+                || !("RESOURCE_HUB".equals(resource.getSource()) || "GYING_PUBLISHED".equals(resource.getSource())
+                     || "ADMIN_MANUAL".equals(resource.getSource()))) return false;
         return publishResourceToGying(resource, version, once);
     }
 
     private boolean publishResourceToGying(ResourceLink resource, String version, boolean once) {
         if (resource == null || isTemporaryResource(resource)
+                || version == null && "ADMIN_MANUAL".equals(resource.getSource())
                 || resource.getId() == null || !hasText(resource.getUrl())
                 || !"DISK".equalsIgnoreCase(resource.getType())) return false;
         boolean enabled = resourceHubProperties.isDriveGyingPublishEnabled(resource.getProvider());
@@ -2952,7 +2954,8 @@ public class GyingSourceWorkflowService {
         payload.put("panurl", resource.getUrl());
         String provider = firstText(resource.getProvider(), "").toUpperCase(Locale.ROOT);
         payload.put("panpw", "XUNLEI".equals(provider)
-                ? firstText(XunleiClient.extractShareCode(resource.getUrl()), "")
+                ? firstText(XunleiClient.extractShareCode(resource.getUrl()),
+                        "ADMIN_MANUAL".equals(resource.getSource()) ? resource.getCode() : "", "")
                 : firstText(resource.getCode(), ""));
         payload.put("is", 0);
         return gyingSourceClient.post("/publish", payload);

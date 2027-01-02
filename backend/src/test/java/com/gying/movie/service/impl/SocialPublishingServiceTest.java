@@ -2,6 +2,8 @@ package com.gying.movie.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.gying.movie.client.SocialPublisherClient;
+import com.gying.movie.dto.ShareCheck;
+import com.gying.movie.dto.ShareCheck.ShareStatus;
 import com.gying.movie.entity.SocialPostLog;
 import com.gying.movie.entity.SocialPublishTarget;
 import com.gying.movie.service.ISocialPostLogService;
@@ -333,7 +335,7 @@ class SocialPublishingServiceTest {
     @Test
     void ownedPreviewIsReadOnlyAndDoesNotIncludeShareUrls() {
         when(jdbc.queryForObject(anyString(), eq(Long.class), eq(7L))).thenReturn(2L);
-        when(jdbc.queryForList(contains("rl.source = 'GYING_PUBLISHED'"), eq(7L))).thenReturn(List.of());
+        when(jdbc.queryForList(contains("rl.source IN ('GYING_PUBLISHED', 'ADMIN_MANUAL')"), eq(7L))).thenReturn(List.of());
         when(logs.count(any(Wrapper.class))).thenReturn(0L, 4L);
 
         var preview = service.previewOwnedWeibo(7L);
@@ -464,7 +466,13 @@ class SocialPublishingServiceTest {
         when(publisher.health()).thenReturn(tiebaHealth("CLEAR"));
         SocialPostLog pending = log("PENDING");
         pending.setPlatform("TIEBA");
+        pending.setMovieId("m"); pending.setResourceLinkId(19L);
+        when(jdbc.queryForList(contains("rl.id = ?"), eq(19L), eq("m"))).thenReturn(List.of(tiebaCandidate(19L, "m")));
+        when(publisher.checkShare(19L)).thenReturn(checked(19L, "m", ShareStatus.UNAVAILABLE), checked(19L, "m", ShareStatus.AVAILABLE));
         when(logs.list(any(Wrapper.class))).thenReturn(List.of(pending));
+        assertEquals("SHARE_UNAVAILABLE", service.confirmTieba(7L, "电影").get("status"));
+        verify(publisher, never()).publishTieba(anyLong(), anyString());
+        verify(logs, never()).save(any(SocialPostLog.class));
         when(publisher.publishTieba(pending.getId(), "电影")).thenReturn(Map.of("status", "POSTED"));
         assertEquals("POSTED", service.confirmTieba(7L, "电影").get("status"));
         verify(publisher, never()).publish(anyLong());
@@ -521,13 +529,60 @@ class SocialPublishingServiceTest {
         verify(logs, never()).save(any(SocialPostLog.class));
     }
 
+    private Map<String, Object> tiebaCandidate(long id, String movieId) {
+        return Map.of("resource_link_id", id, "movie_id", movieId, "title", "film", "provider", "QUARK", "url_hash", "share" + id);
+    }
+
+    private ShareCheck checked(long id, String movieId, ShareStatus status) {
+        return new ShareCheck(id, movieId, "QUARK", "share" + id, status);
+    }
+
+    @Test void nextTiebaSkipsConfirmedEmptyLinksAndStopsOnAnInconclusiveCheck() {
+        target.setPlatform("TIEBA"); target.setAccountKey("default"); target.setTargetRef("电影"); target.setPostsPerRun(1);
+        when(publisher.health()).thenReturn(tiebaHealth("CLEAR"));
+        when(jdbc.queryForList(SocialPublishingService.TIEBA_NEXT_SQL, 7L))
+                .thenReturn(List.of(tiebaCandidate(8L, "first"), tiebaCandidate(9L, "second")));
+        when(publisher.checkShare(8L)).thenThrow(new org.springframework.web.client.ResourceAccessException("timeout"))
+                .thenReturn(checked(8L, "first", ShareStatus.UNAVAILABLE));
+        when(publisher.checkShare(9L)).thenReturn(checked(9L, "second", ShareStatus.AVAILABLE));
+        assertEquals("SHARE_CHECK_FAILED", service.confirmTieba(7L, "电影").get("status"));
+        verify(logs, never()).save(any(SocialPostLog.class));
+        verify(publisher, never()).checkShare(9L);
+        when(logs.save(any(SocialPostLog.class))).thenAnswer(call -> {
+            SocialPostLog saved = call.getArgument(0);
+            assertEquals(9L, saved.getResourceLinkId());
+            assertEquals("second", saved.getMovieId());
+            saved.setId(22L);
+            return true;
+        });
+        when(publisher.publishTieba(22L, "电影")).thenReturn(Map.of("status", "POSTED"));
+        assertEquals("POSTED", service.confirmTieba(7L, "电影").get("status"));
+        verify(logs).save(any(SocialPostLog.class));
+        verify(publisher).publishTieba(22L, "电影");
+    }
+
+    @Test void dailyTiebaDoesNotQueueAPostWhenNoCandidateStillHasVideos() {
+        target.setPlatform("TIEBA");
+        LocalDateTime since = LocalDateTime.now();
+        var candidate = new java.util.HashMap<>(tiebaCandidate(8L, "film"));
+        candidate.put("daily_sync", 1);
+        when(jdbc.queryForList(SocialPublishingService.TIEBA_DAILY_SQL, 7L, since)).thenReturn(List.of(candidate));
+        when(publisher.checkShare(8L)).thenReturn(checked(8L, "film", ShareStatus.UNAVAILABLE));
+        assertEquals("SHARE_UNAVAILABLE", service.publishNext(target, true, "电影", since).get("status"));
+        verify(logs, never()).save(any(SocialPostLog.class));
+        verify(publisher, never()).publishDaily(anyLong(), anyString());
+    }
+
     @Test void scheduledTiebaRechecksForumAndPublishesOneDailyChoice() {
         automaticTargetAlreadyRun();
         target.setPlatform("TIEBA"); target.setAccountKey("default"); target.setTargetRef("电影");
         target.setLastAutoRunAt(null); target.setScheduleTime("00:00"); target.setPostsPerRun(1);
         when(publisher.health()).thenReturn(tiebaHealth("CLEAR"));
-        when(jdbc.queryForList(eq(SocialPublishingService.DAILY_SQL), eq(7L), any(LocalDateTime.class)))
-                .thenReturn(List.of(Map.of("resource_link_id", 19L, "movie_id", "m", "title", "film", "daily_sync", 1)));
+        when(jdbc.queryForList(eq(SocialPublishingService.TIEBA_DAILY_SQL), eq(7L), any(LocalDateTime.class)))
+                .thenReturn(List.of(tiebaCandidate(18L, "empty"), Map.of("resource_link_id", 19L, "movie_id", "m",
+                        "title", "film", "daily_sync", 1, "provider", "QUARK", "url_hash", "share19")));
+        when(publisher.checkShare(18L)).thenReturn(checked(18L, "empty", ShareStatus.UNAVAILABLE));
+        when(publisher.checkShare(19L)).thenReturn(checked(19L, "m", ShareStatus.AVAILABLE));
         when(logs.save(any(SocialPostLog.class))).thenAnswer(invocation -> {
             SocialPostLog row = invocation.getArgument(0);
             assertEquals("[DAILY_SYNC] ", row.getErrorMessage()); row.setId(16L); return true;
@@ -544,9 +599,13 @@ class SocialPublishingServiceTest {
         target.setLastAutoRunAt(null); target.setScheduleTime("00:00"); target.setPostsPerRun(3);
         when(publisher.health()).thenReturn(tiebaHealth("CLEAR"));
         var next = new java.util.concurrent.atomic.AtomicLong(10);
-        when(jdbc.queryForList(eq(SocialPublishingService.DAILY_SQL), eq(7L), any(LocalDateTime.class)))
+        when(jdbc.queryForList(eq(SocialPublishingService.TIEBA_DAILY_SQL), eq(7L), any(LocalDateTime.class)))
                 .thenAnswer(call -> List.of(Map.of("resource_link_id", next.get(), "movie_id", "film" + next.get(),
-                        "title", "film", "daily_sync", 1)));
+                        "title", "film", "daily_sync", 1, "provider", "QUARK", "url_hash", "share" + next.get())));
+        when(publisher.checkShare(anyLong())).thenAnswer(call -> {
+            Long id = call.getArgument(0);
+            return checked(id, "film" + id, ShareStatus.AVAILABLE);
+        });
         when(logs.save(any(SocialPostLog.class))).thenAnswer(call -> {
             SocialPostLog row = call.getArgument(0);
             row.setId(next.getAndIncrement());

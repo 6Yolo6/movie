@@ -1,5 +1,7 @@
 package com.gying.movie.controller;
 
+import static com.gying.movie.service.impl.ResourceDiscoveryServiceImpl.MANUAL_SOURCE;
+
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.gying.movie.config.ResourceHubProperties;
@@ -136,6 +138,14 @@ public class ResourceHubInternalController {
         LocalDateTime now = LocalDateTime.now();
 
         ResourceLink existing = findExistingResource(request.getMovieId(), url, urlHash);
+        ResourceHubIngestResponse response = new ResourceHubIngestResponse();
+        if (existing != null && MANUAL_SOURCE.equalsIgnoreCase(existing.getSource())) {
+            // The fallback lookup also finds soft-deleted shares. Ingestion must preserve their deletion state.
+            response.setResourceId(existing.getId());
+            response.setDuplicate(true);
+            response.setStatus("DUPLICATE");
+            return ApiResponse.ok(response);
+        }
 
         ResourceDiscoveryResult discovery = new ResourceDiscoveryResult();
         discovery.setTaskId(request.getTaskId());
@@ -158,7 +168,6 @@ public class ResourceHubInternalController {
         discovery.setCreatedAt(now);
         discovery.setUpdatedAt(now);
 
-        ResourceHubIngestResponse response = new ResourceHubIngestResponse();
         if (existing != null) {
             updateResourceLink(existing, request, movie, type, provider, url, urlHash, sourceUrl, now);
             discovery.setStatus("SAVED");
@@ -275,7 +284,7 @@ public class ResourceHubInternalController {
         link.setUrl(url);
         link.setUrlHash(urlHash);
         link.setCode("DISK".equals(type) ? cleanOptional(request.getCode(), 50) : null);
-        link.setAuditStatus(shouldAutoApprove(request) ? 1 : link.getAuditStatus());
+        if (shouldAutoApprove(request)) link.setAuditStatus(1);
         link.setStatus("ACTIVE");
         link.setLinkStatus("NORMAL");
         link.setQuality(cleanOptional(request.getQuality(), 50));

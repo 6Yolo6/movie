@@ -172,10 +172,12 @@ class GyingSourceWorkflowServiceTest {
         verifyNoMoreInteractions(gyingSourceClient);
     }
 
-    @Test void oneOffXunleiSyncChecksRemoteReceiptAndLeavesAutomaticPublishingOff() {
+    @ParameterizedTest
+    @ValueSource(strings = {"RESOURCE_HUB", "ADMIN_MANUAL"})
+    void oneOffXunleiSyncChecksRemoteReceiptAndLeavesAutomaticPublishingOff(String source) {
         var movie = namingMovie();
         var resource = namingResource(movie);
-        resource.setProvider("XUNLEI"); resource.setSource("RESOURCE_HUB");
+        resource.setProvider("XUNLEI"); resource.setSource(source);
         resource.setUrl("https://pan.xunlei.com/s/example");
         resource.setUpdatedAt(java.time.LocalDateTime.now());
         var version = resource.getUpdatedAt() + "/mv/mapped-movie";

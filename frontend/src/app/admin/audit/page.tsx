@@ -45,10 +45,7 @@ const { Title, Text } = Typography;
 const { Option } = Select;
 const { Search } = Input;
 
-type AdminResource = ResourceLink & {
-    movieTitle?: string;
-    uploaderName?: string;
-};
+type AdminResource = ResourceLink & { source?: string };
 
 export default function ResourceManagementPage() {
     const params = useSearchParams();
@@ -253,11 +250,14 @@ function LibraryPage({ movieId }: { movieId?: string }) {
             dataIndex: 'name',
             width: 240,
             render: (value: string, record) => (
-                <Tooltip title={value || t('resource')}>
-                    <Link href={`/movie/${encodeURIComponent(record.movieId)}`} className="block truncate text-blue-600 hover:underline">
-                        {value || t('resource')}
-                    </Link>
-                </Tooltip>
+                <div>
+                    <Tooltip title={value || t('resource')}>
+                        <Link href={`/movie/${encodeURIComponent(record.movieId)}`} className="block truncate text-blue-600 hover:underline">
+                            {value || t('resource')}
+                        </Link>
+                    </Tooltip>
+                    {record.source === 'ADMIN_MANUAL' && <Text type="secondary">{t('resourceManualSource')}</Text>}
+                </div>
             ),
         },
         {

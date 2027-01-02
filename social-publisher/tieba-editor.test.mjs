@@ -87,9 +87,10 @@ test('modern Tieba uses the post chooser and verifies both the upload receipt an
     const poster = join(root, 'poster.jpg');
     await writeFile(poster, 'fixture');
     const launch = chromium.launchPersistentContext.bind(chromium);
-    let receipt, sentTitle, uploads = 0, sends = 0, claims = 0, wrongCover = 0;
+    let receipt, sentTitle, editorPage, uploads = 0, sends = 0, claims = 0, wrongCover = 0;
     t.mock.method(chromium, 'launchPersistentContext', async (...args) => {
       const context = await launch(...args);
+      context.on('page', page => { editorPage = page; });
       await context.route('**/*', async route => {
         const req = route.request();
         const url = new URL(req.url());
@@ -112,10 +113,15 @@ test('modern Tieba uses the post chooser and verifies both the upload receipt an
       });
       return context;
     });
-    const run = () => publishTieba({ title: '四字片名', release_year: 2025, target_ref: forum, account_key: 'default',
-      enabled: 1, target_platform: 'TIEBA' }, '标题\n正文 Example\n\n保留空行', {
+    const resourceUrl = 'https://pan.quark.cn/s/Test_only';
+    const run = mutateDuringCheck => publishTieba({ title: '四字片名', release_year: 2025, target_ref: forum, account_key: 'default',
+      enabled: 1, target_platform: 'TIEBA', resource_url: resourceUrl }, '标题\n正文 Example\n\n保留空行\n' + resourceUrl, {
       env: { TIEBA_ENABLED: 'true', TIEBA_FORUM: forum, TIEBA_ACCOUNTS_ROOT: root },
       confirmedForum: forum, checkInterval: async () => ({ status: 'CLEAR' }),
+      checkShare: async () => {
+        if (mutateDuringCheck) await editorPage.evaluate(mutateDuringCheck, resourceUrl);
+        return 'AVAILABLE';
+      },
       prepareMedia: async () => poster, beforeSend: async () => { claims++; },
     });
     receipt = { error_code: '0', picId: 'fixture' };
@@ -132,5 +138,19 @@ test('modern Tieba uses the post chooser and verifies both the upload receipt an
       receipt = { error_code: 0, picId: 'fixture', mutate };
       await assert.rejects(run(), reason);
     }
-    assert.deepEqual([claims, sends, uploads, wrongCover], [1, 1, 8, 0]);
+    receipt = { error_code: '0', picId: 'fixture' };
+    await assert.rejects(run(() => {
+      document.querySelector('#editor p').textContent = '旧草稿';
+    }), /正文不一致/);
+    await assert.rejects(run(url => {
+      const anchor = document.createElement('a');
+      anchor.textContent = url;
+      anchor.href = url + '_replaced';
+      const link = [...document.querySelectorAll('#editor p')].find(p => p.textContent === url);
+      link.replaceChildren(anchor);
+    }), /分享链接地址不一致/);
+    await assert.rejects(run(() => {
+      document.querySelector('.forum-name').textContent = '其他';
+    }), /目标吧不一致/);
+    assert.deepEqual([claims, sends, uploads, wrongCover], [1, 1, 11, 0]);
   });

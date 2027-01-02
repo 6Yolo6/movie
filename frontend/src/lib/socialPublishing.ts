@@ -2,6 +2,10 @@ export const SOCIAL_POST_STATUSES = [
     'PENDING', 'PREPARING', 'PUBLISHING', 'POSTED', 'PREPARE_FAILED', 'UNKNOWN', 'FAILED',
 ] as const;
 
+export function isTiebaShareBlocked(status: string): boolean {
+    return status === 'SHARE_UNAVAILABLE' || status === 'SHARE_CHECK_FAILED';
+}
+
 export function canRetrySocialPost(status?: string): boolean {
     // Legacy FAILED may represent a lost acknowledgement after an actual publication.
     return status === 'PENDING' || status === 'PREPARE_FAILED';

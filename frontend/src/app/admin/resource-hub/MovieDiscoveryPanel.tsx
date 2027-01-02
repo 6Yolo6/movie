@@ -10,7 +10,7 @@ export interface DiscoveryFormValues {
     movieTitle: string;
     keyword?: string;
     maxResults: number;
-    source?: 'AUTO' | 'GYING' | 'PANSOU' | 'ADMIN_MANUAL';
+    source?: 'AUTO' | 'GYING' | 'PANSOU';
     refresh?: boolean;
     runNow?: boolean;
 }
@@ -39,7 +39,6 @@ export type SaveOutcome = 'saved' | 'review' | 'pending' | 'failed';
 
 interface Props {
     movie: MovieMetadata;
-    manual: boolean;
     onChange: () => void;
     found?: DiscoverySummary;
     runningAction: string | null;
@@ -47,14 +46,12 @@ interface Props {
     onSave: (record: DiscoveryCandidate) => Promise<SaveOutcome>;
 }
 
-export default function MovieDiscoveryPanel({ movie, manual, found, runningAction, onSearch, onChange, onSave }: Props) {
+export default function MovieDiscoveryPanel({ movie, found, runningAction, onSearch, onChange, onSave }: Props) {
     const { t } = useTranslation();
     const { modal } = App.useApp();
     const token = useAuthStore(state => state.token);
     const [form] = Form.useForm<DiscoveryFormValues>();
-    const initialSource = manual ? 'ADMIN_MANUAL' : 'AUTO';
-    const source = Form.useWatch('source', form) ?? initialSource;
-    const useExisting = source === 'ADMIN_MANUAL';
+    const source = Form.useWatch('source', form);
     const [saved, setSaved] = useState<{ taskId: number; outcome: SaveOutcome }>();
     const outcome = saved?.taskId === found?.taskId ? saved?.outcome : undefined;
     const savedHere = outcome === 'saved' || outcome === 'review';
@@ -66,7 +63,7 @@ export default function MovieDiscoveryPanel({ movie, manual, found, runningActio
     const results = useAdminPage<DiscoveryCandidate>(query ? '/api/admin/resource-hub/discoveries?' + query : '',
         query ? token : null);
     const versions = results.records.filter(row => row.movieId === movie.id && row.taskId === found?.taskId
-        && row.status === 'DISCOVERED' && !row.shareUrl && !row.resourceLinkId);
+        && row.status === 'DISCOVERED' && row.source !== 'ADMIN_MANUAL' && !row.shareUrl && !row.resourceLinkId);
     const save = async (row: DiscoveryCandidate) => {
         setSaved(undefined);
         const outcome = await onSave(row);
@@ -98,7 +95,7 @@ export default function MovieDiscoveryPanel({ movie, manual, found, runningActio
                 </Space>
             </div>
             <Form form={form} layout="vertical" onFinish={onSearch} disabled={!!runningAction}
-                initialValues={{ movieTitle: movie.id, maxResults: 10, source: initialSource }} onValuesChange={onChange}>
+                initialValues={{ movieTitle: movie.id, maxResults: 10, source: 'AUTO' }} onValuesChange={onChange}>
                 <Row gutter={[12, 0]}>
                     <Col xs={24} sm={12} lg={6}>
                         <Form.Item name="movieTitle" label={t('movieId')}><Input readOnly /></Form.Item>
@@ -106,11 +103,10 @@ export default function MovieDiscoveryPanel({ movie, manual, found, runningActio
                     <Col xs={24} sm={12} lg={6}>
                         <Form.Item name="source" label={t('resourceHubSourceLabel')}>
                             <Select options={[{ value: 'AUTO', label: t('resourceHubScopedAuto') },
-                                { value: 'ADMIN_MANUAL', label: t('resourceHubScopedManual') },
                                 { value: 'PANSOU', label: 'PanSou' }, { value: 'GYING', label: 'GYING' }]} />
                         </Form.Item>
                     </Col>
-                    {source !== 'GYING' && !useExisting && <Col xs={24} sm={16} lg={8}>
+                    {source !== 'GYING' && <Col xs={24} sm={16} lg={8}>
                         <Form.Item name="keyword" label={t('resourceHubKeyword')} preserve={false}>
                             <Input allowClear placeholder={t('resourceHubKeywordPlaceholder')} />
                         </Form.Item>
@@ -123,11 +119,9 @@ export default function MovieDiscoveryPanel({ movie, manual, found, runningActio
                 </Row>
                 <div className="flex flex-wrap items-center gap-3">
                     <Button type="primary" htmlType="submit" icon={<SearchOutlined />} loading={runningAction === 'discover'}>
-                        {t(useExisting ? 'resourceHubScopedList' : 'resourceHubScopedSearch')}
+                        {t('resourceHubScopedSearch')}
                     </Button>
-                    <Typography.Text type="secondary">
-                        {t(useExisting ? 'resourceHubScopedManualHint' : 'resourceHubScopedHint')}
-                    </Typography.Text>
+                    <Typography.Text type="secondary">{t('resourceHubScopedHint')}</Typography.Text>
                 </div>
             </Form>
             {found && <div aria-live="polite" aria-busy={results.loading}>
@@ -152,8 +146,7 @@ export default function MovieDiscoveryPanel({ movie, manual, found, runningActio
                                 <div className="min-w-0 flex-1 basis-52 [overflow-wrap:anywhere]">
                                     <Tag>{row.provider}</Tag> {row.title}
                                     <div className="mt-1"><Typography.Text type="secondary">
-                                        {['#' + row.id, row.source === 'ADMIN_MANUAL' ? t('resourceHubScopedManual') : row.source,
-                                            row.quality, row.fileSize].filter(Boolean).join(' · ')}
+                                        {['#' + row.id, row.source, row.quality, row.fileSize].filter(Boolean).join(' · ')}
                                     </Typography.Text></div>
                                 </div>
                                 <Button disabled={!!runningAction || outcome === 'pending'} onClick={() => confirm(row)} loading={runningAction === 'save-' + row.id}>

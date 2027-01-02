@@ -151,10 +151,11 @@ source 内部搜索 `/search`、目录 `/catalog`、BT `/bt/{btId}` 与认证 `/
 - 管理员中台只读接口 `GET /api/admin/automation/overview` 返回六类状态计数、最近事件和巡检快照。`GET /api/admin/automation/events` 与总览都支持 `domain`、`status`、`limit`（1–100，默认 50），筛选只影响事件。资源链接按 `link_status` 统计，排除软删除，空状态归入 `UNKNOWN`。
 - `GET /api/admin/automation/movies?q=…` 搜索有效影片，支持精确 ID、片名、别名和系列名，最多 15 条。未命中返回空数组。读取发布流使用 `GET /api/admin/automation/flow?movieId=…`，返回影片 ID、可用片名与按时间倒序的事件及各目标操作或阻断原因。未知影片返回 404。每类最多 30 条，任一类超限时 `truncated=true`。无事件不能证明从未发布。
 - 自动化总览返回 `tiebaFollowUp`，最多 5 条最近的贴吧 PENDING、PREPARE_FAILED 或 UNKNOWN 记录。可执行操作以影片发布流重新计算的 `choice` 为准。
+- 管理员通过 `POST /api/resources/admin` 录入的 `ADMIN_MANUAL` 网盘分享可直接用于单片操作，免转存，允许 `auto_collected=0` 或 `validated_at` 为空。微博操作为 `SEND_OWNED`，贴吧操作为 `SEND`。限已审核、启用、未删除、状态正常、无举报或检查错误的分享，网盘与正式 HTTPS 链接须匹配。旧手工发现及重试不再转存。
 - 贴吧结案保留 `FAILED`。日志的 `queue.resolution` 为 `TIEBA_NOT_POSTED`（人工核实未发出）或 `TIEBA_DRAFT_DISCARDED`（放弃草稿）。目标启用且该片只有一条已结记录时，发布流返回 `kind=BLOCKED`、对应的 `reason` 和原 `logId`。关联事件的 `retryBlockedReason` 使用同一码，`retryEligible=false`、`failureCode=null`。
 - `POST /api/admin/automation/action` 需要 `movieId`、完整的 `choice`、`confirmed=true`。贴吧发帖还需 `confirmedForum`，`REVIEW_TIEBA` 另需人工核实未发且不在审核并传 `confirmedNotPosted=true`。执行前重查版本、资源、目标与历史，发生变化时刷新后再确认。只有 POSTED 表示发帖成功。
 - GYING 单次手动同步选项 `SYNC_ONCE` 另需 `confirmedManualSync=true`，不变更自动配置。接收后返回 `SYNCING` 与 `jobId`，用 `GET /api/admin/automation/gying-sync/{jobId}` 查询。同片同时只执行一项。`SYNCED` 表示已核验，`SHARED_RESOURCE` 表示保护原资源，`UNKNOWN` 或 `UNCONFIRMED` 先人工核对。发布流的 `gyingSyncId` 和 `gyingReceipt` 分别表示进行中的任务和历史核验回执。
-- `CHECK_TIEBA_LINK` 仅复检原链接，无需输入吧名，不建任务或发帖。返回 CHECKED 或 CHECK_FAILED，复检通过后另行确认发送。
+- `CHECK_TIEBA_LINK` 仅复检原网盘分享和可见视频，无需输入吧名，不建任务或发帖。返回 `CHECKED` 或 `CHECK_FAILED`。复检通过后另行确认发送。贴吧发送前的 `SHARE_UNAVAILABLE` 表示分享失效或无可用视频，`SHARE_CHECK_FAILED` 表示检查未获确认。进入草稿准备后、实际提交前拦截记为 `PREPARE_FAILED`。
 - `POST /api/admin/automation/health/check` 手动检查网盘及平台，30 秒内复用快照，不触发告警和链接维护。
 - `GET /api/admin/automation/events/{domain}/{id}` 返回所选事件和按时间排列的关联记录，优先按任务或资源 ID 关联，无共享强关联字段时按影片 ID 查找。超过 100 条保留所选事件与最近 99 条，`truncated=true`。重试资格仅提示，实际操作由服务端按目标重新校验。[账号巡检](social-publishing.md#账号巡检与告警)
 - 失败的夸克资源发现事件可带 `directoryReview`。仅有 `reason` 表示缺少当次快照。完整快照另含 `visited`、`directoryLimit`、`depthLimit`、`complete`、`candidates` 和 `ai`，详见[目录复核](social-publishing.md#夸克目录复核)。
@@ -169,8 +170,9 @@ source 内部搜索 `/search`、目录 `/catalog`、BT `/bt/{btId}` 与认证 `/
 - `overview` 的 `legacyQqPaused` 表示旧频道开关和队列同时满足切换条件。批量和自动发布跳过未满足条件的 QQ 目标，单目标手动发布仍可出站。[切换限制](social-publishing.md#qq-频道切换)
 - 管理员 `POST tieba/login` 启动百度 passport/Tieba 官方扫码，`GET tieba/login-status` 轮询状态。二维码响应 `Cache-Control: no-store`，扫码本身不等于授权，只有贴吧页面明确登录才返回 `AUTHORIZED`。登录不会自动启用发帖，发帖开关仍由目标配置控制。
 - 管理员 `POST targets/{id}/confirm-tieba` 传入 `{"confirmedForum":"目标吧名"}`，确认后会实际发帖。每次只向已启用、账号为 default 且在允许名单内的指定吧发送。`overview` 的 `publisher.tieba.forums` 提供各吧独立的就绪状态。定时同步支持每批 1 至 3 条，间隔固定为 3600 秒。普通 publish-next、批量和通用日志重试仍禁用贴吧。[多吧限制](social-publishing.md#贴吧多目标发布)
-- 微博自有资源入口为 `GET targets/{id}/weibo-owned-preview` 和 `POST targets/{id}/weibo-owned/{resourceId}`。前者只读并返回脱敏主机，后者重新核对指定资源 ID，只有明确 `POSTED` 才代表成功。`GYING_PUBLISHED` 不进入微博普通自动候选。站内资源确认须由管理员逐条操作。
+- 微博自有资源入口为 `GET targets/{id}/weibo-owned-preview` 和 `POST targets/{id}/weibo-owned/{resourceId}`。前者只读并返回脱敏主机，后者重新核对指定资源 ID，只有明确 `POSTED` 才代表成功。预览支持 `GYING_PUBLISHED` 和 `ADMIN_MANUAL`，普通自动候选仍限 `RESOURCE_HUB`。站内资源确认须由管理员逐条操作。
 - 其他平台普通 retry 仅限 PENDING/PREPARE_FAILED 且目标存在并启用。POSTED、UNKNOWN 等均返回 409 并保留原状态。内部 publisher `POST /posts/{logId}` 受 `X-Internal-Token` 保护，POSTED 返回已有结果。HTTP 200 仍可能是 ok=false/status=UNKNOWN。runNow=false 仍可写队列，空目标数组遍历全部符合条件的启用目标。账号删除会删凭据并停目标、保留日志。[状态与回滚](social-publishing.md)
+- 发布器内部 `POST /resources/{id}/check-share` 仅接收正整数资源 ID，使用 `X-Internal-Token` 认证。结果含 `resourceId`、`movieId`、`provider`、`urlHash` 和 `status`（`AVAILABLE` / `UNAVAILABLE` / `INDETERMINATE`）。迅雷通过后端内部 `POST /api/internal/resource-hub/resources/{id}/check-xunlei` 只读核验。
 
 ## 认证与账号
 

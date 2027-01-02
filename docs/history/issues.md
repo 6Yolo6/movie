@@ -30,6 +30,14 @@
 - 按吧展示原片、日志、重试与确认放弃。仅允许关闭确定未提交且无回执的草稿，保留历史和同目标去重。版本变化、结果未知、已有回执均拒绝。[MySQL 回归](../../backend/src/test/java/com/gying/movie/service/impl/AutomationCenterMySqlTest.java) · [发布页回归](../../tools/tests/social-publishing.browser.cjs)
 - 该片手工源可读，与已失效的历史候选不同。旧版把同目录另一视频的 10bit 和内封双字尾注判为片名冲突。完整片名与年份一致时可识别这类画质版本，异片仍拦截。新版两层复读识别 1080p、2160p 两个视频。[目录回归](../../backend/src/test/java/com/gying/movie/client/QuarkEnglishMovieSelectionTest.java)
 - 线上已登录页核对两吧操作可用，手工入口进入同片，微博显示转存指引。选择单条后才后台转存并核验入库。批量重试按同片同源查历史时也排除手选任务。保留两条原草稿，视频内容、真实转存和发帖待核。[手选回归](../../tools/tests/admin-resource-review-ui.cjs) · [回退](../current-project-status.md#当前部署与恢复基线)
+- 2027-01-02 复发。用户反馈同片手工链接转存失败，生产任务记录显示夸克禁止转存自己的分享。生产只读复查原目录能读到两个视频。上次修复只处理了版本识别，仍将管理员已持有的分享当成外部来源。现直接信任审核通过的手工原件，同片同分享换提取码或目录也跳过转存，普通投稿和异常资源继续受限。[防重复转存](../../backend/src/test/java/com/gying/movie/service/impl/ResourceDiscoveryServiceImplTest.java) · [QQ 选择](../../backend/src/test/java/com/gying/movie/service/impl/QqBotServiceImplTest.java)
+- 上线后生产构建只读回放确认微博和两个贴吧目标均选中本片手工原件。旧失败任务保留。更新前打开的页面需重新载入。[手工发布](../social-publishing.md#影片发布流与错误复核)
+
+### tieba-live-share-check
+
+- 2027-01-02 用户报告贴吧当天帖子链接失效。两条已有发帖回执的分享在库内均为 NORMAL，上次验证在 12 月 22 日。只读复查一条子目录为空，另一条标称 17 项，实际只有一张图片且缓存仍称有效。缺少发帖时刻的目录快照，失效时间待查。
+- 旧版核对库内状态、草稿和平台回执，漏掉了分享目录的实时检查。新版入队前和点击前直接读网盘目录，要求可见的非空视频。限流、超时和验证挑战中止本次发布。提交前再次比对草稿和原记录，提交后回执不明须人工核实。[目录回归](../../social-publisher/share-check.test.mjs) · [编辑器回归](../../social-publisher/tieba-editor.test.mjs)
+- 线上复查两个问题分享均被拦截，含视频的手工分享通过。旧帖需逐条核对并另行处理。[并发回归](../../social-publisher/publish-task.mysql.integration.mjs) · [镜像回退](../current-project-status.md#当前部署与恢复基线)
 
 ### tieba-closed-history
 

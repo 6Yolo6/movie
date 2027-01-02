@@ -26,6 +26,8 @@ export interface EventRow {
     movieId?: string;
     taskId?: number;
     resourceLinkId?: number;
+    resourceType?: string;
+    resourceStatus?: string;
     targetId?: number;
     taskType?: string;
     title?: string;
@@ -199,6 +201,9 @@ export default function AutomationOverviewPanel({ request, revision: externalRev
     const hubUrl = record && resourceHubUrl(record);
     const tiebaFollowUp = record?.domain === 'SOCIAL_POST' && record.platform === 'TIEBA'
         && ['PREPARE_FAILED', 'PENDING', 'UNKNOWN'].includes(record.status) && !record.postedAt && !record.externalUrl;
+    const manualFlow = record?.source === 'ADMIN_MANUAL' && (record.resourceType === 'DISK'
+        || record.domain === 'RESOURCE_DISCOVERY' || record.domain === 'RESOURCE_HUB_TASK');
+    const preferFlow = tiebaFollowUp || manualFlow;
     const selectDomain = (key?: string) => {
         setDomain(key);
         setStatus(undefined);
@@ -210,7 +215,8 @@ export default function AutomationOverviewPanel({ request, revision: externalRev
         row.resourceLinkId && label('link') + ' #' + row.resourceLinkId,
         row.targetId && label('target') + ' #' + row.targetId,
     ].filter(Boolean).join(' · ');
-    const provenance = (row: EventRow) => [row.source, row.provider, row.platform].filter(Boolean).join(' / ');
+    const provenance = (row: EventRow) => [row.source === 'ADMIN_MANUAL' ? t('resourceManualSource') : row.source,
+        row.provider, row.platform].filter(Boolean).join(' / ');
     return (
         <div className={styles.panel}>
             <div ref={flowRef} className={styles.flowAnchor}>
@@ -303,7 +309,7 @@ export default function AutomationOverviewPanel({ request, revision: externalRev
                                     label(record.domain) + ' #' + record.recordId + ' · ' + record.status,
                                     ids(record), provenance(record),
                                 ].filter(Boolean).join('\n')} />}
-                                <span>{tiebaFollowUp ? label('tiebaFlowHelp')
+                                <span>{manualFlow ? t('resourceManualHelp') : tiebaFollowUp ? label('tiebaFlowHelp')
                                     : record.retryEligible ? label('eligible') : label(record.retryBlockedReason || 'blocked')}</span>
                             </div>} />
                         {record.directoryReview && <Card size="small" title={label('reviewTitle')}>
@@ -325,7 +331,7 @@ export default function AutomationOverviewPanel({ request, revision: externalRev
                             </Space>
                         </Card>}
                         <Flex wrap gap={8}>
-                            {hubUrl && <Button type="primary" href={hubUrl}>
+                            {hubUrl && <Button type={manualFlow ? 'default' : 'primary'} href={hubUrl}>
                                 {label(record.directoryReview ? 'reviewAction' : 'hub')} <ArrowRightOutlined />
                             </Button>}
                             {tabs[record.domain] && <Button onClick={() => {
@@ -336,8 +342,8 @@ export default function AutomationOverviewPanel({ request, revision: externalRev
                             }}>
                                 {label('viewLog')} <ArrowRightOutlined />
                             </Button>}
-                            {record.movieId && <Button type={tiebaFollowUp ? 'primary' : 'default'} onClick={() => {
-                                if (tiebaFollowUp) setUpdates(value => value + 1);
+                            {record.movieId && <Button type={preferFlow ? 'primary' : 'default'} onClick={() => {
+                                if (preferFlow) setUpdates(value => value + 1);
                                 setMovie(record.movieId);
                                 setSelected('');
                                 flowRef.current?.scrollIntoView({ block: 'start' });

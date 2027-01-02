@@ -1,5 +1,7 @@
 package com.gying.movie.service.impl;
 
+import static com.gying.movie.service.impl.ResourceDiscoveryServiceImpl.MANUAL_SOURCE;
+import static com.gying.movie.service.impl.ResourceDiscoveryServiceImpl.shareAddress;
 import static com.gying.movie.utils.QqSearchIntent.isCandidateSelection;
 
 import jakarta.annotation.PreDestroy;
@@ -1155,13 +1157,14 @@ public class QqBotServiceImpl implements IQqBotService {
         ResourceLink node = selected;
         Set<Long> seen = new LinkedHashSet<>();
         for (int depth = 0; node != null && depth < 16; depth++) {
-            if (node.getId() == null || !seen.add(node.getId())
+            // An administrator's share is already in the library, including at the root of a binding.
+            if (MANUAL_SOURCE.equalsIgnoreCase(node.getSource()) || node.getId() == null || !seen.add(node.getId())
                     || !java.util.Objects.equals(selected.getProvider(), node.getProvider())
                     || !sameLibraryShare(selected.getUrl(), node.getUrl())) return null;
             ResourceDiscoveryResult discovery = findDiscovery(node);
             if (discovery != null && java.util.Objects.equals(node.getId(), discovery.getResourceLinkId())
                     && node.getProvider().equalsIgnoreCase(discovery.getProvider())) {
-                if (confirmedLibrarySourceFailure(discovery)) return null;
+                if (MANUAL_SOURCE.equalsIgnoreCase(discovery.getSource()) || confirmedLibrarySourceFailure(discovery)) return null;
                 ResourceDiscoveryResult source = librarySource(movie, selected, discovery.getOriginalUrl(), discovery.getCode(),
                         discovery.getFailureReason(), discovery.getSource());
                 if (source != null) return source;
@@ -1184,6 +1187,7 @@ public class QqBotServiceImpl implements IQqBotService {
                         && !sameLibraryShare(task.getOriginalUrl(), task.getShareUrl())) {
                     ResourceDiscoveryResult original = task.getDiscoveryResultId() == null ? null
                             : discoveryResultService.getById(task.getDiscoveryResultId());
+                    if (original != null && MANUAL_SOURCE.equalsIgnoreCase(original.getSource())) return null;
                     if (original != null && node.getProvider().equalsIgnoreCase(original.getProvider())
                             && sameLibraryShare(task.getOriginalUrl(), original.getOriginalUrl()))
                         return librarySource(movie, selected, task.getOriginalUrl(), original.getCode(),
@@ -1198,7 +1202,7 @@ public class QqBotServiceImpl implements IQqBotService {
                 if (byReference != null && node.getProvider().equalsIgnoreCase(byReference.getProvider())
                         && (java.util.Objects.equals(node.getId(), byReference.getResourceLinkId())
                         || sameLibraryShare(node.getUrl(), byReference.getShareUrl()))) {
-                    if (confirmedLibrarySourceFailure(byReference)) return null;
+                    if (MANUAL_SOURCE.equalsIgnoreCase(byReference.getSource()) || confirmedLibrarySourceFailure(byReference)) return null;
                     ResourceDiscoveryResult source = librarySource(movie, selected, byReference.getOriginalUrl(), byReference.getCode(),
                             byReference.getFailureReason(), byReference.getSource());
                     if (source != null) return source;
@@ -1206,7 +1210,7 @@ public class QqBotServiceImpl implements IQqBotService {
             }
             // These sources store imported addresses. Published/RESOURCE_HUB labels
             // alone cannot turn an old owned address into a new original source.
-            if (Set.of("GYING", "PANSOU", "USER", "ADMIN_MANUAL", ORIGINAL_LINK_SOURCE).contains(java.util.Objects.toString(node.getSource(), "").toUpperCase(Locale.ROOT))) {
+            if (Set.of("GYING", "PANSOU", "USER", ORIGINAL_LINK_SOURCE).contains(java.util.Objects.toString(node.getSource(), "").toUpperCase(Locale.ROOT))) {
                 if ("INVALID".equalsIgnoreCase(node.getLinkStatus())) return null;
                 return librarySource(movie, selected, node.getUrl(), node.getCode(), null, node.getSource());
             }
@@ -1228,6 +1232,11 @@ public class QqBotServiceImpl implements IQqBotService {
         return usableTransferDiscovery(movie, source) && java.util.Objects.equals(discoveryId, source.getId())
                 && java.util.Objects.toString(provider, "").equalsIgnoreCase(source.getProvider())
                 && java.util.Objects.equals(displayedName, ResourceChoice.discovery(source).name());
+    }
+
+    private boolean matchesManualShare(ResourceDiscoveryResult source) {
+        return resourceLinkService.count(ResourceDiscoveryServiceImpl.savedSelection(
+                source.getMovieId(), source.getOriginalUrlHash(), source.getOriginalUrl()).eq("source", MANUAL_SOURCE)) > 0;
     }
 
     private boolean confirmedLibrarySourceFailure(ResourceDiscoveryResult source) {
@@ -1290,7 +1299,8 @@ public class QqBotServiceImpl implements IQqBotService {
             ResourceChoice choice, MovieMetadata movie) {
         ResourceLink selected = choice.resourceLink();
         ResourceLink current = selected.getId() == null ? null : resourceLinkService.getById(selected.getId());
-        if (current == null || !movie.getId().equals(current.getMovieId()) || !"ACTIVE".equalsIgnoreCase(current.getStatus())
+        if (current == null || MANUAL_SOURCE.equalsIgnoreCase(current.getSource())
+                || !movie.getId().equals(current.getMovieId()) || !"ACTIVE".equalsIgnoreCase(current.getStatus())
                 || !Integer.valueOf(1).equals(current.getAuditStatus()) || !isCloudDiskResource(current)
                 || current.getDeletedAt() != null || !java.util.Objects.equals(choice.provider(), current.getProvider())
                 || !sameLibraryShare(selected.getUrl(), current.getUrl()) || blocked(current.getName())
@@ -1313,7 +1323,7 @@ public class QqBotServiceImpl implements IQqBotService {
             }
         }
         ResourceDiscoveryResult source = resolveLibrarySource(movie, current);
-        if (source == null)
+        if (source == null || matchesManualShare(source))
             return refreshTemporaryLibraryCandidates(userKey, keyword, candidates, choice, movie, "SOURCE_PROVENANCE_UNAVAILABLE");
         ResourceDiscoveryResult scoped = persistTemporaryLibrarySource(current, source);
         ResourceChoice transfer = new ResourceChoice(ResourceChoice.discovery(scoped).name(), choice.provider(), choice.identity(), null,
@@ -1351,6 +1361,21 @@ public class QqBotServiceImpl implements IQqBotService {
         }
         ResourceDiscoveryResult discovery = findDiscovery(link);
         return discovery == null || !confirmedLibrarySourceFailure(discovery);
+    }
+
+    // Both a repeated “资源” list and a numbered selection may outlive a manual edit or report.
+    private ResourceLink currentDirectLibraryResource(MovieMetadata movie, ResourceChoice choice) {
+        ResourceLink selected = choice.resourceLink();
+        ResourceLink current = selected.getId() == null ? selected : resourceLinkService.getById(selected.getId());
+        if (current == null || !movie.getId().equals(current.getMovieId()) || !"ACTIVE".equalsIgnoreCase(current.getStatus())
+                || !Integer.valueOf(1).equals(current.getAuditStatus()) || current.getDeletedAt() != null
+                || !java.util.Objects.equals(choice.provider(), current.getProvider())
+                || !sameLibraryShare(selected.getUrl(), current.getUrl())) return null;
+        if (manualDisk(selected) != manualDisk(current)) return null;
+        if (manualDisk(current) && (selected.getId() == null || !selected.getId().equals(current.getId())
+                || !java.util.Objects.equals(choice.name(), current.getName())
+                || !java.util.Objects.equals(selected.getCode(), current.getCode()) || blocked(current.getName()))) return null;
+        return isDirectLibraryResource(movie, current) ? current : null;
     }
 
     private List<ResourceLink> loadLibraryResources(MovieMetadata movie, boolean cloudDiskOnly) {
@@ -1559,9 +1584,16 @@ public class QqBotServiceImpl implements IQqBotService {
         if (originalLinksOnly()) return findOriginalResourceChoices(movie, keyword, searchNotes, excluded);
         List<ResourceChoice> choices = new ArrayList<>();
         Set<ResourceChoice> deferred = new LinkedHashSet<>();
+        ResourceCandidateChecks movieChecks = new ResourceCandidateChecks();
         if (!DriveTransferPolicy.allowedQqTemporary(movie, "QUARK")) searchNotes.add(DriveTransferPolicy.userMessage(movie, "QUARK"));
         if (temporarySelfShareMode()) {
             for (ResourceLink link : loadLibrarySourceCandidates(movie)) {
+                if (MANUAL_SOURCE.equalsIgnoreCase(link.getSource())) {
+                    movieChecks.manualShares.add(shareAddress(link.getUrl()));
+                    ResourceChoice owned = ResourceChoice.owned(link);
+                    if (isDirectLibraryResource(movie, link) && !excluded.contains(resourceChoiceIdentity(owned))) choices.add(owned);
+                    continue;
+                }
                 ResourceDiscoveryResult source = resolveLibrarySource(movie, link);
                 ResourceDiscoveryResult temporary = confirmedTemporaryInventoryDiscovery(movie, link);
                 boolean directLibrary = isDirectLibraryResource(movie, link);
@@ -1584,7 +1616,6 @@ public class QqBotServiceImpl implements IQqBotService {
             }
         }
         if (resourceHubProperties.isEnabled()) {
-            ResourceCandidateChecks movieChecks = new ResourceCandidateChecks();
             List<ResourceDiscoveryResult> discoveries = discoverResourceCandidates(movie, keyword, searchNotes, movieChecks, excluded, choices.isEmpty());
             Set<String> identities = new LinkedHashSet<>();
             choices.forEach(choice -> identities.add(choice.identity()));
@@ -1729,7 +1760,7 @@ public class QqBotServiceImpl implements IQqBotService {
     }
 
     private boolean isUsableOriginalResource(MovieMetadata movie, ResourceDiscoveryResult row) {
-        if (row == null || !movie.getId().equals(row.getMovieId())
+        if (row == null || MANUAL_SOURCE.equalsIgnoreCase(row.getSource()) || !movie.getId().equals(row.getMovieId())
                 || !shareProviders().contains(java.util.Objects.toString(row.getProvider(), "").toUpperCase(Locale.ROOT))
                 || blocked(row.getTitle()) || !ResourceTitleMatcher.isCompatibleSeasonResource(movie, row.getTitle())
                 || transferFailureDiagnosis.isConfirmedSourceIdentityMismatch(row.getFailureReason())
@@ -1783,6 +1814,8 @@ public class QqBotServiceImpl implements IQqBotService {
                     .filter(java.util.Objects::nonNull).noneMatch(seenRows::add)) break;
             List<ResourceDiscoveryResult> usable = rows.stream().filter(java.util.Objects::nonNull)
                     .filter(row -> movie.getId().equals(row.getMovieId()))
+                    .filter(row -> !MANUAL_SOURCE.equalsIgnoreCase(row.getSource()))
+                    .filter(row -> checks.manualShares.isEmpty() || !checks.manualShares.contains(shareAddress(row.getOriginalUrl())))
                     .filter(row -> !"IGNORED".equalsIgnoreCase(row.getStatus())
                             || "QQ 群临时转存已按计划清理".equals(row.getFailureReason())).toList();
             List<ResourceDiscoveryResult> eligible = filterDiscoveredPage(movie, checks, excluded, usable);
@@ -2146,13 +2179,15 @@ public class QqBotServiceImpl implements IQqBotService {
                     "目标影片信息已失效，请重新搜索并确认影片后选择资源。", "selected movie metadata unavailable");
         }
         originalLinkMovie.set(currentMovie);
+        boolean originalOnly = choice.originalOnly() || originalLinksOnly();
         if (choice.resourceLink() == null) {
             ResourceDiscoveryResult current = choice.discoveryId() == null ? null : discoveryResultService.getById(choice.discoveryId());
-            if (!currentDiscoveryMatches(currentMovie, choice.discoveryId(), choice.provider(), choice.name(), current))
+            if (!currentDiscoveryMatches(currentMovie, choice.discoveryId(), choice.provider(), choice.name(), current)
+                    || !originalOnly && matchesManualShare(current))
                 return skipFailedResourceSelection(userKey, requestedKeyword, candidates, choice,
                         "暂未找到可用链接，请选择其他资源", "SOURCE_SELECTION_CHANGED", "NO_RESOURCE");
         }
-        if (originalLinksOnly() || choice.originalOnly())
+        if (originalOnly)
             return completeOriginalResourceSelection(userKey, requestedKeyword, candidates, choice, currentMovie);
         if (!DriveTransferPolicy.allowedQqTemporary(currentMovie, choice.provider())) {
             ResourceCandidates allowed = excludePolicyBlockedCandidates(candidates, currentMovie);
@@ -2164,21 +2199,17 @@ public class QqBotServiceImpl implements IQqBotService {
             return rejectMismatchedResourceSelection(userKey, requestedKeyword, candidates, choice,
                     "所选资源的年份、类型或季数与当前目标影片不一致，已停止处理。", "selected resource identity incompatible");
         if (choice.resourceLink() != null && temporarySelfShareMode()) {
-            ResourceLink current = choice.resourceLink().getId() == null ? choice.resourceLink()
-                    : resourceLinkService.getById(choice.resourceLink().getId());
-            if (current != null && currentMovie.getId().equals(current.getMovieId())
-                    && "ACTIVE".equalsIgnoreCase(current.getStatus())
-                    && Integer.valueOf(1).equals(current.getAuditStatus())
-                    && current.getDeletedAt() == null
-                    && java.util.Objects.equals(choice.provider(), current.getProvider())
-                    && sameLibraryShare(choice.resourceLink().getUrl(), current.getUrl())
-                    && isDirectLibraryResource(currentMovie, current)) {
+            ResourceLink current = currentDirectLibraryResource(currentMovie, choice);
+            if (current != null) {
                 ResourceCandidates remaining = removeSelectedResource(userKey, candidates, choice);
                 if (remaining == null) resourceCandidates.remove(candidateUserKey(userKey));
                 else resourceCandidates.put(candidateUserKey(userKey), remaining);
                 return finishSearch(userKey, requestedKeyword, "SUCCEEDED", candidates.movieId(), 1,
                         buildSelectedResourceReply(candidates.movieId(), candidates.movieTitle(), current)
                                 + (remaining == null ? "" : continuationReply(remaining)), null);
+            }
+            if (manualDisk(choice.resourceLink())) {
+                return refreshTemporaryLibraryCandidates(userKey, requestedKeyword, candidates, choice, currentMovie, "LIBRARY_RESOURCE_CHANGED");
             }
             return completeTemporaryLibrarySelection(userKey, requestedKeyword, candidates, choice, currentMovie);
         }
@@ -2402,7 +2433,7 @@ public class QqBotServiceImpl implements IQqBotService {
             MovieMetadata movie = movieService.getById(candidates.movieId());
             ResourceDiscoveryResult original = choice.discoveryId() == null
                     ? findDiscovery(choice.resourceLink()) : discoveryResultService.getById(choice.discoveryId());
-            if (movie != null && isUsableOriginalResource(movie, original)) {
+            if (movie != null && isUsableOriginalResource(movie, original) && !matchesManualShare(original)) {
                 ResourceLink source = new ResourceLink(); source.setMovieId(movie.getId()); source.setType("DISK");
                 source.setName(original.getTitle()); source.setProvider(original.getProvider());
                 source.setUrl(original.getOriginalUrl()); source.setCode(original.getCode());
@@ -3075,7 +3106,9 @@ public class QqBotServiceImpl implements IQqBotService {
         Set<String> excluded = new LinkedHashSet<>(candidates.selectedIdentities());
         for (ResourceChoice choice : candidates.allResources()) {
             if (choice.originalOnly() && !"GUANGYA".equalsIgnoreCase(choice.provider())
-                    || !DriveTransferPolicy.allowedQqTemporary(movie, choice.provider())) excluded.add(resourceChoiceIdentity(choice));
+                    || !DriveTransferPolicy.allowedQqTemporary(movie, choice.provider())
+                    || manualDisk(choice.resourceLink()) && temporarySelfShareMode()
+                            && currentDirectLibraryResource(movie, choice) == null) excluded.add(resourceChoiceIdentity(choice));
         }
         String provider = hasText(candidates.providerFilter()) && !DriveTransferPolicy.allowedQqTemporary(movie, candidates.providerFilter())
                 ? null : candidates.providerFilter();
@@ -3910,7 +3943,15 @@ public class QqBotServiceImpl implements IQqBotService {
                 .last("LIMIT 1"), false);
     }
 
+    private static boolean manualDisk(ResourceLink link) {
+        return link != null && MANUAL_SOURCE.equalsIgnoreCase(link.getSource()) && "DISK".equalsIgnoreCase(link.getType());
+    }
+
     private boolean isNormalLink(ResourceLink link) {
+        if (manualDisk(link)) {
+            return "NORMAL".equalsIgnoreCase(link.getLinkStatus()) && !hasText(link.getLastCheckError())
+                    && (link.getReportCount() == null || link.getReportCount() == 0);
+        }
         return !hasText(link.getLinkStatus()) || "NORMAL".equalsIgnoreCase(link.getLinkStatus());
     }
 
@@ -4440,6 +4481,7 @@ public class QqBotServiceImpl implements IQqBotService {
 
     private static final class ResourceCandidateChecks {
         private boolean firstSeasonChecked;
+        private final Set<String> manualShares = new LinkedHashSet<>();
         private final Set<String> rejectedBaidu = new LinkedHashSet<>();
         private final Set<String> preferredBaidu = new LinkedHashSet<>();
         private final Set<String> previousDirectoryFailures = new LinkedHashSet<>();

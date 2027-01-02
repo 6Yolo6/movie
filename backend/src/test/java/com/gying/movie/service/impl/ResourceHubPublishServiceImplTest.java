@@ -242,9 +242,31 @@ class ResourceHubPublishServiceImplTest {
         org.mockito.Mockito.verifyNoInteractions(resources, movies, shares, transfers);
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
-    void publishingASelectionLeavesManualSourcesAndOtherInvalidQuarkVersionsAlone(boolean manual) {
+    @Test
+    void staleManualDiscoveryCannotBeRepublishedAsAnImportedResource() {
+        var properties = new ResourceHubProperties();
+        properties.setEnabled(true);
+        var discoveries = mock(IResourceDiscoveryResultService.class);
+        var resources = mock(IResourceLinkService.class);
+        var movies = mock(IMovieMetadataService.class);
+        var service = new ResourceHubPublishServiceImpl(properties, discoveries, resources,
+                mock(IQuarkTransferTaskService.class), mock(IQuarkShareService.class), movies);
+        var row = publishableDiscovery("QUARK");
+        row.setSource("ADMIN_MANUAL");
+        row.setSourceRef("77");
+        row.setShareUrl("https://pan.quark.cn/s/owned");
+        when(discoveries.getById(row.getId())).thenReturn(row);
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> service.publishDiscovery(row.getId()));
+        var rejected = assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> service.publishDiscovery(row.getId(), row));
+        assertEquals(409, rejected.getStatusCode().value());
+        assertTrue(rejected.getReason().contains("影片发布流"));
+        verify(discoveries, never()).updateById(any());
+        org.mockito.Mockito.verifyNoInteractions(resources, movies);
+    }
+
+    @Test
+    void publishingASelectionLeavesOtherInvalidQuarkVersionsAlone() {
         var properties = new ResourceHubProperties();
         properties.setEnabled(true);
         var discoveries = mock(IResourceDiscoveryResultService.class);
@@ -253,15 +275,8 @@ class ResourceHubPublishServiceImplTest {
         var service = new ResourceHubPublishServiceImpl(properties, discoveries, resources,
                 mock(IQuarkTransferTaskService.class), mock(IQuarkShareService.class), movies);
         var row = publishableDiscovery("XUNLEI");
-        row.setSource(manual ? "ADMIN_MANUAL" : "PANSOU");
+        row.setSource("PANSOU");
         row.setTaskId(8L);
-        if (manual) {
-            row.setProvider("QUARK");
-            row.setSourceRef("77");
-            row.setCode("abcd");
-            row.setOriginalUrl("https://pan.quark.cn/s/source");
-            row.setShareUrl("https://pan.quark.cn/s/owned");
-        }
         var film = publishableMovie(); film.setStatus("ACTIVE");
         when(discoveries.getById(row.getId())).thenReturn(row);
         when(movies.getById(row.getMovieId())).thenReturn(film);
@@ -281,19 +296,11 @@ class ResourceHubPublishServiceImplTest {
             return true;
         });
 
-        if (manual) {
-            assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> service.publishDiscovery(row.getId()));
-        }
         var result = service.publishDiscovery(row.getId(), row);
 
         assertEquals(1, result.getPublished());
         assertEquals(41L, row.getResourceLinkId());
         var link = created.get();
-        if (manual) {
-            assertNull(link.getCode());
-            assertNull(link.getSourceRef());
-            assertEquals("77", row.getSourceRef());
-        }
         assertEquals("RESOURCE_HUB", link.getSource());
         assertEquals(row.getMovieId(), link.getMovieId());
         assertEquals(row.getOriginalUrl(), link.getSourceUrl());
@@ -326,6 +333,7 @@ class ResourceHubPublishServiceImplTest {
         when(movies.getById(row.getMovieId())).thenReturn(film);
         when(resources.getOne(any(QueryWrapper.class))).thenReturn(manual);
         assertEquals(1, service.publishDiscovery(row.getId(), row).getFailed());
+        assertEquals(1, service.publishDiscovery(row.getId()).getFailed());
         assertEquals("ADMIN_MANUAL", manual.getSource());
         verify(resources, never()).save(any());
         verify(resources, never()).updateById(any());

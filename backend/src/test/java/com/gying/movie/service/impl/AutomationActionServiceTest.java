@@ -2,7 +2,9 @@ package com.gying.movie.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.gying.movie.client.SocialPublisherClient;
-import com.gying.movie.client.PanSouClient;
+import com.gying.movie.dto.ShareCheck;
+import com.gying.movie.dto.ShareCheck.ShareStatus;
+import com.gying.movie.utils.ResourceHubHashUtils;
 import com.gying.movie.config.ResourceHubProperties;
 import com.gying.movie.entity.*;
 import com.gying.movie.service.*;
@@ -27,9 +29,8 @@ class AutomationActionServiceTest {
     final SocialPublisherClient client = mock(SocialPublisherClient.class);
     final JdbcTemplate jdbc = mock(JdbcTemplate.class);
     final SocialPublishingService social = new SocialPublishingService(targets, logs, client, jdbc);
-    final PanSouClient panSou = mock(PanSouClient.class);
     final AutomationActionService service = new AutomationActionService(
-            movies, links, targets, logs, channels, identities, config, gying, social, panSou, jdbc);
+            movies, links, targets, logs, channels, identities, config, gying, social, jdbc);
     final ResourceLink link = new ResourceLink();
     final SocialPublishTarget target = new SocialPublishTarget();
     final SocialPostLog log = new SocialPostLog();
@@ -78,17 +79,26 @@ class AutomationActionServiceTest {
         log.setErrorMessage("Failed before publication: 贴吧草稿核对失败，尚未提交帖子");
     }
 
-    @Test void anUnrelatedQueueAndManualOnlyShareAreBothExplainedAndNeitherCanSend() {
+    private ShareCheck probe(ShareStatus status) {
+        return new ShareCheck(link.getId(), link.getMovieId(), link.getProvider(), ResourceHubHashUtils.sha256(link.getUrl()), status);
+    }
+
+    private void selectedShare() {
+        when(jdbc.queryForList(contains("rl.id = ?"), eq(9L), eq("film"))).thenReturn(List.of(Map.of(
+                "resource_link_id", 9L, "movie_id", "film", "provider", link.getProvider(),
+                "url_hash", ResourceHubHashUtils.sha256(link.getUrl()))));
+        when(client.checkShare(9L)).thenReturn(probe(ShareStatus.AVAILABLE));
+    }
+
+    @Test void manualResourceIsTrustedWithoutTransferButStillRequiresAnIdleQueueAndConfirmation() {
         tiebaDraft();
         log.setMovieId("another-film");
         link.setSource("ADMIN_MANUAL");
-        when(links.list(any(Wrapper.class))).thenReturn(List.of(), List.of(link), List.of(), List.of(link));
+        link.setUrl(link.getUrl() + "?pwd=demo#folder");
         when(logs.getOne(any(Wrapper.class), eq(false))).thenReturn(log).thenReturn(null);
-        var options = service.options("film");
-        assertEquals("MANUAL_SHARE_ONLY", options.get(0).reason());
-        var blocked = options.get(1);
+        var blocked = service.options("film").get(1);
         assertEquals("QUEUE_BUSY", blocked.reason());
-        assertEquals("MANUAL_SHARE_ONLY", blocked.shareReason());
+        assertNull(blocked.shareReason());
         assertEquals("another-film", blocked.queue().movieId());
         assertEquals(11L, blocked.queue().logId());
         assertEquals("电影", blocked.queue().forum());
@@ -99,10 +109,59 @@ class AutomationActionServiceTest {
         assertThrows(ResponseStatusException.class, () -> service.execute(
                 new AutomationActionService.Confirmation("film", blocked, true, "电影", false, false)));
         var manual = confirm(1);
-        assertEquals("MANUAL_SHARE_ONLY", manual.choice().reason());
-        assertNull(manual.choice().resourceId());
+        assertEquals("SEND", manual.choice().kind());
+        assertEquals(9L, manual.choice().resourceId());
+        target.setPlatform("WEIBO");
         assertThrows(ResponseStatusException.class, () -> service.execute(manual));
+        assertEquals("SEND_OWNED", confirm(1).choice().kind());
+        assertEquals(9L, confirm(1).choice().resourceId());
+        link.setMovieId("other");
+        assertEquals("NO_SHARE", confirm(1).choice().reason());
+        link.setMovieId("film");
+        link.setUrl("https://pan.quark.cn.example.invalid/s/no");
+        assertEquals("NO_SHARE", confirm(1).choice().reason());
+        link.setUrl("https://pan.baidu.com/s/test");
+        assertEquals("NO_SHARE", confirm(1).choice().reason());
         verifyNoInteractions(jdbc, client);
+    }
+
+    @Test void retryCannotUseAnUnconfirmedOrDailyLogForAnAdminShare() {
+        link.setSource("ADMIN_MANUAL");
+        when(logs.list(any(Wrapper.class))).thenReturn(List.of(log));
+        assertEquals("CHECK_HISTORY", confirm(1).choice().reason());
+        log.setErrorMessage("[MANUAL_WEIBO_OWNED] Failed before publication");
+        when(client.publishOwnedWeibo(11L)).thenReturn(Map.of("status", "POSTED"));
+        var retry = confirm(1);
+        assertEquals("RETRY", retry.choice().kind());
+        assertEquals("POSTED", service.execute(retry).get("status"));
+        verify(client).publishOwnedWeibo(11L);
+        tiebaDraft();
+        log.setErrorMessage("[DAILY_SYNC] Failed before publication");
+        assertEquals("CHECK_HISTORY", confirm(1).choice().reason());
+        verifyNoMoreInteractions(client);
+    }
+
+    @Test void aTrustedManualShareStillRequiresFreshVideoEvidenceBeforeCreatingAnyLog() {
+        tiebaDraft();
+        target.setPostsPerRun(1);
+        link.setSource("ADMIN_MANUAL");
+        selectedShare();
+        when(client.health()).thenReturn(Map.of("tieba", Map.of("ready", true, "enabled", true,
+                "forum", "电影", "publication", Map.of("status", "CLEAR"))));
+        when(client.checkShare(9L)).thenReturn(probe(ShareStatus.UNAVAILABLE), probe(ShareStatus.INDETERMINATE),
+                new ShareCheck(9L, "film", "QUARK", "replaced", ShareStatus.AVAILABLE));
+        var command = confirm(1);
+        assertEquals("SHARE_UNAVAILABLE", service.execute(command).get("status"));
+        assertEquals("SHARE_CHECK_FAILED", service.execute(command).get("status"));
+        assertEquals("SHARE_CHECK_FAILED", service.execute(command).get("status"));
+        when(client.checkShare(9L)).thenAnswer(call -> {
+            var ok = probe(ShareStatus.AVAILABLE);
+            link.setCode("abcd");
+            return ok;
+        });
+        assertThrows(ResponseStatusException.class, () -> service.execute(command));
+        verify(logs, never()).save(any(SocialPostLog.class));
+        verify(client, never()).publishTieba(anyLong(), anyString());
     }
 
     @Test void tiebaRetryBindsTheSameQueueVersionAndRefusesChangedDrafts() {
@@ -304,6 +363,7 @@ class AutomationActionServiceTest {
         target.setPlatform("TIEBA"); target.setTargetRef("电影"); target.setAccountKey("default");
         target.setPostsPerRun(3);
         link.setSource("GYING_PUBLISHED"); link.setSourceRef("ref");
+        selectedShare();
         log.setPlatform("TIEBA");
         when(client.health()).thenReturn(Map.of("tieba", Map.of("ready", true, "enabled", true,
                 "forum", "电影", "publication", Map.of("status", "CLEAR"))));
@@ -332,7 +392,7 @@ class AutomationActionServiceTest {
         assertEquals("NO_SHARE", confirm(1).choice().reason());
         verify(client, times(2)).publishTieba(11L, "电影");
         verify(logs).save(any(SocialPostLog.class));
-        verifyNoInteractions(jdbc);
+        verify(client, times(2)).checkShare(9L);
     }
 
     @Test void onlyAnExplicitReviewCanSendTheExactUnconfirmedTiebaAttempt() {
@@ -346,6 +406,11 @@ class AutomationActionServiceTest {
         var review = new AutomationActionService.Confirmation("film", unconfirmed.choice(), true, "电影", true, false);
         when(client.health()).thenReturn(Map.of("tieba", Map.of("ready", true, "enabled", true,
                 "forum", "电影", "publication", Map.of("status", "UNKNOWN", "logId", 11))));
+        selectedShare();
+        when(client.checkShare(9L)).thenReturn(probe(ShareStatus.UNAVAILABLE), probe(ShareStatus.AVAILABLE));
+        assertEquals("SHARE_UNAVAILABLE", service.execute(review).get("status"));
+        verify(client, never()).publishReviewedTieba(anyLong(), anyMap());
+        assertEquals("UNKNOWN", log.getStatus());
         when(client.publishReviewedTieba(eq(11L), anyMap())).thenReturn(Map.of("status","POSTED"));
         assertEquals("POSTED", service.execute(review).get("status"));
         log.setUpdatedAt(log.getUpdatedAt().plusSeconds(1));
@@ -370,11 +435,11 @@ class AutomationActionServiceTest {
         assertEquals("CHECK_TIEBA_LINK", check.choice().kind());
         assertEquals(11L, check.choice().queue().logId());
         assertFalse(check.choice().queue().discardable());
-        verifyNoInteractions(panSou);
-        var url = link.getUrl();
-        when(panSou.checkLinksByProvider(Map.of(url, "XUNLEI"))).thenReturn(
-                Map.of(url, new PanSouClient.LinkCheckResult(url, false, true, "unclear")),
-                Map.of(url, new PanSouClient.LinkCheckResult(url, true, true, "ok")));
+        verifyNoInteractions(client);
+        when(client.checkShare(9L)).thenReturn(probe(ShareStatus.INDETERMINATE),
+                new ShareCheck(9L, "film", "QUARK", ResourceHubHashUtils.sha256(link.getUrl()), ShareStatus.AVAILABLE),
+                probe(ShareStatus.AVAILABLE));
+        assertEquals("CHECK_FAILED", service.execute(check).get("status"));
         assertEquals("CHECK_FAILED", service.execute(check).get("status"));
         verify(links, never()).update(any(Wrapper.class));
         when(links.update(any(Wrapper.class))).thenReturn(true);
@@ -382,7 +447,16 @@ class AutomationActionServiceTest {
         link.setReportCount(1);
         assertThrows(ResponseStatusException.class, () -> service.execute(check));
         verify(links).update(any(Wrapper.class));
-        verifyNoInteractions(client);
+        verify(client, times(3)).checkShare(9L);
+        verifyNoMoreInteractions(client);
+        log.setUpdatedAt(link.getUpdatedAt());
+        link.setSource("ADMIN_MANUAL");
+        link.setReportCount(0);
+        link.setValidatedAt(null);
+        link.setAutoCollected(false);
+        assertEquals("CHECK_TIEBA_LINK", confirm(1).choice().kind());
+        link.setAuditStatus(0);
+        assertEquals("NO_SHARE", confirm(1).choice().reason());
     }
 
     @Test void syncRequiresSingleMappingAndRechecksShare() {

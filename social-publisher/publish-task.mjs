@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { claimReviewedTieba } from './tieba-publication.mjs';
 import { TiebaUncertain, configuredForum } from './tieba.mjs';
 // Durable, per-log-ID publication ownership. Never hold a DB transaction across a provider call.
@@ -10,15 +11,122 @@ export function checkDaily(row, requested, manual) {
   const marked = String(row.error_message || '').startsWith(dailyMarker);
   if (!marked && !requested) return;
   if (!requested || !marked || manual || !row.enabled || !row.auto_post_enabled || row.owned_eligible !== 1
+      || row.resource_source === 'ADMIN_MANUAL'
       || !['WEIBO', 'TIEBA'].includes(row.platform) || row.target_platform !== row.platform) {
     throw new Error('Daily publication is ineligible or disabled');
   }
 }
+
+export function checkManualShare(row, confirmedOwnedWeibo) {
+  const source = row.resource_source;
+  if (row.platform !== 'WEIBO' && row.platform !== 'TIEBA') {
+    if (source === 'ADMIN_MANUAL') throw new Error('Unsupported manual share destination');
+    return;
+  }
+  const owned = source === 'GYING_PUBLISHED' || source === 'ADMIN_MANUAL';
+  if (row.platform === 'WEIBO') {
+    const marked = String(row.error_message || '').startsWith(ownedWeiboMarker);
+    if (owned !== marked || owned !== confirmedOwnedWeibo) {
+      throw new Error('Weibo owned resource lacks matching manual confirmation');
+    }
+  }
+  if (!owned && source !== 'RESOURCE_HUB') throw new Error('Unsupported share source');
+  if ((owned || row.platform === 'TIEBA') && (!row.enabled || row.owned_eligible !== 1)) {
+    throw new Error('Selected share no longer eligible');
+  }
+}
+
+export function publicationLink(row) {
+  const url = row.resource_url;
+  if (row.platform === 'QQ_CHANNEL') return `[查看资源](${url})`;
+  if (row.platform !== 'TIEBA' && row.resource_source !== 'ADMIN_MANUAL') return url;
+  // Match ShareCodeUtils.sanitize. Keep the administrator's original URL intact.
+  const code = String(row.resource_code || '').trim();
+  if (!/^[A-Za-z0-9]{4,8}$/.test(code)) return url;
+  for (const [key, value] of new URL(url).searchParams) {
+    if (value && /^(pwd|pass_?code|password)$/i.test(key)) return url;
+  }
+  return `${url}\n提取码：${code}`;
+}
+
+// Adjacent ASCII text, query parameters and fragments can silently change the posted share.
+const linkBoundary = /[\s，。！？：；、…“”‘’（）【】《》「」『』〈〉〔〕—<>"'()\[\]]/u;
+function completeTiebaLink(text, link) {
+  if (!link) return false;
+  let start = text.indexOf(link);
+  if (start < 0) return false;
+  while (start >= 0) {
+    const end = start + link.length;
+    if (start > 0 && text[start - 1] !== ':' && !linkBoundary.test(text[start - 1])) return false;
+    if (end < text.length && !linkBoundary.test(text[end])) return false;
+    start = text.indexOf(link, end);
+  }
+  return true;
+}
+
+export function renderPublication(row) {
+  const summary = String(row.summary || '').trim() || '暂无简介';
+  const chars = Array.from(summary);
+  const fields = {
+    title: row.title || row.movie_id,
+    year: row.release_year || '',
+    type: ['tv', 'series', 'show', 'drama'].includes(String(row.media_type || '').toLowerCase()) ? '剧集' : '电影',
+    link: publicationLink(row),
+    intro: row.platform !== 'WEIBO' && chars.length > 600 ? chars.slice(0, 599).join('') + '…' : summary,
+  };
+  // Expand only the template, never placeholder-like text or replacement syntax inside a value.
+  const content = String(row.template || '{{title}}\n{{link}}')
+    .replace(/\{\{(title|year|type|link|intro)\}\}/g, (_, key) => fields[key]);
+  if (row.platform === 'TIEBA' && !completeTiebaLink(content.replace(/\r\n?/g, '\n'), fields.link)) {
+    throw new Error('贴吧正文需保留完整分享链接和提取码，请用空格、换行或中文标点隔开，尚未提交帖子');
+  }
+  return content;
+}
+
+// An administrator's link skips collection metadata only. A manual recheck may clear an old check error.
+const usableResource = `(
+  (BINARY rl.source = 'ADMIN_MANUAL' OR (
+    rl.source IN ('GYING_PUBLISHED', 'RESOURCE_HUB') AND rl.auto_collected = 1
+    AND rl.validated_at IS NOT NULL AND (rl.source = 'RESOURCE_HUB' OR TRIM(COALESCE(rl.source_ref, '')) <> '')
+  ))
+  AND rl.status = 'ACTIVE' AND rl.deleted_at IS NULL AND rl.link_status = 'NORMAL'
+  AND rl.audit_status = 1 AND rl.type = 'DISK' AND COALESCE(rl.report_count, 0) = 0
+  AND REGEXP_LIKE(rl.url, CONCAT('^https://', CASE rl.provider
+    WHEN 'QUARK' THEN 'pan[.]quark[.]cn' WHEN 'BAIDU' THEN 'pan[.]baidu[.]com'
+    WHEN 'XUNLEI' THEN 'pan[.]xunlei[.]com' END, '/s/[a-zA-Z0-9_-]+([?][^[:space:]#]*)?',
+    IF(rl.source = 'ADMIN_MANUAL', '(#[^[:space:]#]*)?', ''), '$'), 'c')
+  AND m.deleted_at IS NULL AND COALESCE(m.status, 'ACTIVE') = 'ACTIVE'
+)`;
+
+const readyPost = `${usableResource}
+  AND BINARY rl.movie_id = BINARY l.movie_id AND l.posted_at IS NULL AND l.external_url IS NULL
+  AND COALESCE(rl.last_check_error, '') = ''`;
+const duplicatePost = 'other.target_id = l.target_id AND other.movie_id = l.movie_id AND other.id <> l.id';
+
 export const publicationSql = Object.freeze({
+  resource: `SELECT rl.id, rl.movie_id, rl.provider, rl.source AS resource_source,
+                    rl.url AS resource_url, rl.code AS resource_code
+             FROM resource_link rl JOIN movie_metadata m ON m.id = rl.movie_id
+             WHERE rl.id = ? AND ${usableResource}`,
+  eligible: `(${readyPost} AND NOT EXISTS (SELECT 1 FROM social_post_log other WHERE ${duplicatePost}))`,
   claim: `UPDATE social_post_log SET status = 'PREPARING', error_message = NULLIF(${markerSql}, ''), updated_at = NOW()
           WHERE id = ? AND status IN ('PENDING', 'PREPARE_FAILED')`,
   start: `UPDATE social_post_log SET status = 'PUBLISHING', updated_at = NOW()
-          WHERE id = ? AND status = 'PREPARING'`,
+          WHERE id = ? AND status = 'PREPARING' AND platform <> 'TIEBA'`,
+  // Compare the exact checked share and destination in the same statement that authorizes the click.
+  startTieba: `UPDATE social_post_log l
+    JOIN social_publish_target t ON t.id = l.target_id
+    JOIN resource_link rl ON rl.id = l.resource_link_id
+    JOIN movie_metadata m ON m.id = l.movie_id
+    LEFT JOIN social_post_log other ON ${duplicatePost}
+    SET l.status = 'PUBLISHING', l.updated_at = NOW()
+    WHERE l.id = ? AND l.status = 'PREPARING' AND l.platform = 'TIEBA' AND t.platform = 'TIEBA'
+      AND l.target_id = ? AND l.resource_link_id = ? AND BINARY l.movie_id = BINARY ?
+      AND BINARY l.error_message <=> BINARY ? AND t.enabled = 1 AND BINARY t.account_key = 'default'
+      AND BINARY t.target_ref = BINARY ? AND t.auto_post_enabled <=> ? AND BINARY t.template <=> BINARY ?
+      AND BINARY rl.provider = BINARY ? AND BINARY rl.source = BINARY ?
+      AND BINARY rl.url = BINARY ? AND BINARY rl.code <=> BINARY ?
+      AND other.id IS NULL AND ${readyPost}`,
   posted: `UPDATE social_post_log SET status = 'POSTED', external_url = ?, error_message = NULL,
            posted_at = NOW(), updated_at = NOW() WHERE id = ? AND status = 'PUBLISHING'`,
   prepareFailed: `UPDATE social_post_log SET status = 'PREPARE_FAILED', error_message = CONCAT(${markerSql}, ?), updated_at = NOW()
@@ -30,6 +138,44 @@ export const publicationSql = Object.freeze({
             WHERE id = ? AND status IN ('PREPARING', 'PUBLISHING')`,
   state: `SELECT id, platform, status, external_url, error_message FROM social_post_log WHERE id = ?`,
 });
+
+const shareFields = ['id', 'movie_id', 'provider', 'resource_source', 'resource_url', 'resource_code'];
+const postFields = [...shareFields, 'status', 'target_id', 'platform', 'target_platform', 'account_key', 'target_ref',
+  'resource_link_id', 'auto_post_enabled', 'error_message', 'template'];
+
+async function checkedStatus(row, verify) {
+  try {
+    const status = await verify(row);
+    if (status === 'AVAILABLE' || status === 'UNAVAILABLE') return status;
+  } catch {
+    // Provider errors may contain share URLs or codes. Never forward them to a log or response.
+  }
+  return 'INDETERMINATE';
+}
+
+export async function checkStoredShare(db, resourceId, verify) {
+  if (!Number.isSafeInteger(resourceId) || resourceId <= 0) return null;
+  const [[row]] = await db.query(publicationSql.resource, [resourceId]);
+  if (!row || Number(row.id) !== resourceId) return null;
+  const status = await checkedStatus(row, verify);
+  const [[current]] = await db.query(publicationSql.resource, [resourceId]);
+  if (!current || shareFields.some(key => current[key] !== row[key])) return null;
+  return { status, resourceId, movieId: row.movie_id, provider: row.provider,
+    urlHash: createHash('sha256').update(row.resource_url, 'utf8').digest('hex') };
+}
+
+export async function checkTiebaShare(row, reload, verify) {
+  // The editor and the remote probe both take time. Check the original log and share after each.
+  const stillSelected = async () => {
+    const current = await reload(row.id);
+    return current?.status === 'PREPARING' && current.enabled === 1 && current.owned_eligible === 1
+      && postFields.every(key => current[key] === row[key]);
+  };
+  if (!await stillSelected()) return 'CHANGED';
+  const status = await checkedStatus(row, verify);
+  if (!await stillSelected()) return 'CHANGED';
+  return status;
+}
 
 const retryableStates = new Set(['PENDING', 'PREPARE_FAILED']);
 const unknownMessage = 'Publication outcome is unconfirmed. Verify the platform before any retry.';
@@ -65,11 +211,20 @@ export function createPublishTaskRunner({ db, work, onPersistenceError = () => {
 
     let boundaryEntered = false;
     let published;
-    const beforeSend = async () => {
+    const beforeSend = async tieba => {
       if (boundaryEntered) throw new Error('Publication boundary was already entered');
       // Even a lost DB acknowledgement here is fail-closed, never automatically retried.
       boundaryEntered = true;
-      const [started] = await db.query(publicationSql.start, [logId]);
+      const [started] = tieba
+        ? await db.execute(publicationSql.startTieba, [logId, tieba.target_id, tieba.resource_link_id, tieba.movie_id,
+          tieba.error_message, tieba.target_ref, tieba.auto_post_enabled, tieba.template,
+          tieba.provider, tieba.resource_source, tieba.resource_url, tieba.resource_code])
+        : await db.query(publicationSql.start, [logId]);
+      if (tieba && started.affectedRows === 0) {
+        // An acknowledged no-op is safe to retry. Exceptions above retain the uncertain boundary.
+        boundaryEntered = false;
+        throw new Error('Tieba selection changed before publication');
+      }
       if (started.affectedRows !== 1) throw new Error('Publication claim is no longer owned');
     };
 

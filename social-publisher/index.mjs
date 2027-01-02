@@ -1,8 +1,12 @@
 import { publishTieba, tiebaForumsHealth, configuredForum } from './tieba.mjs';
 import { confirmTiebaNotPosted, tiebaPublicationGate } from './tieba-publication.mjs';
+import { verifyPublicationShare } from './share-check.mjs';
 import { preparePoster } from './poster.mjs';
 import http from 'node:http';
-import { dailyMarker, checkDaily, createPublishTaskRunner, ownedWeiboMarker } from './publish-task.mjs';
+import {
+  checkDaily, checkManualShare, checkStoredShare, checkTiebaShare,
+  createPublishTaskRunner, dailyMarker, publicationSql, renderPublication,
+} from './publish-task.mjs';
 import { publishQqPost } from './publish-qq.mjs';
 import { authenticated, validateConfiguration } from './security.mjs';
 import fs from 'node:fs/promises';
@@ -391,44 +395,12 @@ function parseJsonOutput(output) {
   throw new Error(`Command returned non-JSON output: ${compact(text, 1000)}`);
 }
 
-function truncate(value, limit) {
-  const chars = Array.from(String(value || '').trim());
-  return chars.length > limit ? `${chars.slice(0, limit - 1).join('')}…` : chars.join('');
-}
-
-function render(template, row) {
-  const type = ['tv', 'series', 'show', 'drama'].includes(String(row.media_type || '').toLowerCase())
-    ? '剧集'
-    : '电影';
-  const link = row.platform === 'QQ_CHANNEL'
-    ? `[查看资源](${row.resource_url})`
-    : row.resource_url;
-  const summary = String(row.summary || '').trim() || '暂无简介';
-  const intro = row.platform === 'WEIBO' ? summary : truncate(summary, 600);
-  return String(template || '{{title}}\n{{link}}')
-    .replaceAll('{{title}}', row.title || row.movie_id)
-    .replaceAll('{{year}}', row.release_year || '')
-    .replaceAll('{{type}}', type)
-    .replaceAll('{{link}}', link)
-    .replaceAll('{{intro}}', intro);
-}
-
 async function loadPost(logId) {
   const [rows] = await pool.query(
-    `SELECT l.id, l.target_id, l.platform, l.resource_link_id, l.movie_id,
+    `SELECT l.id, l.status, l.target_id, l.platform, l.resource_link_id, l.movie_id,
             t.platform AS target_platform, t.enabled, t.auto_post_enabled, t.account_key, t.name AS target_name, t.target_ref, t.channel_ref, t.template,
-            rl.url AS resource_url, rl.source AS resource_source, l.error_message,
-            (rl.source IN ('GYING_PUBLISHED', 'RESOURCE_HUB') AND rl.movie_id = l.movie_id
-              AND rl.status = 'ACTIVE' AND rl.deleted_at IS NULL AND rl.link_status = 'NORMAL'
-              AND rl.audit_status = 1 AND rl.auto_collected = 1 AND rl.type = 'DISK'
-              AND (rl.source = 'RESOURCE_HUB' OR TRIM(COALESCE(rl.source_ref, '')) <> '') AND rl.validated_at IS NOT NULL
-              AND COALESCE(rl.last_check_error, '') = '' AND COALESCE(rl.report_count, 0) = 0
-              AND REGEXP_LIKE(rl.url, CONCAT('^https://', CASE rl.provider
-                WHEN 'QUARK' THEN 'pan[.]quark[.]cn' WHEN 'BAIDU' THEN 'pan[.]baidu[.]com'
-                WHEN 'XUNLEI' THEN 'pan[.]xunlei[.]com' END, '/s/[a-zA-Z0-9_-]+([?][^[:space:]#]*)?$'), 'c')
-              AND m.deleted_at IS NULL AND COALESCE(m.status, 'ACTIVE') = 'ACTIVE'
-              AND NOT EXISTS (SELECT 1 FROM social_post_log other WHERE other.target_id = l.target_id
-                              AND other.movie_id = l.movie_id AND other.id <> l.id)) AS owned_eligible,
+            rl.provider, rl.url AS resource_url, rl.code AS resource_code, rl.source AS resource_source, l.error_message,
+            ${publicationSql.eligible} AS owned_eligible,
             COALESCE(NULLIF(m.title_cn, ''), NULLIF(m.title_en, ''), m.id) AS title,
             COALESCE(m.year, '') AS release_year,
             LOWER(COALESCE(NULLIF(m.tmdb_type, ''), NULLIF(m.category, ''), 'movie')) AS media_type,
@@ -508,15 +480,8 @@ const publish = createPublishTaskRunner({
       dailySync = String(row.error_message || '').startsWith(dailyMarker);
     }
     checkDaily(row, dailySync, confirmedOwnedWeibo);
-    if (!dailySync && row.platform === 'WEIBO') {
-      const manual = String(row.error_message || '').startsWith(ownedWeiboMarker);
-      if (manual || row.resource_source === 'GYING_PUBLISHED' || confirmedOwnedWeibo) {
-        if (!manual || !confirmedOwnedWeibo || !row.enabled || row.owned_eligible !== 1 || row.resource_source !== 'GYING_PUBLISHED') {
-          throw new Error('Weibo owned resource is ineligible or lacks manual confirmation');
-        }
-      }
-    }
-    const content = render(row.template, row);
+    if (!dailySync) checkManualShare(row, confirmedOwnedWeibo);
+    const content = renderPublication(row);
     let posterPath = null;
     try {
       let published;
@@ -540,10 +505,8 @@ const publish = createPublishTaskRunner({
       } else if (row.platform === 'WEIBO') {
         published = await publishWeiboWeb(content, { posterPath, beforeSend });
       } else if (row.platform === 'TIEBA') {
-        if (row.resource_source === 'GYING_PUBLISHED' && row.owned_eligible !== 1) {
-          throw new Error('Tieba owned share no longer eligible');
-        }
         published = await publishTieba(row, content, { confirmedForum, beforeSend, prepareMedia,
+          checkShare: () => checkTiebaShare(row, loadPost, verifyPublicationShare),
           checkInterval: () => tiebaPublicationGate(pool, logId),
         });
       } else {
@@ -647,6 +610,17 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/accounts/tieba/login-status') {
       writeJson(res, 200, tiebaLoginStatus());
       return;
+    }
+    const shareMatch = url.pathname.match(/^\/resources\/([^/]+)\/check-share$/);
+    if (req.method === 'POST' && shareMatch) {
+      const resourceId = Number(shareMatch[1]);
+      const body = await readJsonBody(req).catch(() => null);
+      if (!Number.isSafeInteger(resourceId) || resourceId <= 0 || String(resourceId) !== shareMatch[1]
+          || url.search || !body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length) {
+        return writeJson(res, 400, { error: 'Only a resource ID is accepted' });
+      }
+      const result = await checkStoredShare(pool, resourceId, verifyPublicationShare);
+      return result ? writeJson(res, 200, result) : writeJson(res, 404, { error: 'Share unavailable' });
     }
     const reviewMatch = url.pathname.match(/^\/posts\/(\d+)\/confirm-tieba-not-posted$/);
     if (req.method === 'POST' && reviewMatch) {

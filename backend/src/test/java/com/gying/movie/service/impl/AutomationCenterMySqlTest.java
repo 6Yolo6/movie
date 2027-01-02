@@ -4,6 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.gying.movie.config.ResourceHubProperties;
+import com.gying.movie.entity.ResourceLink;
+import com.gying.movie.service.IMovieSourceIdentityService;
+import com.gying.movie.utils.ResourceHubHashUtils;
 import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
 import com.baomidou.mybatisplus.core.incrementer.DefaultIdentifierGenerator;
 import com.baomidou.mybatisplus.core.toolkit.GlobalConfigUtils;
@@ -63,6 +68,8 @@ class AutomationCenterMySqlTest {
         var config = new MybatisConfiguration();
         GlobalConfigUtils.getGlobalConfig(config).setIdentifierGenerator(new DefaultIdentifierGenerator(0L, 0L));
         config.setMapUnderscoreToCamelCase(true);
+        // Flow refreshes follow writes made through plain JDBC in these rollback-only transactions.
+        config.setLocalCacheScope(org.apache.ibatis.session.LocalCacheScope.STATEMENT);
         config.setEnvironment(new Environment("fixture", new SpringManagedTransactionFactory(), data));
         for (Class<?> mapper : List.of(MovieMetadataMapper.class, ResourceHubTaskMapper.class, ResourceDiscoveryResultMapper.class,
                 ResourceLinkMapper.class, QqBotSearchLogMapper.class, QqChannelPostLogMapper.class,
@@ -142,9 +149,13 @@ class AutomationCenterMySqlTest {
         jdbc.update("INSERT INTO social_post_log(target_id,movie_id,resource_link_id,platform,status) VALUES (7,'daily-a',101,'WEIBO','UNKNOWN')");
         assertEquals(102L, pick.apply(7L));
         assertEquals(101L, pick.apply(8L));
+        var choices = jdbc.queryForList(SocialPublishingService.TIEBA_DAILY_SQL, 8L, since);
+        assertThat(choices).extracting(row -> ((Number) row.get("resource_link_id")).longValue()).containsExactly(101L, 102L);
+        assertEquals(ResourceHubHashUtils.sha256("https://pan.quark.cn/s/ABC"), choices.get(0).get("url_hash"));
+        assertThat(jdbc.queryForList(SocialPublishingService.TIEBA_NEXT_SQL, 8L)).hasSize(1);
     }
 
-    @Test void manualDiscoveryStaysOutOfTheWorkerAndOnlyAVerifiedCopySatisfiesTheShareRequirement() {
+    @Test void manualLinksAreTrustedDirectlyAndTheirDiscoveriesNeverEnterTheWorker() {
         var manager = new org.springframework.jdbc.datasource.DataSourceTransactionManager(fixture.getDataSource());
         new org.springframework.transaction.support.TransactionTemplate(manager).executeWithoutResult(status -> {
             status.setRollbackOnly();
@@ -156,13 +167,32 @@ class AutomationCenterMySqlTest {
                 (821,'local',?,'QUARK','ADMIN_MANUAL',1,0),
                 (822,'local','https://pan.quark.cn/s/pending','QUARK','ADMIN_MANUAL',0,0),
                 (823,'local','https://pan.quark.cn/s/reported','QUARK','ADMIN_MANUAL',1,1),
-                (824,'local','https://example.org/s/rejected','QUARK','ADMIN_MANUAL',1,0)
+                (824,'local','https://example.org/s/rejected','QUARK','ADMIN_MANUAL',1,0),
+                (825,'local','https://pan.quark.cn/s/invalid','QUARK','ADMIN_MANUAL',1,0),
+                (826,'local','https://pan.quark.cn/s/probe','QUARK','ADMIN_MANUAL',1,0),
+                (827,'local','https://pan.quark.cn/s/review','QUARK','USER',1,0)
                 """, origin);
-            assertEquals(821L, links.getOne(ResourceDiscoveryServiceImpl.manualOrigins(movie)).getId());
-            assertEquals(0, links.count(ResourceDiscoveryServiceImpl.savedSelection(movie, "a", origin)));
+            fixture.update("UPDATE resource_link SET auto_collected=1 WHERE id=821");
+            fixture.update("UPDATE resource_link SET link_status='INVALID' WHERE id=825");
+            fixture.update("UPDATE resource_link SET last_check_error='prior' WHERE id=826");
+            assertEquals(821L, links.getOne(new QueryWrapper<ResourceLink>().eq("movie_id", movie)
+                    .exists(SocialPublishingService.SELECTABLE_LINK)).getId());
+            assertEquals(2, links.count(new QueryWrapper<ResourceLink>().eq("movie_id", movie)
+                    .exists(SocialPublishingService.RECHECKABLE_LINK)));
+            assertEquals(1, links.count(ResourceDiscoveryServiceImpl.savedSelection(movie, "a", origin + "?pwd=demo#sub")));
+            assertEquals(1, links.count(ResourceDiscoveryServiceImpl.existingShareByUrl(movie, origin + "#sub")));
+            assertEquals(0, links.count(ResourceDiscoveryServiceImpl.existingShareByUrl(movie, origin.toLowerCase())));
+            // A check error or report blocks sending, but does not make this an external share to transfer again.
+            for (String path : List.of("probe", "reported", "invalid", "pending")) {
+                String source = "http://pan.quark.cn/s/" + path + "/?pwd=demo#sub";
+                assertEquals(1, links.count(ResourceDiscoveryServiceImpl.savedSelection(movie, "a", source)
+                        .eq("source", "ADMIN_MANUAL")));
+            }
+            assertEquals(0, links.count(ResourceDiscoveryServiceImpl.savedSelection("other", "a", origin)));
+            assertEquals(0, links.count(ResourceDiscoveryServiceImpl.savedSelection(movie, "a", "https://pan.quark.cn/s/review")));
             fixture.update("""
                 INSERT INTO resource_hub_task(id,movie_id,task_type,source,payload) VALUES
-                (831,'local','RESOURCE_DISCOVERY','ADMIN_MANUAL', JSON_OBJECT('deferTransfer',TRUE)),
+                (831,'local','RESOURCE_DISCOVERY','ADMIN_MANUAL', NULL),
                 (832,'local','RESOURCE_DISCOVERY','GYING', JSON_OBJECT('deferTransfer',TRUE)),
                 (833,'local','RESOURCE_DISCOVERY','AUTO', JSON_OBJECT('deferTransfer',FALSE)),
                 (834,'local','RESOURCE_DISCOVERY','PANSOU', NULL)
@@ -188,7 +218,7 @@ class AutomationCenterMySqlTest {
             owned.setAutoCollected(true);
             owned.setValidatedAt(java.time.LocalDateTime.now());
             assertTrue(links.save(owned));
-            assertEquals(1, links.count(ResourceDiscoveryServiceImpl.savedSelection(movie, "a", origin)));
+            assertEquals(2, links.count(ResourceDiscoveryServiceImpl.savedSelection(movie, "a", origin)));
             assertEquals(0, links.count(ResourceDiscoveryServiceImpl.savedSelection(movie, "b", origin.toLowerCase())));
         });
     }
@@ -198,7 +228,9 @@ class AutomationCenterMySqlTest {
         new org.springframework.transaction.support.TransactionTemplate(manager).executeWithoutResult(status -> {
             status.setRollbackOnly();
             var publisher = new SocialPublishingService(targets, logs, null, fixture);
-            var actions = new AutomationActionService(null, links, targets, logs, null, null, null, null, publisher, null, fixture);
+            var identities = org.mockito.Mockito.mock(IMovieSourceIdentityService.class);
+            var actions = new AutomationActionService(null, links, targets, logs, null, identities,
+                    new ResourceHubProperties(), null, publisher, fixture);
             try {
                 verifyTiebaQueue(fixture, actions, publisher);
             } finally {
@@ -216,16 +248,24 @@ class AutomationCenterMySqlTest {
             (802,'manual','https://pan.quark.cn/s/Manual','QUARK','ADMIN_MANUAL',1,0,NULL)
             """);
         jdbc.update("INSERT INTO social_publish_target(id,platform,account_key,name,target_ref) VALUES (803,'TIEBA','default','电影吧','电影')");
+        jdbc.update("INSERT INTO social_publish_target(id,platform,account_key,name) VALUES (805,'WEIBO','selected','测试微博')");
+        jdbc.update("UPDATE resource_link SET created_at=NOW()+INTERVAL 1 MINUTE WHERE id=802");
         String error = "[DAILY_SYNC] Failed before publication: 贴吧草稿核对失败，尚未提交帖子";
         jdbc.update("""
             INSERT INTO social_post_log(id,movie_id,title,target_id,resource_link_id,platform,status,error_message,updated_at)
             VALUES (804,'draft','原片',803,801,'TIEBA','PREPARE_FAILED',?,'2020-01-02 03:04:05')
             """, error);
         var options = actions.options("manual");
-        assertTrue(options.stream().allMatch(choice -> "BLOCKED".equals(choice.kind())));
+        var weibo = options.stream().filter(choice -> "WEIBO".equals(choice.platform()) && choice.targetId() == 805L)
+                .findFirst().orElseThrow();
+        assertEquals("SEND_OWNED", weibo.kind());
+        assertEquals(802L, weibo.resourceId());
+        var preview = (Map<?, ?>) publisher.previewOwnedWeibo(805L).get("candidate");
+        assertEquals(802L, ((Number) preview.get("resource_link_id")).longValue());
+        assertEquals("ADMIN_MANUAL", preview.get("source"));
         var blocked = options.stream().filter(choice -> "TIEBA".equals(choice.platform())).findFirst().orElseThrow();
         assertEquals("QUEUE_BUSY", blocked.reason());
-        assertEquals("MANUAL_SHARE_ONLY", blocked.shareReason());
+        assertNull(blocked.shareReason());
         var item = blocked.queue();
         assertTrue(item.discardable());
         assertEquals("draft", item.movieId());
@@ -256,8 +296,11 @@ class AutomationCenterMySqlTest {
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM social_post_log WHERE target_id=803 AND status IN ('PENDING','PREPARE_FAILED','PREPARING','PUBLISHING')", Integer.class));
         assertEquals(409, assertThrows(ResponseStatusException.class,
                 () -> publisher.discardTiebaDraft(804L, request)).getStatusCode().value());
-        assertThat(jdbc.queryForList(SocialPublishingService.DAILY_SQL, 803L, java.time.LocalDateTime.now()))
-                .noneMatch(candidate -> "draft".equals(candidate.get("movie_id")));
+        var manual = actions.options("manual").stream().filter(choice -> "TIEBA".equals(choice.platform())).findFirst().orElseThrow();
+        assertEquals("SEND", manual.kind());
+        assertEquals(802L, manual.resourceId());
+        assertThat(jdbc.queryForList(SocialPublishingService.TIEBA_DAILY_SQL, 803L, java.time.LocalDateTime.now()))
+                .noneMatch(candidate -> List.of("draft", "manual").contains(candidate.get("movie_id")));
     }
 
     @Test void gyingDigestOnlyUsesVerifiedEventsWithAnIndependentDurableClaimPerGroup() {

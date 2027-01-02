@@ -10,8 +10,19 @@ vm.runInNewContext(ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText, { exports: exported });
 const {
-    SOCIAL_POST_STATUSES, canRetrySocialPost, socialPostStatusColor, canReviewTiebaDraft, canDiscardTiebaDraft, tiebaDraftForLog, tiebaResolution,
+    SOCIAL_POST_STATUSES, isTiebaShareBlocked, canRetrySocialPost, socialPostStatusColor,
+    canReviewTiebaDraft, canDiscardTiebaDraft, tiebaDraftForLog, tiebaResolution,
 } = exported;
+
+test('Tieba share checks can stop an action before a queue record exists', () => {
+    for (const status of ['SHARE_UNAVAILABLE', 'SHARE_CHECK_FAILED']) {
+        assert.equal(isTiebaShareBlocked(status), true);
+        assert.equal(canRetrySocialPost(status), false);
+    }
+    for (const status of [...SOCIAL_POST_STATUSES, 'CHECK_FAILED', 'CHECKED', 'SKIPPED', null]) {
+        assert.equal(isTiebaShareBlocked(status), false);
+    }
+});
 
 test('only pending or proven preparation failure permits retry', () => {
     for (const status of ['PENDING', 'PREPARE_FAILED']) assert.equal(canRetrySocialPost(status), true);
@@ -90,10 +101,12 @@ test('English and Chinese explain every selectable state and the retry policy', 
         for (const status of SOCIAL_POST_STATUSES) assert.ok(t.socialPublishingStatus[status], lang + ': ' + status);
         for (const key of ['retryTieba', 'discardTieba', 'discardTiebaHelp', 'queueChanged', 'queueReview', 'queueOnly',
             'TIEBA_NOT_POSTED', 'TIEBA_DRAFT_DISCARDED', 'tiebaClosed', 'failedReview',
-            'loadTimeout', 'reloadData', 'loadUnavailable', 'queueWaiting', 'queuePreparationFailed', 'MANUAL_SHARE_ONLY', 'NO_SHARE', 'findShares', 'reviewShares']) {
+            'SHARE_UNAVAILABLE', 'SHARE_CHECK_FAILED', 'tiebaReviewOpen', 'confirmTiebaSend', 'tiebaCheckFailed',
+            'loadTimeout', 'reloadData', 'loadUnavailable', 'queueWaiting', 'queuePreparationFailed', 'NO_SHARE', 'findShares', 'reviewShares']) {
             assert.ok(t.automation[key]?.trim(), lang + ' automation.' + key);
         }
-        for (const key of ['socialPublishingRetryPolicy', 'socialPublishingRetryBlocked',
+        for (const key of ['resourceManualSource', 'resourceManualTrusted', 'resourceManualHelp',
+            'socialPublishingRetryPolicy', 'socialPublishingRetryBlocked',
             'socialPublishingResultRecorded', 'socialPublishingProcessing', 'socialPublishingUnknown']) {
             assert.equal(typeof t[key], 'string');
             assert.ok(t[key].length > 0);

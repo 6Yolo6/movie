@@ -12,6 +12,9 @@ import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -130,6 +133,51 @@ class ResourceLinkControllerBindingTest {
         movie.setCategory("tv"); movie.setSeriesName("示例剧"); movie.setStatus("ACTIVE");
         when(movieService.getById(movieId)).thenReturn(movie);
         return row;
+    }
+
+    @ParameterizedTest
+    @CsvSource({"10,true", "20,false"})
+    void publisherEditingManualShareResetsOnlyTheOriginalAndFollowsAuditPolicy(long selected, boolean audit) {
+        when(authHelper.requireResourcePublisher("owner")).thenReturn(new AuthUser(1L, "fixture", "PUBLISHER"));
+        when(sysConfigService.getConfigValue("resource.audit.enabled", "true")).thenReturn(Boolean.toString(audit));
+        existing.setSource("ADMIN_MANUAL");
+        existing.setAutoCollected(true);
+        existing.setSourceRef("legacy");
+        existing.setSourceUrl("https://pan.quark.cn/s/legacy");
+        ResourceLink child = bound(20L, "second", "10", existing.getUrl());
+        child.setSource("RESOURCE_BINDING");
+        dto.setMovieId(rows.get(selected).getMovieId());
+        dto.setBindMovieIds(List.of("first", "second"));
+        dto.setUrl("https://pan.quark.cn/s/edited");
+
+        assertEquals(200, controller.updateOwnResource(selected, dto, "owner").getStatusCode().value());
+
+        assertEquals("USER", existing.getSource());
+        assertEquals(Boolean.FALSE, existing.getAutoCollected());
+        assertNull(existing.getSourceRef());
+        assertNull(existing.getSourceUrl());
+        assertEquals("RESOURCE_BINDING", child.getSource());
+        assertEquals("10", child.getSourceRef());
+        for (ResourceLink row : List.of(existing, child)) {
+            assertEquals(dto.getUrl(), row.getUrl());
+            assertEquals(audit ? 0 : 1, row.getAuditStatus());
+        }
+        verify(resourceLinkService, never()).addResource(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"USER", "RESOURCE_HUB", "ADMIN_MANUAL"})
+    void adminEditKeepsExistingProvenance(String source) {
+        existing.setSource(source);
+        existing.setAutoCollected("RESOURCE_HUB".equals(source));
+        dto.setBindMovieIds(List.of());
+        dto.setUrl("https://pan.quark.cn/s/admin-edit");
+
+        assertEquals(200, controller.updateOwnResource(10L, dto, "owner").getStatusCode().value());
+
+        assertEquals(source, existing.getSource());
+        assertEquals("RESOURCE_HUB".equals(source), existing.getAutoCollected());
+        assertEquals(1, existing.getAuditStatus());
     }
 
     @Test void nineExistingSeasonsAreUpdatedInPlaceWithoutInserts() {

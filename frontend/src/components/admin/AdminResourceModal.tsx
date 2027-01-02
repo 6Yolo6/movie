@@ -454,7 +454,8 @@ export default function AdminResourceModal({
                         </Col>
                     )}
                 </Row>
-                <Form.Item name="url" label={t('resourceURL')} rules={urlRules()}>
+                <Form.Item name="url" label={t('resourceURL')} rules={urlRules()}
+                    extra={!resource && type === 'DISK' ? t('resourceManualHelp') : undefined}>
                     <Input.TextArea autoSize={{ minRows: 2, maxRows: 4 }} />
                 </Form.Item>
                 <Form.Item name="bindingVersion" hidden><Input /></Form.Item>

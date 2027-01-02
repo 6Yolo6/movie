@@ -33,6 +33,32 @@ try {
     target_id BIGINT, resource_link_id BIGINT, movie_id VARCHAR(80), error_message VARCHAR(1000), posted_at DATETIME, updated_at DATETIME
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
 
+  await run('only approved, usable admin links may skip automated collection checks', async () => {
+    const [rows] = await db.query(`WITH candidates AS (
+      SELECT 'admin' AS movie_id, 'ADMIN_MANUAL' AS source, 'QUARK' AS provider, 'https://pan.quark.cn/s/test_only' AS url
+      UNION ALL SELECT 'imported', 'ADMIN_MANUAL', 'BAIDU', 'https://pan.baidu.com/s/test_only'
+      UNION ALL SELECT 'fragment', 'ADMIN_MANUAL', 'XUNLEI', 'https://pan.xunlei.com/s/test_only?pwd=Test#folder'
+      UNION ALL SELECT 'forged', 'ADMIN_MANUAL', 'QUARK', 'https://pan.quark.cn.example.invalid/s/test_only'
+      UNION ALL SELECT 'duplicate', 'ADMIN_MANUAL', 'QUARK', 'https://pan.quark.cn/s/test_only'
+      UNION ALL SELECT 'reported', 'ADMIN_MANUAL', 'QUARK', 'https://pan.quark.cn/s/test_only'
+      UNION ALL SELECT 'pending', 'ADMIN_MANUAL', 'QUARK', 'https://pan.quark.cn/s/test_only'
+      UNION ALL SELECT 'user', 'USER', 'QUARK', 'https://pan.quark.cn/s/test_only'
+      UNION ALL SELECT 'unchecked', 'RESOURCE_HUB', 'QUARK', 'https://pan.quark.cn/s/test_only'
+      UNION ALL SELECT 'verified', 'RESOURCE_HUB', 'QUARK', 'https://pan.quark.cn/s/test_only'
+    ), rl AS (
+      SELECT candidates.*, 'DISK' AS type, 'ACTIVE' AS status, NULL AS deleted_at, 'NORMAL' AS link_status,
+        movie_id <> 'admin' AS auto_collected, movie_id <> 'pending' AS audit_status, movie_id = 'reported' AS report_count,
+        IF(movie_id = 'verified', NOW(), NULL) AS validated_at, NULL AS source_ref, NULL AS last_check_error
+      FROM candidates
+    ), l AS (
+      SELECT movie_id, 1 AS id, 2 AS target_id, NULL AS external_url, NULL AS posted_at FROM candidates
+    ), m AS (SELECT 'ACTIVE' AS status, NULL AS deleted_at),
+    social_post_log AS (SELECT 'duplicate' AS movie_id, 2 AS target_id, 3 AS id)
+    SELECT rl.movie_id, ${publicationSql.eligible} AS eligible
+    FROM rl JOIN l ON l.movie_id = rl.movie_id CROSS JOIN m ORDER BY rl.movie_id`);
+    assert.deepEqual(rows.filter(r => r.eligible === 1).map(r => r.movie_id), ['admin', 'fragment', 'imported', 'verified']);
+  });
+
   await run('40 independent MySQL connections claim a log only once', async () => {
     await seed(1);
     const connections = [];
@@ -136,9 +162,26 @@ try {
     assert.equal((await read(31)).status, 'UNKNOWN');
   });
   await db.query(`CREATE TABLE social_publish_target (
-    id BIGINT PRIMARY KEY, platform VARCHAR(30), account_key VARCHAR(30), target_ref VARCHAR(60), enabled TINYINT
+    id BIGINT PRIMARY KEY, platform VARCHAR(30), account_key VARCHAR(30), target_ref VARCHAR(60), enabled TINYINT,
+    auto_post_enabled TINYINT, template VARCHAR(500)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
-  await db.query("INSERT INTO social_publish_target VALUES (7,'TIEBA','default','测试',1)");
+  await db.query("INSERT INTO social_publish_target VALUES (7,'TIEBA','default','测试',1,0,NULL)");
+  await db.query(`CREATE TABLE movie_metadata (
+    id VARCHAR(80) PRIMARY KEY, status VARCHAR(20) DEFAULT 'ACTIVE', deleted_at DATETIME
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+  await db.query(`CREATE TABLE resource_link (
+    id BIGINT PRIMARY KEY, movie_id VARCHAR(80), provider VARCHAR(30), url VARCHAR(500), code VARCHAR(20),
+    source VARCHAR(30), source_ref VARCHAR(100), auto_collected TINYINT, validated_at DATETIME, deleted_at DATETIME,
+    status VARCHAR(20) DEFAULT 'ACTIVE', link_status VARCHAR(20) DEFAULT 'NORMAL', audit_status TINYINT DEFAULT 1,
+    type VARCHAR(30) DEFAULT 'DISK', report_count INT DEFAULT 0, last_check_error VARCHAR(500)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+  const checked = { target_id: 7, target_ref: '测试', resource_link_id: 9, movie_id: 'film', error_message: null,
+    auto_post_enabled: 0, template: null, provider: 'QUARK', resource_source: 'ADMIN_MANUAL',
+    resource_url: 'https://pan.quark.cn/s/Test_id', resource_code: 'Ab42' };
+  await db.query("INSERT INTO movie_metadata (id) VALUES ('film'), ('race')");
+  await db.query(`INSERT INTO resource_link (id, movie_id, provider, url, code, source) VALUES
+    (9, 'film', 'QUARK', ?, ?, 'ADMIN_MANUAL'), (10, 'race', 'QUARK', ?, ?, 'ADMIN_MANUAL')`,
+    [checked.resource_url, checked.resource_code, checked.resource_url, checked.resource_code]);
   const review = { targetId: 7, confirmedNotPosted: true, confirmedForum: '测试', expectedUpdatedAt: '2020-01-02 03:04:05' };
   const close = (id, changes = {}) => confirmTiebaNotPosted(db, id, { ...review, ...changes }, '测试');
   await run('only one verified Tieba review can close a stale UNKNOWN without replay or a fresh cooldown', async () => {
@@ -170,7 +213,7 @@ try {
     const publish = createPublishTaskRunner({ db, work: async (id, start, forum, owned, daily, reviewInput) => {
       assert.deepEqual(reviewInput, input);
       assert.equal((await read(id)).status, 'PREPARING');
-      await start(); sent++;
+      await start(checked); sent++;
       return { platform: 'TIEBA', externalUrl: 'https://example.invalid/p/1' };
     } });
     const attempt = changes => publish(45, '测试', false, false, { ...input, ...changes });
@@ -212,6 +255,34 @@ try {
     assert.equal(await close(44), false);
     assert.deepEqual(await tiebaPublicationGate(db), { status: 'UNKNOWN', logId: 44 });
     assert.equal((await read(43)).status, 'PUBLISHING');
+  });
+  await run('Tieba rejects edits from another connection between the last read and the guarded UPDATE', async () => {
+    const bound = { ...checked, movie_id: 'race', resource_link_id: 10 };
+    await db.query("INSERT INTO social_post_log (id,target_id,platform,movie_id,resource_link_id) VALUES (46,7,'TIEBA','race',10)");
+    const worker = await db.getConnection();
+    let sends = 0;
+    try {
+      for (const edit of [{ url: checked.resource_url.toLowerCase() }, { code: 'ab42' }, { report_count: 1 }]) {
+        await db.query('UPDATE resource_link SET url=?, code=?, report_count=0 WHERE id=10',
+          [bound.resource_url, bound.resource_code]);
+        const publish = createPublishTaskRunner({ db: worker, work: async (_, start) => {
+          const [[current]] = await worker.query(publicationSql.resource, [10]);
+          assert.equal(current.resource_url, bound.resource_url);
+          assert.equal(current.resource_code, bound.resource_code);
+          // The worker is checked out, so the pool commits this change on a different connection.
+          await db.query('UPDATE resource_link SET url=?, code=?, report_count=? WHERE id=10',
+            [edit.url ?? bound.resource_url, edit.code ?? bound.resource_code, edit.report_count ?? 0]);
+          await start(bound);
+          sends++;
+          return { platform: 'TIEBA' };
+        } });
+        assert.equal((await publish(46)).status, 'PREPARE_FAILED');
+        assert.match((await read(46)).error_message, /Tieba selection changed before publication/);
+      }
+      assert.equal(sends, 0);
+    } finally {
+      worker.release();
+    }
   });
   console.log(JSON.stringify({ suite: 'isolated-mysql-publication', passed: results.length, failed: 0 }));
 } finally {
