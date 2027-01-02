@@ -9,7 +9,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { formatDateTime } from '@/lib/formatters';
 import { tiebaResolution, type PublishingControls, type PublishingQueueItem } from '@/lib/socialPublishing';
-import FlowActionDialog, { actionTitleKey } from './FlowActionDialog';
+import FlowActionDialog, { actionTitleKey, useFlowAction } from './FlowActionDialog';
 import { queueAdvice, TiebaDraftActions } from './PublishingQueue';
 import type { EventRow, Read } from './AutomationOverviewPanel';
 import MovieShortcuts from './MovieShortcuts';
@@ -110,7 +110,7 @@ function ChannelOperation({ action, manualShare, busy, syncing, onSelect, publis
                         {label('viewLog')}
                     </button>
                     {!resolution && platform === 'TIEBA' && queue.forum === forum && <TiebaDraftActions item={queue}
-                        review={publishing.review} hideRetry={!blocked || reason !== 'QUEUE_BUSY'} />}
+                        publishing={publishing} hideRetry={!blocked || reason !== 'QUEUE_BUSY'} />}
                 </div>
             </div>}
             {!queue && showHistory && <button type="button" onClick={() => publishing.showLogs({ platform, targetId,
@@ -123,6 +123,7 @@ function ChannelOperation({ action, manualShare, busy, syncing, onSelect, publis
         {!resolution && <button type="button" className={styles.execute} data-operation={action.kind}
             disabled={busy || blocked} title={context} onClick={onSelect}>
             {label(syncing ? 'syncing' : actionTitleKey(action))}
+            {platform === 'TIEBA' && forum && !blocked && ' · ' + forum}
         </button>}
     </div>;
 }
@@ -136,7 +137,19 @@ export default function AutomationFlow({ recent, movieId, data, readError, choos
     const { message } = App.useApp();
     const [matches, setMatches] = useState<{ term: string; rows: MovieOption[]; failed?: boolean }>();
     const [pending, setPending] = useState<ChannelAction>();
-    const busy = !!pending;
+    const busy = !!pending || publishing.busy;
+    const runAction = useFlowAction(request);
+    const selectAction = (action: ChannelAction) => {
+        if (action.platform !== 'TIEBA') {
+            setPending(action);
+            return;
+        }
+        if (!movieId) return;
+        publishing.runTieba(async () => {
+            await runAction(movieId, action);
+            refresh();
+        });
+    };
     const receipt = data?.gyingReceipt;
     const [startedJob, setStartedJob] = useState<string>();
     const [finishedJob, setFinishedJob] = useState<string>();
@@ -278,7 +291,7 @@ export default function AutomationFlow({ recent, movieId, data, readError, choos
                                                 action={action} busy={busy || syncing} syncing={syncing} openTab={openTab}
                                                 manualShare={action.kind !== 'BLOCKED' && action.kind !== 'CHECK_TIEBA_LINK'
                                                     && !!action.resourceId && manualShares.has(action.resourceId)}
-                                                publishing={publishing} onSelect={() => setPending(action)} />)}
+                                                publishing={publishing} onSelect={() => selectAction(action)} />)}
                                         </div>
                                     </div>
                                 );

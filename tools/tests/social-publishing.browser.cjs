@@ -51,7 +51,7 @@ function queueFlow(movieId, targets, logs, scenario) {
         if (row.status === 'FAILED') return { ...base, kind: 'BLOCKED', reason: row.queue.resolution || 'CHECK_HISTORY', queue: row.queue };
         if (movieId === sampleFilm) return { ...base, kind: 'BLOCKED', reason: 'QUEUE_BUSY', queue: row.queue, shareReason: 'NO_SHARE' };
         return { ...base, queue: scenario.stale ? { ...row.queue, version: 'changed' } : row.queue,
-            kind: 'RETRY', logId: row.id, resourceId: row.resourceLinkId, provider: 'QUARK', version: 'choice-' + row.id };
+            kind: scenario.checkOnly ? 'CHECK_TIEBA_LINK' : 'RETRY', logId: row.id, resourceId: row.resourceLinkId, provider: 'QUARK', version: 'choice-' + row.id };
     });
     const events = logs.filter(log => log.movieId === movieId).map(log => ({
         domain: 'SOCIAL_POST', recordId: log.id, movieId, targetId: log.targetId, platform: log.platform, status: log.status,
@@ -268,14 +268,7 @@ async function queueHistoryCase(browser, width, lang) {
         }
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
         const item = page.locator('[data-queue-log="42"]');
-        await item.getByRole('button', { name: a.discardTieba }).click();
-        const dialog = page.getByRole('dialog');
-        await dialog.getByText(a.discardTiebaHelp).waitFor();
-        await dialog.getByText(a.discardTieba + ' · 网盘资源', { exact: true }).waitFor();
-        assert.equal(await dialog.getByRole('textbox').count(), 0);
-        assert.ok(await dialog.getByRole('button', { name: a.confirmDiscard }).isEnabled());
-        await dialog.getByRole('button', { name: t.cancel === '取消' ? /取\s*消/ : t.cancel }).press('Escape');
-        await dialog.waitFor({ state: 'hidden' });
+        assert.ok((await item.innerText()).includes('网盘资源'));
         assert.deepEqual(f.mutations, []);
         await item.getByRole('button', { name: a.viewLog }).click();
         const panel = page.getByRole('tabpanel', { name: t.socialPublishingTab });
@@ -305,11 +298,10 @@ async function queueHistoryCase(browser, width, lang) {
                 '/admin/automation?movieId=' + encodeURIComponent('earlier+' + id));
         }
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
-        await target.getByRole('button', { name: a.discardTieba }).click();
-        await dialog.getByText(a.discardTieba + ' · 网盘资源', { exact: true }).waitFor();
-        assert.ok((await dialog.innerText()).includes('Earlier film 42'));
-        assert.ok((await dialog.innerText()).includes('#42'));
-        await dialog.getByRole('button', { name: a.confirmDiscard }).click();
+        const discard = target.getByRole('button', { name: a.discardTieba });
+        assert.ok((await discard.innerText()).includes('网盘资源'));
+        await discard.evaluate(button => { button.click(); button.click(); });
+        assert.equal(await page.getByRole('dialog').count(), 0);
         await page.locator('.ant-message-success').filter({ hasText: a.draftDiscarded }).waitFor();
         await panel.getByText(a.TIEBA_DRAFT_DISCARDED, { exact: true }).waitFor();
         await panel.getByText(a.tiebaClosed, { exact: true }).waitFor();
@@ -329,7 +321,7 @@ async function manualShareCase(browser, width, lang) {
     try {
         await page.goto(baseURL + '/admin/automation?movieId=' + encodeURIComponent(sampleFilm), { waitUntil: 'domcontentloaded' });
         for (const [platform, kind, prompt] of [
-            ['TIEBA', 'SEND', a.confirmTiebaSend], ['WEIBO', 'SEND_OWNED', a.confirmSend], ['GYING', 'SYNC_ONCE', a.confirmSync],
+            ['TIEBA', 'SEND', null], ['WEIBO', 'SEND_OWNED', a.confirmSend], ['GYING', 'SYNC_ONCE', a.confirmSync],
         ]) {
             const branch = page.locator('[data-channel="' + platform + '"]');
             const action = branch.locator('[data-operation="' + kind + '"]').first();
@@ -337,22 +329,21 @@ async function manualShareCase(browser, width, lang) {
             assert.ok((await branch.innerText()).includes(t.resourceManualTrusted));
             assert.equal(await branch.getByText(a.NO_SHARE).count(), 0);
             assert.equal(await branch.locator('a[href*="resource-hub"]').count(), 0);
+            if (platform === 'TIEBA') continue;
             await action.click();
             const dialog = page.getByRole('dialog');
             await dialog.getByText(prompt, { exact: true }).waitFor();
             assert.ok((await dialog.innerText()).includes(a.link + ' #82'));
             const confirm = dialog.getByRole('button', { name: a.confirmAction });
             assert.equal(await confirm.isEnabled(), platform !== 'GYING');
-            if (platform === 'TIEBA') assert.equal(await dialog.getByRole('textbox').count(), 0);
             await dialog.locator('.ant-modal-footer .ant-btn').first().click();
             await dialog.waitFor({ state: 'hidden' });
         }
         assert.deepEqual(f.mutations, []);
-        await page.locator('[data-channel="TIEBA"] [data-target-id="2"] [data-operation="SEND"]').click();
-        const dialog = page.getByRole('dialog');
-        await dialog.getByText(a.sendTieba + ' · 网盘资源', { exact: true }).waitFor();
-        await dialog.getByRole('button', { name: a.confirmAction }).click();
-        await dialog.waitFor({ state: 'hidden' });
+        const send = page.locator('[data-channel="TIEBA"] [data-target-id="2"] [data-operation="SEND"]');
+        assert.equal(await send.innerText(), a.sendTieba + ' · 网盘资源');
+        await send.click();
+        assert.equal(await page.getByRole('dialog').count(), 0);
         const warning = page.locator('.ant-message-warning').filter({ hasText: a[publishOutcome] });
         await warning.waitFor();
         assert.ok(!(await warning.innerText()).includes(a.tiebaReviewOpen));
@@ -400,7 +391,7 @@ async function closedHistoryCase(browser, width, lang) {
     } finally { await f.close(); }
 }
 
-async function queueConfirmationCase(browser) {
+async function queueOperationCase(browser) {
     const queueScenario = { stale: true, conflict: true };
     const f = await fixture(browser, { width: 390, lang: 'zh', tieba: true, secondForum: true, queueScenario });
     const { page, t } = f, a = t.automation;
@@ -410,26 +401,16 @@ async function queueConfirmationCase(browser) {
         const item = page.locator('[data-queue-log="42"]');
         const retry = item.getByRole('button', { name: a.retryTieba });
         await retry.click();
-        await dialog.getByText(a.queueChanged).waitFor();
-        assert.ok(await dialog.getByRole('button', { name: a.confirmAction }).isDisabled());
-        await dialog.getByRole('button', { name: t.cancel === '取消' ? /取\s*消/ : t.cancel }).press('Escape');
-        await dialog.waitFor({ state: 'hidden' });
+        await page.locator('.ant-message-warning').filter({ hasText: a.queueChanged }).waitFor();
+        assert.equal(await dialog.count(), 0);
         assert.deepEqual(f.mutations, []);
         await item.getByRole('button', { name: a.discardTieba }).click();
-        await dialog.getByText(a.discardTieba + ' · 网盘资源', { exact: true }).waitFor();
-        await dialog.getByRole('button', { name: a.confirmDiscard }).click();
+        assert.equal(await dialog.count(), 0);
         await page.locator('.ant-message-warning').filter({ hasText: a.discardUnconfirmed }).waitFor();
         assert.equal(await page.locator('.ant-message-success').count(), 0);
         queueScenario.stale = false;
         await retry.click();
-        await dialog.getByText(a.confirmTiebaSend).waitFor();
-        assert.ok((await dialog.innerText()).includes('Earlier film 42'));
-        assert.ok(!(await dialog.innerText()).includes(sampleFilm));
-        await dialog.getByText(a.retryTieba + ' · 网盘资源', { exact: true }).waitFor();
-        assert.equal(await dialog.getByRole('textbox').count(), 0);
-        assert.ok(await dialog.getByRole('button', { name: a.confirmAction }).isEnabled());
-        await dialog.getByRole('button', { name: a.confirmAction }).click();
-        await dialog.waitFor({ state: 'hidden' });
+        assert.equal(await dialog.count(), 0);
         await page.locator('.ant-message-warning').filter({ hasText: a.verifyResult }).waitFor();
         assert.deepEqual(f.mutations, ['/api/admin/social-publishing/logs/42/discard-tieba-draft', '/api/admin/automation/action']);
         const attempt = f.saved[1];
@@ -452,11 +433,26 @@ async function main() {
     }
     try {
         for (const [width, lang] of [[390, 'zh'], [1440, 'en']]) {
-            await run('Direct admin share with individual confirmations ' + width, () => manualShareCase(browser, width, lang));
+            await run('Direct admin share with platform-specific actions ' + width, () => manualShareCase(browser, width, lang));
             await run('Tieba blocked film, scoped history and discard ' + width, () => queueHistoryCase(browser, width, lang));
             await run('Tieba confirmed absence and independent forum receipt ' + width, () => closedHistoryCase(browser, width, lang));
         }
-        await run('Tieba review excludes stale drafts and confirms the exact original film', () => queueConfirmationCase(browser));
+        await run('Tieba queue rejects stale drafts and retries the exact original film', () => queueOperationCase(browser));
+        await run('Tieba queue only rechecks a link when the original film requires it', async () => {
+            const f = await fixture(browser, { width: 390, lang: 'zh', tieba: true, secondForum: true,
+                queueScenario: { checkOnly: true }, publishOutcome: 'CHECKED' });
+            try {
+                await openBlockedFlow(f);
+                await f.page.locator('[data-retry-draft="42"]').click();
+                await f.page.locator('.ant-message-success').filter({ hasText: f.t.automation.tiebaLinkChecked }).waitFor();
+                assert.equal(await f.page.getByRole('dialog').count(), 0);
+                assert.deepEqual(f.mutations, ['/api/admin/automation/action']);
+                assert.equal(f.saved[0].movieId, 'earlier+42');
+                assert.equal(f.saved[0].choice.kind, 'CHECK_TIEBA_LINK');
+                assert.equal(f.saved[0].confirmedForum, null);
+                assert.equal(f.saved[0].confirmedNotPosted, undefined);
+            } finally { await f.close(); }
+        });
         for (const [width, lang] of [[390, 'zh'], [1440, 'en']]) await run('Per-forum access and read-only GYING group preview ' + width, async () => {
             const f = await fixture(browser, { width, lang, tieba: true, secondForum: true });
             try {
@@ -487,7 +483,7 @@ async function main() {
             } finally { await f.close(); }
         });
 
-        for (const width of [390, 1440]) await run('Tieba explicit confirmation and share check at ' + width, async () => {
+        for (const width of [390, 1440]) await run('Tieba single click and share check at ' + width, async () => {
             const publishOutcome = width < 768 ? 'SHARE_UNAVAILABLE' : 'SHARE_CHECK_FAILED';
             const f = await fixture(browser, { width, lang: width < 768 ? 'zh' : 'en', tieba: true, publishOutcome });
             try {
@@ -497,19 +493,12 @@ async function main() {
                 assert.equal(await f.page.getByTestId('social-retry-1').isEnabled(), false);
                 const targetRow = width < 768 ? f.page.getByTestId('social-target-mobile-1')
                     : f.page.getByRole('row').filter({ has: f.page.getByRole('switch', { name: f.t.socialPublishingTiebaToggle, exact: true }) });
-                const publish = targetRow.getByRole('button', { name: f.t.socialPublishingPublish });
-                const title = f.t.socialPublishingTiebaConfirm.replace('{{forum}}', '电影');
-                const dialog = f.page.getByRole('dialog', { name: title, exact: true });
-                const confirm = dialog.getByRole('button', { name: f.t.socialPublishingPublish, exact: true });
-                await publish.click();
-                await dialog.locator('.ant-modal-confirm-title').filter({ hasText: title }).waitFor();
-                await dialog.getByText(f.t.automation.confirmTiebaSend, { exact: true }).waitFor();
-                await confirm.press('Escape');
-                await dialog.waitFor({ state: 'hidden' });
-                assert.deepEqual(f.mutations, []);
-                await publish.click();
-                await confirm.click();
-                await dialog.waitFor({ state: 'hidden' });
+                const title = f.t.socialPublishingTiebaNext.replace('{{forum}}', '电影');
+                const publish = targetRow.locator('button').filter({ hasText: title });
+                await publish.waitFor();
+                assert.ok((await targetRow.innerText()).includes('电影'));
+                await publish.evaluate(button => { button.click(); button.click(); });
+                assert.equal(await f.page.getByRole('dialog').count(), 0);
                 await f.page.getByTestId('social-publish-result').filter({ hasText: f.t.automation[publishOutcome] }).waitFor();
                 assert.equal(await f.page.locator('.ant-message-success').count(), 0);
                 assert.deepEqual(f.mutations, ['/api/admin/social-publishing/targets/1/confirm-tieba']);

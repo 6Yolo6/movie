@@ -232,6 +232,7 @@ export default function AutomationOverviewPanel({ request, revision: externalRev
                 <AutomationFlow key={movieId} movieId={movieId} recent={recent}
                     data={flow.data} readError={readError(flow)} choose={setMovie} request={request} openTab={openTab}
                     publishing={{
+                        ...publishing,
                         showLogs: filters => { setMovie(movieId); publishing.showLogs(filters); },
                         review: operation => { setMovie(movieId); publishing.review(operation); },
                     }}

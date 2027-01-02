@@ -48,9 +48,9 @@ import { formatDateTime } from '@/lib/formatters';
 import { useAuthStore } from '@/store/authStore';
 import {
     SOCIAL_POST_STATUSES, isTiebaShareBlocked, type SocialPublishTarget, type SocialPostLog, type SocialLogFilter,
-    type PublishingControls, type QueueOperation,
+    type PublishingControls,
 } from '@/lib/socialPublishing';
-import { QueueDialog } from '@/components/admin/PublishingQueue';
+import { useQueueOperation } from '@/components/admin/PublishingQueue';
 import { SocialTargetMobileCards, SocialLogMobileCards, SocialPostRetryButton, SocialPostStatusTag } from '@/components/admin/SocialPublishingMobile';
 import socialMobileStyles from '@/components/admin/SocialPublishingMobile.module.css';
 
@@ -293,7 +293,8 @@ export default function QqAutomationAdminPage() {
     const legacyVisited = Object.keys(visitedTabs).some(key => key !== 'center');
     const [socialLogPage, setSocialLogPage] = useState(1);
     const [socialFilter, setSocialFilter] = useState<SocialLogFilter>({});
-    const [queueOperation, setQueueOperation] = useState<QueueOperation>();
+    const tiebaInFlight = useRef(false);
+    const [tiebaBusy, setTiebaBusy] = useState(false);
     const socialHistoryRef = useRef<HTMLDivElement>(null);
     const focusHistory = useRef(false);
     const [socialRetryId, setSocialRetryId] = useState<number>();
@@ -462,8 +463,26 @@ export default function QqAutomationAdminPage() {
         setSocialLogPage(1);
         setSocialFilter(filters);
     };
+    const operateQueue = useQueueOperation(requestJson);
+    const runTieba = async (operation: () => Promise<void>) => {
+        if (tiebaInFlight.current) return;
+        tiebaInFlight.current = true;
+        setTiebaBusy(true);
+        try {
+            await operation();
+        } finally {
+            tiebaInFlight.current = false;
+            setTiebaBusy(false);
+        }
+    };
     const publishing: PublishingControls = {
-        review: setQueueOperation,
+        busy: tiebaBusy,
+        runTieba,
+        review: operation => runTieba(async () => {
+            await operateQueue(operation);
+            setRevision(value => value + 1);
+            if (activeTab === 'social') await refreshSocial();
+        }),
         showLogs: filters => {
             focusHistory.current = true;
             filterLogs(filters);
@@ -929,19 +948,20 @@ export default function QqAutomationAdminPage() {
         }
         updateSocialTargetValue(target.id, 'enabled', enabled);
     };
-    const publishSocialTarget = async (targetId?: number, confirmedForum?: string): Promise<void> => {
+    const publishSocialTarget = async (targetId?: number): Promise<void> => {
         if (socialBusyId || weiboPreviewBusy || weiboPublishBusy) return;
         const target = socialOverview?.targets.find(item => item.id === targetId);
-        if (target?.platform === 'TIEBA' && !confirmedForum) {
+        if (targetId && !target?.enabled) return;
+        if (target?.platform === 'TIEBA') {
             if (!tiebaReady(target)) return;
-            modal.confirm({
-                title: t('socialPublishingTiebaConfirm', { forum: target.targetRef }),
-                content: t('automation.confirmTiebaSend'),
-                okText: t('socialPublishingPublish'), cancelText: t('cancel'),
-                onOk: () => publishSocialTarget(target.id, target.targetRef),
-            });
-            return;
+            return runTieba(() => submitSocialTarget(target));
         }
+        return submitSocialTarget(target);
+    };
+
+    const submitSocialTarget = async (target?: SocialPublishTarget) => {
+        const targetId = target?.id;
+        const confirmedForum = target?.platform === 'TIEBA' ? target.targetRef : undefined;
         setSocialBusyId(targetId || 'all');
         try {
             const path = confirmedForum ? '/api/admin/social-publishing/targets/' + targetId + '/confirm-tieba' : targetId
@@ -1147,7 +1167,7 @@ export default function QqAutomationAdminPage() {
             title: t('actions'),
             key: 'actions',
             fixed: 'right',
-            width: 240,
+            width: 280,
             render: (_, target) => (
                 <Space>
                     <Button
@@ -1162,10 +1182,11 @@ export default function QqAutomationAdminPage() {
                         type="primary"
                         icon={<SendOutlined />}
                         loading={socialBusyId === target.id}
-                        disabled={!target.enabled || (target.platform === 'TIEBA' && !tiebaReady(target))}
+                        disabled={!target.enabled || (target.platform === 'TIEBA' && (!tiebaReady(target) || tiebaBusy))}
+                        style={{ height: 'auto', minHeight: 32, whiteSpace: 'normal', maxWidth: 170 }}
                         onClick={() => publishSocialTarget(target.id)}
                     >
-                        {t('socialPublishingPublish')}
+                        {target.platform === 'TIEBA' ? t('socialPublishingTiebaNext', { forum: target.targetRef }) : t('socialPublishingPublish')}
                     </Button>
                     {target.platform === 'WEIBO' && (
                         <Button
@@ -1249,7 +1270,7 @@ export default function QqAutomationAdminPage() {
                     log={log}
                     targetReady={Boolean(socialOverview?.targets.some(target => target.id === log.targetId
                         && target.platform === log.platform && target.enabled))}
-                    review={publishing.review}
+                    publishing={publishing}
                     loading={socialRetryId === log.id}
                     onRetry={retrySocialLog}
                 />
@@ -1715,7 +1736,7 @@ export default function QqAutomationAdminPage() {
                                                 title={t('socialPublishingLastResult')} description={lastPublishResult.text} />
                                         )}
                                         {socialMobile ? (
-                                            <SocialTargetMobileCards targets={socialOverview?.targets || []} busyId={socialBusyId}
+                                            <SocialTargetMobileCards targets={socialOverview?.targets || []} busyId={socialBusyId} tiebaBusy={tiebaBusy}
                                                 loading={socialLoading} onChange={updateSocialTargetValue} onSave={saveSocialTarget}
                                                 onPublish={publishSocialTarget} onOwnedPreview={previewOwnedWeibo} tiebaReady={tiebaReady} tiebaReason={tiebaReason} onRemove={removeSocialTarget} />
                                         ) : (
@@ -1781,7 +1802,7 @@ export default function QqAutomationAdminPage() {
                                         ) : socialMobile ? (
                                             <SocialLogMobileCards logs={socialLogs.records} targets={socialOverview?.targets || []}
                                                 loading={socialLogs.loading} retryId={socialRetryId} page={socialLogPage} total={socialLogs.total}
-                                                review={publishing.review} onRetry={retrySocialLog} onPage={setSocialLogPage} formatDate={formatDate} />
+                                                publishing={publishing} onRetry={retrySocialLog} onPage={setSocialLogPage} formatDate={formatDate} />
                                         ) : (
                                             <Table
                                                 rowKey="id"
@@ -1806,12 +1827,6 @@ export default function QqAutomationAdminPage() {
                         },
                     ]}
                 />
-                {queueOperation && <QueueDialog operation={queueOperation} request={requestJson}
-                    onCancel={() => setQueueOperation(undefined)} onFinish={() => {
-                        setQueueOperation(undefined);
-                        setRevision(value => value + 1);
-                        if (activeTab === 'social') void refreshSocial();
-                    }} />}
                 <Modal
                     title={t('socialPublishingOwnedWeiboPreviewTitle')}
                     open={weiboPreviewOpen}

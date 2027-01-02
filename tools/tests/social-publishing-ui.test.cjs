@@ -99,14 +99,14 @@ test('English and Chinese explain every selectable state and the retry policy', 
         const t = JSON.parse(fs.readFileSync(path.resolve(__dirname,
             '../../frontend/public/locales/' + lang + '/common.json'), 'utf8'));
         for (const status of SOCIAL_POST_STATUSES) assert.ok(t.socialPublishingStatus[status], lang + ': ' + status);
-        for (const key of ['retryTieba', 'discardTieba', 'discardTiebaHelp', 'queueChanged', 'queueReview', 'queueOnly',
+        for (const key of ['retryTieba', 'discardTieba', 'REVIEW_TIEBA', 'queueChanged', 'queueReview', 'queueOnly',
             'TIEBA_NOT_POSTED', 'TIEBA_DRAFT_DISCARDED', 'tiebaClosed', 'failedReview',
-            'SHARE_UNAVAILABLE', 'SHARE_CHECK_FAILED', 'tiebaReviewOpen', 'confirmTiebaSend', 'tiebaCheckFailed',
+            'SHARE_UNAVAILABLE', 'SHARE_CHECK_FAILED', 'tiebaReviewOpen', 'CHECK_TIEBA_LINK', 'tiebaCheckFailed',
             'loadTimeout', 'reloadData', 'loadUnavailable', 'queueWaiting', 'queuePreparationFailed', 'NO_SHARE', 'findShares', 'reviewShares']) {
             assert.ok(t.automation[key]?.trim(), lang + ' automation.' + key);
         }
         for (const key of ['resourceManualSource', 'resourceManualTrusted', 'resourceManualHelp',
-            'socialPublishingRetryPolicy', 'socialPublishingRetryBlocked',
+            'socialPublishingTiebaNext', 'socialPublishingRetryPolicy', 'socialPublishingRetryBlocked',
             'socialPublishingResultRecorded', 'socialPublishingProcessing', 'socialPublishingUnknown']) {
             assert.equal(typeof t[key], 'string');
             assert.ok(t[key].length > 0);

@@ -25,11 +25,11 @@ interface RetryProps {
     targetReady: boolean;
     loading: boolean;
     onRetry: (id: number) => void;
-    review: PublishingControls['review'];
+    publishing: PublishingControls;
     mobile?: boolean;
 }
 
-export function SocialPostRetryButton({ log, targetReady, loading, onRetry, review, mobile }: RetryProps) {
+export function SocialPostRetryButton({ log, targetReady, loading, onRetry, publishing, mobile }: RetryProps) {
     const { t } = useTranslation();
     if (log.platform === 'TIEBA' && log.queue) {
         if (log.status === 'POSTED') return null;
@@ -40,7 +40,7 @@ export function SocialPostRetryButton({ log, targetReady, loading, onRetry, revi
         return <div data-queue-entry={log.id} className="grid gap-1 text-sm [overflow-wrap:anywhere]">
             <Typography.Text type="secondary">{t('automation.' + (item ? queueAdvice(item) : 'queueReview'))}</Typography.Text>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 [&_button]:min-h-11 md:[&_button]:min-h-8">
-                {item && <TiebaDraftActions item={item} review={review} hideRetry={!targetReady} />}
+                {item && <TiebaDraftActions item={item} publishing={publishing} hideRetry={!targetReady} />}
                 {log.movieId && <Typography.Link target="_blank" rel="noreferrer"
                     href={'/admin/automation?movieId=' + encodeURIComponent(log.movieId)}>
                     {t('automation.openTiebaFlow')}
@@ -61,6 +61,7 @@ export function SocialPostRetryButton({ log, targetReady, loading, onRetry, revi
 interface TargetProps {
     targets: SocialPublishTarget[];
     busyId?: number | 'all';
+    tiebaBusy: boolean;
     loading: boolean;
     onChange: <K extends keyof SocialPublishTarget>(id: number, field: K, value: SocialPublishTarget[K]) => void;
     onSave: (target: SocialPublishTarget) => void;
@@ -71,7 +72,7 @@ interface TargetProps {
     onRemove: (target: SocialPublishTarget) => void;
 }
 
-export function SocialTargetMobileCards({ targets, busyId, loading, onChange, onSave, onPublish, onOwnedPreview, onRemove, tiebaReady, tiebaReason }: TargetProps) {
+export function SocialTargetMobileCards({ targets, busyId, tiebaBusy, loading, onChange, onSave, onPublish, onOwnedPreview, onRemove, tiebaReady, tiebaReason }: TargetProps) {
     const { t } = useTranslation();
     return <Spin spinning={loading}>
         <div className="grid min-w-0 gap-3" data-testid="social-target-mobile-list">
@@ -145,8 +146,11 @@ export function SocialTargetMobileCards({ targets, busyId, loading, onChange, on
                     </details>
                     <div className="grid grid-cols-2 gap-2">
                         <Button data-testid={`social-target-save-${target.id}`} icon={<SaveOutlined />} loading={busyId === target.id} onClick={() => onSave(target)} style={{ minHeight: 44 }}>{t('save')}</Button>
-                        <Button type="primary" icon={<SendOutlined />} loading={busyId === target.id} disabled={!target.enabled || (target.platform === 'TIEBA' && !tiebaReady(target))}
-                            onClick={() => onPublish(target.id)} style={{ minHeight: 44 }}>{t('socialPublishingPublish')}</Button>
+                        <Button type="primary" icon={<SendOutlined />} loading={busyId === target.id} disabled={!target.enabled || (target.platform === 'TIEBA' && (tiebaBusy || !tiebaReady(target)))}
+                            className={target.platform === 'TIEBA' ? 'col-span-2' : undefined}
+                            onClick={() => onPublish(target.id)} style={{ minHeight: 44, height: 'auto', whiteSpace: 'normal' }}>
+                            {target.platform === 'TIEBA' ? t('socialPublishingTiebaNext', { forum: target.targetRef }) : t('socialPublishingPublish')}
+                        </Button>
                         {target.platform === 'WEIBO' && <Button data-testid={"weibo-owned-preview-" + target.id}
                             className="col-span-2" disabled={!target.enabled} style={{ minHeight: 44 }} onClick={() => onOwnedPreview(target)}>
                             {t('socialPublishingOwnedWeiboPreview')}
@@ -168,12 +172,12 @@ interface LogProps {
     page: number;
     total: number;
     onRetry: (id: number) => void;
-    review: PublishingControls['review'];
+    publishing: PublishingControls;
     onPage: (page: number) => void;
     formatDate: (value?: string) => string;
 }
 
-export function SocialLogMobileCards({ logs, targets, loading, retryId, page, total, onRetry, review, onPage, formatDate }: LogProps) {
+export function SocialLogMobileCards({ logs, targets, loading, retryId, page, total, onRetry, publishing, onPage, formatDate }: LogProps) {
     const { t } = useTranslation();
     return <Spin spinning={loading}>
         <div className="grid min-w-0 gap-3" data-testid="social-log-mobile-list">
@@ -197,7 +201,7 @@ export function SocialLogMobileCards({ logs, targets, loading, retryId, page, to
                         {log.externalUrl && <Typography.Link href={log.externalUrl} target="_blank" rel="noreferrer">
                             <LinkOutlined /> {t('socialPublishingViewPost')}
                         </Typography.Link>}
-                        <SocialPostRetryButton log={log} targetReady={ready} loading={retryId === log.id} onRetry={onRetry} review={review} mobile />
+                        <SocialPostRetryButton log={log} targetReady={ready} loading={retryId === log.id} onRetry={onRetry} publishing={publishing} mobile />
                         {!(log.platform === 'TIEBA' && log.queue) && (!canRetrySocialPost(log.status) || !ready) && <p className="text-sm text-gray-500">
                             {t(!canRetrySocialPost(log.status) ? 'socialPublishingRetryBlocked' : 'socialPublishingTargetUnavailable')}
                         </p>}

@@ -77,6 +77,8 @@ export interface SocialLogFilter {
 export type QueueOperation = { item: PublishingQueueItem; intent: 'retry' | 'discard' };
 
 export interface PublishingControls {
+    busy: boolean;
+    runTieba: (operation: () => Promise<void>) => void;
     showLogs: (filters: SocialLogFilter) => void;
     review: (operation: QueueOperation) => void;
 }

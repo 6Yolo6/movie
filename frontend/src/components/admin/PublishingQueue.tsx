@@ -1,13 +1,13 @@
 'use client';
 
-import { useRef, useState } from 'react';
-import { Alert, App, Button, Modal } from 'antd';
+import { App, Button } from 'antd';
 import { useTranslation } from 'react-i18next';
 import {
     canDiscardTiebaDraft, canReviewTiebaDraft, type PublishingControls, type PublishingQueueItem, type QueueOperation,
 } from '@/lib/socialPublishing';
 import type { Read } from './AutomationOverviewPanel';
-import FlowActionDialog from './FlowActionDialog';
+import { useFlowAction } from './FlowActionDialog';
+import type { ChannelAction } from './AutomationFlow';
 
 export function queueAdvice(item: PublishingQueueItem) {
     if (['PREPARING', 'PUBLISHING'].includes(item.status)) return 'queueWaiting';
@@ -19,45 +19,55 @@ export function queueAdvice(item: PublishingQueueItem) {
 
 interface ActionsProps {
     item: PublishingQueueItem;
-    review: PublishingControls['review'];
+    publishing: PublishingControls;
     hideRetry?: boolean;
 }
 
-export function TiebaDraftActions({ item, review, hideRetry }: ActionsProps) {
+export function TiebaDraftActions({ item, publishing, hideRetry }: ActionsProps) {
     const { t } = useTranslation();
     return <>
-        {!hideRetry && canReviewTiebaDraft(item) && <Button size="small" type="link" data-retry-draft={item.logId}
-            onClick={() => review({ item, intent: 'retry' })}>
-            {t(item.status === 'PENDING' ? 'automation.resumeTieba' : 'automation.retryTieba')}
+        {!hideRetry && canReviewTiebaDraft(item) && <Button size="small" type="link" style={{ maxWidth: '100%', whiteSpace: 'normal', height: 'auto' }} data-retry-draft={item.logId}
+            disabled={publishing.busy} onClick={() => publishing.review({ item, intent: 'retry' })}>
+            {t(item.status === 'PENDING' ? 'automation.resumeTieba' : 'automation.retryTieba')} · {item.forum}
         </Button>}
-        {canDiscardTiebaDraft(item) && <Button size="small" type="link" danger data-discard-draft={item.logId}
-            onClick={() => review({ item, intent: 'discard' })}>
-            {t('automation.discardTieba')}
+        {canDiscardTiebaDraft(item) && <Button size="small" type="link" style={{ maxWidth: '100%', whiteSpace: 'normal', height: 'auto' }} danger data-discard-draft={item.logId}
+            disabled={publishing.busy} onClick={() => publishing.review({ item, intent: 'discard' })}>
+            {t('automation.discardTieba')} · {item.forum}
         </Button>}
     </>;
 }
 
-interface QueueDialogProps {
-    operation: QueueOperation;
-    request: Read;
-    onCancel: () => void;
-    onFinish: () => void;
+// A queue entry may refer to another film. Only use that film's fresh, exact operation.
+async function readOriginalAction(item: PublishingQueueItem, request: Read) {
+    const flow = await request<{ movieId: string; actions: ChannelAction[] }>(
+        '/api/admin/automation/flow?movieId=' + encodeURIComponent(item.movieId), { cache: 'no-store' });
+    if (flow.movieId !== item.movieId || !canReviewTiebaDraft(item)) return null;
+    const match = flow.actions.find(choice => choice.platform === 'TIEBA' && choice.targetId === item.targetId
+        && choice.logId === item.logId && choice.resourceId === item.resourceId && choice.forum === item.forum);
+    if (!match || match.reason || !match.version || !['RETRY', 'CHECK_TIEBA_LINK'].includes(match.kind)) return null;
+    const current = match.queue;
+    if (!current || !canReviewTiebaDraft(current) || current.status !== item.status || current.version !== item.version
+        || current.targetId !== item.targetId || current.logId !== item.logId || current.movieId !== item.movieId
+        || current.resourceId !== item.resourceId || current.forum !== item.forum) return null;
+    return match;
 }
 
-export function QueueDialog({ operation, request, onCancel, onFinish }: QueueDialogProps) {
+export function useQueueOperation(request: Read) {
     const { t } = useTranslation();
     const { message } = App.useApp();
-    const [busy, setBusy] = useState(false);
-    const submitting = useRef(false);
-    const { item, intent } = operation;
-    if (intent === 'retry') return <FlowActionDialog selection={{ queue: item }} request={request}
-        onFinish={onFinish} onCancel={onCancel} />;
+    const runAction = useFlowAction(request);
 
-    const canConfirm = canDiscardTiebaDraft(item);
-    const discard = async () => {
-        if (!canConfirm || submitting.current) return;
-        submitting.current = true;
-        setBusy(true);
+    return async ({ item, intent }: QueueOperation) => {
+        if (intent === 'retry') {
+            const action = await readOriginalAction(item, request).catch(() => null);
+            if (!action) {
+                message.warning(t('automation.queueChanged'));
+                return;
+            }
+            await runAction(item.movieId, action);
+            return;
+        }
+        if (!canDiscardTiebaDraft(item)) return;
         try {
             const result = await request<{ status: string; logId: number }>(
                 '/api/admin/social-publishing/logs/' + item.logId + '/discard-tieba-draft', {
@@ -69,19 +79,6 @@ export function QueueDialog({ operation, request, onCancel, onFinish }: QueueDia
             else message.warning(t('automation.discardUnconfirmed'), 7);
         } catch {
             message.warning(t('automation.discardUnconfirmed'), 7);
-        } finally {
-            onFinish();
         }
     };
-
-    return <Modal open title={t('automation.discardTieba') + ' · ' + item.forum} onOk={discard} confirmLoading={busy}
-        okText={t('automation.confirmDiscard')} cancelText={t('cancel')} maskClosable={false} closable={!busy}
-        okButtonProps={{ danger: true, disabled: !canConfirm }} cancelButtonProps={{ disabled: busy }}
-        onCancel={() => { if (!busy) onCancel(); }}>
-        <div className="grid gap-3 [overflow-wrap:anywhere]">
-            <strong>{[item.title, item.movieId].filter(Boolean).join(' · ')}</strong>
-            <div>{t('automation.target')} #{item.targetId} · {t('automation.log')} #{item.logId} · {t('automation.link')} #{item.resourceId}</div>
-            <Alert type="warning" showIcon title={t('automation.discardTiebaHelp')} />
-        </div>
-    </Modal>;
 }
