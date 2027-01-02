@@ -179,6 +179,9 @@ public class AutomationActionService {
         if (!attempts.isEmpty()) {
             var log = attempts.get(0);
             var queue = tieba ? SocialPublishingService.queueItem(log, target) : null;
+            if (queue != null && queue.resolution() != null && movieId.equals(queue.movieId())) {
+                return choice(target, null, log.getId(), "BLOCKED", queue.resolution()).withQueue(queue, null);
+            }
             if (tieba && "TIEBA".equals(log.getPlatform()) && log.getResourceLinkId() != null
                     && log.getPostedAt() == null && log.getExternalUrl() == null
                     && ("UNKNOWN".equals(log.getStatus()) || SocialPublishingService.isRetryable(log.getStatus()))

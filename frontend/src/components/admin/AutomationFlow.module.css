@@ -162,6 +162,7 @@
 .shareIssue, .queue { display: grid; gap: 2px; line-height: 1.6; color: var(--warning); }
 .shareIssue { margin-bottom: 5px; }
 .queue { margin-top: 6px; padding-left: 10px; border-left: 2px solid var(--trace); }
+.queue[data-resolution] { color: var(--quiet); border-color: var(--line); }
 .queue strong { color: var(--ink); }
 .links { display: flex; align-items: center; flex-wrap: wrap; column-gap: 14px; min-width: 0; }
 .context button, .context a, .links a {

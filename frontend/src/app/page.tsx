@@ -11,7 +11,7 @@ import FilmSpotlight from '@/components/FilmSpotlight';
 import FilmShelf from '@/components/FilmShelf';
 import FilmFavorites from '@/components/FilmFavorites';
 import styles from './Catalog.module.css';
-import { api } from '@/lib/api';
+import { api, apiJson, ApiError, timedReadSignal } from '@/lib/api';
 import { useTranslation } from 'react-i18next';
 import CatalogFilters from './CatalogFilters';
 
@@ -175,23 +175,25 @@ const HomeLanding = () => {
   const { t } = useTranslation();
   const [catalog, setCatalog] = useState<HomeCatalog | null>(null);
   const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<'moviesLoadFailed' | 'moviesLoadTimeout'>();
   const activeRequest = useRef<AbortController | null>(null);
   const load = useCallback(async () => {
     if (activeRequest.current) return;
     const controller = new AbortController();
     activeRequest.current = controller;
     setLoading(true);
-    setFailed(false);
+    setFailure(undefined);
+    const signal = timedReadSignal(controller.signal);
     try {
-      const response = await api('/api/movies/home', { signal: controller.signal });
-      if (!response.ok) throw new Error(`Home catalog request failed: ${response.status}`);
-      const result: HomeCatalog = await response.json();
+      const result = await apiJson<HomeCatalog>('/api/movies/home', { signal });
       if (!result || !validHomePage(result.recentHot, 8) || !validHomePage(result.mv, 30)
         || !validHomePage(result.tv, 30) || !validHomePage(result.ac, 30)) throw new Error('Invalid home catalog response');
       if (!controller.signal.aborted) setCatalog(result);
-    } catch {
-      if (!controller.signal.aborted) setFailed(true);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        const timeout = signal.aborted || (error instanceof ApiError && error.status === 504);
+        setFailure(timeout ? 'moviesLoadTimeout' : 'moviesLoadFailed');
+      }
     } finally {
       if (activeRequest.current === controller) {
         activeRequest.current = null;
@@ -214,7 +216,7 @@ const HomeLanding = () => {
           <div className={styles.placeholderPoster} aria-hidden />
         </div>
       )}
-      {failed && <Alert className="mb-6" type="error" showIcon title={t('moviesLoadFailed')}
+      {failure && <Alert className="mb-6" type="error" showIcon title={t(failure)}
         action={<Button onClick={() => { void load(); }}>{t('retry')}</Button>} />}
       {catalog && <FilmFavorites ids={[...catalog.mv.records, ...catalog.tv.records, ...catalog.ac.records].map(movie => movie.id)}>
         <FilmSpotlight movies={catalog.recentHot.records} />

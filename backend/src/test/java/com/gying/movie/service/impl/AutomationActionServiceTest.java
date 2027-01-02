@@ -119,6 +119,79 @@ class AutomationActionServiceTest {
         verifyNoInteractions(jdbc, client);
     }
 
+    @Test void closedTiebaHistoryKeepsTheLogAndNeverOffersAnotherSend() {
+        tiebaDraft();
+        log.setStatus("FAILED");
+        when(logs.list(any(Wrapper.class))).thenReturn(List.of(log));
+        var closures = Map.of(
+                "TIEBA_NOT_POSTED", "[TIEBA_NOT_POSTED] 已人工核实未发出，不再重试。原记录时间 2026-12-30 20:49:03 unconfirmed receipt",
+                "TIEBA_DRAFT_DISCARDED", "[TIEBA_NOT_POSTED] 管理员放弃未提交的草稿，不再重试。原记录时间 2027-01-01 10:01:02 "
+                        + "[DAILY_SYNC] " + log.getErrorMessage());
+        for (var closure : closures.entrySet()) {
+            log.setErrorMessage(closure.getValue());
+            var input = confirm(1);
+            var choice = input.choice();
+            assertEquals("BLOCKED", choice.kind());
+            assertEquals(closure.getKey(), choice.reason());
+            assertEquals(11L, choice.logId());
+            assertNull(choice.resourceId());
+            assertEquals(choice.logId(), choice.queue().logId());
+            assertEquals(closure.getKey(), choice.queue().resolution());
+            assertEquals("FAILED", choice.queue().status());
+            assertFalse(choice.queue().needsReview());
+            assertFalse(choice.queue().discardable());
+            assertFalse(choice.toString().contains(log.getErrorMessage()));
+            assertThrows(ResponseStatusException.class, () -> service.execute(input));
+        }
+        var other = new SocialPostLog();
+        other.setTargetId(target.getId());
+        other.setId(12L);
+        other.setStatus("UNKNOWN");
+        when(logs.list(any(Wrapper.class))).thenReturn(List.of(log, other));
+        assertEquals("CHECK_HISTORY", confirm(1).choice().reason());
+        other.setStatus("POSTED");
+        assertEquals("ALREADY_SENT", confirm(1).choice().reason());
+        target.setEnabled(false);
+        assertEquals("TARGET_OFF", confirm(1).choice().reason());
+        verifyNoInteractions(jdbc, client);
+    }
+
+    @Test void onlyExactReceiptFreeTiebaFailuresHaveAResolution() {
+        tiebaDraft();
+        log.setStatus("FAILED");
+        when(logs.list(any(Wrapper.class))).thenReturn(List.of(log));
+        String closed = "[TIEBA_NOT_POSTED] 已人工核实未发出，不再重试。原记录时间 2026-12-30 20:49:03 unconfirmed";
+        for (String message : Arrays.asList(null, "legacy failure", "[TIEBA_NOT_POSTED] closed draft",
+                "quoted " + closed, closed.replace("已人工核实", "未核实"), closed.replace("12-30", "02-30"),
+                closed.replace("20:49:03", "25:49:03"), closed.replace("20:49:03", "20:49:03.000"))) {
+            log.setErrorMessage(message);
+            var choice = confirm(1).choice();
+            assertEquals("CHECK_HISTORY", choice.reason());
+            assertNull(choice.queue().resolution());
+            assertTrue(choice.queue().needsReview());
+        }
+        log.setErrorMessage(closed);
+        log.setMovieId("FILM");
+        assertEquals("CHECK_HISTORY", confirm(1).choice().reason());
+        log.setMovieId("film");
+        for (String url : List.of("", "https://example.org/receipt")) {
+            log.setExternalUrl(url);
+            assertEquals("CHECK_HISTORY", confirm(1).choice().reason());
+        }
+        log.setExternalUrl(null);
+        log.setPostedAt(log.getUpdatedAt());
+        assertEquals("CHECK_HISTORY", confirm(1).choice().reason());
+        log.setPostedAt(null);
+        log.setPlatform("WEIBO");
+        assertEquals("CHECK_HISTORY", confirm(1).choice().reason());
+        log.setPlatform("TIEBA");
+        for (String status : List.of("PREPARE_FAILED", "UNKNOWN", "PUBLISHING", "POSTED")) {
+            log.setStatus(status);
+            assertNull(SocialPublishingService.queueItem(log, target).resolution());
+        }
+        verifyNoInteractions(jdbc, client);
+    }
+
     @Test void discardRequiresBooleanConfirmationAndTheExactCurrentBinding() {
         tiebaDraft();
         var version = SocialPublishingService.queueItem(log, target).version();

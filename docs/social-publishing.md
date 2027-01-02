@@ -91,7 +91,7 @@ SOCIAL_PUBLISHER_BASE_URL/TOKEN内部8093不入Tunnel。QQ_CHANNEL_ACCOUNTS_ROOT
 
 ### 账号巡检与告警
 
-`/admin/automation` 汇总资源任务、资源发现、资源链接、QQ 搜索、频道发帖和社交发布。打开和刷新只读取数据库与内存快照。外链保留 HTTPS 主机和路径。贴吧事件详情可进入影片发布流核对原记录。社交日志只有处于 PENDING 或 PREPARE_FAILED、目标启用且无外发或清理疑点时才提示可重试。其余流程回原入口人工核实。
+`/admin/automation` 汇总资源任务、资源发现、资源链接、QQ 搜索、频道发帖和社交发布。打开和刷新只读取数据库与内存快照。外链保留 HTTPS 主机和路径。贴吧事件详情可进入影片发布流核对原记录。社交日志只有处于 PENDING 或 PREPARE_FAILED、目标启用且无外发或清理疑点时才提示可重试。未决结果回原入口核实。概览、单片发布流、筛选列表或详情读取失败时，点“重新读取”只重取当前区域的数据。
 
 - 「账号健康」分网盘和发布平台。夸克按账号列出，光鸭标为暂停，QQ 机器人只核对配置。未检查不表示已登录。定时巡检关闭时也可点手动检查，30 秒内复用结果，不触发通知、修改连续失败计数或维护链接。
 - `QQ_BOT_ACCOUNT_ALERT_ENABLED` 默认 false。启用后启动两分钟首次巡检，间隔 `QQ_BOT_ACCOUNT_ALERT_INTERVAL_MS` 默认 300000。百度仅核对已保存身份，夸克逐账号验证，迅雷仅使用已存会话。QQ 频道与微博采用发布服务健康状态，不能据此认定真实发帖权限。贴吧关闭时标记为未配置，正在使用账号目录时标记为等待，明确掉线时提示重新登录。
@@ -106,6 +106,7 @@ SOCIAL_PUBLISHER_BASE_URL/TOKEN内部8093不入Tunnel。QQ_CHANNEL_ACCOUNTS_ROOT
 
 - 贴吧堵在另一部影片时，在要发布的吧核对队首片名与状态。“重试原帖”确认后真实发送原片，成功后共用一小时冷却。“放弃本条草稿”需输入吧名并确认，结束该条重试，保留原片在该吧的去重记录。另一吧单独处理。
 - 仅明确发送前失败且没有回执或结果疑点的草稿可放弃。`POST /api/admin/social-publishing/logs/{logId}/discard-tieba-draft` 原子核对目标、影片、资源、版本及确认项，保留原故障，记为 `FAILED`，跳过新增冷却。[处理示例](history/issues.md#automation-publishing-queue)
+- “已核实未发出”表示人工核实结果后结束重试，“已放弃草稿”表示管理员关闭了提交前失败的草稿。两者都保留在“历史失败”，可点“查看原日志”。同一部影片在该吧继续去重，其他影片可排队，另一吧独立判断。[结案记录](history/issues.md#tieba-closed-history)
 - 影片缺自有分享时可选“本片手工夸克链接”→“查看本片链接”，或“为本片搜索资源”。选中具体版本，确认“转存并入库”。等待任务核验新的分享，需审核时先完成审核，再“返回发布流”选择平台并确认发布。手工源保留在原记录。
 - 管理员调用 `POST /api/admin/resource-hub/discover` 时指定影片、来源、`runNow=true` 和 `deferTransfer=true`，仅发现。`ADMIN_MANUAL` 限本片已审核且正常的手工夸克链接。按影片、任务筛选 `DISCOVERED` 后，向 `POST /api/admin/resource-hub/discoveries/{discoveryResultId}/save-selected` 提交 `{movieId,taskId,provider,confirmed:true}`。两步均轮询 `GET /api/admin/resource-hub/discover/jobs/{jobId}`。同片保存互斥，来源变动或结果未确认时先查看任务和同片记录。
 

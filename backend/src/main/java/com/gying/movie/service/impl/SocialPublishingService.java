@@ -52,6 +52,9 @@ public class SocialPublishingService {
     public static final List<String> ACTIVE_QUEUE = List.of("PENDING", "PREPARE_FAILED", "PREPARING", "PUBLISHING");
     private static final String BEFORE_PUBLICATION = "Failed before publication: ";
     private static final DateTimeFormatter ATTEMPT_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final Pattern TIEBA_CLOSURE = Pattern.compile(
+            "\\[TIEBA_NOT_POSTED\\] (已人工核实未发出|管理员放弃未提交的草稿)，不再重试。原记录时间 "
+                    + "(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}) ");
     private static final Pattern TIEBA_REVIEW = Pattern.compile(
             "已提交|已发布|已发出|已发帖|发送成功|提交成功|发布成功|清理|未确认|无法确认|结果未知|不确定|待核实|审核中|回执"
                     + "|receipt|submitted|published|outcome|unclear|manual verification|tieba[.]baidu[.]com/p/",
@@ -168,7 +171,25 @@ public class SocialPublishingService {
     }
 
     public record QueueItem(Long logId, Long targetId, String movieId, String title, Long resourceId, String forum,
-            String status, boolean needsReview, boolean discardable, String version) {}
+            String status, boolean needsReview, boolean discardable, String version, String resolution) {}
+
+    // Both writers retain the old diagnostic after the timestamp. Only their full prefixes close a failure.
+    static String tiebaResolution(SocialPostLog log) {
+        if (!"TIEBA".equals(log.getPlatform()) || !"FAILED".equals(log.getStatus())
+                || log.getPostedAt() != null || log.getExternalUrl() != null || log.getErrorMessage() == null) {
+            return null;
+        }
+        var match = TIEBA_CLOSURE.matcher(log.getErrorMessage());
+        if (!match.lookingAt()) return null;
+        String timestamp = match.group(2);
+        try {
+            // Reject dates that the formatter would silently normalize, such as February 30.
+            if (!timestamp.equals(ATTEMPT_TIME.format(LocalDateTime.parse(timestamp, ATTEMPT_TIME)))) return null;
+        } catch (DateTimeParseException invalid) {
+            return null;
+        }
+        return "已人工核实未发出".equals(match.group(1)) ? "TIEBA_NOT_POSTED" : "TIEBA_DRAFT_DISCARDED";
+    }
 
     QueueItem activeQueue(SocialPublishTarget target) {
         var log = logService.getOne(new QueryWrapper<SocialPostLog>().eq("target_id", target.getId())
@@ -183,10 +204,12 @@ public class SocialPublishingService {
                 && Objects.equals(log.getPlatform(), target.getPlatform());
         String forum = tieba && bound ? target.getTargetRef() : null;
         String error = Objects.toString(log.getErrorMessage(), "");
-        boolean review = !bound || "UNKNOWN".equals(log.getStatus()) || AutomationCenterService.uncertainAttempt(error)
+        String resolution = tiebaResolution(log);
+        boolean review = resolution == null && (!bound || "FAILED".equals(log.getStatus()) || "UNKNOWN".equals(log.getStatus())
+                || AutomationCenterService.uncertainAttempt(error)
                 || isRetryable(log.getStatus()) && (log.getPostedAt() != null || log.getExternalUrl() != null)
                 || tieba && (forum == null || forum.isBlank() || !"default".equals(target.getAccountKey())
-                        || TIEBA_REVIEW.matcher(error).find());
+                        || TIEBA_REVIEW.matcher(error).find()));
         String detail = error.startsWith(DAILY_MARKER) ? error.substring(DAILY_MARKER.length()) : error;
         boolean versioned = tieba && bound && log.getId() != null && log.getResourceLinkId() != null
                 && log.getMovieId() != null && !log.getMovieId().isBlank()
@@ -197,7 +220,7 @@ public class SocialPublishingService {
                 + log.getMovieId() + "/" + log.getResourceLinkId() + "/" + log.getStatus() + "/" + log.getUpdatedAt()
                 + "\n" + forum + "\n" + log.getTitle() + "\n" + error + "\n" + target.getUpdatedAt()) : null;
         return new QueueItem(log.getId(), log.getTargetId(), log.getMovieId(), log.getTitle(), log.getResourceLinkId(),
-                forum, log.getStatus(), review, discardable, version);
+                forum, log.getStatus(), review, discardable, version, resolution);
     }
 
     // Retain the JSON value type so that strings or numeric values cannot imply consent.

@@ -142,6 +142,30 @@ class AutomationCenterServiceTest {
         verify(targets).list(any(QueryWrapper.class));
     }
 
+    @Test void closedTiebaEventsDoNotReopenOrExposeTheOldFailure() {
+        var reviewed = post(2L, "FAILED", "[TIEBA_NOT_POSTED] 已人工核实未发出，不再重试。原记录时间 "
+                + "2026-12-30 20:49:03 unconfirmed private detail");
+        reviewed.setPlatform("TIEBA");
+        var discarded = post(1L, "FAILED", "[TIEBA_NOT_POSTED] 管理员放弃未提交的草稿，不再重试。原记录时间 "
+                + "2027-01-01 10:01:02 Failed before publication: private detail");
+        discarded.setPlatform("TIEBA");
+        when(social.list(any(QueryWrapper.class))).thenReturn(List.of(reviewed, discarded));
+        when(social.getOne(any(QueryWrapper.class))).thenReturn(reviewed);
+        var events = center.events(2, "SOCIAL_POST", "FAILED");
+        assertThat(events).allSatisfy(row -> assertThat(row).containsEntry("status", "FAILED")
+                .containsEntry("failureCode", null).containsEntry("retryEligible", false));
+        assertThat(events).extracting(row -> row.get("retryBlockedReason"))
+                .containsExactly("TIEBA_NOT_POSTED", "TIEBA_DRAFT_DISCARDED");
+        var detail = center.detail("SOCIAL_POST", 2L);
+        assertThat(detail).containsEntry("retryBlockedReason", "TIEBA_NOT_POSTED").containsEntry("retryEligible", false);
+        assertThat(detail.toString()).doesNotContain("private detail", "OUTCOME_UNKNOWN");
+
+        reviewed.setExternalUrl("");
+        assertThat(center.events(1, "SOCIAL_POST", "FAILED").get(0))
+                .containsEntry("failureCode", "OUTCOME_UNKNOWN").containsEntry("retryBlockedReason", "UNKNOWN_REQUIRES_REVIEW");
+        verifyNoInteractions(targets);
+    }
+
     @Test void fallbackNotesOnSuccessfulSearchAreNotFailuresButCleanupWarningsRemain() {
         var success = new QqBotSearchLog();
         success.setId(4L);

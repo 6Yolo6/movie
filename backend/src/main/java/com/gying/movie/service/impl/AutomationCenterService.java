@@ -305,6 +305,12 @@ public class AutomationCenterService {
         item.put("externalUrl", externalUrl(row.getExternalUrl()));
         item.put("postedAt", row.getPostedAt());
         item.put("createdAt", row.getCreatedAt());
+        String resolution = SocialPublishingService.tiebaResolution(row);
+        if (resolution != null) {
+            item.put("failureCode", null);
+            block(item, resolution);
+            return item;
+        }
         boolean allowed = !"TIEBA".equals(row.getPlatform()) && SocialPublishingService.isRetryable(row.getStatus()) && row.getPostedAt() == null
                 && normalized(row.getExternalUrl()) == null;
         classify(item, row.getErrorMessage(), allowed ? null : "STATE_DOES_NOT_ALLOW_AUTOMATIC_RETRY");

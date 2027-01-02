@@ -6,14 +6,17 @@ import { useTranslation } from 'react-i18next';
 import CopyableError from './CopyableError';
 import { queueAdvice, TiebaDraftActions } from './PublishingQueue';
 import {
-    canRetrySocialPost, socialPostStatusColor, tiebaDraftForLog,
+    canRetrySocialPost, socialPostStatusColor, tiebaDraftForLog, tiebaResolution,
     type PublishingControls, type SocialPostLog, type SocialPublishTarget,
 } from '@/lib/socialPublishing';
 
-export function SocialPostStatusTag({ status }: { status?: string }) {
+export function SocialPostStatusTag({ log }: { log: SocialPostLog }) {
     const { t } = useTranslation();
-    return <Tag color={socialPostStatusColor(status)} style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
-        {t(`socialPublishingStatus.${status}`, { defaultValue: status || '-' })}
+    const resolution = tiebaResolution(log.status, tiebaDraftForLog(log)?.resolution);
+    const label = log.status === 'FAILED'
+        ? 'automation.' + (resolution || 'failedReview') : 'socialPublishingStatus.' + log.status;
+    return <Tag color={resolution ? 'default' : socialPostStatusColor(log.status)} style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+        {t(label, { defaultValue: log.status || '-' })}
     </Tag>;
 }
 
@@ -29,11 +32,11 @@ interface RetryProps {
 export function SocialPostRetryButton({ log, targetReady, loading, onRetry, review, mobile }: RetryProps) {
     const { t } = useTranslation();
     if (log.platform === 'TIEBA' && log.queue) {
-        if (log.status === 'FAILED' && log.errorMessage?.startsWith('[TIEBA_NOT_POSTED]')) {
-            return <Typography.Text type="secondary">{t('automation.draftDiscarded')}</Typography.Text>;
-        }
         if (log.status === 'POSTED') return null;
         const item = tiebaDraftForLog(log);
+        if (tiebaResolution(log.status, item?.resolution)) {
+            return <Typography.Text type="secondary">{t('automation.tiebaClosed')}</Typography.Text>;
+        }
         return <div data-queue-entry={log.id} className="grid gap-1 text-sm [overflow-wrap:anywhere]">
             <Typography.Text type="secondary">{t('automation.' + (item ? queueAdvice(item) : 'queueReview'))}</Typography.Text>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 [&_button]:min-h-11 md:[&_button]:min-h-8">
@@ -182,7 +185,7 @@ export function SocialLogMobileCards({ logs, targets, loading, retryId, page, to
                     <div className="min-w-0 space-y-3 [overflow-wrap:anywhere]">
                         <div className="flex flex-wrap items-start justify-between gap-2">
                             <Typography.Text strong className="min-w-0 flex-1">{log.title || log.movieId}</Typography.Text>
-                            <SocialPostStatusTag status={log.status} />
+                            <SocialPostStatusTag log={log} />
                         </div>
                         <div className="text-sm text-gray-500">#{log.id} · {log.platform === 'WEIBO' ? t('socialPublishingWeibo') : log.platform === 'TIEBA' ? t('automation.TIEBA') : 'QQ'} · {target?.name || t('socialPublishingDeletedTarget', { id: log.targetId })}</div>
                         <div className="text-sm">{t('movieId')}: {log.movieId}<br />{t('resourceId')}: {log.resourceLinkId}</div>

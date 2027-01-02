@@ -10,7 +10,7 @@ vm.runInNewContext(ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText, { exports: exported });
 const {
-    SOCIAL_POST_STATUSES, canRetrySocialPost, socialPostStatusColor, canReviewTiebaDraft, canDiscardTiebaDraft, tiebaDraftForLog,
+    SOCIAL_POST_STATUSES, canRetrySocialPost, socialPostStatusColor, canReviewTiebaDraft, canDiscardTiebaDraft, tiebaDraftForLog, tiebaResolution,
 } = exported;
 
 test('only pending or proven preparation failure permits retry', () => {
@@ -62,8 +62,21 @@ test('Tieba queue controls never cross target, movie, status, resource, receipt 
         movieId: draft.movieId, resourceLinkId: draft.resourceId, queue: draft };
     assert.equal(tiebaDraftForLog(row), draft);
     for (const edit of [{ platform: 'WEIBO' }, { id: 43 }, { targetId: 8 }, { status: 'UNKNOWN' }, { movieId: 'other' },
-        { resourceLinkId: 2 }, { postedAt: '2027-01-01' }, { externalUrl: 'receipt' }, { queue: null }]) {
+        { resourceLinkId: 2 }, { postedAt: '2027-01-01' }, { externalUrl: 'receipt' }, { externalUrl: '' }, { queue: null }]) {
         assert.equal(tiebaDraftForLog({ ...row, ...edit }), undefined);
+    }
+});
+
+test('only explicit Tieba resolutions close FAILED records and neither permits a draft operation', () => {
+    for (const resolution of ['TIEBA_NOT_POSTED', 'TIEBA_DRAFT_DISCARDED']) {
+        assert.equal(tiebaResolution('FAILED', resolution), resolution);
+        for (const status of SOCIAL_POST_STATUSES.filter(value => value !== 'FAILED')) {
+            assert.equal(tiebaResolution(status, resolution), undefined);
+            assert.equal(canReviewTiebaDraft({ ...draft, status, resolution }), false);
+        }
+    }
+    for (const reason of [null, 'CHECK_HISTORY', '[TIEBA_NOT_POSTED]', 'TIEBA_NOT_POSTED ']) {
+        assert.equal(tiebaResolution('FAILED', reason), undefined);
     }
 });
 
@@ -76,7 +89,8 @@ test('English and Chinese explain every selectable state and the retry policy', 
             '../../frontend/public/locales/' + lang + '/common.json'), 'utf8'));
         for (const status of SOCIAL_POST_STATUSES) assert.ok(t.socialPublishingStatus[status], lang + ': ' + status);
         for (const key of ['retryTieba', 'discardTieba', 'discardTiebaHelp', 'queueChanged', 'queueReview', 'queueOnly',
-            'queueWaiting', 'queuePreparationFailed', 'MANUAL_SHARE_ONLY', 'NO_SHARE', 'findShares', 'reviewShares']) {
+            'TIEBA_NOT_POSTED', 'TIEBA_DRAFT_DISCARDED', 'tiebaClosed', 'failedReview',
+            'loadTimeout', 'reloadData', 'loadUnavailable', 'queueWaiting', 'queuePreparationFailed', 'MANUAL_SHARE_ONLY', 'NO_SHARE', 'findShares', 'reviewShares']) {
             assert.ok(t.automation[key]?.trim(), lang + ' automation.' + key);
         }
         for (const key of ['socialPublishingRetryPolicy', 'socialPublishingRetryBlocked',

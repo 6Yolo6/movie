@@ -114,10 +114,22 @@ export function unwrapEnvelope<T>(payload: ApiEnvelope<T> | T): T {
     return payload as T;
 }
 
+// Keep the caller's navigation signal distinct so a timeout can offer a retry.
+export function timedReadSignal(cancel: AbortSignal) {
+    if (typeof AbortSignal.any !== 'function' || typeof AbortSignal.timeout !== 'function') return cancel;
+    return AbortSignal.any([cancel, AbortSignal.timeout(15_000)]);
+}
+
+export class ApiError extends Error {
+    constructor(readonly status: number, message: string) {
+        super(message);
+    }
+}
+
 export async function apiJson<T>(path: string, options: RequestInit = {}, fallbackError = 'Operation failed'): Promise<T> {
     const response = await api(path, options);
     if (!response.ok) {
-        throw new Error(await readApiError(response, fallbackError));
+        throw new ApiError(response.status, await readApiError(response, fallbackError));
     }
     return unwrapEnvelope<T>(await response.json());
 }

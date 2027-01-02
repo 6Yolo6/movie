@@ -251,6 +251,8 @@ class AutomationCenterMySqlTest {
         assertNull(row.get("external_url"));
         assertThat((String) row.get("error_message")).startsWith("[TIEBA_NOT_POSTED] ")
                 .contains("管理员放弃", "2020-01-02 03:04:05", error);
+        assertThat(center.detail("SOCIAL_POST", 804L)).containsEntry("retryEligible", false)
+                .containsEntry("retryBlockedReason", "TIEBA_DRAFT_DISCARDED");
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM social_post_log WHERE target_id=803 AND status IN ('PENDING','PREPARE_FAILED','PREPARING','PUBLISHING')", Integer.class));
         assertEquals(409, assertThrows(ResponseStatusException.class,
                 () -> publisher.discardTiebaDraft(804L, request)).getStatusCode().value());

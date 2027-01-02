@@ -1196,7 +1196,6 @@ export default function QqAutomationAdminPage() {
     if (socialFilter.targetId && !logTargetOptions.some(option => option.value === socialFilter.targetId)) {
         logTargetOptions.push({ value: socialFilter.targetId, label: t('automation.target') + ' #' + socialFilter.targetId });
     }
-    const socialStatusTag = (status?: string) => <SocialPostStatusTag status={status} />;
 
     const socialLogColumns: ColumnsType<SocialPostLog> = [
         { title: 'ID', dataIndex: 'id', width: 80 },
@@ -1218,7 +1217,7 @@ export default function QqAutomationAdminPage() {
                 || t('socialPublishingDeletedTarget', { id: value }),
         },
         { title: t('movieTitle'), dataIndex: 'title', width: 220, ellipsis: true, render: (value?: string) => value || '-' },
-        { title: t('status'), dataIndex: 'status', width: 180, render: socialStatusTag },
+        { title: t('status'), dataIndex: 'status', width: 180, render: (_, log) => <SocialPostStatusTag log={log} /> },
         { title: t('movieId'), dataIndex: 'movieId', width: 160, ellipsis: true },
         { title: t('resourceId'), dataIndex: 'resourceLinkId', width: 110 },
         {

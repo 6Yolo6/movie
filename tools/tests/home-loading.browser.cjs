@@ -218,6 +218,23 @@ async function main() {
             });
         }
 
+        await run('a stalled home read expires and can be retried without reloading the page', async () => {
+            let attempts = 0;
+            const f = await fixture(browser, { home: route => {
+                if (++attempts === 1) return; // Leave the request pending until the browser cancels it.
+                return json(route, homeData());
+            } });
+            try {
+                await f.page.goto(baseURL, { waitUntil: 'domcontentloaded' });
+                await f.page.getByRole('alert').filter({ hasText: f.t.moviesLoadTimeout }).waitFor({ timeout: 30000 });
+                assert.equal(attempts, 1);
+                await f.page.getByRole('button', { name: f.t.retry, exact: true }).click();
+                await movieLink(f.page, 'featured-fixture').first().waitFor();
+                assert.equal(attempts, 2);
+                assert.equal(await f.page.getByText(f.t.moviesLoadTimeout).count(), 0);
+            } finally { await f.close(); }
+        });
+
         for (const invalidPayload of [false, true]) {
             await run(invalidPayload ? 'invalid home pagination is retryable' : 'home HTTP failures are retryable', async () => {
                 let attempts = 0;

@@ -20,8 +20,8 @@
 | 部署 | 显式 -p gying-movie -f docker-compose.prod.yml，加各服务现役覆盖；私有配置在仓库外 |
 
 - **QQ / 频道**：1月1日核对 QQBot 每日推荐关闭，GYING 更新群推送也处于关闭状态。已保存的 1 个群与允许名单及官方映射匹配。验收时近 24 小时有 2 部影片的 2 条合格发布。主动消息权限及群内送达未验证。[预览与启停](social-publishing.md#gying-发布成功后推送到群)。原腾讯频道 CLI 1.0.10（位于 `LOCALAPPDATA/GYing/tools/tencent-channel-cli`）于12月28日暂停。`qq.channel.auto_post.enabled=false`，Windows 任务 `GYing QQ Channel Auto Post` 为 Disabled，原计划每日 09:00 发 3 篇、间隔 300 秒。12月29日复核待发、处理中和未知均为 0。保留账号、配置和历史记录。新 `social-publisher` QQ 账号和目标仍为 0，尚未切换。NapCat 停用，旧 secondary/qq-v3 为 `enabled=0`。
-- **贴吧 / 微博**　1月1日两个吧均启用每日 10:00 计划，原目标最多 3 条，“网盘资源”最多 2 条，共用一小时冷却。当天 2 条 POSTED，17:35 两吧各 1 条 PREPARE_FAILED，均无回执。发布器更新后两吧就绪，未重放。[核对记录](history/issues.md#tieba-draft-check) 微博 09:00 每批 3 条、间隔 500 秒。
-- **Docker Desktop**　1月1日内存分配失败期间引擎短时不可用。恢复后原 nginx 容器重启，本机及公网入口恢复。更新后端后 18880 直连通过。退出诱因未定，见[入口复查](history/issues.md#docker-forwarding)。
+- **贴吧 / 微博**　1月2日两吧均启用每日 10:00 计划，原目标最多 3 条，“网盘资源”最多 2 条，共用一小时冷却。微博 09:00 每批 3 条、间隔 500 秒。当日贴吧 2 条、微博 3 条有回执。14:00 后复核两平台在途均为 0，微博仍有 4 条历史 UNKNOWN。[贴吧结案](history/issues.md#tieba-closed-history)保留同吧同片去重。
+- **Docker Desktop**　1月2日容器到宿主 MySQL 的连接恢复。随后 WSL 引擎退出，自动恢复后重启原 nginx 和 quark-auto-save 修复端口转发。本机、实际查库与公网入口通过。首次断连和引擎退出诱因待查。[排障记录](history/issues.md#docker-forwarding)
 - **隧道与网络**：cloudflared 2026.11.1（`E:/gying-tools/cloudflared/config.yml`，产物 `E:/gying-tools/releases/tunnel-stability-20261123/`），规则模式独立组 `GYing-Tunnel → DIRECT`；保留 `argotunnel.com`、两段边缘 IPv4 分流及 fake-IP 过滤。12月17日21:43只重启原隧道任务后，HTTP/2连接4/4、本机/公网首页与筛选API均200；原美国V6666节点健康检查失败，有效备用线路仍待补。BrightData停用/手动启动沿用11月28日记录。
 - **网盘主账号**：普通QQ国内/国外/未知产地均可使用第一夸克账号或现有百度账号生成自有临时分享，光鸭独立QQ临时流程已上线，当前新任务保留1分钟；第二夸克账号不参与替补，Cookie数组保持。后台永久国内/未知产地夸克禁令及1,382条持久追更停用保持。各盘工作流、百度种子补全、迅雷原关和备用栏位保持。
 
@@ -105,9 +105,9 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 
 | 服务 | 固定产物 | 最后记录的上线时间 |
 | --- | --- | --- |
-| backend | sha256:14b50bd2432a828e01338b846a6f7ae52aebe75e8cc13533c543e7ce811b3911 | 1月1日 reel01-r3，轻量列表与收藏、磁力检索、夸克目录复核及按片处理转存和贴吧队列。 |
-| quark-auto-save | sha256:c64f53ac32959e4b7c704f7666cd39b7328470134ec0978009b4a60dfb500867 | 2026-12-14 18:48:41 启动，23:48 只读核对运行身份 |
-| frontend | sha256:3a8eee535b34ff284374a012154cb418ca3c0fd882d73a8049bdf81c389fecdd | 1月2日 reel01-r8，首页完整展示主海报，点两侧预览或下方圆点切换影片，支持滑动和方向键。 |
+| backend | sha256:6b2c709e6973bff6bf43faf10ae24631c7ef43dbc889e6228eb5de733b66b358 | 1月2日 13:53 reel01-r4，统一贴吧结案判定，支持轻量列表与收藏、磁力检索、夸克目录复核和按片转存。 |
+| quark-auto-save | sha256:c64f53ac32959e4b7c704f7666cd39b7328470134ec0978009b4a60dfb500867 | 1月2日 12:09 重启原容器恢复宿主 5005 转发，入口返回登录跳转 302。 |
+| frontend | sha256:ad0c62ae1ebf10023f33789ffbcfb998bd7e69d84c43b1a54fbc8baa132b97ca | 1月2日 13:53 reel01-r9，首页与中台可局部重读，发布流与日志区分两类结案。首页展示完整主海报，支持两侧预览、圆点、滑动和方向键切换。 |
 | gying-source | sha256:16b666da558cd916c6f150346e169c7051f98140844ac50ee5125732672edbef | 12月31日 scope31-r1，读取账号绑定数，编辑前复核原记录。 |
 | 本机Agent | JAR 888a847f41d6f6f6f08f0146d8c6ac51b87d12fee4b06514edb6741f2ba211c2 | 2027-01-01 14:10 恢复既有 Agent 与 Ollama。受管检查、模型状态及本机影视问答通过。[故障记录](history/issues.md#ai-agent-offline) |
 | social-publisher | sha256:8773b76645d953cf6c89d18b625f44eeac7bf3a14390425679e87362f8a43196 | 1月1日 reel01-r1，贴吧插图后逐项核对草稿。 |
@@ -116,6 +116,7 @@ QQ指定账号执行与失败诊断已上线：近期失败包含原分享者封
 | 回退对象 | 保留材料 |
 | --- | --- |
 | 中台操作、去重与采集 | 在 hub-flow 后追加 E:/gying-tools/releases/center-20261229/services-overlay.json。三服务均保留 rollback-center-20261229（backend f0a3f928580d、frontend dae0d02e4c3f、gying-source 5b1cf71b22a7）。确认无在途后撤该层，仅恢复上述三服务，同步百度宿主镜像、校验并重载 nginx。保留发布历史及清理状态。 |
+| 1月2日 贴吧结案与读取重试 | 在 gallery02 后追加 E:/gying-tools/releases/closed02-20270102/services-overlay.json。确认无在途任务后撤下末层，按 rollback-closed02-20270102 恢复 backend reel01-r3 和 frontend reel01-r8，同步百度宿主镜像标识，校验并重载 nginx。保留原发布记录。 |
 | 1月2日 首页海报 | 在 reel01 后追加 E:/gying-tools/releases/gallery02-20270102/services-overlay.json。撤下末层可单独将 frontend 退到 reel01-r6（rollback-gallery02-20270102），校验并重载 nginx。 |
 | 1月1日 片库与发布流 | 在 draft01 后追加 E:/gying-tools/releases/reel01-20270101/services-overlay.json。确认无在途任务并核对手选候选后撤下此层，用 rollback-reel01-20270101 恢复 backend filters01-r2 和 frontend filters01-r1，同步百度宿主 pin，校验并重载 nginx。旧版缺少手选任务隔离，回退前需核对未完成记录。重启后重新搜索。 |
 | 1月1日 贴吧草稿 | 在 filters01-r2 后追加 E:/gying-tools/releases/draft01-20270101/services-overlay.json。确认无在途发布及待续批次后撤下此层，仅恢复 social-publisher 到 groups01-r1（rollback-draft01-20270101），保留发布历史和三平台账号卷。 |

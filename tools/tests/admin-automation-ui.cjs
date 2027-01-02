@@ -45,6 +45,52 @@ const overview = {
         lastPublishedCheckAt: anchor.eventAt, lastPublishedCheck: { status: 'CHECKED', checked: 5, valid: 3, invalid: 1, unclear: 1 },
     },
 };
+async function readRecovery(browser) {
+    const closed = { ...record, recordId: 37, platform: 'TIEBA', status: 'FAILED', externalUrl: null,
+        retryBlockedReason: 'TIEBA_NOT_POSTED', failureCode: null };
+    const discarded = { ...closed, recordId: 36, retryBlockedReason: 'TIEBA_DRAFT_DISCARDED' };
+    const calls = { overview: 0, flow: 0, detail: 0 };
+    const f = await fixture(browser, {
+        width: 390, lang: 'zh',
+        onApi: async (route, url) => {
+            if (url.pathname === '/api/admin/automation/overview') {
+                if (++calls.overview === 1) await route.fulfill({ status: 504, contentType: 'text/html', body: 'Gateway timeout' });
+                else await json(route, { ...overview, events: [closed, discarded] });
+            } else if (url.pathname === '/api/admin/automation/flow') {
+                await json(route, { ...flow, movieId: ++calls.flow === 1 ? 'wrong-film' : closed.movieId,
+                    actions: [], events: [closed, discarded] });
+            } else if (url.pathname === '/api/admin/automation/events/SOCIAL_POST/37') {
+                if (++calls.detail === 1) await json(route, { message: 'upstream error' }, 503);
+                else await json(route, { record: closed, timeline: [closed, discarded] });
+            } else return false;
+            return true;
+        },
+    });
+    const { page, t: { automation: a } } = f;
+    const retry = title => page.getByRole('alert').filter({ hasText: title }).getByRole('button', { name: a.reloadData }).click();
+    try {
+        await page.goto(base + '/admin/automation?movieId=' + closed.movieId, { waitUntil: 'domcontentloaded' });
+        await retry(a.loadTimeout);
+        await retry(a.loadError);
+        const channel = page.locator('[data-platform="TIEBA"]');
+        await channel.getByText(a.TIEBA_NOT_POSTED, { exact: true }).waitFor();
+        assert.equal(await channel.getByText(a.needsReview).count(), 0);
+        await page.locator('[data-event="SOCIAL_POST/36"]').getByText(a.TIEBA_DRAFT_DISCARDED).waitFor();
+        await page.locator('[data-event="SOCIAL_POST/37"]').getByText(a.TIEBA_NOT_POSTED).click();
+        await retry(a.loadUnavailable);
+        const detail = page.getByRole('dialog');
+        await detail.getByText(a.tiebaClosed, { exact: true }).waitFor();
+        assert.equal(await detail.getByText(a.TIEBA_NOT_POSTED, { exact: true }).count(), 2);
+        assert.equal(await detail.getByText(a.TIEBA_DRAFT_DISCARDED, { exact: true }).count(), 1);
+        assert.equal(await detail.getByText(a.UNKNOWN_REQUIRES_REVIEW).count(), 0);
+        assert.deepEqual(calls, { overview: 2, flow: 2, detail: 2 });
+        // The site-wide visit counter posts on navigation. Retry must never issue an action.
+        assert.deepEqual(f.requests.filter(r => r.method !== 'GET' && r.path !== '/api/monitoring/page-view'), []);
+        await f.overflow();
+        console.log('PASS targeted retries and closed Tieba history');
+    } finally { await f.done(); }
+}
+
 async function run(browser, lang, width) {
     let disabled = false;
     const reviewed = { ...flow.actions[2], kind: 'REVIEW_TIEBA', logId: 35, version: 'review1' };
@@ -327,6 +373,7 @@ async function run(browser, lang, width) {
     const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge', headless: true,
         args: ['--no-first-run', '--disable-background-networking'] });
     try {
+        await readRecovery(browser);
         for (const lang of ['zh', 'en']) for (const width of [1280, 390]) await run(browser, lang, width);
     } finally {
         await browser.close();

@@ -42,13 +42,19 @@ export interface PublishingQueueItem {
     resourceId: number;
     forum?: string;
     status: string;
+    resolution?: 'TIEBA_NOT_POSTED' | 'TIEBA_DRAFT_DISCARDED' | null;
     needsReview: boolean;
     discardable: boolean;
     version?: string;
 }
 
+// FAILED also covers unresolved publications. Only the server can identify a closed record.
+export function tiebaResolution(status: string, reason?: string | null) {
+    if (status === 'FAILED' && (reason === 'TIEBA_NOT_POSTED' || reason === 'TIEBA_DRAFT_DISCARDED')) return reason;
+}
+
 export function canReviewTiebaDraft(item: PublishingQueueItem) {
-    return item.needsReview === false && canRetrySocialPost(item.status) && !!item.movieId?.trim() && !!item.forum?.trim()
+    return !item.resolution && item.needsReview === false && canRetrySocialPost(item.status) && !!item.movieId?.trim() && !!item.forum?.trim()
         && [item.targetId, item.logId, item.resourceId].every(id => Number.isSafeInteger(id) && id > 0);
 }
 
@@ -88,7 +94,7 @@ export interface SocialPostLog {
 
 export function tiebaDraftForLog(log: SocialPostLog) {
     const item = log.queue;
-    if (log.platform !== 'TIEBA' || !item || log.externalUrl || log.postedAt) return;
+    if (log.platform !== 'TIEBA' || !item || log.externalUrl != null || log.postedAt != null) return;
     if (log.id !== item.logId || log.targetId !== item.targetId || log.movieId !== item.movieId
         || log.resourceLinkId !== item.resourceId || log.status !== item.status) return;
     return item;

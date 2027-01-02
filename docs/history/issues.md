@@ -31,8 +31,15 @@
 - 该片手工源可读，与已失效的历史候选不同。旧版把同目录另一视频的 10bit 和内封双字尾注判为片名冲突。完整片名与年份一致时可识别这类画质版本，异片仍拦截。新版两层复读识别 1080p、2160p 两个视频。[目录回归](../../backend/src/test/java/com/gying/movie/client/QuarkEnglishMovieSelectionTest.java)
 - 线上已登录页核对两吧操作可用，手工入口进入同片，微博显示转存指引。选择单条后才后台转存并核验入库。批量重试按同片同源查历史时也排除手选任务。保留两条原草稿，视频内容、真实转存和发帖待核。[手选回归](../../tools/tests/admin-resource-review-ui.cjs) · [回退](../current-project-status.md#当前部署与恢复基线)
 
+### tieba-closed-history
+
+- 2027-01-02 用户反馈同一条记录同时提示核对发送和已放弃草稿。线上查到人工核实未发的原记录，同片另一吧已有回执。两种结案共用 `FAILED` 和标记，原回归只覆盖弃稿。发布流把失败转为待核对，日志按标记显示弃稿，事件又命中了旧诊断。
+- 由后端核对平台、状态、回执和含合法原时间的完整前缀，区分「已核实未发出」与「已放弃草稿」。两者保留同吧同片去重，其他影片可继续排队。仅有标记、时间错误或回执冲突仍需核实。
+- 用线上构建和两条记录只读回放，前者无需核对且不可重试，后者显示已发。[目标操作](../../backend/src/test/java/com/gying/movie/service/impl/AutomationActionServiceTest.java) · [桌面与手机回归](../../tools/tests/social-publishing.browser.cjs) · [回退](../current-project-status.md#当前部署与恢复基线)
+
 ### tieba-draft-check
 
+- 2027-01-02 生产观测到一条正文核对失败的记录，11:37 同一条已有发布回执。新提示定位到正文，首次具体差异与后续重试来源待查。
 - 2027-01-01 用户报告“贴吧草稿核对失败”。17:35 两个吧各有一条 PREPARE_FAILED，均无回执。旧版将五项核对合并提示，现场未留存编辑器内容，具体触发项待证。
 - 禁网 Chromium 回放 Quill 2.0.3，示例“样片 Example”插图后经 HTML 重绘，普通空格变为不换行空格，旧校验误拦。含空格 5 例复现，仅换行等 4 例通过。此前配图夹具只追加图片，遗漏了重绘。
 - 新版逐项提示并接受原位置的空格转换。[编辑器回归](../../social-publisher/tieba-editor.test.mjs)验证增删字、空格数变化、链接替换、丢空行和零宽字符仍被拦截。两吧上线后只读检查就绪，原记录未重放，真实发帖待验。[回退](../current-project-status.md#当前部署与恢复基线)
@@ -45,6 +52,10 @@
 
 ### docker-forwarding
 
+- 2027-01-02 用户反馈“读取失败，请刷新后重试”。10:50 首页数据、10:51 中台概览均返回 504。宿主 MySQL 直查正常，容器连接宿主 3306 超时，后端连接池总数降为 0，发布器同样失联。首页 HTML、QQ 健康与缓存命中仍可成功，旧探活漏掉了实际查库路径。
+- 排除在途任务后正常停服，按[套接字记录](#docker-sockets)恢复 Docker 和原容器，11:34 后登录概览和单片流返回 200。复查需验证评论分页的 HTTP 200 与分页结构。新版[首页](../../tools/tests/home-loading.browser.cjs)和[中台](../../tools/tests/admin-automation-ui.cjs)支持局部重读，覆盖挂起、504、错片与 503。首次断连诱因待查。
+- 12:02 隔离数据库测试期间 WSL 引擎退出，自动恢复后容器内首页和接口 200，宿主 80、5005 空响应，公网 502。两个端口仍指向旧容器地址，上次重启只修复了当时的映射。核对身份和在途后依次重启原 nginx、quark-auto-save，宿主和公网首页 200，夸克入口 302，原卷保留。
+- 后续串行限内存验证通过。宿主曾出现提交内存紧张，退出与资源压力、测试之间的因果关系待查。再次恢复时逐端口对照容器内、宿主与公网响应。[排障步骤](../../.agents/skills/gying-project-ops/references/troubleshooting.md)
 - 2027-01-01 复发。构建出现内存分配错误，WSL 引擎短时不可用，退出原因待查。恢复后容器内首页与 API 为 200，宿主入口空响应，公网 502。上次动态地址修复只处理容器网络，未覆盖宿主端口转发失效。
 - 原 nginx 容器重启后首页恢复，后端 18880 仍空响应。限并发构建，切换后端并重载 nginx 后直连、本机和公网均 200，未重放帖子。后续监控宿主提交内存，恢复时逐端口验证，参见[故障排查](../../.agents/skills/gying-project-ops/references/troubleshooting.md)。
 
@@ -76,6 +87,7 @@
 
 ### docker-sockets
 
+- 2027-01-02 重启卡住，停机后访问 sailor-ingest.sock 返回 WinError 1920。核对两个目录仅有 5 个零字节运行时套接字，保留为 %LOCALAPPDATA%/Docker/run.pre-restart-20270102-113027 和 %LOCALAPPDATA%/docker-secrets-engine.pre-restart-20270102-113027。引擎恢复，原 10 个容器运行，6 个回退容器停用。此次未复现旧套接字阻止启动。[关联故障](#docker-forwarding)
 - **日期与现象**：2026-12-28 至 12-29。Docker Desktop 异常退出，dockerDesktopLinuxEngine 不存在，生产容器全部不可用。
 - **已证实的启动阻塞**：backend 日志两次报 sailor-ingest.sock 重命名到 .stale 时文件无法访问，随后又报 docker-secrets-engine/engine.sock 相同错误。检查到的是 0 字节运行时 reparse-point 套接字。保留目录后重新生成，Docker 引擎恢复。
 - **首次退出边界**：12-29 04:10 附近有 Codex 更新的应用终止事件，尚未证明它是 Docker 首次退出的根因。不能把套接字阻塞已修复写成异常退出根因已闭环。

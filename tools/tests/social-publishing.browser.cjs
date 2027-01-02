@@ -18,11 +18,11 @@ const states = ['PENDING', 'PREPARE_FAILED', 'PREPARING', 'PUBLISHING', 'POSTED'
 const sampleFilm = 'fixture+77';
 const queued = ['PENDING', 'PREPARE_FAILED', 'PREPARING', 'PUBLISHING'];
 
-function queueFixture(targets, logs) {
+function queueFixture(targets, logs, scenario) {
     const weibo = { ...targets[0], id: 3, platform: 'WEIBO', name: 'Weibo fixture' };
     Object.assign(targets[1], { enabled: true });
     targets.push(weibo);
-    const samples = [
+    const samples = scenario.samples || [
         { id: 41, targetId: 1 }, { id: 42, targetId: 2 },
         { id: 43, targetId: 2, status: 'UNKNOWN', needsReview: true },
         { id: 44, targetId: 2, status: 'PUBLISHING' },
@@ -30,12 +30,13 @@ function queueFixture(targets, logs) {
         { id: 46, targetId: 2, postedAt: '2027-01-01' },
     ];
     logs.length = 0;
-    for (const { id, targetId, status = 'PREPARE_FAILED', needsReview = false, postedAt } of samples) {
-        const movieId = 'earlier+' + id, title = 'Earlier film ' + id, resourceId = 100 + id;
-        const queue = { logId: id, targetId, movieId, title, resourceId, status,
+    for (const sample of samples) {
+        const { id, targetId, film = id, status = 'PREPARE_FAILED', needsReview = false, postedAt, resolution, errorMessage } = sample;
+        const movieId = 'earlier+' + film, title = 'Earlier film ' + film, resourceId = 100 + id;
+        const queue = { logId: id, targetId, movieId, title, resourceId, status, resolution,
             forum: targets[targetId - 1].targetRef, needsReview, discardable: !needsReview && status === 'PREPARE_FAILED',
             version: 'draft-' + id };
-        logs.push({ id, targetId, platform: 'TIEBA', title, movieId, resourceLinkId: resourceId, status, queue, postedAt });
+        logs.push({ id, targetId, platform: 'TIEBA', title, movieId, resourceLinkId: resourceId, status, queue, postedAt, errorMessage });
     }
 }
 
@@ -44,11 +45,17 @@ function queueFlow(movieId, targets, logs, scenario) {
         const base = { platform: target.platform, targetId: target.id, targetName: target.name, forum: target.targetRef };
         const row = logs.find(log => log.targetId === target.id && (movieId === sampleFilm ? queued.includes(log.status) : movieId === log.movieId));
         if (!row) return { ...base, kind: 'BLOCKED', reason: 'MANUAL_SHARE_ONLY' };
+        if (row.status === 'POSTED') return { ...base, kind: 'BLOCKED', reason: 'ALREADY_SENT' };
+        if (row.status === 'FAILED') return { ...base, kind: 'BLOCKED', reason: row.queue.resolution || 'CHECK_HISTORY', queue: row.queue };
         if (movieId === sampleFilm) return { ...base, kind: 'BLOCKED', reason: 'QUEUE_BUSY', queue: row.queue, shareReason: 'MANUAL_SHARE_ONLY' };
         return { ...base, queue: scenario.stale ? { ...row.queue, version: 'changed' } : row.queue,
             kind: 'RETRY', logId: row.id, resourceId: row.resourceLinkId, provider: 'QUARK', version: 'choice-' + row.id };
     });
-    return { movieId, title: movieId === sampleFilm ? 'Selected film' : 'Original film', events: [], actions, truncated: false };
+    const events = logs.filter(log => log.movieId === movieId).map(log => ({
+        domain: 'SOCIAL_POST', recordId: log.id, movieId, targetId: log.targetId, platform: log.platform, status: log.status,
+        retryEligible: false, retryBlockedReason: log.queue.resolution, failureCode: null, postedAt: log.postedAt,
+    }));
+    return { movieId, title: movieId === sampleFilm ? 'Selected film' : 'Original film', events, actions, truncated: false };
 }
 
 async function fixture(browser, { queueScenario, lang = 'en', width = 1440, httpFailure = false, paged = false, tieba = false, secondForum = false, publishOutcome = 'UNKNOWN', skipOverride, loginStatus = 'IDLE', batchResult, legacyQqPaused = true, owned = 'candidate' } = {}) {
@@ -82,7 +89,7 @@ async function fixture(browser, { queueScenario, lang = 'en', width = 1440, http
     logs[5].title = '长标题与LongUnbrokenFixtureTitle'.repeat(5);
     logs[5].errorMessage = 'UnconfirmedExternalAcknowledgementFixture'.repeat(7);
     if (paged) for (let id = 12; id <= 23; id++) logs.push({ ...logs[5], id, title: 'Page fixture ' + id });
-    if (queueScenario) queueFixture(targets, logs);
+    if (queueScenario) queueFixture(targets, logs, queueScenario);
     await context.route('**/*', async route => {
         const request = route.request(), url = new URL(request.url());
         if (url.origin !== target.origin) return route.abort();
@@ -107,7 +114,8 @@ async function fixture(browser, { queueScenario, lang = 'en', width = 1440, http
             const row = logs.find(log => log.id === 42);
             row.status = row.queue.status = 'FAILED';
             row.queue.discardable = false;
-            row.errorMessage = '[TIEBA_NOT_POSTED] closed draft';
+            row.queue.resolution = 'TIEBA_DRAFT_DISCARDED';
+            row.errorMessage = '[TIEBA_NOT_POSTED] 管理员放弃未提交的草稿，不再重试。原记录时间 2027-01-01 08:00:00 Failed before publication: fixture';
             return json(route, { code: 'OK', data: { logId: 42, status: 'FAILED' } });
         }
         if (url.pathname === '/api/admin/social-publishing/tieba/login' && request.method() === 'POST') {
@@ -290,12 +298,51 @@ async function queueHistoryCase(browser, width, lang) {
         await dialog.getByRole('textbox').fill('网盘资源');
         await dialog.getByRole('button', { name: a.confirmDiscard }).click();
         await page.locator('.ant-message-success').filter({ hasText: a.draftDiscarded }).waitFor();
-        await panel.getByText(a.draftDiscarded, { exact: true }).waitFor();
+        await panel.getByText(a.TIEBA_DRAFT_DISCARDED, { exact: true }).waitFor();
+        await panel.getByText(a.tiebaClosed, { exact: true }).waitFor();
+        assert.equal(await panel.getByText(a.TIEBA_NOT_POSTED, { exact: true }).count(), 0);
         assert.ok(await panel.locator('[data-discard-draft="41"]').isVisible());
         assert.equal(await panel.locator('[data-discard-draft="42"]').count(), 0);
         assert.deepEqual(f.mutations, ['/api/admin/social-publishing/logs/42/discard-tieba-draft']);
         assert.deepEqual(f.saved[0], { targetId: 2, movieId: 'earlier+42', resourceId: 142, version: 'draft-42',
             confirmedForum: '网盘资源', confirmedDiscard: true });
+    } finally { await f.close(); }
+}
+
+async function closedHistoryCase(browser, width, lang) {
+    const samples = [
+        { id: 48, targetId: 2, film: 47, status: 'POSTED', postedAt: '2027-01-01T12:30:00' },
+        { id: 47, targetId: 1, status: 'FAILED', resolution: 'TIEBA_NOT_POSTED',
+            errorMessage: '[TIEBA_NOT_POSTED] 已人工核实未发出，不再重试。原记录时间 2027-01-01 09:00:00 UNKNOWN' },
+        { id: 49, targetId: 1, status: 'FAILED', needsReview: true, errorMessage: 'UNKNOWN' },
+    ];
+    const f = await fixture(browser, { width, lang, tieba: true, secondForum: true, queueScenario: { samples } });
+    const { page, t } = f, a = t.automation;
+    try {
+        await page.goto(baseURL + '/admin/automation?movieId=earlier%2B47', { waitUntil: 'domcontentloaded' });
+        const branch = page.locator('[data-channel="TIEBA"]');
+        const item = branch.locator('[data-queue-log="47"]');
+        await item.getByText(a.TIEBA_NOT_POSTED).waitFor();
+        assert.ok((await item.innerText()).includes(a.tiebaClosed));
+        assert.ok((await branch.locator('[data-target-id="2"]').innerText()).includes(a.ALREADY_SENT));
+        for (const warning of [a.needsReview, a.CHECK_HISTORY, a.queueReview, a.TIEBA_DRAFT_DISCARDED]) {
+            assert.equal(await branch.getByText(warning).count(), 0, warning);
+        }
+        await branch.locator('[data-platform="TIEBA"]').click();
+        await page.locator('[data-flow-record="SOCIAL_POST/47"]').getByText(a.TIEBA_NOT_POSTED).waitFor();
+        assert.equal(await page.locator('[data-flow-record]').count(), 2);
+        assert.equal(await item.getByRole('button').count(), 1);
+        await item.getByRole('button', { name: a.viewLog }).click();
+        const panel = page.getByRole('tabpanel', { name: t.socialPublishingTab });
+        await panel.getByText(a.TIEBA_NOT_POSTED, { exact: true }).waitFor();
+        await panel.getByText(a.tiebaClosed, { exact: true }).waitFor();
+        assert.deepEqual(f.logQueries.at(-1), { page: '1', status: null, targetId: '1', logId: '47', platform: 'TIEBA' });
+        assert.equal(await panel.getByText(a.queueReview).count(), 0);
+        assert.equal(await panel.getByText(a.draftDiscarded).count(), 0);
+        assert.equal(await panel.locator('[data-retry-draft], [data-discard-draft], [data-testid="social-retry-47"]').count(), 0);
+        await panel.getByTestId('social-log-filters').getByRole('button', { name: t.clearFilters }).click();
+        await panel.locator('[data-queue-entry="49"]').getByText(a.queueReview).waitFor();
+        assert.deepEqual(f.mutations, []);
     } finally { await f.close(); }
 }
 
@@ -352,6 +399,7 @@ async function main() {
     try {
         for (const [width, lang] of [[390, 'zh'], [1440, 'en']]) {
             await run('Tieba blocked film, scoped history and discard ' + width, () => queueHistoryCase(browser, width, lang));
+            await run('Tieba confirmed absence and independent forum receipt ' + width, () => closedHistoryCase(browser, width, lang));
         }
         await run('Tieba review excludes stale drafts and confirms the exact original film', () => queueConfirmationCase(browser));
         for (const [width, lang] of [[390, 'zh'], [1440, 'en']]) await run('Per-forum access and read-only GYING group preview ' + width, async () => {

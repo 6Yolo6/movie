@@ -1,14 +1,14 @@
 'use client';
 
 import { type ReactNode, useEffect, useEffectEvent, useState } from 'react';
-import { Alert, App, Empty, Select, Skeleton } from 'antd';
+import { App, Empty, Select, Skeleton } from 'antd';
 import {
     CloudUploadOutlined, CommentOutlined, DownOutlined, PlaySquareOutlined, QqOutlined,
     RightOutlined, SearchOutlined, WeiboOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { formatDateTime } from '@/lib/formatters';
-import type { PublishingControls, PublishingQueueItem } from '@/lib/socialPublishing';
+import { tiebaResolution, type PublishingControls, type PublishingQueueItem } from '@/lib/socialPublishing';
 import FlowActionDialog, { actionTitleKey } from './FlowActionDialog';
 import { queueAdvice, TiebaDraftActions } from './PublishingQueue';
 import type { EventRow, Read } from './AutomationOverviewPanel';
@@ -27,6 +27,12 @@ function destination(event: EventRow) {
     if (event.domain === 'QQ_CHANNEL_POST') return 'QQ_CHANNEL';
     // A sourced link, a completed discovery or a healthy account alone does not prove publication.
     if (event.domain === 'RESOURCE_LINK' && event.source === 'GYING_PUBLISHED') return 'GYING';
+}
+
+export function tiebaEventResolution(row: EventRow) {
+    if (row.domain === 'SOCIAL_POST' && row.platform === 'TIEBA' && row.postedAt == null && row.externalUrl == null) {
+        return tiebaResolution(row.status, row.retryBlockedReason);
+    }
 }
 
 export interface MovieOption {
@@ -59,10 +65,10 @@ interface FlowProps {
     refresh: () => void;
     movieId?: string;
     data?: { movieId: string; title?: string; events: EventRow[]; actions: ChannelAction[]; gyingSyncId?: string; gyingReceipt?: { resourceId?: number; verifiedAt?: string; provider?: string }; truncated: boolean };
-    failed?: boolean;
+    readError?: ReactNode;
     choose: (id: string) => void;
     onOpen: (event: EventRow) => void;
-    badge: (status: string) => ReactNode;
+    badge: (row: EventRow) => ReactNode;
 }
 
 function shareIssue(action: ChannelAction) {
@@ -83,23 +89,26 @@ function ChannelOperation({ action, busy, syncing, onSelect, publishing, openTab
     const { reason, platform, targetId, forum, targetName } = action;
     const blocked = action.kind === 'BLOCKED';
     const queue = action.queue?.targetId === targetId ? action.queue : undefined;
+    const resolution = blocked && queue && platform === 'TIEBA' && queue.resolution === reason
+        ? tiebaResolution(queue.status, reason) : undefined;
     const showHistory = reason === 'CHECK_HISTORY' || reason === 'QUEUE_BUSY';
     const showSettings = blocked && !queue && !showHistory && !shareIssue(action) && reason !== 'ALREADY_SENT';
     const context = [targetName, forum !== targetName && forum, targetId && label('target') + ' #' + targetId,
         action.provider, action.resourceId && '#' + action.resourceId, !queue && action.logId && label('log') + ' #' + action.logId,
-        reason && reason !== shareIssue(action) && label(reason), action.kind === 'SYNC_ONCE' && label('manualOnly')]
+        reason && !resolution && reason !== shareIssue(action) && label(reason), action.kind === 'SYNC_ONCE' && label('manualOnly')]
         .filter(Boolean).join(' · ');
     return <div className={styles.operation} data-target-id={targetId}>
         <div className={styles.context}>
             {context && <span>{context}</span>}
-            {queue && <div className={styles.queue} data-queue-log={queue.logId}>
+            {queue && <div className={styles.queue} data-queue-log={queue.logId} data-resolution={resolution}>
                 <strong>{label('log')} #{queue.logId} · {queue.title || queue.movieId}</strong>
-                <span>{t('socialPublishingStatus.' + queue.status, { defaultValue: queue.status })} · {label(queueAdvice(queue))}</span>
+                {resolution ? <span><b>{label(resolution)}</b> · <span>{label('tiebaClosed')}</span></span>
+                    : <span>{t('socialPublishingStatus.' + queue.status, { defaultValue: queue.status })} · {label(queueAdvice(queue))}</span>}
                 <div className={styles.links}>
                     <button type="button" onClick={() => publishing.showLogs({ platform, targetId, logId: queue.logId })}>
                         {label('viewLog')}
                     </button>
-                    {platform === 'TIEBA' && queue.forum === forum && <TiebaDraftActions item={queue}
+                    {!resolution && platform === 'TIEBA' && queue.forum === forum && <TiebaDraftActions item={queue}
                         review={publishing.review} hideRetry={!blocked || reason !== 'QUEUE_BUSY'} />}
                 </div>
             </div>}
@@ -110,14 +119,14 @@ function ChannelOperation({ action, busy, syncing, onSelect, publishing, openTab
                     {label(reason === 'CHECK_LEGACY' ? 'viewLog' : reason === 'noTarget' ? 'setupTarget' : 'configure')}
                 </button>)}
         </div>
-        <button type="button" className={styles.execute} data-operation={action.kind}
+        {!resolution && <button type="button" className={styles.execute} data-operation={action.kind}
             disabled={busy || blocked} title={context} onClick={onSelect}>
             {label(syncing ? 'syncing' : actionTitleKey(action))}
-        </button>
+        </button>}
     </div>;
 }
 
-export default function AutomationFlow({ recent, movieId, data, failed, choose, onOpen, badge, request, refresh, openTab, publishing }: FlowProps) {
+export default function AutomationFlow({ recent, movieId, data, readError, choose, onOpen, badge, request, refresh, openTab, publishing }: FlowProps) {
     const { t } = useTranslation();
     const [search, setSearch] = useState('');
     const [expanded, setExpanded] = useState('');
@@ -205,9 +214,7 @@ export default function AutomationFlow({ recent, movieId, data, failed, choose, 
                     showSearch={{ filterOption: false, onSearch: setSearch }} onOpenChange={active => { if (!active) setSearch(''); }}
                     onChange={id => { if (choices.some(row => row.movieId === id)) choose(id); }} />
             </header>
-            {failed || (data && data.movieId !== movieId) ? <Alert showIcon type="error" title={label('loadError')}
-                action={<button type="button" onClick={refresh}>{t('retry')}</button>} />
-                : !movieId ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={label('noMovies')} />
+            {readError || (!movieId ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={label('noMovies')} />
                 : !data ? <Skeleton active paragraph={{ rows: 5 }} />
                 : <>
                     <div className={styles.canvas}>
@@ -230,7 +237,8 @@ export default function AutomationFlow({ recent, movieId, data, failed, choose, 
                                     platform: key, kind: 'BLOCKED', reason: key === 'GYING' ? 'loadError' : 'noTarget',
                                 }];
                                 const shareReason = operations.map(shareIssue).find(Boolean);
-                                const review = events.filter(row => row.failureCode || /FAIL|INVALID|UNKNOWN/.test(row.status)).length;
+                                const review = events.filter(row => !tiebaEventResolution(row)
+                                    && (row.failureCode || /FAIL|INVALID|UNKNOWN/.test(row.status))).length;
                                 return (
                                     <div className={styles.branch} key={key} data-channel={key}>
                                         <button type="button" disabled={!last} className={styles.destination}
@@ -240,7 +248,7 @@ export default function AutomationFlow({ recent, movieId, data, failed, choose, 
                                             <span className={styles.state}>
                                                 {last ? <>
                                                     {key === 'GYING' && <span>{t('qqAutomationStatus.POSTED')} · {label('linkState')}</span>}
-                                                    {badge(last.status)}
+                                                    {badge(last)}
                                                     {review > 0 && events.length > 1 &&
                                                         <span className={styles.review}>{label('needsReview')} {review}</span>}
                                                 </> : verified ? <span className={styles.verified}>{label('verifiedSync')}</span> : label('noEvidence')}
@@ -279,7 +287,7 @@ export default function AutomationFlow({ recent, movieId, data, failed, choose, 
                             <button type="button" key={row.domain + row.recordId} onClick={() => onOpen(row)}
                                 data-flow-record={row.domain + '/' + row.recordId}>
                                 <span>{label(row.domain)} #{row.recordId}</span>
-                                {badge(row.status)}
+                                {badge(row)}
                                 <span>{[row.platform, row.provider, row.taskType, row.resourceLinkId && label('link') +
                                     ' #' + row.resourceLinkId, row.targetId && label('target') + ' #' + row.targetId]
                                     .filter(Boolean).join(' · ')}</span>
@@ -288,7 +296,7 @@ export default function AutomationFlow({ recent, movieId, data, failed, choose, 
                             </button>
                         ))}
                     </div>}
-                </>}
+                </>)}
             {pending && movieId && <FlowActionDialog selection={{ movieId, title, action: pending }} request={request}
                 onCancel={() => setPending(undefined)} onFinish={jobId => {
                     setPending(undefined);

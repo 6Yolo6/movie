@@ -1,14 +1,15 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useReducer, useRef, useState } from 'react';
 import { Alert, Button, Card, Descriptions, Drawer, Empty, Flex, Grid, List, Select, Skeleton, Space, Tag, Timeline, Typography } from 'antd';
 import { ArrowRightOutlined, LinkOutlined } from '@ant-design/icons';
 import { useSearchParams } from 'next/navigation';
 import { readMovieId } from './MovieShortcuts';
 import { useTranslation } from 'react-i18next';
+import { ApiError, timedReadSignal } from '@/lib/api';
 import type { PublishingControls } from '@/lib/socialPublishing';
 import { formatDateTime } from '@/lib/formatters';
-import AutomationFlow, { type MovieOption, type ChannelAction } from './AutomationFlow';
+import AutomationFlow, { tiebaEventResolution, type MovieOption, type ChannelAction } from './AutomationFlow';
 import AccountHealth from './AccountHealth';
 import CopyableError from './CopyableError';
 import styles from './AutomationOverviewPanel.module.css';
@@ -87,19 +88,26 @@ interface Detail {
     truncated: boolean;
 }
 
-function useRead<T>(request: Read, path: string, revision: number) {
-    const [result, setResult] = useState<{ path: string; revision: number; data?: T; failed?: boolean }>();
+function useRead<T>(request: Read, path: string, externalRevision: number) {
+    const [attempt, retry] = useReducer((value: number) => value + 1, 0);
+    const revision = externalRevision + attempt;
+    const [result, setResult] = useState<{ path: string; revision: number; data?: T; error?: string }>();
     useEffect(() => {
         if (!path) return;
         const controller = new AbortController();
-        request<T>(path, { signal: controller.signal, cache: 'no-store' }).then(data => {
+        const signal = timedReadSignal(controller.signal);
+        request<T>(path, { signal, cache: 'no-store' }).then(data => {
             if (!controller.signal.aborted) setResult({ path, revision, data });
-        }).catch(() => {
-            if (!controller.signal.aborted) setResult({ path, revision, failed: true });
+        }).catch(error => {
+            if (controller.signal.aborted) return;
+            const code = error instanceof ApiError ? error.status : 0;
+            const message = signal.aborted || code === 504 ? 'loadTimeout' : code >= 500 ? 'loadUnavailable' : 'loadError';
+            setResult({ path, revision, error: message });
         });
         return () => controller.abort();
     }, [request, path, revision]);
-    return result?.path === path && result.revision === revision ? result : undefined;
+    const current = result?.path === path && result.revision === revision ? result : undefined;
+    return { data: current?.data, error: current?.error, retry };
 }
 
 function color(value: string) {
@@ -149,6 +157,7 @@ export default function AutomationOverviewPanel({ request, revision: externalRev
     const label = (key: string) => t('automation.' + key, { defaultValue: key });
     const state = (status: string) => t(['automation.' + status, 'qqAutomationStatus.' + status, 'monitoring.statuses.' + status], { defaultValue: status });
     const badge = (status: string) => <Tag color={color(status)}>{state(status)}</Tag>;
+    const eventBadge = (row: EventRow) => badge(tiebaEventResolution(row) || row.status);
     const [domain, setDomain] = useState<string>();
     const [status, setStatus] = useState<string>();
     const [selected, setSelected] = useState('');
@@ -160,7 +169,7 @@ export default function AutomationOverviewPanel({ request, revision: externalRev
     if (status) filter.set('status', status);
     const filtered = useRead<EventRow[]>(request, domain || status ? base + '/events?' + filter : '', revision);
     const detail = useRead<Detail>(request, selected ? base + '/events/' + selected : '', revision);
-    const data = overview?.data;
+    const data = overview.data;
     const movie = readMovieId(useSearchParams());
     const setMovie = (id?: string) => {
         if (!id || movie === id) return;
@@ -171,16 +180,22 @@ export default function AutomationOverviewPanel({ request, revision: externalRev
     const flowRef = useRef<HTMLDivElement>(null);
     const recent = data?.movies || [];
     const movieId = movie === null ? undefined : movie || recent[0]?.movieId;
-    const flow = useRead<Flow>(request, data && movieId ? base + '/flow?movieId=' + encodeURIComponent(movieId) : '', revision);
-    if (overview?.failed) return <Alert type="error" showIcon title={label('loadError')} />;
+    const requested = useRead<Flow>(request, data && movieId ? base + '/flow?movieId=' + encodeURIComponent(movieId) : '', revision);
+    const flow = requested.data && requested.data.movieId !== movieId
+        ? { data: undefined, error: 'loadError', retry: requested.retry } : requested;
+    const readError = ({ error, retry }: { error?: string; retry: () => void }) => error && (
+        <Alert type="error" showIcon title={label(error)} action={<Button onClick={retry}>{label('reloadData')}</Button>} />
+    );
+    if (overview.error) return readError(overview);
     if (!data) return <Card><Skeleton active paragraph={{ rows: 8 }} /></Card>;
 
-    const rows = domain || status ? filtered?.data : data.events;
+    const rows = domain || status ? filtered.data : data.events;
     const counts: Record<string, number> = {};
     for (const group of domain ? [domain] : domains) {
         for (const [key, count] of Object.entries(data.statuses[group] || {})) counts[key] = (counts[key] || 0) + count;
     }
-    const record = detail?.data?.record;
+    const record = detail.data?.record;
+    const resolved = record && tiebaEventResolution(record);
     const hubUrl = record && resourceHubUrl(record);
     const tiebaFollowUp = record?.domain === 'SOCIAL_POST' && record.platform === 'TIEBA'
         && ['PREPARE_FAILED', 'PENDING', 'UNKNOWN'].includes(record.status) && !record.postedAt && !record.externalUrl;
@@ -209,13 +224,13 @@ export default function AutomationOverviewPanel({ request, revision: externalRev
                 </Flex>}
                 {movie === null && <Alert type="warning" showIcon title={t('filmTools.invalid')} />}
                 <AutomationFlow key={movieId} movieId={movieId} recent={recent}
-                    data={flow?.data} failed={flow?.failed} choose={setMovie} request={request} openTab={openTab}
+                    data={flow.data} readError={readError(flow)} choose={setMovie} request={request} openTab={openTab}
                     publishing={{
                         showLogs: filters => { setMovie(movieId); publishing.showLogs(filters); },
                         review: operation => { setMovie(movieId); publishing.review(operation); },
                     }}
                     refresh={() => { setMovie(movieId); setUpdates(value => value + 1); }}
-                    onOpen={row => setSelected(identity(row))} badge={badge} />
+                    onOpen={row => setSelected(identity(row))} badge={eventBadge} />
             </div>
             <AccountHealth health={data.health} request={request} badge={badge} openTab={openTab} />
             <Card size="small">
@@ -241,7 +256,7 @@ export default function AutomationOverviewPanel({ request, revision: externalRev
                             options={Object.entries(counts).sort().map(([value, count]) => ({ value, label: state(value) + ' (' + count.toLocaleString() + ')' }))} />
                     </Flex>
                 </Flex>
-                {filtered?.failed ? <Alert type="error" title={label('loadError')} showIcon /> :
+                {readError(filtered) ||
                     <List dataSource={rows || []} loading={!rows} rowKey={identity} locale={{ emptyText: <Empty description={label('empty')} /> }}
                         pagination={{ current: Math.min(page, Math.max(1, Math.ceil((rows?.length || 0) / 10))), pageSize: 10, onChange: setPage, showSizeChanger: false, responsive: true }}
                         renderItem={row => (
@@ -249,7 +264,7 @@ export default function AutomationOverviewPanel({ request, revision: externalRev
                                 <button className={styles.event} data-event={identity(row)} onClick={() => setSelected(identity(row))}>
                                     <div>
                                         <Typography.Text type="secondary">{label(row.domain)} #{row.recordId}</Typography.Text>
-                                        <div>{badge(row.status)}</div>
+                                        <div>{eventBadge(row)}</div>
                                     </div>
                                     <div>
                                         <b>{summary(row)}</b>
@@ -267,11 +282,11 @@ export default function AutomationOverviewPanel({ request, revision: externalRev
             </Card>
             <Drawer title={label('details')} size={screens.sm ? 560 : undefined} open={!!selected} onClose={() => setSelected('')}>
                 <div ref={detailStart} tabIndex={-1} aria-label={label('details')} />
-                {detail?.failed ? <Alert type="error" showIcon title={label('loadError')} /> : !record ? <Skeleton active /> : (
+                {detail.error ? readError(detail) : !record ? <Skeleton active /> : (
                     <Space orientation="vertical" size="large" className={styles.full}>
                         <Descriptions column={1} size="small" bordered>
                             <Descriptions.Item label={label(record.domain)}>{summary(record)} · #{record.recordId}</Descriptions.Item>
-                            <Descriptions.Item label={label('state')}>{badge(record.status)} {record.status}</Descriptions.Item>
+                            <Descriptions.Item label={label('state')}>{eventBadge(record)} {!resolved && record.status}</Descriptions.Item>
                             <Descriptions.Item label={label('source')}>{provenance(record) || '—'}</Descriptions.Item>
                             <Descriptions.Item label={label('related')}>{ids(record) || '—'}</Descriptions.Item>
                             {record.scheduledAt && <Descriptions.Item label={label('scheduled')}>{formatDateTime(record.scheduledAt)}</Descriptions.Item>}
@@ -281,8 +296,8 @@ export default function AutomationOverviewPanel({ request, revision: externalRev
                             </Descriptions.Item>}
                         </Descriptions>
                         <Alert showIcon type={record.failureCode ? 'warning' : 'info'}
-                            title={record.failureCode ? label('errorSummary') : label('retry')}
-                            description={<div className={styles.line}>
+                            title={resolved ? label('tiebaClosed') : record.failureCode ? label('errorSummary') : label('retry')}
+                            description={!resolved && <div className={styles.line}>
                                 {record.failureCode && <CopyableError expanded text={[
                                     label(record.failureCode), record.failureCode,
                                     label(record.domain) + ' #' + record.recordId + ' · ' + record.status,
@@ -334,7 +349,7 @@ export default function AutomationOverviewPanel({ request, revision: externalRev
                             color: selected === identity(row) ? 'blue' : 'gray',
                             content: <div className={styles.line}>
                                 <Typography.Text type="secondary">{formatDateTime(row.eventAt)}</Typography.Text>
-                                <div>{badge(row.status)} {label(row.domain)} #{row.recordId}</div>
+                                <div>{eventBadge(row)} {label(row.domain)} #{row.recordId}</div>
                                 <button className={styles.related} disabled={identity(row) === selected}
                                     onClick={() => {
                                         // The selected timeline button unmounts while the new detail loads.
